@@ -19,11 +19,14 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import shaperules as _sr
-from shaperules import Known, Refusal, Refused, Unknown
+from shaperules import Doubt, Known, Refusal, Refused, Unknown  # noqa: F401 (Doubt: for the solvers)
+from shaperules.dims import normalize as _normalize
+
+from shaperules import Dim, Form
 
 if TYPE_CHECKING:
     from mypy.types import Type
-    from shaperules import Dim, Outcome, Shape
+    from shaperules import Outcome, Shape
 
 _REDUCTIONS = frozenset(_sr.reduce_shape_names())
 
@@ -122,3 +125,23 @@ def _normalized_axis(axis: int, rank: int) -> int | None:
     """One axis as a non-negative index, None when it is out of range."""
     fixed = _sr.normalize_axis(axis, rank)
     return None if isinstance(fixed, Refused) else fixed
+
+
+def _compared(form: Form | None) -> Dim:
+    """A size for a rule that compares sizes: broadcasting, the matrix product.
+
+    Args:
+        form: The size's canonical form when it is one the plugin may
+            draw proofs from (a literal, a named size, a formula over
+            names), else None: an unknown minted at a call site, a plain
+            `int`, `Any`.
+
+    Returns:
+        The form as shaperules reads it, or a name no other size has.
+        The rule proves nothing from such a name, not even that it
+        equals itself on the other side, which is how the plugin treats
+        an unknown (issue #63).
+    """
+    if form is None:
+        return _sr.fresh("u")
+    return _normalize(form)

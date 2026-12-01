@@ -12,11 +12,17 @@ from mypy.types import (
 )
 from mypy.subtypes import is_same_type
 
+from collections.abc import Sequence
+
 from ._errors import NUMTY_BROADCAST, _swallowed
+from ._rules import Doubt, Refused
+from ._types import (
+    _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _report_mask_names, _report_names, _rule_dim,
+)
 from ._forms import _DivForm, _forms_provably_ne, _LinForm
 from ._dtypes import _promote_many, _promote_strong, _promote_weak
 from ._types import (
-    DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve,
+    DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _dims_provably_ne, _distribute_solve,
     _named_size, _ndarray_parts, _ndarray_type, _same_own_size, _unpack_shape,
 )
 from ._reshape import (
@@ -121,6 +127,73 @@ def _abstract_floating(ctx: FunctionContext | MethodContext) -> Type | None:
     except Exception:
         _swallowed(ctx, "_abstract_floating")
         return None
+
+
+def _broadcast_clash(a: list[int | Type], b: list[int | Type], k: int) -> str:
+    """The message for two shapes that never broadcast at trailing axis k."""
+    x, y = a[-k - 1], b[-k - 1]
+    return (
+        f"broadcast shapes disagree at trailing axis {k}: "
+        f"{_dim_str(x)} vs {_dim_str(y)} (shapes {_dims_str(a)} vs {_dims_str(b)})"
+    )
+
+
+def _settle_broadcast(
+    ctx: FunctionContext | MethodContext | None,
+    partial: Sequence[object],
+    a: list[int | Type],
+    b: list[int | Type],
+    held: dict[object, int | Type],
+) -> tuple[list[int | Type] | None, str | None]:
+    """A broadcast the rule left in doubt, settled by the plugin's policy.
+
+    `partial` is shaperules' answer for the broadcast of `a` and `b`:
+    the proven size at each axis, and a `Doubt` at each axis it could
+    not decide. Read from the last axis, as the shapes align, so the
+    first clash met is the one reported.
+
+    Returns:
+        (dims, None); (None, message) for sizes that never fit; (None,
+        None) to bail when there is no context to mint an unknown in.
+    """
+    out: list[int | Type] = [0] * len(partial)
+    for k, part in enumerate(reversed(partial)):
+        if not isinstance(part, Doubt):
+            out[-k - 1] = _rule_dim(part, held)
+            continue
+        if isinstance(part.likely, Refused):
+            # Never equal (N vs N-1 from np.diff, issue #32): they fit
+            # only when one of them is 1, and that is an error to show.
+            return None, _broadcast_clash(a, b, k)
+        if ctx is None:
+            return None, None
+        out[-k - 1] = _doubtful_axis(ctx, a[-k - 1], b[-k - 1], k, a, b)
+    return out, None
+
+
+def _doubtful_axis(
+    ctx: FunctionContext | MethodContext,
+    x: int | Type,
+    y: int | Type,
+    k: int,
+    a: list[int | Type],
+    b: list[int | Type],
+) -> int | Type:
+    """The size of a broadcast axis the rule could not decide: the plugin's policy.
+
+    Two different names are the `[numty-names]` report. A name against
+    a size nothing is known of is the name (issue 333). Anything else,
+    a literal against a name among them (issue #138), is a fresh unknown.
+    """
+    from numty_plugin import _fresh_unknown
+    where = f"broadcast at trailing axis {k} (shapes {_dims_str(a)} vs {_dims_str(b)})"
+    _report_names(ctx, x, y, where)
+    _report_mask_names(ctx, x, y, where)
+    kept = _kept_name(x, y)
+    if kept is not None:
+        return kept
+    clash = _named_sizes_differ(x, y) or _clash_dim(x) or _clash_dim(y)
+    return _fresh_unknown(ctx, "clash" if clash else "bcast", k)
 
 
 def _fallback_dtype(

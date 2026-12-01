@@ -24,9 +24,9 @@ a call-site check that catches the shared-`TypeVar` conflict the join
 hides (`f(x_5, y_6)` against `(A[N], A[N])`).
 
 The solver's arithmetic on sizes (`N+1`, `N//2`, `H*W`), its dtype
-promotion, what a ufunc returns for its operand types and the rules that
+promotion, what a ufunc returns for its operand types, the rules that
 drop, add or reorder axes (reductions, `squeeze`, `transpose` and the
-like) are [shaperules](https://github.com/sofeikov/shaperules), a
+like), broadcasting and the matrix product are [shaperules](https://github.com/sofeikov/shaperules), a
 library of NumPy's shape and dtype rules with no mypy in it. The plugin's
 own part is reading shapes out of mypy's types, deciding what an
 unknown size is, and writing the result back as a type.
