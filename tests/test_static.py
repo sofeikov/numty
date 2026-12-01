@@ -5178,7 +5178,12 @@ def test_polars_to_numpy() -> None:
         result.stdout
     )
     polars_answer = '"numpy.ndarray[Any, Any]"'
-    assert reveals_by_line(result) == {
+    reveals = reveals_by_line(result)
+    # structured=True keeps polars' own answer, and polars changed it: an
+    # untyped array in older releases, a 1-D array of records in 2.2.0.
+    structured = reveals.pop(16)
+    assert structured in (polars_answer, f'"{_ND}[tuple[int], numpy.dtype[numpy.void]]"'), result.stdout
+    assert reveals == {
         7: polars_answer,
         8: f'"{_ND}[tuple[int], {_F64}]"',
         9: f'"{_ND}[tuple[int], {_F32}]"',
@@ -5188,7 +5193,6 @@ def test_polars_to_numpy() -> None:
         13: polars_answer,
         14: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
         15: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
-        16: polars_answer,
         17: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
         19: f'"{_ND}[tuple[?U@19c], {_F64}]"',
         20: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
