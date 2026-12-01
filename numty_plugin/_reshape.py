@@ -17,7 +17,7 @@ from mypy.types import (
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
-    _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_strong,
+    _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
 from ._forms import _DivForm, _MonoForm, _canon_div, _form_has_unknown, _forms_provably_ne
 from ._exprs import _expr_str
@@ -1012,21 +1012,16 @@ def _promote_dtypes(dta: Type, dtb: Type) -> str | None:
 
 
 def _promote_all(ctx: FunctionContext | MethodContext, dtypes: list[Type]) -> Type | None:
-    """Pairwise promotion across many dtypes, else None to bail."""
+    """Promotion across many dtypes, all at once as numpy does it, else None to bail."""
     names: list[str] = []
     for dtype in dtypes:
         name = _dtype_fullname(dtype)
         if name is None:
             return None
         names.append(name)
-    result = names[0]
-    for name in names[1:]:
-        if name == result:
-            continue
-        promoted = _promote_strong(result, name)
-        if promoted is None:
-            return None
-        result = promoted
+    result = _promote_many(names)
+    if result is None:
+        return None
     for dtype in dtypes:
         if _dtype_fullname(dtype) == result:
             return dtype

@@ -1,22 +1,22 @@
-"""Dtype promotion core (Phase 2, #196). PURE: no mypy import, no package imports."""
+"""Dtype promotion, and the names numpy's stubs give the element types.
+
+What NumPy promotes two element types to is `shaperules.dtypes`: the same
+rules, with no mypy in them, that other clients use, each checked against
+NumPy itself. This module speaks the plugin's language on top of them:
+mypy fullnames (`numpy.float64`, `builtins.int`) in and out. The tables
+further down are about numpy's stubs (bit-width tags, generic scalar
+classes) and about which ufuncs the plugin groups together; those are
+numty's own.
+
+No mypy import, no package imports.
+"""
 from __future__ import annotations
 
-_DTYPE_INFO: dict[str, tuple[str, int]] = {
-    "numpy.bool": ("b", 1),
-    "numpy.int8": ("i", 1),
-    "numpy.int16": ("i", 2),
-    "numpy.int32": ("i", 4),
-    "numpy.int64": ("i", 8),
-    "numpy.uint8": ("u", 1),
-    "numpy.uint16": ("u", 2),
-    "numpy.uint32": ("u", 4),
-    "numpy.uint64": ("u", 8),
-    "numpy.float16": ("f", 2),
-    "numpy.float32": ("f", 4),
-    "numpy.float64": ("f", 8),
-    "numpy.complex64": ("c", 8),
-    "numpy.complex128": ("c", 16),
-}
+from shaperules import dtypes as _rules
+
+_NUMPY = "numpy."
+
+_DTYPE_INFO: dict[str, tuple[str, int]] = {_NUMPY + name: info for name, info in _rules.DTYPE_INFO.items()}
 
 
 _NAME_OF_KIND_SIZE = {v: k for k, v in _DTYPE_INFO.items()}
@@ -46,9 +46,8 @@ def _kind_bits_name(kind: str, bits: int) -> str | None:
 
     The width counts the whole item: ("c", 64) is complex64.
     """
-    if bits % 8:
-        return None
-    return _NAME_OF_KIND_SIZE.get((kind, bits // 8))
+    name = _rules.kind_bits_name(kind, bits)
+    return None if name is None else _NUMPY + name
 
 
 _DATETIME_FULLNAMES = frozenset({"numpy.datetime64", "numpy.timedelta64"})
@@ -65,66 +64,64 @@ def _datetime_string_kind(value: str) -> str | None:
     return None
 
 
-_WEAK_SCALARS = frozenset(
-    {"builtins.int", "builtins.float", "builtins.complex", "builtins.bool"}
-)
+# The Python number behind each builtins fullname: shaperules writes a
+# Python operand as its type.
+_WEAK_TYPES: dict[str, type] = {
+    "builtins.bool": bool,
+    "builtins.int": int,
+    "builtins.float": float,
+    "builtins.complex": complex,
+}
+
+
+_WEAK_SCALARS = frozenset(_WEAK_TYPES)
+
+
+def _rule_name(fullname: str) -> str | None:
+    """The shaperules name of a numpy dtype fullname, else None."""
+    if fullname in _DTYPE_INFO:
+        return fullname[len(_NUMPY):]
+    return None
 
 
 def _promote_strong(a: str, b: str) -> str | None:
     """numpy.result_type for two array dtypes, else None to bail."""
     if a == b:
         return a
-    info_a = _DTYPE_INFO.get(a)
-    info_b = _DTYPE_INFO.get(b)
-    if info_a is None or info_b is None:
+    name_a, name_b = _rule_name(a), _rule_name(b)
+    if name_a is None or name_b is None:
         return None
-    (ka, sa), (kb, sb) = info_a, info_b
-    if ka == "b":
-        return b
-    if kb == "b":
-        return a
-    if ka == kb:
-        return _NAME_OF_KIND_SIZE[(ka, max(sa, sb))]
-    if {ka, kb} == {"i", "u"}:
-        si, su = (sa, sb) if ka == "i" else (sb, sa)
-        if si > su:
-            return _NAME_OF_KIND_SIZE[("i", si)]
-        big = 2 * su
-        return _NAME_OF_KIND_SIZE[("i", big)] if big <= 8 else "numpy.float64"
-    if "c" in (ka, kb):
-        c = sb if ka != "c" else sa
-        if "f" in (ka, kb):
-            f = sa if ka == "f" else sb
-            result = c if f <= c // 2 else min(2 * c, 16)
-        else:
-            s = sa if ka != "c" else sb
-            result = c if c // 2 > s else min(2 * c, 16)
-        return _NAME_OF_KIND_SIZE[("c", result)]
-    f = sa if ka == "f" else sb
-    s = sb if ka == "f" else sa
-    full = max(f, min(2 * s, 8))
-    return _NAME_OF_KIND_SIZE[("f", full)]
+    promoted = _rules.promote(name_a, name_b)
+    return None if promoted is None else _NUMPY + promoted
+
+
+def _promote_many(names: list[str]) -> str | None:
+    """numpy.result_type for several array dtypes at once, else None to bail.
+
+    Not a fold of `_promote_strong` over the list: numpy promotes all the
+    operands together, and for some mixes the fold is wider than numpy's
+    answer. `int8` with `uint8` is `int16`, and `int16` with `float16` is
+    `float32`, but `np.stack` of the three is `float16`.
+    """
+    if not names:
+        return None
+    if all(name == names[0] for name in names):
+        return names[0]
+    rule_names = [_rule_name(name) for name in names]
+    if any(name is None for name in rule_names):
+        return None
+    promoted = _rules.promote_all([name for name in rule_names if name is not None])
+    return None if promoted is None else _NUMPY + promoted
 
 
 def _promote_weak(scalar: str, strong: str) -> str | None:
     """numpy.result_type for a Python scalar and an array dtype."""
-    info = _DTYPE_INFO.get(strong)
-    if info is None:
+    name = _rule_name(strong)
+    number = _WEAK_TYPES.get(scalar)
+    if name is None or number is None:
         return None
-    kind, size = info
-    if scalar == "builtins.bool":
-        return strong
-    if scalar == "builtins.int":
-        return "numpy.int64" if kind == "b" else strong
-    if scalar == "builtins.float":
-        return strong if kind in ("f", "c") else "numpy.float64"
-    if scalar == "builtins.complex":
-        if kind == "c":
-            return strong
-        if kind == "f" and size <= 4:
-            return "numpy.complex64"
-        return "numpy.complex128"
-    return None
+    promoted = _rules.promote_weak(number, name)
+    return None if promoted is None else _NUMPY + promoted
 
 
 _DTYPE_BASE = {
@@ -228,12 +225,7 @@ _UFUNC_BOOL = frozenset(
 )
 
 
-_WEAK_DEFAULT = {
-    "builtins.bool": "numpy.bool",
-    "builtins.int": "numpy.int64",
-    "builtins.float": "numpy.float64",
-    "builtins.complex": "numpy.complex128",
-}
+_WEAK_DEFAULT = {fullname: _NUMPY + _rules.WEAK_DEFAULT[number] for fullname, number in _WEAK_TYPES.items()}
 
 
 _UFUNC_BINARY_PROMOTE = frozenset(

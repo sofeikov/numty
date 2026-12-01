@@ -16,7 +16,7 @@ from ._dtypes import _promote_strong as _promote_strong_names
 from ._dtypes import (
     _UFUNC_ABS, _UFUNC_BINARY_BOOL, _UFUNC_BINARY_FLOAT, _UFUNC_BINARY_PROMOTE,
     _UFUNC_BOOL, _UFUNC_FLOAT, _UFUNC_KEEP, _UFUNC_NO_COMPLEX, _UFUNC_REAL, _WEAK_DEFAULT,
-    _promote_strong, _promote_weak,
+    _promote_many, _promote_strong, _promote_weak,
 )
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _clash_dim, _dim_eq, _dim_str, _dim_value, _dims_provably_ne, _distribute_solve,
@@ -749,6 +749,14 @@ def _specs_dtype(
     # 0 and a uint8 array is uint8, not the int64 that bool-with-0
     # alone gives.
     specs = sorted(specs, key=lambda spec: spec[0] == "weak")
+    # The arrays promote all at once, not pair by pair: int8, uint8 and
+    # float16 are float16, where a fold over pairs reaches float32.
+    strong = [name for kind, name in specs if kind == "strong"]
+    if len(strong) > 2:
+        joined = _promote_many(strong)
+        if joined is None:
+            return None
+        specs = [("strong", joined), *(spec for spec in specs if spec[0] == "weak")]
     current: tuple[str, str] | None = None
     for kind, spec_name in specs:
         if current is None:

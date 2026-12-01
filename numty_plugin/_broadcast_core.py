@@ -14,7 +14,7 @@ from mypy.subtypes import is_same_type
 
 from ._errors import NUMTY_BROADCAST, _swallowed
 from ._forms import _DivForm, _forms_provably_ne, _LinForm
-from ._dtypes import _promote_strong, _promote_weak
+from ._dtypes import _promote_many, _promote_strong, _promote_weak
 from ._types import (
     DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve,
     _named_size, _ndarray_parts, _ndarray_type, _same_own_size, _unpack_shape,
@@ -238,7 +238,15 @@ def _fallback_dtype(
         # Every array dtype is known: normal numpy promotion, arrays and
         # numpy scalars first, Python scalars last.
         current: tuple[str, str] | None = None
-        for spec in [("strong", name) for _, name, _ in strong if name is not None] + [
+        strong_names = [name for _, name, _ in strong if name is not None]
+        if len(strong_names) > 2:
+            # All at once, as numpy promotes them: a fold over pairs is
+            # wider for some mixes (int8, uint8, float16).
+            joined = _promote_many(strong_names)
+            if joined is None:
+                return any_dtype
+            strong_names = [joined]
+        for spec in [("strong", name) for name in strong_names] + [
             ("weak", name) for _, name in weak
         ]:
             if current is None:

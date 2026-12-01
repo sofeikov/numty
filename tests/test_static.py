@@ -3510,6 +3510,25 @@ def test_stack_ok_clean() -> None:
     assert "error:" not in result.stdout
 
 
+def test_three_arrays_promote_together() -> None:
+    # numpy promotes the items of a join all at once. A fold over pairs is
+    # wider for some mixes and depends on the order: int8 with uint8 is
+    # int16, and int16 with float16 is float32, but the three are float16.
+    # The promotion is shaperules' `promote_all`, checked against numpy for
+    # every combination of four element types.
+    result = run_mypy(FIXTURES / "promote_many_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    f16 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._16Bit]]"
+    assert notes[7] == f'"numpy.ndarray[tuple[Literal[3], Literal[3]], {f16}]"', result.stdout
+    assert notes[8] == notes[7], result.stdout
+    assert notes[9] == f'"numpy.ndarray[tuple[Literal[9]], {f16}]"', result.stdout
+    assert "signedinteger[numpy._typing._nbit_base._16Bit]" in notes[10], result.stdout
+    assert "numpy.float64" in notes[11] or "_64Bit" in notes[11], result.stdout
+    assert notes[12] == f'"numpy.ndarray[tuple[Literal[3]], {f16}]"', result.stdout
+    assert _run_fixture("promote_many_ok.py") == ["float16", "float16", "float16", "int16", "float64", "float16"]
+
+
 def test_builders_intp_keeps_typevar() -> None:
     # Issue #223: np.full(len(x), v, dtype=np.intp) is (T,) like the tuple
     # shape and like np.int64, not (int,).
@@ -5159,7 +5178,12 @@ def test_polars_to_numpy() -> None:
         result.stdout
     )
     polars_answer = '"numpy.ndarray[Any, Any]"'
-    assert reveals_by_line(result) == {
+    reveals = reveals_by_line(result)
+    # structured=True keeps polars' own answer, and polars changed it: an
+    # untyped array in older releases, a 1-D array of records in 2.2.0.
+    structured = reveals.pop(16)
+    assert structured in (polars_answer, f'"{_ND}[tuple[int], numpy.dtype[numpy.void]]"'), result.stdout
+    assert reveals == {
         7: polars_answer,
         8: f'"{_ND}[tuple[int], {_F64}]"',
         9: f'"{_ND}[tuple[int], {_F32}]"',
@@ -5169,7 +5193,6 @@ def test_polars_to_numpy() -> None:
         13: polars_answer,
         14: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
         15: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
-        16: polars_answer,
         17: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
         19: f'"{_ND}[tuple[?U@19c], {_F64}]"',
         20: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
