@@ -28,6 +28,9 @@ from numty_plugin._dtypes import (
     _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
 from numty_plugin._errors import NUMTY_AXIS
+from numty_plugin._rules import (
+    Refusal, _AxisSequence, _axis_argument, _back, _carry, _normalized_axis, _reduction_answer, _rule_dims,
+)
 from numty_plugin._reshape import (
     _bound_args, _check_axis, _dtype_kind_size, _fail_axis, _fail_duplicate_axis, _nbit_bits,
     _nbit_bytes, _validate_axes,
@@ -459,3 +462,45 @@ def test_ufunc_solver_choice() -> None:
         assert _ufunc_fixed_result(name) == "numpy.bool", name
     assert _ufunc_fixed_result("add") is None
     assert _ufunc_fixed_result("bitwise_count") == "numpy.uint8"
+
+
+def test_rules_carry_a_shape_and_bring_it_back() -> None:
+    # A literal size goes to the rule as itself; anything else as a name
+    # of its own, and comes back as the object it stood for.
+    # Stand-ins for mypy types: the carrier never looks inside one.
+    unknown: Any = object()
+    named: Any = object()
+    shape, held = _carry([3, unknown, 1, named])
+    assert shape[0] == 3 and shape[2] == 1
+    assert not isinstance(shape[1], int) and shape[1] != shape[3]
+    assert _back(shape, held) == [3, unknown, 1, named]
+    assert _back((shape[3], 1, shape[1]), held) == [named, 1, unknown]
+
+
+def test_rules_axis_argument() -> None:
+    # One integer and a tuple of one integer are two arguments to numpy.
+    assert _axis_argument([0]) == 0
+    assert _axis_argument(_AxisSequence([0])) == (0,)
+    assert _axis_argument([0, 1]) == (0, 1)
+    assert _axis_argument([]) == ()
+    assert _axis_argument(None) is None
+    assert _normalized_axis(-1, 3) == 2 and _normalized_axis(3, 3) is None and _normalized_axis(0, 0) is None
+
+
+def test_rules_reduction_by_name() -> None:
+    size: Any = object()
+    shape, held = _carry([size, 0])
+    # A size the rule knows nothing of is assumed to have an element.
+    assert _rule_dims(_reduction_answer("max", shape, 0, False), held) == [0]
+    refusal = _rule_dims(_reduction_answer("max", shape, 1, False), held)
+    assert isinstance(refusal, Refusal) and refusal.kind == "reduce-empty"
+    assert _rule_dims(_reduction_answer("sum", shape, 1, True), held) == [size, 1]
+    # sum takes axis 0 of a 0-d array, median does not, and a name
+    # shaperules has no entry for follows sum.
+    assert _rule_dims(_reduction_answer("sum", (), 0, False), {}) == []
+    out_of_range = _rule_dims(_reduction_answer("median", (), 0, False), {})
+    assert isinstance(out_of_range, Refusal) and out_of_range.axis == 0
+    assert _rule_dims(_reduction_answer("reduce", (), 0, False), {}) == []
+    # No likely reading where the rank is in doubt.
+    assert _rule_dims(_reduction_answer("nanmean", (), 0, False), {}) == []
+    assert _rule_dims(_reduction_answer("nanmean", (), 0, False), {}, likely=False) is None

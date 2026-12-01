@@ -36,6 +36,18 @@ call goes to, what it returns and whether NumPy has a loop for the
 operand types are read from shaperules' tables, which are generated
 from NumPy.
 
+The rules that drop, add or reorder axes are shaperules' too: the
+reductions, `squeeze`, `expand_dims`, `transpose`, `swapaxes` and
+`moveaxis`.
+[numty_plugin/_rules.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_rules.py)
+carries a shape into the rule and its answer back. A literal size goes
+in as itself and every other size as a name of its own, since these
+rules move sizes and never compare two of them. The plugin reads the
+shape and the axis out of mypy's types, and writes the error message and
+its code from what the rule refused. The rules that compare sizes
+(broadcasting, the matrix product, joins, reshape, indexing) are still
+decided in the plugin.
+
 To try a change to shaperules against numty before it is released, build
 its wheel and install it over the published one:
 

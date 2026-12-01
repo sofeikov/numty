@@ -165,7 +165,7 @@ from ._reshape import (  # noqa: F401
     _construct_datetime_dtype, _weak_name, _scalar_key, _promote_dtypes, _promote_all,
     _solve_squeeze, _solve_expand_dims, reshape_method_hook, reshape_function_hook,
     transpose_method_hook, transpose_function_hook, _swapaxes_solve, swapaxes_function_hook,
-    swapaxes_method_hook, _moveaxis_permutation, _parse_shape_like, moveaxis_function_hook,
+    swapaxes_method_hook, _parse_shape_like, moveaxis_function_hook,
     rollaxis_function_hook, _matrix_transpose_solve, matrix_transpose_function_hook,
     mt_attribute_hook, permute_dims_function_hook, append_function_hook, insert_function_hook,
     delete_function_hook, squeeze_method_hook, squeeze_function_hook, expand_dims_function_hook,
