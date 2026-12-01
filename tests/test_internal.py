@@ -23,7 +23,10 @@ import numty_codmod
 import numty_plugin
 from numty_convert import numpy_alias
 from numty_plugin._builders import _scalar_ret_name, _scalar_spec
-from numty_plugin._dtypes import _kind_bits_name, _nbit_tag_bits
+from numty_plugin._dtypes import (
+    _NO_LOOP, _SAME, _kind_bits_name, _nbit_tag_bits, _ufunc_arity, _ufunc_dtype, _ufunc_family_refused,
+    _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
+)
 from numty_plugin._errors import NUMTY_AXIS
 from numty_plugin._reshape import (
     _bound_args, _check_axis, _dtype_kind_size, _fail_axis, _fail_duplicate_axis, _nbit_bits,
@@ -409,3 +412,50 @@ def test_code_enabled_follows_mypys_rule() -> None:
             expected = Errors(options).is_error_code_enabled(code)
             assert _code_enabled(options, code) == expected, (code, disabled, enabled)
     assert not _code_enabled(None, NUMTY_NAMES)
+
+
+def test_ufunc_dtype_reads_numpys_table() -> None:
+    # An exact answer for operand types that are known exactly.
+    assert _ufunc_arity("sqrt") == 1 and _ufunc_arity("add") == 2
+    assert _ufunc_arity("matmul") is None and _ufunc_arity("no_such_ufunc") is None
+    assert _ufunc_dtype("sqrt", [("strong", "numpy.int8")]) == "numpy.float16"
+    assert _ufunc_dtype("sqrt", [("weak", "builtins.int")]) == "numpy.float64"
+    assert _ufunc_dtype("true_divide", [("strong", "numpy.int32"), ("strong", "numpy.int32")]) == "numpy.float64"
+    assert _ufunc_dtype("power", [("strong", "numpy.bool"), ("strong", "numpy.bool")]) == "numpy.int8"
+    assert _ufunc_dtype("subtract", [("strong", "numpy.bool"), ("strong", "numpy.bool")]) == _NO_LOOP
+    assert _ufunc_dtype("hypot", [("strong", "numpy.float64"), ("weak", "builtins.complex")]) == _NO_LOOP
+    # Not covered: a type outside the fourteen, a ufunc with no table.
+    assert _ufunc_dtype("sqrt", [("strong", "numpy.timedelta64")]) is None
+    assert _ufunc_dtype("matmul", [("strong", "numpy.int8"), ("strong", "numpy.int8")]) is None
+
+
+def test_ufunc_family_readings() -> None:
+    # What the tables say of a type known only by its family.
+    assert _ufunc_family_result("sqrt", "f") == _SAME
+    assert _ufunc_family_result("sqrt", "i") is None  # float16, float32 or float64
+    assert _ufunc_family_result("absolute", "f") == _SAME
+    assert _ufunc_family_result("absolute", "c") is None  # float32 or float64
+    assert _ufunc_family_result("isnan", "c") == "numpy.bool"
+    assert _ufunc_family_result("bitwise_count", "i") == "numpy.uint8"
+    assert _ufunc_family_result("negative", None) == _SAME
+    assert _ufunc_family_result("square", None) == _SAME  # bool aside: int8
+    assert _ufunc_family_result("isfinite", None) == "numpy.bool"
+    assert _ufunc_family_result("sqrt", None) is None
+    assert _ufunc_family_refused("floor", 0, "c")
+    assert _ufunc_family_refused("negative", 0, "b")
+    assert _ufunc_family_refused("floor_divide", 1, "c")
+    assert _ufunc_family_refused("ldexp", 1, "f") and not _ufunc_family_refused("ldexp", 0, "f")
+    assert not _ufunc_family_refused("subtract", 0, "b")  # only bool with bool
+    assert not _ufunc_family_refused("sqrt", 0, "c")
+
+
+def test_ufunc_solver_choice() -> None:
+    # Which solver a two-input ufunc goes to is read off its table.
+    for name in ("add", "subtract", "multiply", "power", "floor_divide", "maximum", "bitwise_and", "gcd"):
+        assert _ufunc_promotes(name), name
+    for name in ("hypot", "true_divide", "less", "logical_and", "copysign", "float_power", "sqrt"):
+        assert not _ufunc_promotes(name), name
+    for name in ("less", "equal", "logical_or", "isnan", "signbit"):
+        assert _ufunc_fixed_result(name) == "numpy.bool", name
+    assert _ufunc_fixed_result("add") is None
+    assert _ufunc_fixed_result("bitwise_count") == "numpy.uint8"

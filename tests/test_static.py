@@ -3529,6 +3529,69 @@ def test_three_arrays_promote_together() -> None:
     assert _run_fixture("promote_many_ok.py") == ["float16", "float16", "float16", "int16", "float64", "float16"]
 
 
+def _revealed_dtype(note: str) -> str:
+    """numpy's name for the element type of a revealed array or scalar."""
+    families = (("unsignedinteger", "uint"), ("signedinteger", "int"), ("floating", "float"))
+    for family, prefix in families:
+        sized = re.search(family + r"\[numpy\._typing\._nbit_base\._(\d+)Bit\]", note)
+        if sized is not None:
+            return prefix + sized.group(1)
+    named = re.search(r"numpy\.(bool|float64|complex128)\b", note)
+    assert named is not None, note
+    return named.group(1)
+
+
+def test_ufunc_dtypes_are_numpys() -> None:
+    # What a ufunc returns for its operand types is read from shaperules'
+    # tables, which are generated from numpy. Every reveal is compared with
+    # the dtype numpy gives for the same call when the fixture runs. The
+    # calls are ones the plugin had no answer for (arcsinh, deg2rad, the
+    # bitwise ufuncs, gcd, copysign, float_power, heaviside), two it had
+    # wrong (sqrt of True, absolute of a complex scalar) and ones it had
+    # right.
+    result = run_mypy(FIXTURES / "ufunc_table_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("ufunc_table_ok.py")
+    lines = range(11, 31)
+    assert sorted(notes) == list(lines), result.stdout
+    assert len(ran) == len(lines), ran
+    for line, dtype in zip(lines, ran):
+        assert _revealed_dtype(notes[line]) == dtype, (line, notes[line], dtype)
+    # Arrays keep their shape, scalars stay scalars.
+    assert notes[11].startswith('"numpy.ndarray[tuple[Literal[3]], '), result.stdout
+    assert notes[23] == '"numpy.floating[numpy._typing._nbit_base._16Bit]"', result.stdout
+    assert notes[24] == '"numpy.float64"', result.stdout
+
+
+def test_ufunc_with_no_loop_is_an_error() -> None:
+    # numpy raises TypeError when a ufunc has no loop for the operand
+    # types. Which calls those are is read from the same tables, and the
+    # fixture makes each call to see the TypeError.
+    result = run_mypy(FIXTURES / "bad_ufunc_no_loop.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    wording = {
+        11: "ufunc 'positive' not supported for bool inputs",
+        12: "ufunc 'negative' not supported for bool inputs",
+        13: "ufunc 'floor' not supported for complex inputs",
+        14: "ufunc 'invert' not supported for float inputs",
+        15: "ufunc 'bitwise_count' not supported for float inputs",
+        16: "numpy boolean subtract is not supported, use bitwise_xor instead",
+        17: "ufunc 'hypot' not supported for complex inputs",
+        18: "ufunc 'bitwise_and' not supported for int64 with uint64",
+        19: "ufunc 'gcd' not supported for float inputs",
+        20: "ufunc 'copysign' not supported for complex inputs",
+        21: "ufunc 'ldexp' not supported for a float second operand",
+        22: "ufunc 'sign' not supported for bool inputs",
+    }
+    assert sorted(errors) == sorted(wording), result.stdout
+    for line, text in wording.items():
+        assert len(errors[line]) == 1, result.stdout
+        assert f"{text}  [numty-broadcast]" in errors[line][0], result.stdout
+    assert _run_fixture("bad_ufunc_no_loop.py") == ["TypeError"] * len(wording)
+
+
 def test_builders_intp_keeps_typevar() -> None:
     # Issue #223: np.full(len(x), v, dtype=np.intp) is (T,) like the tuple
     # shape and like np.int64, not (int,).

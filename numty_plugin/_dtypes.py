@@ -5,13 +5,17 @@ rules, with no mypy in them, that other clients use, each checked against
 NumPy itself. This module speaks the plugin's language on top of them:
 mypy fullnames (`numpy.float64`, `builtins.int`) in and out. The tables
 further down are about numpy's stubs (bit-width tags, generic scalar
-classes) and about which ufuncs the plugin groups together; those are
-numty's own.
+classes); those are numty's own. What a ufunc returns for its operands is
+read from shaperules too, at the end of the module.
 
 No mypy import, no package imports.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
+from functools import cache
+
+from shaperules import Known, Refused
 from shaperules import dtypes as _rules
 
 _NUMPY = "numpy."
@@ -151,113 +155,181 @@ _NBIT_TAG_BY_BYTES = {
 _NBIT_MODULES = ("numpy._typing._nbit_base", "numpy._typing._nbit")
 
 
-_UFUNC_KEEP = frozenset(
-    {
-        "square",
-        "reciprocal",
-        "floor",
-        "ceil",
-        "trunc",
-        "sign",
-        "conjugate",
-        "conj",
-        "positive",
-        "negative",
-        "invert",
-        "bitwise_not",
-    }
-)
-
-
-_UFUNC_ABS = frozenset({"absolute", "abs"})
-# Ufuncs with no complex loop (numpy raises TypeError for complex input).
-
-
-_UFUNC_NO_COMPLEX = frozenset(
-    {
-        "cbrt", "floor", "ceil", "trunc", "fabs", "arctan2", "hypot", "fmod",
-        "copysign", "floor_divide", "remainder", "mod", "logaddexp",
-        "logaddexp2", "signbit", "deg2rad", "rad2deg", "degrees", "radians",
-        "nextafter", "spacing", "heaviside",
-    }
-)
-
-
-_UFUNC_FLOAT = frozenset(
-    {
-        "sqrt",
-        "cbrt",
-        "exp",
-        "exp2",
-        "expm1",
-        "log",
-        "log2",
-        "log10",
-        "log1p",
-        "sin",
-        "cos",
-        "tan",
-        "arcsin",
-        "arccos",
-        "arctan",
-        "sinh",
-        "cosh",
-        "tanh",
-        "rint",
-        "sinc",
-    }
-)
-
-
-_UFUNC_REAL = frozenset({"real", "imag"})
-
-
-_UFUNC_BOOL = frozenset(
-    {
-        "isfinite",
-        "isinf",
-        "isnan",
-        "isneginf",
-        "isposinf",
-        "signbit",
-        "logical_not",
-    }
-)
-
-
 _WEAK_DEFAULT = {fullname: _NUMPY + _rules.WEAK_DEFAULT[number] for fullname, number in _WEAK_TYPES.items()}
 
 
-_UFUNC_BINARY_PROMOTE = frozenset(
-    {
-        "add",
-        "subtract",
-        "multiply",
-        "power",
-        "floor_divide",
-        "remainder",
-        "fmod",
-        "minimum",
-        "maximum",
-        "fmin",
-        "fmax",
-    }
-)
+# What a ufunc returns for its operands. shaperules has it as tables
+# generated from NumPy, one cell for each ufunc and each mix of the
+# fourteen element types and the three Python numbers. The plugin asks
+# for a cell when it knows the operand types exactly, and reads the
+# tables by family (every float, every integer) when it knows only that.
+
+# The answer for a call NumPy refuses: it has no loop for these types.
+_NO_LOOP = "no loop"
+# The answer for a family whose every type comes back as itself.
+_SAME = "same"
+
+_UFUNC_NAMES = frozenset(_rules.ufunc_names())
+
+# The element types of each family (b, i, u, f, c), as shaperules names.
+_FAMILY_MEMBERS: dict[str, tuple[str, ...]] = {}
+for _name, (_kind, _size) in _rules.DTYPE_INFO.items():
+    _FAMILY_MEMBERS[_kind] = (*_FAMILY_MEMBERS.get(_kind, ()), _name)
+
+_ARRAY_TYPES: tuple[str, ...] = tuple(_rules.DTYPE_INFO)
+_OPERAND_TYPES: tuple[str | type, ...] = (*_ARRAY_TYPES, int, float, complex)
 
 
-_UFUNC_BINARY_FLOAT = frozenset({"hypot", "arctan2", "logaddexp", "logaddexp2"})
+def _ufunc_cell(name: str, operands: tuple[str | type, ...]) -> str | None:
+    """The dtype fullname of one cell, `_NO_LOOP`, or None when not covered."""
+    try:
+        answer = _rules.ufunc_dtype(name, *operands)
+    except ValueError:
+        # The ufunc takes another number of operands.
+        return None
+    if isinstance(answer, Known):
+        return _NUMPY + answer.value
+    if isinstance(answer, Refused):
+        return _NO_LOOP
+    return None
 
 
-_UFUNC_BINARY_BOOL = frozenset(
-    {
-        "equal",
-        "not_equal",
-        "less",
-        "less_equal",
-        "greater",
-        "greater_equal",
-        "logical_and",
-        "logical_or",
-        "logical_xor",
-    }
-)
+@cache
+def _ufunc_arity(name: str) -> int | None:
+    """How many inputs a ufunc takes, 1 or 2, else None when it is not covered."""
+    if name not in _UFUNC_NAMES:
+        return None
+    try:
+        _rules.ufunc_dtypes(name, "float64")
+    except ValueError:
+        return 2
+    return 1
+
+
+def _ufunc_dtype(name: str, specs: Sequence[tuple[str, str]]) -> str | None:
+    """What a ufunc returns for operands whose types are known exactly.
+
+    Args:
+        name: The ufunc's numpy name.
+        specs: One (kind, fullname) for each operand: "strong" with a
+            numpy fullname for an array or a numpy scalar, "weak" with a
+            builtins fullname for a Python number.
+
+    Returns:
+        The result's dtype fullname, `_NO_LOOP` when NumPy raises
+        `TypeError` for these types, None when the ufunc or a type is
+        not covered.
+    """
+    operands: list[str | type] = []
+    for kind, fullname in specs:
+        operand = _WEAK_TYPES.get(fullname) if kind == "weak" else _rule_name(fullname)
+        if operand is None:
+            return None
+        operands.append(operand)
+    return _ufunc_cell(name, tuple(operands))
+
+
+@cache
+def _ufunc_family_refused(name: str, position: int, family: str) -> bool:
+    """Whether a ufunc has no loop for any type of a family at one operand.
+
+    `floor` for a complex operand, `invert` for a float one,
+    `floor_divide` for a complex one on either side. The other operand
+    of a two-input ufunc ranges over every type.
+    """
+    members = _FAMILY_MEMBERS.get(family)
+    arity = _ufunc_arity(name)
+    if not members or arity is None or position >= arity:
+        return False
+    for member in members:
+        if arity == 1:
+            cells = [_ufunc_cell(name, (member,))]
+        elif position == 0:
+            cells = [_ufunc_cell(name, (member, other)) for other in _OPERAND_TYPES]
+        else:
+            cells = [_ufunc_cell(name, (other, member)) for other in _OPERAND_TYPES]
+        if any(cell != _NO_LOOP for cell in cells):
+            return False
+    return True
+
+
+@cache
+def _ufunc_family_result(name: str, family: str | None) -> str | None:
+    """What a one-input ufunc returns for a type known only by its family.
+
+    `sqrt` of some float is that float, `isnan` of anything is bool,
+    `sqrt` of some integer depends on its width.
+
+    Args:
+        name: The ufunc's numpy name.
+        family: b, i, u, f or c. None for a type of no known family,
+            which is read as any type the ufunc has a loop for, bool
+            aside (`square` of a bool array is int8).
+
+    Returns:
+        `_SAME` when every type of the family comes back as itself, a
+        dtype fullname when they all give that one type, else None.
+    """
+    if family is None:
+        members: tuple[str, ...] = tuple(t for t in _ARRAY_TYPES if t != "bool")
+    else:
+        members = _FAMILY_MEMBERS.get(family, ())
+    cells = {member: _ufunc_cell(name, (member,)) for member in members}
+    if family is None:
+        cells = {member: cell for member, cell in cells.items() if cell != _NO_LOOP}
+    if not cells or None in cells.values() or _NO_LOOP in cells.values():
+        return None
+    results = set(cells.values())
+    if len(results) == 1:
+        return results.pop()
+    if all(cell == _NUMPY + member for member, cell in cells.items()):
+        return _SAME
+    return None
+
+
+def _ufunc_cells(name: str) -> list[tuple[tuple[str | type, ...], str | None]]:
+    """Every cell of a ufunc's table: the operands and the answer."""
+    arity = _ufunc_arity(name)
+    if arity == 1:
+        mixes: list[tuple[str | type, ...]] = [(a,) for a in _OPERAND_TYPES]
+    elif arity == 2:
+        mixes = [(a, b) for a in _OPERAND_TYPES for b in _OPERAND_TYPES]
+    else:
+        mixes = []
+    return [(mix, _ufunc_cell(name, mix)) for mix in mixes]
+
+
+@cache
+def _ufunc_fixed_result(name: str) -> str | None:
+    """The one dtype a ufunc returns from every loop it has, else None.
+
+    bool for the comparisons, the logical ufuncs and the `isnan` family.
+    """
+    results = {cell for _, cell in _ufunc_cells(name)} - {_NO_LOOP}
+    if len(results) != 1:
+        return None
+    return results.pop()
+
+
+@cache
+def _ufunc_promotes(name: str) -> bool:
+    """Whether a two-input ufunc returns the promotion of its operands.
+
+    True for `add`, `multiply`, `maximum`, `bitwise_and`: wherever the
+    ufunc has a loop, the result is `numpy.result_type` of the two.
+    Two bool operands are left out (`floor_divide` of two bool arrays
+    is int8), and so are two Python numbers.
+    """
+    if _ufunc_arity(name) != 2:
+        return False
+    found = False
+    for (a, b), cell in _ufunc_cells(name):
+        if cell == _NO_LOOP or (a == "bool" and b == "bool"):
+            continue
+        if isinstance(a, type) and isinstance(b, type):
+            continue
+        promoted = _rules.result_type(a, b)
+        if cell is None or not isinstance(promoted, Known) or _NUMPY + promoted.value != cell:
+            return False
+        found = True
+    return found
