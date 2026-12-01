@@ -8,6 +8,9 @@ license-files = ["LICENSE", "LICENSES/*"]
 requires-python = ">=3.13"
 dependencies = [
     "numpy>=2.5",
+    # NumPy's shape and dtype rules with no type checker in them: the dim
+    # algebra and the dtype promotion the plugin runs on.
+    "shaperules>=0.1.0",
 ]
 classifiers = [
     "License :: OSI Approved :: MIT License",
@@ -30,6 +33,12 @@ dev = [
 docs = [
     "mkdocs-material>=9.6",
 ]
+
+# TEMPORARY, until shaperules is on PyPI: resolve it from a wheel built
+# locally into `wheels/` (not committed; see docs/contributing.md). Remove
+# this table and run `uv lock` once the package is published.
+[tool.uv]
+find-links = ["wheels"]
 
 [build-system]
 requires = ["hatchling"]

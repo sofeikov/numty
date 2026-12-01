@@ -19,6 +19,33 @@ on `demo.py:30` and `demo.py:34`; `uvx pyright@1.1.408 --pythonpath
 `--pythonpath` it cannot find numpy). ty 0.0.97 is pinned in the dev group,
 and `tests/test_ty.py` holds the ty line to exactly those two.
 
+## The rules it shares: shaperules
+
+The dim algebra (the canonical forms `N+1`, `N//2`, `H*W` and their
+arithmetic) and the dtype promotion are not in this repository. They are
+[shaperules](https://github.com/sofeikov/shaperules), a library of
+NumPy's shape and dtype rules with no type checker in it, so that code
+other than a mypy plugin can use the same rules.
+[numty_plugin/_forms.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_forms.py) and
+[numty_plugin/_dtypes.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_dtypes.py)
+re-export them under the plugin's names and keep what is numty's own: how
+an unknown size is named, and the names numpy's stubs give the element
+types.
+
+shaperules is not on PyPI yet. Until it is, numty resolves it from a
+wheel built locally into `wheels/`, which `[tool.uv] find-links` in
+`pyproject.toml` points at and which is not committed:
+
+```sh
+git clone https://github.com/sofeikov/shaperules ../shaperules
+(cd ../shaperules && uv build --wheel)
+mkdir -p wheels && cp ../shaperules/dist/shaperules-*.whl wheels/
+uv sync
+```
+
+After a change to shaperules, build and copy the wheel again and run
+`uv sync --reinstall-package shaperules`.
+
 ## Repository layout
 
 - [numty](https://github.com/sofeikov/numty/tree/main/numty/__init__.py) — rank aliases, generic shape

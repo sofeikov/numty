@@ -11,3 +11,5 @@ __pycache__/
 .pytest_cache/
 dist/
 site/
+# Locally built shaperules wheel, until the package is on PyPI.
+wheels/
