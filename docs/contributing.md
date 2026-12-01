@@ -32,19 +32,13 @@ re-export them under the plugin's names and keep what is numty's own: how
 an unknown size is named, and the names numpy's stubs give the element
 types.
 
-shaperules is not on PyPI yet. Until it is, numty resolves it from a
-wheel built locally into `wheels/`, which `[tool.uv] find-links` in
-`pyproject.toml` points at and which is not committed:
+To try a change to shaperules against numty before it is released, build
+its wheel and install it over the published one:
 
 ```sh
-git clone https://github.com/sofeikov/shaperules ../shaperules
 (cd ../shaperules && uv build --wheel)
-mkdir -p wheels && cp ../shaperules/dist/shaperules-*.whl wheels/
-uv sync
+uv pip install --reinstall ../shaperules/dist/shaperules-*.whl
 ```
-
-After a change to shaperules, build and copy the wheel again and run
-`uv sync --reinstall-package shaperules`.
 
 ## Repository layout
 

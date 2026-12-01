@@ -983,9 +983,10 @@ wheels = [
 [[package]]
 name = "shaperules"
 version = "0.1.0"
-source = { registry = "wheels" }
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2c/1c/f953e475aab6b83f90450aaa141b57cdb1356c09ffea52458f6314cf04ec/shaperules-0.1.0.tar.gz", hash = "sha256:577ca3c17177e23700852a7eb11f4f6e0fd6a1afacc1ed90398b5e20a9ef22bd", size = 178798, upload-time = "2026-12-01T13:24:30.827Z" }
 wheels = [
-    { path = "shaperules-0.1.0-py3-none-any.whl" },
+    { url = "https://files.pythonhosted.org/packages/1c/13/605ea526709ee5d3e8fcdb259d3e3dba0856b6b6c28070c7f7cebb5d4979/shaperules-0.1.0-py3-none-any.whl", hash = "sha256:fcbe3146411526301352c972a4d65a0baec8fb088b49c0a4fa25e34c9e7837ae", size = 38464, upload-time = "2026-12-01T13:24:29.778Z" },
 ]
 
 [[package]]

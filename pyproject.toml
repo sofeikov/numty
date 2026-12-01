@@ -34,12 +34,6 @@ docs = [
     "mkdocs-material>=9.6",
 ]
 
-# TEMPORARY, until shaperules is on PyPI: resolve it from a wheel built
-# locally into `wheels/` (not committed; see docs/contributing.md). Remove
-# this table and run `uv lock` once the package is published.
-[tool.uv]
-find-links = ["wheels"]
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

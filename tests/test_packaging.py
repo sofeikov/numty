@@ -65,18 +65,6 @@ def _build_wheel(out_dir: Path) -> Path:
     return wheels[0]
 
 
-def _local_wheels() -> list[str]:
-    """Where a fresh venv finds shaperules until it is on PyPI.
-
-    The plugin depends on shaperules, which is resolved from a wheel built
-    locally into `wheels/` (see `[tool.uv] find-links` in pyproject.toml).
-    A venv made outside the checkout does not read that setting, so the
-    installs below name the directory. Empty once the directory is gone.
-    """
-    wheels = ROOT / "wheels"
-    return ["--find-links", str(wheels)] if wheels.is_dir() else []
-
-
 def _fresh_venv(path: Path) -> Path:
     result = _run([uv, "venv", str(path)], cwd=path.parent)
     assert result.returncode == 0, result.stderr
@@ -100,7 +88,7 @@ def test_wheel_install_checks_out_of_tree(tmp_path: Path) -> None:
     wheel = _build_wheel(tmp_path / "dist")
     python = _fresh_venv(tmp_path / "isoenv")
     result = _run(
-        [uv, "pip", "install", "--python", str(python), *_local_wheels(),
+        [uv, "pip", "install", "--python", str(python),
          str(wheel), "mypy==2.4.1", "numpy>=2.5"],
         cwd=tmp_path,
     )
@@ -135,7 +123,7 @@ def test_wheel_install_checks_out_of_tree(tmp_path: Path) -> None:
 def test_editable_install_imports_live_from_one_place(tmp_path: Path) -> None:
     python = _fresh_venv(tmp_path / "editenv")
     result = _run(
-        [uv, "pip", "install", "--python", str(python), *_local_wheels(),
+        [uv, "pip", "install", "--python", str(python),
          "-e", str(ROOT), "numpy>=2.5"],
         cwd=tmp_path,
     )
