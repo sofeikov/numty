@@ -3592,6 +3592,64 @@ def test_ufunc_with_no_loop_is_an_error() -> None:
     assert _run_fixture("bad_ufunc_no_loop.py") == ["TypeError"] * len(wording)
 
 
+def _revealed_shape(note: str) -> str:
+    """The shape of a revealed array as numpy prints it; `()` for a scalar."""
+    if "numpy.ndarray[" not in note:
+        return "()"
+    inner = note.split("numpy.ndarray[tuple[", 1)[1].split("], numpy.dtype", 1)[0]
+    sizes = re.findall(r"Literal\[(\d+)\]", inner)
+    return "(" + ", ".join(sizes) + ("," if len(sizes) == 1 else "") + ")"
+
+
+def test_reductions_numpy_refuses() -> None:
+    # What each reduction refuses is shaperules' `reduce_shape`, which is
+    # held against the numpy function of each name. median and average
+    # refuse axis 0 of a 0-d array as mean does; a tuple (0,) is not the
+    # single axis 0; max, min, ptp and argmax have no value for an empty
+    # axis; average has none for an empty result. The fixture makes each
+    # call on numpy to see the exception.
+    result = run_mypy(FIXTURES / "bad_reduction_rules.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    empty = "has no value for an axis with no elements (shape (0, 3))  [numty-shape]"
+    wording = {
+        12: "median axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]",
+        13: "average axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]",
+        14: "sum axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]",
+        15: f"max {empty}",
+        16: f"min {empty}",
+        17: f"ptp {empty}",
+        18: f"nanmax {empty}",
+        19: f"argmax {empty}",
+        20: f"max {empty}",
+        21: "average divides by the number of results, and the result has no elements (shape (0, 3))  [numty-shape]",
+        22: "sum has duplicate axis -2 in (0, -2) (shape (2, 3))  [numty-axis]",
+        23: "prod axis -3 is out of range for 2 dimensions (shape (2, 3))  [numty-axis]",
+    }
+    assert sorted(errors) == sorted(wording), result.stdout
+    for line, text in wording.items():
+        assert len(errors[line]) == 1, result.stdout
+        assert text in errors[line][0], result.stdout
+    ran = _run_fixture("bad_reduction_rules.py")
+    assert ran == ["AxisError"] * 3 + ["ValueError"] * 6 + ["ZeroDivisionError", "ValueError", "AxisError"], ran
+
+
+def test_reductions_numpy_accepts() -> None:
+    # The neighbours of the refused calls: sum and max take axis 0 of a
+    # 0-d array, the sum of an empty axis is 0, `initial=` gives an
+    # empty maximum its value, mean of an empty axis is nan. Every shape
+    # is compared with the one numpy returns when the fixture runs.
+    result = run_mypy(FIXTURES / "reduction_rules_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("reduction_rules_ok.py")
+    lines = range(12, 23)
+    assert sorted(notes) == list(lines), result.stdout
+    assert len(ran) == len(lines), ran
+    for line, shape in zip(lines, ran):
+        assert _revealed_shape(notes[line]) == shape, (line, notes[line], shape)
+
+
 def test_builders_intp_keeps_typevar() -> None:
     # Issue #223: np.full(len(x), v, dtype=np.intp) is (T,) like the tuple
     # shape and like np.int64, not (int,).

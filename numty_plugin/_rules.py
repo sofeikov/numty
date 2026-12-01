@@ -1,0 +1,124 @@
+"""numty's shapes into a shaperules rule, and the rule's answer back.
+
+The rules that drop, keep, add or reorder axes are shaperules':
+`reduce_shape`, `arg_reduce`, `squeeze`, `expand_dims`, `transpose`,
+`swapaxes`, `moveaxis`. They are the same rules other clients use, each
+checked against NumPy. Which reduction accepts `axis=0` on an array with
+no axes, which one needs an element, what counts as a repeated axis: none
+of that is decided in the plugin.
+
+This module is the carrier. The plugin keeps what is its own: reading a
+shape and an axis out of mypy's types, the wording of an error and its
+code, and what to do when a rule has no certain answer.
+
+No mypy import at run time.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+import shaperules as _sr
+from shaperules import Known, Refusal, Refused, Unknown
+
+if TYPE_CHECKING:
+    from mypy.types import Type
+    from shaperules import Dim, Outcome, Shape
+
+_REDUCTIONS = frozenset(_sr.reduce_shape_names())
+
+
+class _AxisSequence(list[int]):
+    """An `axis` argument written as a tuple or a list, not as one integer.
+
+    The entries are the same either way, and NumPy reads the two
+    differently in one place: for an array with no axes `np.sum(a, axis=0)`
+    is accepted and `np.sum(a, axis=(0,))` is an `AxisError`.
+    """
+
+
+def _axis_argument(axis: Sequence[int] | None) -> int | tuple[int, ...] | None:
+    """An axis list of the plugin's as the argument the caller wrote."""
+    if axis is None:
+        return None
+    if isinstance(axis, _AxisSequence) or len(axis) != 1:
+        return tuple(axis)
+    return axis[0]
+
+
+def _carry(dims: Sequence[int | Type]) -> tuple[Shape, dict[object, int | Type]]:
+    """A shape of the plugin's for a rule that never compares two sizes.
+
+    A literal size goes in as itself: a rule may read it (an axis of
+    size 0 has no maximum, an axis squeezed must have size 1). Every
+    other size goes in as a name of its own, whatever it is: a named
+    size, a formula, an unknown, a plain `int`, `Any`. The rule moves it
+    or drops it, and `_back` turns each name into the object it stands
+    for. Nothing about the size is told to the rule, so the rule can
+    prove nothing from it.
+
+    Returns:
+        The shape for the rule, and the object behind each name.
+    """
+    shape: list[Dim] = []
+    held: dict[object, int | Type] = {}
+    for position, size in enumerate(dims):
+        if isinstance(size, int):
+            shape.append(size)
+            continue
+        name = _sr.sym(f"axis{position}")
+        held[name] = size
+        shape.append(name)
+    return tuple(shape), held
+
+
+def _back(shape: Shape, held: dict[object, int | Type]) -> list[int | Type]:
+    """A rule's shape as the plugin's sizes: see `_carry`."""
+    return [size if isinstance(size, int) else held[size] for size in shape]
+
+
+def _rule_dims(
+    answer: Outcome[Shape], held: dict[object, int | Type], *, likely: bool = True
+) -> list[int | Type] | Refusal | None:
+    """What the plugin does with a rule's answer.
+
+    Args:
+        answer: The rule's answer.
+        held: The object behind each name, from `_carry`.
+        likely: Take the likely reading of an `Unknown`. A type checker
+            does: the doubt is a size that may be 0 or an element type
+            the shape does not show, and neither is an error to report.
+            Off where the rank of the result is what is in doubt.
+
+    Returns:
+        The result's sizes for a `Known`; the refusal for a `Refused`;
+        None when there is no answer to act on.
+    """
+    if isinstance(answer, Unknown):
+        if not likely or not isinstance(answer.likely, Known):
+            return None
+        answer = answer.likely
+    if isinstance(answer, Refused):
+        return answer.refusal
+    return _back(answer.value, held)
+
+
+def _reduction_answer(op: str, shape: Shape, axis: int | tuple[int, ...] | None, keepdims: bool) -> Outcome[Shape]:
+    """The shape a reduction leaves, by the reduction's numpy name.
+
+    A name shaperules has no entry for (`reduce` of a ufunc, `nanargmax`)
+    gets the rule of `np.sum`, or of `np.argmax` for an `arg` reduction.
+    """
+    if op in _REDUCTIONS:
+        return _sr.reduce_shape(op, shape, axis, keepdims)
+    if "arg" in op:
+        if isinstance(axis, tuple):
+            return _sr.reduce_shape("argmax", shape, axis, keepdims)
+        return _sr.arg_reduce(shape, axis, keepdims)
+    return _sr.reduce(shape, axis, keepdims)
+
+
+def _normalized_axis(axis: int, rank: int) -> int | None:
+    """One axis as a non-negative index, None when it is out of range."""
+    fixed = _sr.normalize_axis(axis, rank)
+    return None if isinstance(fixed, Refused) else fixed

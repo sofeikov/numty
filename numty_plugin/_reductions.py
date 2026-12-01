@@ -15,6 +15,9 @@ from mypy.types import (
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _swallowed
 from ._forms import _DivForm, _form_has_unknown, _is_unknown_fullname
+from ._rules import (
+    Refusal, Refused, _axis_argument, _carry, _normalized_axis, _reduction_answer, _rule_dims, _sr,
+)
 
 from ._types import (
     _int_value, _dim_eq, _dim_add_const, _mul_dims, _fold_int, _ndarray_parts, _parts_or_unpack,
@@ -22,7 +25,7 @@ from ._types import (
     _dims_provably_ne, _optional_members, _report_names, _union_results, NDARRAY_FULLNAME,
 )
 from ._reshape import (
-    _check_axis, _fail_duplicate_axis, _validate_axes,
+    _check_axis, _fail_axis_refusal, _fail_duplicate_axis, _validate_axes,
     REDUCTION_DTYPES, _all_positionals, _all_positionals_expanded, _construct_datetime_dtype,
     _datetime_kind, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
     _is_none_type, _known_rank_parts, _normalize_axis, _parse_axis_arg,
@@ -110,6 +113,68 @@ def _family_keeps_dtype(dtype: Type) -> bool:
     return _dtype_fullname(dtype) in REDUCTION_DTYPES or _dtype_family(dtype) == "f"
 
 
+def _reduced_dims(
+    ctx: FunctionContext | MethodContext,
+    op: str,
+    dims: list[int | Type],
+    axis: list[int] | None,
+    keepdims: bool,
+    *,
+    report: bool = True,
+) -> list[int | Type] | None:
+    """The sizes a reduction leaves, or None after an error.
+
+    The rule is shaperules' (`reduce_shape`), by the reduction's numpy
+    name: which axes are in range, whether `axis=0` passes for a 0-d
+    array (it does for sum, not for mean, median or average), whether an
+    empty axis has a value (not for max, min, ptp, argmax). The messages
+    and their codes are the plugin's.
+
+    Args:
+        ctx: The hook's context.
+        op: The reduction's numpy name.
+        dims: The operand's sizes.
+        axis: The axes as the caller wrote them, None for all of them.
+        keepdims: Keep each reduced axis with size 1.
+        report: Report a refusal. Off to ask only whether there is one.
+    """
+    if axis is not None and any(isinstance(ax, bool) for ax in axis):
+        return None
+    shape, held = _carry(dims)
+    wanted = _axis_argument(axis)
+    answer = _reduction_answer(op, shape, wanted, keepdims)
+    if isinstance(answer, Refused):
+        kind = answer.refusal.kind
+        initial = _formal_pair(ctx, "initial")
+        weights = _formal_pair(ctx, "weights")
+        if kind == "reduce-empty" and initial is not None and not _is_none_type(initial[0]):
+            # `initial=` is the value of an empty reduction.
+            answer = _sr.reduce(shape, wanted, keepdims)
+        elif kind == "average-empty" and weights is not None and not _is_none_type(weights[0]):
+            # With weights numpy divides by their sums, an empty array of them.
+            answer = _reduction_answer("mean", shape, wanted, keepdims)
+    out = _rule_dims(answer, held)
+    if not isinstance(out, Refusal):
+        return out
+    if not report or _fail_axis_refusal(ctx, op, out, axis or [], dims):
+        return None
+    if out.kind == "reduce-empty":
+        ctx.api.fail(
+            f"{op} has no value for an axis with no elements (shape {_dims_str(dims)})",
+            ctx.context,
+            code=NUMTY_SHAPE,
+        )
+    elif out.kind == "average-empty":
+        ctx.api.fail(
+            f"average divides by the number of results, and the result has no elements "
+            f"(shape {_dims_str(dims)})",
+            ctx.context,
+            code=NUMTY_SHAPE,
+        )
+    # Any other refusal (several axes for argmax) is the stubs' to report.
+    return None
+
+
 def _solve_reduction(
     ctx: FunctionContext | MethodContext,
     dims: list[int | Type],
@@ -125,17 +190,12 @@ def _solve_reduction(
     if force_dtype is None and not _family_keeps_dtype(dtype):
         return ctx.default_return_type
     out_dtype = force_dtype if force_dtype is not None else dtype
-    # sum/prod/max/min/any/all take axis 0 or -1 on a 0-d array; the
-    # mean family counts elements along the axis first and rejects it.
-    # (The nan* twins go through nansum-style code and accept it.)
-    strict_0d = op in ("mean", "var", "std")
-    normalized = _validate_axes(ctx, op, axis, dims, zero_d=not strict_0d)
-    if normalized is None:
+    out = _reduced_dims(ctx, op, dims, axis, keepdims)
+    if out is None:
         return ctx.default_return_type
-    chosen = set(normalized)
     if keepdims:
-        return _ndarray_type(ctx, [1 if i in chosen else d for i, d in enumerate(dims)], out_dtype)
-    return _maybe_scalar(ctx, [d for i, d in enumerate(dims) if i not in chosen], out_dtype)
+        return _ndarray_type(ctx, out, out_dtype)
+    return _maybe_scalar(ctx, out, out_dtype)
 
 
 def _reduction_inputs_bool(
@@ -253,7 +313,7 @@ def _solve_reduction_unpack(
 
 
 def _reduction_inputs(
-    ctx: FunctionContext | MethodContext, array: Type, op: str = "sum"
+    ctx: FunctionContext | MethodContext, array: Type, op: str = "sum", rule: str | None = None
 ) -> Type:
     axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
     keep_pair = _formal_pair(ctx, "keepdims")
@@ -261,11 +321,11 @@ def _reduction_inputs(
     dtype_pair = _formal_pair(ctx, "dtype")
     has_dtype = dtype_pair is not None and not _is_none_type(dtype_pair[0])
     dist = _distribute_solve(
-        [array], lambda t: _reduction_types(ctx, t, axis, keepdims, has_dtype, op)
+        [array], lambda t: _reduction_types(ctx, t, axis, keepdims, has_dtype, op, rule)
     )
     if dist is not None:
         return _apply_out_dtype(ctx, dist)
-    return _apply_out_dtype(ctx, _reduction_types(ctx, array, axis, keepdims, has_dtype, op))
+    return _apply_out_dtype(ctx, _reduction_types(ctx, array, axis, keepdims, has_dtype, op, rule))
 
 
 def _reduction_dtype_only(
@@ -295,6 +355,18 @@ def _reduction_dtype_only(
     return default.copy_modified(args=[default.args[0], out_dtype])
 
 
+def _axis_out_of_range(
+    ctx: FunctionContext | MethodContext, op: str, dims: list[int | Type], axis: list[int]
+) -> bool:
+    """Report an axis the reduction refuses as out of range; whether one was."""
+    if any(isinstance(ax, bool) for ax in axis):
+        return False
+    answer = _reduction_answer(op, _carry(dims)[0], _axis_argument(axis), False)
+    if isinstance(answer, Refused) and answer.refusal.kind == "axis-out-of-range":
+        return _fail_axis_refusal(ctx, op, answer.refusal, axis, dims)
+    return False
+
+
 def _reduction_types(
     ctx: FunctionContext | MethodContext,
     array: Type,
@@ -302,11 +374,16 @@ def _reduction_types(
     keepdims: bool | None,
     has_dtype: bool,
     op: str = "sum",
+    rule: str | None = None,
 ) -> Type:
+    """A reduction's result. `op` names its dtype rule; `rule`, when it is
+    another function's, the numpy name whose shape rule applies
+    (`average` has the dtype of the plugin's sum path and its own axes)."""
     parts = _parts_or_unpack(array) or _unknown_axis_parts(array) or _known_rank_parts(array)
     if parts is None:
         return _reduction_dtype_only(ctx, array, has_dtype, op)
     dims, dtype = parts
+    named = rule or op
     if _has_unpack(dims):
         split = _split_flat(dims)
         if split is None:
@@ -322,10 +399,8 @@ def _reduction_types(
     # Issue #183: validate a literal axis before the dtype bail, so a
     # known-rank axis error fails even when the dtype is unsolved
     # (median before its dtype table, datetime mean, ...).
-    if isinstance(axis, list):
-        strict_0d = op in ("mean", "var", "std")
-        if _validate_axes(ctx, op, axis, dims, zero_d=not strict_0d, unique=False) is None:
-            return ctx.default_return_type
+    if isinstance(axis, list) and _axis_out_of_range(ctx, named, dims, axis):
+        return ctx.default_return_type
     out_dtype = _reduction_out_dtype(ctx, op, dtype)
     if out_dtype is None:
         # mean(datetime) always raises (UFuncTypeError, issue #144):
@@ -343,13 +418,14 @@ def _reduction_types(
         # (the stubs leave explicit None as Any).
         if keepdims is None or has_dtype:
             return ctx.default_return_type
+        every = _reduced_dims(ctx, named, dims, None, keepdims)
+        if every is None:
+            return ctx.default_return_type
         if keepdims:
-            return _solve_reduction(
-                ctx, dims, dtype, list(range(len(dims))), True, has_dtype, out_dtype, op
-            )
+            return _ndarray_type(ctx, every, out_dtype)
         scalar = _scalar_of_dtype(out_dtype)
         return scalar if scalar is not None else ctx.default_return_type
-    return _solve_reduction(ctx, dims, dtype, axis, keepdims, has_dtype, out_dtype, op)
+    return _solve_reduction(ctx, dims, dtype, axis, keepdims, has_dtype, out_dtype, named)
 
 
 def reduction_method_hook(ctx: MethodContext, op: str) -> Type:
@@ -785,18 +861,12 @@ def _solve_argdrop(
         return ctx.default_return_type
     if keepdims is None:
         return ctx.default_return_type
-    normalized = _validate_axes(ctx, op, axis, dims, zero_d=True)
-    if normalized is None:
+    left = _reduced_dims(ctx, op, dims, axis, keepdims)
+    if left is None:
         return ctx.default_return_type
-    chosen = set(normalized)
-    single = normalized[0] if len(normalized) == 1 else None
-    if keepdims:
-        out = [d if i not in chosen else 1 for i, d in enumerate(dims)]
-        _record_single_axis_positions(ctx, dims, single, out)
-        return _ndarray_type(ctx, out, _default_dtype(ctx))
-    dropped = [d for i, d in enumerate(dims) if i not in chosen]
-    _record_single_axis_positions(ctx, dims, single, dropped)
-    return _ndarray_type(ctx, dropped, _default_dtype(ctx))
+    single = _normalized_axis(axis[0], len(dims)) if len(axis) == 1 and dims else None
+    _record_single_axis_positions(ctx, dims, single, left)
+    return _ndarray_type(ctx, left, _default_dtype(ctx))
 
 
 def _solve_same_or_flat(
@@ -1322,7 +1392,7 @@ def average_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
     results: list[Type] = []
     for option in options:
-        avg = _reduction_inputs(ctx, pairs[0][0])
+        avg = _reduction_inputs(ctx, pairs[0][0], rule="average")
         if option is not None:
             avg = _average_weighted_dtype(ctx, avg, pairs[0][0], option)
         # returned=True: (average, sum_of_weights), same shape for both.

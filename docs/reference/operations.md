@@ -59,6 +59,17 @@ the averaged axis; `weights: F64[N] | None` is checked on its array
 member, and named sizes that differ are `numty-names`), `diff` (concrete lengths subtract, bad axes and
 negative orders error), `cumsum`/`cumprod` (shape-preserving).
 
+What each reduction refuses is read from
+[shaperules](https://github.com/sofeikov/shaperules) by the reduction's
+name, as NumPy has it: an axis out of range or named twice is an error
+for all of them; `mean`, `std`, `var`, `median` and `average` refuse
+`axis=0` on a 0-d array, where `sum`, `max` and `any` accept it;
+`axis=(0,)` on a 0-d array is an error for every one; `max`, `min`,
+`ptp`, `argmax` and their `nan` forms have no value for an axis with no
+elements (`np.max(x, axis=0)` of a `(0, 3)` array, unless `initial=` is
+given); and `average` of a `(0, 3)` array along axis 1 has no elements
+to divide by.
+
 ## Matmul family
 
 `matmul` solves inner dims and batch-broadcasts
