@@ -14,9 +14,8 @@ from typing import TYPE_CHECKING
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _swallowed
 from ._dtypes import _promote_strong as _promote_strong_names
 from ._dtypes import (
-    _UFUNC_ABS, _UFUNC_BINARY_BOOL, _UFUNC_BINARY_FLOAT, _UFUNC_BINARY_PROMOTE,
-    _UFUNC_BOOL, _UFUNC_FLOAT, _UFUNC_KEEP, _UFUNC_NO_COMPLEX, _UFUNC_REAL, _WEAK_DEFAULT,
-    _promote_many, _promote_strong, _promote_weak,
+    _NO_LOOP, _SAME, _WEAK_DEFAULT, _promote_many, _promote_strong, _promote_weak, _ufunc_arity,
+    _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _clash_dim, _dim_eq, _dim_str, _dim_value, _dims_provably_ne, _distribute_solve,
@@ -26,7 +25,7 @@ from ._types import (
 from ._sequences import _comprehension_length
 from ._reshape import (
     _all_positionals, _all_positionals_expanded, _bool_value, _datetime_kind, _dims_str,
-    _dtype_fullname, _dtype_kind_size, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts,
+    _dtype_fullname, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts,
     _scalar_key, _weak_name,
 )
 from ._builders import (
@@ -34,7 +33,7 @@ from ._builders import (
     _named_dtype, _scalar_ret_name, _scalar_spec, _stub_shape_named_dtype,
 )
 from ._linalg import (
-    _linalg_dtype, _linalg_real_name, _linalg_tuple,
+    _linalg_tuple,
 )
 from ._matmul import (
     _matmul_has_dims, _positional_actuals, _solve_matmul, _two_arrays,
@@ -1405,7 +1404,12 @@ def _asarray_dynamic(
     return _ndarray_type(ctx, dims, dtype)
 
 
-def _solve_ufunc(ctx: FunctionContext | MethodContext, group: str) -> Type:
+def _solve_ufunc(ctx: FunctionContext | MethodContext, name: str) -> Type:
+    """A one-input ufunc: the operand's shape, the dtype from numpy's table.
+
+    `name` is the ufunc. For a function that is not a ufunc it is the
+    ufunc whose table the function follows (`absolute` for `np.real`).
+    """
     pairs = _all_positionals_expanded(ctx)
     if pairs is None:
         return ctx.default_return_type
@@ -1413,24 +1417,26 @@ def _solve_ufunc(ctx: FunctionContext | MethodContext, group: str) -> Type:
         return ctx.default_return_type
     if _formal_pair(ctx, "where") is not None:
         return ctx.default_return_type
-    dist = _distribute_solve([pairs[0][0]], lambda t: _ufunc_types(ctx, group, t))
+    dist = _distribute_solve([pairs[0][0]], lambda t: _ufunc_types(ctx, name, t))
     if dist is not None:
         return _apply_out_dtype(ctx, dist)
-    return _apply_out_dtype(ctx, _ufunc_types(ctx, group, pairs[0][0]))
+    return _apply_out_dtype(ctx, _ufunc_types(ctx, name, pairs[0][0]))
 
 
-def _smallest_float(name: str) -> str | None:
-    """Smallest float holding an int/uint/bool dtype (issue #61).
-
-    `result_type(name, float16)`: 1-byte -> float16, 2-byte -> float32,
-    larger -> float64. Floats/complex pass through.
-    """
-    if name.startswith("numpy.float") or name.startswith("numpy.complex"):
-        return name
-    return _promote_strong(name, "numpy.float16")
+_FAMILY_WORD = {"b": "bool", "i": "integer", "u": "integer", "f": "float", "c": "complex"}
 
 
-def _ufunc_types(ctx: FunctionContext | MethodContext, group: str, tp: Type) -> Type:
+def _short_name(fullname: str) -> str:
+    return fullname.rsplit(".", 1)[-1]
+
+
+def _no_loop(ctx: FunctionContext | MethodContext, name: str, what: str) -> Type:
+    """Report a call numpy refuses with TypeError: no loop for these types."""
+    ctx.api.fail(f"ufunc '{name}' not supported for {what}", ctx.context, code=NUMTY_BROADCAST)
+    return ctx.default_return_type
+
+
+def _ufunc_types(ctx: FunctionContext | MethodContext, name: str, tp: Type) -> Type:
     part = _parts_or_unpack(tp) or _known_rank_parts(tp)
     whole_var = None
     if part is None:
@@ -1438,36 +1444,19 @@ def _ufunc_types(ctx: FunctionContext | MethodContext, group: str, tp: Type) -> 
         if whole is None:
             # Scalar input (np.sqrt(4.0)): map to the matching numpy scalar
             # instead of the stub's Any (issue #61).
-            if group in ("float", "abs", "real"):
-                key = _scalar_spec(tp)
-                if key is None:
-                    return ctx.default_return_type
-                kind, sname = key
-                if kind == "weak":
-                    # Python scalars: float -> float64, int/bool -> smallest float.
-                    if sname == "builtins.float":
-                        out = "numpy.float64"
-                    elif sname in ("builtins.int", "builtins.bool"):
-                        out = _smallest_float("numpy.int64")
-                        if out is None:
-                            return ctx.default_return_type
-                    elif sname == "builtins.complex":
-                        out = "numpy.complex128"
-                    else:
-                        return ctx.default_return_type
-                else:
-                    if _kind_of(sname) in ("f", "c"):
-                        out = sname
-                    else:
-                        out = _smallest_float(sname)
-                        if out is None:
-                            return ctx.default_return_type
-                dtype = _construct_dtype(ctx, out)
-                if dtype is None:
-                    return ctx.default_return_type
-                scalar = _scalar_of_dtype(dtype)
-                return scalar if scalar is not None else ctx.default_return_type
-            return ctx.default_return_type
+            key = _scalar_spec(tp)
+            if key is None:
+                return ctx.default_return_type
+            out = _ufunc_dtype(name, [key])
+            if out is None:
+                return ctx.default_return_type
+            if out == _NO_LOOP:
+                return _no_loop(ctx, name, f"{_short_name(key[1])} inputs")
+            dtype = _construct_dtype(ctx, out)
+            if dtype is None:
+                return ctx.default_return_type
+            scalar = _scalar_of_dtype(dtype)
+            return scalar if scalar is not None else ctx.default_return_type
         # Whole-shape _S (issue #229): keep _S; the dtype logic below is
         # unchanged, only the shape carrier switches.
         whole_var, dtype = whole
@@ -1480,61 +1469,41 @@ def _ufunc_types(ctx: FunctionContext | MethodContext, group: str, tp: Type) -> 
             return _whole_shape_type(ctx, whole_var, d)
         return _ndarray_type(ctx, dims, d)
 
-    if group == "keep":
+    family = _dtype_family(dtype)
+    if family is not None and _ufunc_family_refused(name, 0, family):
+        # No loop for the whole family: floor of a complex array, invert
+        # of a float one, negative of a bool one.
+        return _no_loop(ctx, name, f"{_FAMILY_WORD[family]} inputs")
+    # `np.intp` is read as int64 (issue #223).
+    exact = _loose_dtype_name(dtype)
+    if exact is not None:
+        out = _ufunc_dtype(name, [("strong", exact)])
+        if out == _NO_LOOP:
+            return _no_loop(ctx, name, f"{_short_name(exact)} inputs")
+        if out is not None:
+            built = dtype if out == exact else _construct_dtype(ctx, out)
+            return _out(built) if built is not None else ctx.default_return_type
+    # No width (issues 277 and 278): a family (`np.floating`,
+    # `np.integer`), a dtype TypeVar, or a type the tables do not cover
+    # (`timedelta64`). The shape is that of the operand whatever the
+    # dtype is. The dtype is the operand's where every type of the
+    # family comes back as itself (a float under sqrt), and one fixed
+    # type where they all give it (bool under isnan). Anything else is
+    # unknown: an integer of unknown width becomes float16, float32 or
+    # float64 under sqrt, and `Any` there keeps a correct `F64`
+    # annotation of the result from being an error.
+    rule = _ufunc_family_result(name, family)
+    if rule == _SAME:
         return _out(dtype)
-    if group == "bool":
-        bool_dtype = _construct_dtype(ctx, "numpy.bool")
-        if bool_dtype is None:
-            return ctx.default_return_type
-        return _out(bool_dtype)
-    ks = _dtype_kind_size(dtype)
-    if ks is None:
-        # No width (issues 277 and 278): a family (`np.floating`,
-        # `np.integer`), a dtype TypeVar, or `np.intp`. The shape is
-        # that of the operand whatever the dtype is. The dtype is the
-        # operand's where the family keeps it: a real under abs/real, a
-        # float under sqrt/exp. `np.intp` is read as int64. Anything
-        # else is unknown: an integer of unknown width becomes float16,
-        # float32 or float64, and `Any` there keeps a correct `F64`
-        # annotation of the result from being an error.
-        family = _dtype_family(dtype)
-        keeps = family is not None and (family != "c" if group in ("abs", "real") else family in ("f", "c"))
-        if keeps:
-            return _out(dtype)
-        loose = _loose_dtype_name(dtype)
-        name = _smallest_float(loose) if loose is not None and family in ("b", "i", "u") else None
-        named = _construct_dtype(ctx, name) if name is not None else None
-        if named is not None:
-            return _out(named)
-        return _out(ctx.api.named_generic_type(DTYPE_FULLNAME, [AnyType(TypeOfAny.special_form)]))
-    kind, size = ks
-    if group == "abs":
-        # abs of complex is real; everything else keeps its dtype.
-        if kind != "c":
-            return _out(dtype)
-        name = _linalg_real_name(kind, size)
-    elif group == "real":
-        # real/imag of real dtypes is the identity.
-        if kind != "c":
-            return _out(dtype)
-        name = _linalg_real_name(kind, size)
-    else:
-        if kind in ("f", "c"):
-            return _out(dtype)
-        fullname = _dtype_fullname(dtype)
-        if fullname is None:
-            return ctx.default_return_type
-        name = _smallest_float(fullname)
-    if name is None:
-        return ctx.default_return_type
-    out_dtype = _linalg_dtype(ctx, dtype, name)
-    if out_dtype is None:
-        return ctx.default_return_type
-    return _out(out_dtype)
+    named = _construct_dtype(ctx, rule) if rule is not None else None
+    if named is not None:
+        return _out(named)
+    return _out(ctx.api.named_generic_type(DTYPE_FULLNAME, [AnyType(TypeOfAny.special_form)]))
 
 
-def ufunc_function_hook(ctx: FunctionContext, group: str) -> Type:
-    return _solve_ufunc(ctx, group)
+def ufunc_function_hook(ctx: FunctionContext, like: str) -> Type:
+    """A numpy function that is not a ufunc and types like the ufunc `like`."""
+    return _solve_ufunc(ctx, like)
 
 
 def _solve_round(
@@ -1631,7 +1600,7 @@ def angle_function_hook(ctx: FunctionContext) -> Type:
     part = _parts_or_unpack(pairs[0][0])
     if part is None or _dtype_base(part[1]) not in ("f", "c"):
         return ctx.default_return_type
-    return _ufunc_types(ctx, "abs", pairs[0][0])
+    return _ufunc_types(ctx, "absolute", pairs[0][0])
 
 
 def where_function_hook(ctx: FunctionContext) -> Type:
@@ -1788,6 +1757,13 @@ def ufunc_call_hook(ctx: MethodContext) -> Type:
 
 
 def _ufunc_call_solve(ctx: MethodContext) -> Type:
+    """`np.add(a, b)`, `np.sqrt(x)`: a call of a ufunc object.
+
+    The shape is the plugin's: the operand's, or the broadcast of the
+    two. What the ufunc returns for the operand types, and whether it
+    has a loop for them at all, is read from numpy's tables in
+    shaperules (`_dtypes._ufunc_dtype` and the helpers beside it).
+    """
     proper = get_proper_type(ctx.type)
     if isinstance(proper, Instance) and "Nout2" in proper.type.fullname:
         # Two-output ufuncs (frexp, modf): the stubs own the tuple.
@@ -1795,60 +1771,6 @@ def _ufunc_call_solve(ctx: MethodContext) -> Type:
     name = _ufunc_name(ctx)
     if name is None:
         return ctx.default_return_type
-    if name in _UFUNC_NO_COMPLEX:
-        # No complex loop: numpy raises TypeError, so no shape to claim.
-        operands = _all_positionals_expanded(ctx)
-        for tp, _expr in operands or []:
-            part = _parts_or_unpack(tp)
-            if part is not None and _dtype_base(part[1]) == "c":
-                ctx.api.fail(
-                    f"ufunc '{name}' not supported for complex inputs",
-                    ctx.context,
-                    code=NUMTY_BROADCAST,
-                )
-                return ctx.default_return_type
-    if name in _UFUNC_KEEP:
-        # Per-loop tables (issue #61): bool square/reciprocal/conj ->
-        # int8; bool sign/negative and float/complex invert have no loop.
-        pairs = _all_positionals_expanded(ctx)
-        if pairs is None:
-            return ctx.default_return_type
-        if len(pairs) == 1:
-            tp = pairs[0][0]
-            part = _parts_or_unpack(tp)
-            if part is not None:
-                base = _dtype_base(part[1])
-                if name in ("square", "reciprocal", "conj", "conjugate") and base == "b":
-                    dims = _broadcast_dims(ctx, tp, tp)
-                    if dims is None:
-                        return ctx.default_return_type
-                    dtype = _construct_dtype(ctx, "numpy.int8")
-                    if dtype is None:
-                        return ctx.default_return_type
-                    return _ndarray_type(ctx, dims, dtype)
-                if name in ("sign", "negative") and base == "b":
-                    ctx.api.fail(
-                        f"ufunc '{name}' has no loop for bool inputs",
-                        ctx.context,
-                        code=NUMTY_BROADCAST,
-                    )
-                    return ctx.default_return_type
-                if name in ("invert", "bitwise_not") and base in ("f", "c"):
-                    ctx.api.fail(
-                        f"ufunc '{name}' not supported for float inputs",
-                        ctx.context,
-                        code=NUMTY_BROADCAST,
-                    )
-                    return ctx.default_return_type
-        return _solve_ufunc(ctx, "keep")
-    if name in _UFUNC_ABS:
-        return _solve_ufunc(ctx, "abs")
-    if name in _UFUNC_FLOAT:
-        return _solve_ufunc(ctx, "float")
-    if name in _UFUNC_REAL:
-        return _solve_ufunc(ctx, "real")
-    if name in _UFUNC_BOOL:
-        return _solve_ufunc(ctx, "bool")
     if name == "matmul":
         pairs = _all_positionals_expanded(ctx)
         if pairs is None:
@@ -1858,134 +1780,135 @@ def _ufunc_call_solve(ctx: MethodContext) -> Type:
         if not _matmul_has_dims(ctx, [pairs[0][0], pairs[1][0]]):
             return ctx.default_return_type
         return _solve_matmul(ctx, pairs[0][0], pairs[1][0])
+    arity = _ufunc_arity(name)
+    if arity is None:
+        return ctx.default_return_type
+    if arity == 1:
+        return _solve_ufunc(ctx, name)
+    pairs = _all_positionals_expanded(ctx)
+    if pairs is None:
+        return ctx.default_return_type
+    if len(pairs) != 2:
+        return ctx.default_return_type
+    left, right = pairs[0][0], pairs[1][0]
+    refusal = _binary_no_loop(name, left, right)
+    if refusal is not None:
+        ctx.api.fail(refusal, ctx.context, code=NUMTY_BROADCAST)
+        return ctx.default_return_type
     if name in {"divide", "true_divide"}:
-        pairs = _all_positionals_expanded(ctx)
-        if pairs is None:
-            return ctx.default_return_type
-        if len(pairs) != 2:
-            return ctx.default_return_type
-        return _solve_truediv_pair(ctx, pairs[0][0], pairs[1][0])
-    if name in _UFUNC_BINARY_PROMOTE:
-        pairs = _all_positionals_expanded(ctx)
-        if pairs is None:
-            return ctx.default_return_type
-        if len(pairs) != 2:
-            return ctx.default_return_type
-        if name == "subtract" and _is_bool_operand(pairs[0][0]) and _is_bool_operand(pairs[1][0]):
-            ctx.api.fail(
-                "numpy boolean subtract is not supported, use bitwise_xor instead",
-                ctx.context,
-                code=NUMTY_BROADCAST,
-            )
-            return ctx.default_return_type
-        if (
-            name in ("floor_divide", "remainder", "fmod", "power")
-            and _is_bool_operand(pairs[0][0])
-            and _is_bool_operand(pairs[1][0])
-        ):
-            dims = _broadcast_dims(ctx, pairs[0][0], pairs[1][0])
+        return _solve_truediv_pair(ctx, left, right)
+    if _ufunc_promotes(name):
+        # The arithmetic ufuncs return the promotion of their operands,
+        # which is what the operators solve: same solver. Where numpy's
+        # table says otherwise the table wins: floor_divide, remainder,
+        # fmod, power and the shifts of two bool operands are int8.
+        specs = _binary_specs(left, right)
+        out = _ufunc_dtype(name, specs) if specs is not None else None
+        if specs is not None and out is not None and out != _combine_specs(specs[0], specs[1]):
+            dims = _broadcast_dims(ctx, left, right)
             if dims is None:
                 return ctx.default_return_type
-            dtype = _construct_dtype(ctx, "numpy.int8")
+            dtype = _construct_dtype(ctx, out)
             if dtype is None:
                 return ctx.default_return_type
             return _ndarray_type(ctx, dims, dtype)
-        return _solve_broadcast(ctx, pairs[0][0], pairs[1][0], name)
-    if name in _UFUNC_BINARY_FLOAT:
-        pairs = _all_positionals_expanded(ctx)
-        if pairs is None:
-            return ctx.default_return_type
-        if len(pairs) != 2:
-            return ctx.default_return_type
-        return _solve_ufunc_binary_float(ctx, pairs[0][0], pairs[1][0])
-    if name in _UFUNC_BINARY_BOOL:
-        pairs = _all_positionals_expanded(ctx)
-        if pairs is None:
-            return ctx.default_return_type
-        if len(pairs) != 2:
-            return ctx.default_return_type
-        return _solve_ufunc_binary_bool(ctx, pairs[0][0], pairs[1][0])
-    return ctx.default_return_type
+        return _solve_broadcast(ctx, left, right, name)
+    return _solve_ufunc_binary(ctx, name, left, right)
 
 
-def _solve_ufunc_binary_float(
-    ctx: FunctionContext | MethodContext, left: Type, right: Type
+def _binary_specs(left: Type, right: Type) -> list[tuple[str, str]] | None:
+    """(kind, name) of both operands when both types are known exactly."""
+    specs: list[tuple[str, str]] = []
+    for tp in (left, right):
+        spec = _operand_spec(tp)
+        if spec is None:
+            return None
+        specs.append((spec[1], spec[2]))
+    return specs
+
+
+def _binary_no_loop(name: str, left: Type, right: Type) -> str | None:
+    """The message for a two-input call numpy refuses, else None.
+
+    numpy raises TypeError when the ufunc has no loop for the operand
+    types: a complex array under floor_divide or hypot, a float one
+    under bitwise_and, two bool arrays under subtract, int64 with uint64
+    under the bitwise ufuncs (they promote to float64).
+    """
+    for position, tp in enumerate((left, right)):
+        part = _parts_or_unpack(tp)
+        family = _dtype_family(part[1]) if part is not None else None
+        if family is not None and _ufunc_family_refused(name, position, family):
+            if _ufunc_family_refused(name, 1 - position, family):
+                return f"ufunc '{name}' not supported for {_FAMILY_WORD[family]} inputs"
+            # ldexp takes a float first operand and an integer second one.
+            which = ("first", "second")[position]
+            return f"ufunc '{name}' not supported for a {_FAMILY_WORD[family]} {which} operand"
+    specs = _binary_specs(left, right)
+    if specs is None or _ufunc_dtype(name, specs) != _NO_LOOP:
+        return None
+    (_, name_l), (_, name_r) = specs
+    if name == "subtract" and _kind_of(name_l) == _kind_of(name_r) == "b":
+        return "numpy boolean subtract is not supported, use bitwise_xor instead"
+    for kind, word in (("c", "complex"), ("f", "float")):
+        if kind in (_kind_of(name_l), _kind_of(name_r)) and all(
+            _ufunc_family_refused(name, position, kind) for position in (0, 1)
+        ):
+            return f"ufunc '{name}' not supported for {word} inputs"
+    return f"ufunc '{name}' not supported for {_short_name(name_l)} with {_short_name(name_r)}"
+
+
+def _solve_ufunc_binary(
+    ctx: FunctionContext | MethodContext, name: str, left: Type, right: Type
 ) -> Type:
-    dist = _distribute_solve([left, right], lambda l, r: _ufunc_float_types(ctx, l, r))
+    """A two-input ufunc that does not return the promotion of its operands.
+
+    The comparisons and the logical ufuncs (bool), and hypot, arctan2,
+    logaddexp, copysign, nextafter, heaviside, float_power, ldexp.
+    """
+    dist = _distribute_solve([left, right], lambda l, r: _ufunc_binary_types(ctx, name, l, r))
     if dist is not None:
         return dist
-    return _ufunc_float_types(ctx, left, right)
+    return _ufunc_binary_types(ctx, name, left, right)
 
 
-def _ufunc_float_types(
-    ctx: FunctionContext | MethodContext, left: Type, right: Type
+def _ufunc_binary_types(
+    ctx: FunctionContext | MethodContext, name: str, left: Type, right: Type
 ) -> Type:
     # Issue #217: broadcast first, even when a dtype is abstract.
     shapes = _shapes_for_broadcast([left, right])
     if shapes is None:
         return ctx.default_return_type
+    fixed = _ufunc_fixed_result(name)
+    if fixed is not None:
+        # One result type from every loop (bool for a comparison), so no
+        # operand dtype has to be known.
+        if not shapes:
+            return ctx.default_return_type
+        dims = _broadcast_shapes(ctx, shapes, "ufunc")
+        if dims is None:
+            return ctx.default_return_type
+        fixed_dtype = _construct_dtype(ctx, fixed)
+        if fixed_dtype is None:
+            return ctx.default_return_type
+        return _maybe_scalar(ctx, dims, fixed_dtype)
     dims = _broadcast_shapes(ctx, shapes, "ufunc") if shapes else []
     if dims is None:
         return ctx.default_return_type
-    raw_specs = [_operand_spec(left), _operand_spec(right)]
-    specs = [spec for spec in raw_specs if spec is not None]
-    if len(specs) != len(raw_specs):
-        return _maybe_scalar(ctx, dims, _default_dtype(ctx))
-    (_, kind_l, name_l), (_, kind_r, name_r) = specs
-    combined = _combine_specs((kind_l, name_l), (kind_r, name_r))
-    if combined is None:
-        return _maybe_scalar(ctx, dims, _default_dtype(ctx))
-    kind = _kind_of(combined)
-    if kind in ("f", "c"):
-        out_name = combined
-    elif kind in ("i", "u", "b"):
-        out = _smallest_float(combined)
-        if kind_l == "strong" and kind_r == "strong":
-            # numpy picks the first float loop both inputs cast to
-            # safely, so each operand is lifted on its own: int8 with
-            # uint8 is float16, although their common integer (int16)
-            # would need float32.
-            fl, fr = _smallest_float(name_l), _smallest_float(name_r)
-            out = _promote_strong(fl, fr) if fl and fr and fl != fr else fl
-        if out is None:
-            return _maybe_scalar(ctx, dims, _default_dtype(ctx))
-        out_name = out
-    else:
+    specs = _binary_specs(left, right)
+    out = _ufunc_dtype(name, specs) if specs is not None else None
+    if specs is not None and out == _NO_LOOP:
+        # Reached for a member of a union operand; a plain operand was
+        # refused before the solver was chosen.
+        return _no_loop(ctx, name, f"{_short_name(specs[0][1])} with {_short_name(specs[1][1])}")
+    if out is None:
         return _maybe_scalar(ctx, dims, _default_dtype(ctx))
     array_dtypes = []
     for tp in (left, right):
         part = _ndarray_parts(tp)
         if part is not None:
             array_dtypes.append(part[1])
-    dtype = _specs_dtype(ctx, [("strong", out_name)], array_dtypes)
+    dtype = _specs_dtype(ctx, [("strong", out)], array_dtypes)
     if dtype is None:
         return _maybe_scalar(ctx, dims, _default_dtype(ctx))
     return _maybe_scalar(ctx, dims, dtype)
-
-
-def _solve_ufunc_binary_bool(
-    ctx: FunctionContext | MethodContext, left: Type, right: Type
-) -> Type:
-    dist = _distribute_solve([left, right], lambda l, r: _ufunc_bool_types(ctx, l, r))
-    if dist is not None:
-        return dist
-    return _ufunc_bool_types(ctx, left, right)
-
-
-def _ufunc_bool_types(
-    ctx: FunctionContext | MethodContext, left: Type, right: Type
-) -> Type:
-    # Issue #217: broadcast first, even when a dtype is abstract. The
-    # result is always bool, so no promotion can fail afterwards.
-    shapes = _shapes_for_broadcast([left, right])
-    if shapes is None:
-        return ctx.default_return_type
-    if not shapes:
-        return ctx.default_return_type
-    dims = _broadcast_shapes(ctx, shapes, "ufunc")
-    if dims is None:
-        return ctx.default_return_type
-    bool_dtype = _construct_dtype(ctx, "numpy.bool")
-    if bool_dtype is None:
-        return ctx.default_return_type
-    return _maybe_scalar(ctx, dims, bool_dtype)

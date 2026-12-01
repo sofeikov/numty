@@ -22,7 +22,8 @@ and `tests/test_ty.py` holds the ty line to exactly those two.
 ## The rules it shares: shaperules
 
 The dim algebra (the canonical forms `N+1`, `N//2`, `H*W` and their
-arithmetic) and the dtype promotion are not in this repository. They are
+arithmetic), the dtype promotion and the result type of each ufunc are
+not in this repository. They are
 [shaperules](https://github.com/sofeikov/shaperules), a library of
 NumPy's shape and dtype rules with no type checker in it, so that code
 other than a mypy plugin can use the same rules.
@@ -30,7 +31,10 @@ other than a mypy plugin can use the same rules.
 [numty_plugin/_dtypes.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_dtypes.py)
 re-export them under the plugin's names and keep what is numty's own: how
 an unknown size is named, and the names numpy's stubs give the element
-types.
+types. The plugin has no list of ufuncs of its own: which solver a ufunc
+call goes to, what it returns and whether NumPy has a loop for the
+operand types are read from shaperules' tables, which are generated
+from NumPy.
 
 To try a change to shaperules against numty before it is released, build
 its wheel and install it over the published one:
