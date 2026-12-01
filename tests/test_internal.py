@@ -467,8 +467,10 @@ def test_ufunc_solver_choice() -> None:
 def test_rules_carry_a_shape_and_bring_it_back() -> None:
     # A literal size goes to the rule as itself; anything else as a name
     # of its own, and comes back as the object it stood for.
-    unknown, named = object(), object()
-    shape, held = _carry([3, unknown, 1, named])  # type: ignore[list-item]
+    # Stand-ins for mypy types: the carrier never looks inside one.
+    unknown: Any = object()
+    named: Any = object()
+    shape, held = _carry([3, unknown, 1, named])
     assert shape[0] == 3 and shape[2] == 1
     assert not isinstance(shape[1], int) and shape[1] != shape[3]
     assert _back(shape, held) == [3, unknown, 1, named]
@@ -486,8 +488,8 @@ def test_rules_axis_argument() -> None:
 
 
 def test_rules_reduction_by_name() -> None:
-    size = object()
-    shape, held = _carry([size, 0])  # type: ignore[list-item]
+    size: Any = object()
+    shape, held = _carry([size, 0])
     # A size the rule knows nothing of is assumed to have an element.
     assert _rule_dims(_reduction_answer("max", shape, 0, False), held) == [0]
     refusal = _rule_dims(_reduction_answer("max", shape, 1, False), held)
