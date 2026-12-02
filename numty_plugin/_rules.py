@@ -66,9 +66,12 @@ def _carry(dims: Sequence[int | Type]) -> tuple[Shape, dict[object, int | Type]]
     shape: list[Dim] = []
     held: dict[object, int | Type] = {}
     for position, size in enumerate(dims):
-        if isinstance(size, int):
+        if isinstance(size, int) and size >= 0:
             shape.append(size)
             continue
+        # Also a negative literal: the stubs' type for a call the plugin
+        # reported (`reshape(2, -1, n)` that cannot work) reads as a
+        # shape with -1 in it. It is no size, so nothing is told of it.
         name = _sr.sym(f"axis{position}")
         held[name] = size
         shape.append(name)

@@ -476,6 +476,9 @@ def test_rules_carry_a_shape_and_bring_it_back() -> None:
     assert not isinstance(shape[1], int) and shape[1] != shape[3]
     assert _back(shape, held) == [3, unknown, 1, named]
     assert _back((shape[3], 1, shape[1]), held) == [named, 1, unknown]
+    # A negative literal is no size: it goes in as a name, and comes back as itself.
+    shape, held = _carry([2, -1])
+    assert shape[0] == 2 and not isinstance(shape[1], int) and _back(shape, held) == [2, -1]
 
 
 def test_rules_axis_argument() -> None:
