@@ -178,6 +178,7 @@ def _doubtful_axis(
     k: int,
     a: list[int | Type],
     b: list[int | Type],
+    listing: str | None = None,
 ) -> int | Type:
     """The size of a broadcast axis the rule could not decide: the plugin's policy.
 
@@ -186,7 +187,8 @@ def _doubtful_axis(
     a literal against a name among them (issue #138), is a fresh unknown.
     """
     from numty_plugin import _fresh_unknown
-    where = f"broadcast at trailing axis {k} (shapes {_dims_str(a)} vs {_dims_str(b)})"
+    shown = listing if listing is not None else f"{_dims_str(a)} vs {_dims_str(b)}"
+    where = f"broadcast at trailing axis {k} (shapes {shown})"
     _report_names(ctx, x, y, where)
     _report_mask_names(ctx, x, y, where)
     kept = _kept_name(x, y)
