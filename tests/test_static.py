@@ -3683,6 +3683,24 @@ def test_joined_items_that_never_agree_past_the_first() -> None:
     # Two items, a name against a literal: still not an error.
     assert "tuple[?U@10, Literal[4]]" in reveals_by_line(result)[10], result.stdout
     assert _run_fixture("bad_join_later_items.py") == ["ValueError"] * 9
+def test_sinc_and_average_dtypes_are_numpys() -> None:
+    # np.sinc multiplies its operand by pi before the sine, so an integer
+    # or bool array gives float64, where the plugin typed it as np.sin
+    # does (float16 for int8). np.average with no weights is the mean:
+    # float64 for an integer array, where the plugin gave the dtype of a
+    # sum (int64). Every reveal is compared with the dtype numpy returns.
+    result = run_mypy(FIXTURES / "function_dtypes_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("function_dtypes_ok.py")
+    lines = range(11, 21)
+    assert sorted(notes) == list(lines), result.stdout
+    assert len(ran) == len(lines), ran
+    for line, dtype in zip(lines, ran):
+        if dtype == "complex64":
+            assert "complexfloating[numpy._typing._nbit_base._32Bit" in notes[line], result.stdout
+            continue
+        assert _revealed_dtype(notes[line]) == dtype, (line, notes[line], dtype)
 
 
 def test_builders_intp_keeps_typevar() -> None:

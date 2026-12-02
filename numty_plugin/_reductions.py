@@ -1392,7 +1392,8 @@ def average_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
     results: list[Type] = []
     for option in options:
-        avg = _reduction_inputs(ctx, pairs[0][0], rule="average")
+        # Unweighted, it is the mean: an integer array averages to float64.
+        avg = _reduction_inputs(ctx, pairs[0][0], "mean", rule="average")
         if option is not None:
             avg = _average_weighted_dtype(ctx, avg, pairs[0][0], option)
         # returned=True: (average, sum_of_weights), same shape for both.
