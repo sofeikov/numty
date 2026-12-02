@@ -55,8 +55,10 @@ which nothing is proven. The rule answers with the proven axes, the
 sizes that never fit, and a `Doubt` for each axis it could not decide.
 What a doubtful axis becomes is the plugin's policy (`_doubtful_axis`):
 the `[numty-names]` report for two different names, the named side
-against an unknown, a fresh unknown otherwise. Joins, reshape and
-indexing are still decided in the plugin.
+against an unknown, a fresh unknown otherwise. `concatenate`, `stack`
+and the stacking helpers ask the rule the same way which sizes never
+agree across the items. Reshape and indexing are still decided in the
+plugin.
 
 To try a change to shaperules against numty before it is released, build
 its wheel and install it over the published one:

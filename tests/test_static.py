@@ -3667,6 +3667,24 @@ def test_three_operands_keep_a_literal_in_doubt() -> None:
     assert _run_fixture("broadcast_three_operands_ok.py") == ["(5, 2)", "(5, 2)"]
 
 
+def test_joined_items_that_never_agree_past_the_first() -> None:
+    # (N, 2), (3, 2) and (4, 2) joined along axis 1: 3 and 4 never agree
+    # on axis 0, whatever N is. The items were compared with the first
+    # one only, and N against a literal is not an error, so nothing was
+    # reported. shaperules' `concatenate` and `stack` read each axis
+    # across all the items. numpy raises for every N.
+    result = run_mypy(FIXTURES / "bad_join_later_items.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [7, 8, 9], result.stdout
+    for line, op in ((7, "concatenate"), (8, "stack"), (9, "hstack")):
+        wanted = f"{op} dimension 0 differs: 3 vs 4 (shapes (3, 2) vs (4, 2))  [numty-shape]"
+        assert any(wanted in text for text in errors[line]), result.stdout
+    # Two items, a name against a literal: still not an error.
+    assert "tuple[?U@10, Literal[4]]" in reveals_by_line(result)[10], result.stdout
+    assert _run_fixture("bad_join_later_items.py") == ["ValueError"] * 9
+
+
 def test_builders_intp_keeps_typevar() -> None:
     # Issue #223: np.full(len(x), v, dtype=np.intp) is (T,) like the tuple
     # shape and like np.int64, not (int,).
