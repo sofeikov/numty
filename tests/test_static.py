@@ -3582,7 +3582,7 @@ def test_ufunc_with_no_loop_is_an_error() -> None:
         15: "ufunc 'bitwise_count' not supported for float inputs",
         16: "numpy boolean subtract is not supported, use bitwise_xor instead",
         17: "ufunc 'hypot' not supported for complex inputs",
-        18: "ufunc 'bitwise_and' not supported for int64 with uint64",
+        18: "ufunc 'bitwise_and' not supported for int64 with uint64: they have no common integer type",
         19: "ufunc 'gcd' not supported for float inputs",
         20: "ufunc 'copysign' not supported for complex inputs",
         21: "ufunc 'ldexp' not supported for a float second operand",
@@ -3703,6 +3703,20 @@ def test_sinc_and_average_dtypes_are_numpys() -> None:
         if dtype == "complex64":
             assert "complexfloating[numpy._typing._nbit_base._32Bit" in notes[line], result.stdout
             continue
+def test_operators_read_the_ufunc_tables() -> None:
+    # An operator is its ufunc: what numpy returns where that is not the
+    # promotion of the operands is read from the same tables as for a
+    # call of the ufunc. Two bool arrays under `<<` and `>>` are int8
+    # (the plugin said bool), as they are under `//` and `**`. Every
+    # reveal is compared with the dtype numpy returns.
+    result = run_mypy(FIXTURES / "operator_tables_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("operator_tables_ok.py")
+    lines = range(7, 15)
+    assert sorted(notes) == list(lines), result.stdout
+    assert ran == ["int8", "int8", "int8", "int8", "bool", "bool", "int16", "int64"], ran
+    for line, dtype in zip(lines, ran):
         assert _revealed_dtype(notes[line]) == dtype, (line, notes[line], dtype)
 
 
