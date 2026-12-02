@@ -14,6 +14,7 @@ from mypy.types import (
 )
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _swallowed
+from ._dtypes import _NO_LOOP, _SAME, _ufunc_method_result
 from ._forms import _DivForm, _form_has_unknown, _is_unknown_fullname
 from ._rules import (
     Refusal, Refused, _axis_argument, _carry, _normalized_axis, _reduction_answer, _rule_dims, _sr,
@@ -574,19 +575,11 @@ def _ufunc_any_dtype() -> Type:
     return AnyType(TypeOfAny.explicit)
 
 
-# Ufuncs whose reduce, accumulate and reduceat pick elements of the
-# operand, so the result has the operand's dtype for every dtype.
-# `add` and `multiply` are not here: they widen small integers.
-_UFUNC_PICKS = frozenset({"maximum", "minimum", "fmax", "fmin"})
-_UFUNC_LOGICAL = frozenset({"logical_or", "logical_and", "logical_xor"})
-_UFUNC_SUMS = frozenset({"add", "multiply"})
-
-
 def _ufunc_method_dtype(ctx: FunctionContext | MethodContext, operand_dtype: Type) -> Type:
     """Result dtype of `ufunc.reduce` / `.accumulate` / `.reduceat` (issue 283).
 
-    The operand's dtype for the ufuncs in `_UFUNC_PICKS` with no `dtype=`
-    argument, else unknown. It depends on the operand and on the ufunc
+    Read from numpy's table for the methods, with no `dtype=` argument,
+    else unknown. It depends on the operand and on the ufunc
     only, so it is the same for every overload candidate (see
     `_ufunc_any_dtype`).
     """
@@ -599,22 +592,17 @@ def _ufunc_method_dtype(ctx: FunctionContext | MethodContext, operand_dtype: Typ
     pair = _formal_pair(ctx, "dtype")
     if pair is not None and not _is_none_type(pair[0]):
         return _ufunc_any_dtype()
-    if name.value in _UFUNC_PICKS:
+    # The table of the ufunc's methods, in shaperules: the operand's
+    # dtype for the ufuncs that pick an element (maximum, fmin), bool for
+    # the logical ones, int64 or uint64 for add and multiply of a small
+    # integer, as `sum` gives. An operand known only by its family gets
+    # the answer every type of the family shares.
+    result = _ufunc_method_result(str(name.value), _dtype_family(operand_dtype), _dtype_fullname(operand_dtype))
+    if result == _SAME:
         return operand_dtype
-    # Issue #304, each row checked against numpy for reduce, accumulate
-    # and reduceat. The logical ufuncs answer bool for every operand.
-    # `add` and `multiply` keep a float or complex operand, and widen a
-    # bool or signed one to int64 and an unsigned one to uint64, as `sum`
-    # does: the family is enough, the width is not needed.
-    named: str | None = None
-    if name.value in _UFUNC_LOGICAL:
-        named = "numpy.bool"
-    elif name.value in _UFUNC_SUMS:
-        family = _dtype_family(operand_dtype)
-        if family in ("f", "c"):
-            return operand_dtype
-        named = {"b": "numpy.int64", "i": "numpy.int64", "u": "numpy.uint64"}.get(family or "")
-    dtype = _construct_dtype(ctx, named) if named is not None else None
+    if result is None or result == _NO_LOOP:
+        return _ufunc_any_dtype()
+    dtype = _construct_dtype(ctx, result)
     return dtype if dtype is not None else _ufunc_any_dtype()
 
 

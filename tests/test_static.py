@@ -3605,6 +3605,24 @@ def _revealed_dtype(note: str) -> str:
     return named.group(1)
 
 
+def test_ufunc_method_dtypes_are_numpys() -> None:
+    # `np.add.reduce`, `.accumulate` and `.reduceat` read shaperules' table
+    # for the methods, which numpy generated. The plugin had three sets of
+    # names (the ufuncs that pick an element, the logical ones, add and
+    # multiply) and no dtype for any other ufunc: bitwise_and, true_divide,
+    # hypot, power and subtract below were `dtype[Any]`. Every reveal is
+    # compared with the dtype numpy returns.
+    result = run_mypy(FIXTURES / "ufunc_method_dtypes_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("ufunc_method_dtypes_ok.py")
+    lines = range(7, 16)
+    assert sorted(notes) == list(lines), result.stdout
+    assert len(ran) == len(lines), ran
+    for line, dtype in zip(lines, ran):
+        assert _revealed_dtype(notes[line]) == dtype, (line, notes[line], dtype)
+
+
 def test_ufunc_dtypes_are_numpys() -> None:
     # What a ufunc returns for its operand types is read from shaperules'
     # tables, which are generated from numpy. Every reveal is compared with
