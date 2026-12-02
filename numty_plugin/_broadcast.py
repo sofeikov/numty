@@ -176,7 +176,8 @@ def broadcast_method_hook(ctx: MethodContext, op: str | None = None) -> Type:
     exact = _table_result(ctx, name, ctx.type, args[0]) if name is not None else None
     if exact is not None:
         return exact
-    return _solve_broadcast(ctx, ctx.type, args[0], op)
+    # The solver reads the operator's own row of numpy's table.
+    return _solve_broadcast(ctx, ctx.type, args[0], op or name)
 
 
 def _is_bool_operand(tp: Type) -> bool:
@@ -250,7 +251,7 @@ def floordiv_mod_pow_method_hook(ctx: MethodContext) -> Type:
     exact = _table_result(ctx, name, ctx.type, arg) if name is not None else None
     if exact is not None:
         return exact
-    return _solve_broadcast(ctx, ctx.type, arg)
+    return _solve_broadcast(ctx, ctx.type, arg, name)
 
 
 def divmod_method_hook(ctx: MethodContext) -> Type:
@@ -1364,9 +1365,17 @@ def _truediv_types(
         part = _ndarray_parts(tp) or _known_rank_parts(tp)
         if part is not None:
             array_dtypes.append(part[1])
-    # Division with no float/complex operand yields the default float;
-    # weak Python ints count like strong ones (np.divide(7, 2) -> float64).
-    # With a float present, normal promotion applies (f32/u8 -> f32).
+    # The row of numpy's table for true_divide, when both operand types
+    # are in it: float64 for two integers, the promotion with a float.
+    exact = _ufunc_dtype("true_divide", [(kind_l, name_l), (kind_r, name_r)])
+    if exact is not None and exact != _NO_LOOP:
+        built = _specs_dtype(ctx, [("strong", exact)], array_dtypes)
+        if built is not None:
+            return _maybe_scalar(ctx, dims, built)
+    # A type the table does not have: division with no float/complex
+    # operand yields the default float; weak Python ints count like
+    # strong ones (np.divide(7, 2) -> float64). With a float present,
+    # normal promotion applies (f32/u8 -> f32).
     if not any(_kind_of(name) in ("f", "c") for name in names):
         if any(_kind_of(name) in ("i", "u", "b") for name in names):
             dtype = _construct_dtype(ctx, "numpy.float64")

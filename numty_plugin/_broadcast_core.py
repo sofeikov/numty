@@ -21,7 +21,7 @@ from ._types import (
     _rule_size,
 )
 from ._forms import _DivForm, _forms_provably_ne, _LinForm
-from ._dtypes import _promote_many, _promote_strong, _promote_weak
+from ._dtypes import _NO_LOOP, _promote_many, _promote_strong, _promote_weak, _ufunc_dtype
 from ._types import (
     DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _dims_provably_ne, _distribute_solve,
     _named_size, _ndarray_parts, _ndarray_type, _same_own_size, _unpack_shape,
@@ -684,6 +684,25 @@ def _scalar_bound(tp: Type) -> Type:
     return tp
 
 
+def _op_dtype_name(op: str | None, dta: Type, dtb: Type) -> str | None:
+    """The dtype fullname two array operands give under a ufunc, else None.
+
+    Read from numpy's table for the ufunc when the solver is told which
+    one it is solving and both dtypes are known exactly: the table is
+    what numpy does, and promotion is the rule most of its rows follow.
+    Promotion answers for an unknown ufunc, and where the table has
+    nothing (a dtype outside the fourteen, a refused pair, which the
+    caller reports before it gets here).
+    """
+    if op is not None:
+        na, nb = _dtype_fullname(dta), _dtype_fullname(dtb)
+        if na is not None and nb is not None:
+            found = _ufunc_dtype(op, [("strong", na), ("strong", nb)])
+            if found is not None and found != _NO_LOOP:
+                return found
+    return _promote_dtypes(dta, dtb)
+
+
 def _solve_broadcast(
     ctx: FunctionContext | MethodContext, left: Type, right: Type, op: str | None = None
 ) -> Type:
@@ -706,7 +725,7 @@ def _broadcast_types(
     if wa is not None or wb is not None:
         if wa is not None and wb is not None:
             if wa[0].fullname == wb[0].fullname:
-                name = _promote_dtypes(wa[1], wb[1])
+                name = _op_dtype_name(op, wa[1], wb[1])
                 if name is None:
                     return _whole_shape_type(ctx, wa[0], _fallback_dtype(ctx, [left, right]))
                 if name == _dtype_fullname(wa[1]):
@@ -769,7 +788,7 @@ def _broadcast_types(
                 return ctx.default_return_type
             if dims is None:
                 return _solve_broadcast_unpack(ctx, left, right, a, b)
-            name = _promote_dtypes(aa[1], bb[1])
+            name = _op_dtype_name(op, aa[1], bb[1])
             if name is None:
                 return _ndarray_type(ctx, dims, _fallback_dtype(ctx, [left, right]))
             if name == _dtype_fullname(aa[1]):
@@ -796,7 +815,7 @@ def _broadcast_types(
         return ctx.default_return_type
     if dims is None:
         return ctx.default_return_type
-    name = _promote_dtypes(dtype_a, dtype_b)
+    name = _op_dtype_name(op, dtype_a, dtype_b)
     if name is None:
         # Datetime family add/subtract (issue #144): promotion has no
         # entry, but the stubs already carry the right dtype
