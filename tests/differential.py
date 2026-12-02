@@ -85,7 +85,21 @@ KNOWN_GAPS: tuple[tuple[str, str, str], ...] = (
         r"^np\.digitize\(np\.\w+\(\(.*?\), dtype=np\.complex\d+\), ",
         "numpy's stubs accept a complex x for digitize, numpy raises",
     ),
+    (
+        "MISSED_ERROR",
+        r"reshape\(a\d+, \(a\d+\.shape\[0\] \+ 1, -1\)\)",
+        "P or K*K elements into (P+1, -1) rows: P+1 never divides them for a size of 1 "
+        "or more, which is number theory neither numty nor shaperules has (and 0 works)",
+    ),
 )
+
+# `np.squeeze` with no axis keeps an axis whose size is a name or a
+# formula over names: a named size is taken not to be 1 (issue 351).
+# numpy drops the axis under an assignment that makes it 1, which only a
+# formula reaches here (`N+1` at N=0; a bare name is never 1 in
+# SIZE_ASSIGNMENTS). That is the decision, not a wrong answer, so it is
+# counted under this key. Any other wrong shape from squeeze still fails.
+NAMED_ONE = "known gap: squeeze keeps a named size that is 1"
 
 # A symbolic dim that comes out negative under a size assignment (`N-1`
 # at N=0, from `a[1:]`) is counted under this key, not failed, whether
@@ -194,6 +208,17 @@ def _distinct_names(case: "Case") -> list[str]:
 # reshape targets: `F64[P].reshape((-1, 2, 3))` works when 6 divides `P`,
 # which no size from 1 to 3 does, so the probe called it a miss.
 _PROBE_SIZES = (1, 2, 3, 6)
+
+
+def _squeeze_of_a_named_one(case: "Case", sizes: dict[str, int]) -> bool:
+    """A `np.squeeze(a)` with no axis, where a named size of `a` is 1 under `sizes`."""
+    if not case.symbolic or not re.fullmatch(r"np\.squeeze\(a\d+\)", case.expr):
+        return False
+    for _, _, shape in case.params:
+        for dim in shape:
+            if isinstance(dim, str) and dim != TS_DIM and _dim_size(dim, sizes) == 1:
+                return True
+    return False
 
 
 def _always_raises(case: "Case") -> bool:
@@ -2148,6 +2173,9 @@ def check(
             if kind == known_kind and re.search(pattern, case.expr):
                 count(f"known gap: {kind}")
                 return
+        if kind == "WRONG_SHAPE" and _squeeze_of_a_named_one(case, sizes):
+            count(NAMED_ONE)
+            return
         shown = sizes if case.symbolic else None
         ts_shown: tuple[int, ...] | None = ts_prefix if case.has_ts else None
         # Empty prefix is still a prefix rank: show it for *Ts cases so
