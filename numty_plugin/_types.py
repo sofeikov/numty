@@ -276,8 +276,9 @@ def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim:
     size, for `_rule_dim` to bring the answer back.
     """
     from numty_plugin import _resolve_dim
-    if isinstance(d, int):
+    if isinstance(d, int) and d >= 0:
         return d
+    # A negative literal is no size (see `_carry`): a name of its own.
     form = _resolve_dim(d) if isinstance(d, TypeVarType) else None
     if form is not None and _form_has_site_unknown(form):
         form = None

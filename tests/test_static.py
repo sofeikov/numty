@@ -3539,6 +3539,20 @@ def test_quantiles_numpy_refuses() -> None:
         assert _revealed_shape(notes[line]) == shape, (line, notes[line], shape)
 
 
+def test_negative_literal_in_a_shape_is_no_size() -> None:
+    # After a reshape the plugin reports, the stubs' type for the call
+    # reads as a shape with -1 in it. A reduction or a broadcast of that
+    # passed the -1 to shaperules as a size, which raised, and the plugin
+    # reported [numty-internal]. Found by the differential oracle (seed
+    # 11, symbolic). A negative literal is no size: nothing is told of it.
+    result = run_mypy(FIXTURES / "bad_reshape_then_reduce.py")
+    assert "numty-internal" not in result.stdout, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [7, 8], result.stdout
+    for line in (7, 8):
+        assert any("reshape cannot infer -1" in text for text in errors[line]), result.stdout
+
+
 def test_slice_lengths_come_from_shaperules() -> None:
     # A slice with literal bounds over an axis that is a name: the length
     # is shaperules' `slice_length`. It proves one where one holds for
