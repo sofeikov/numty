@@ -17,19 +17,23 @@ from mypy.types import (
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
-    _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_strong,
+    _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
-from ._forms import _DivForm, _MonoForm, _canon_div, _form_has_unknown, _forms_provably_ne
+from ._forms import _DivForm, _LinForm, _MonoForm, _form_has_unknown
+from ._rules import (
+    AnyDim, Known, Outcome, Refusal, Refused, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
+    _normalized_axis, _rule_dims, _sr,
+)
 from ._exprs import _expr_str
 
 from ._types import (
-    _int_value, _dim_value, _dim_eq, _dims_provably_ne, _dim_str, _dim_add2,
+    _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2,
     _is_bare_name_dim, _linear_product, _reshape_total_form, _fold_int,
     _ndarray_parts, _ndarray_type, _shape_from_arg, _int_shape_from_arg, NDARRAY_FULLNAME,
     INT_FULLNAME, DTYPE_FULLNAME, STR_FULLNAME,
 )
 from ._types import (
-    _unpack_shape,
+    _rule_size, _unpack_shape,
 )
 from ._dtypes import (
     _DTYPE_BASE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
@@ -375,13 +379,9 @@ def _solve_reshape(
         # Exact division of the canonical total by the known divisor
         # (ints and symbolic dims alike): N*2/2, N*K/N=K, B*C*H*W/B=C*H*W.
         # Beats the ?U below whenever exactly divisible.
-        old_form = _linear_product(dims_old)
-        divisor_form = _linear_product([d for d in raw if d != -1])
-        quot = (
-            _canon_div(old_form, divisor_form)
-            if old_form is not None and divisor_form is not None
-            else None
-        )
+        # The division is shaperules' `reshape`, which gives -1 its size
+        # when the element count divides exactly.
+        quot = _reshape_inferred(dims_old, raw)
         if quot is not None:
             inferred = _materialize_dim(ctx, "reshape", 0, quot)
             return _ndarray_type(
@@ -449,63 +449,30 @@ def _solve_reshape(
                     code=NUMTY_SHAPE,
                 )
             return ctx.default_return_type
-        if _forms_provably_ne(old_form, new_form, nonzero=True):
-            # Same int total but provably-unequal symbolic totals
-            # (N+1 vs N, N+2 vs N*1 from off-by-pad, issue #63):
-            # no assignment of N satisfies the equality, so the call
-            # always raises — error instead of tracking the request.
-            assert old_form is not None and new_form is not None
-            ctx.api.fail(
-                f"reshape changes total size: {_expr_str(old_form)} -> "
-                f"{_expr_str(new_form)} "
-                f"(shapes {_dims_str(dims_old)} vs {raw_str})",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
         old_total = _reshape_total_form(dims_old)
         new_total = _reshape_total_form(raw)
-        if _forms_provably_ne(old_total, new_total, nonzero=True):
-            # Single-dim sums the product form cannot spell (N+1 vs N,
-            # N+2 vs N): same vars, different consts, always unequal.
-            assert old_total is not None and new_total is not None
+        if _reshape_never_fits(dims_old, raw):
+            # The rule is shaperules' `reshape`: the element counts are
+            # never equal, or equal only where a size is 0. `N+1` into
+            # `N`, `N+2` into `N*1` from an off-by-pad (issue #63), and
+            # `(N+1, M)` into `(N, M)`, whose counts are sums no form
+            # spells (issue #137). No sizes make the call work, so it is
+            # an error and not a request to track. The message shows the
+            # counts where they have a form, else the one axis that
+            # differs.
+            if old_form is not None and new_form is not None:
+                shown = f"{_expr_str(old_form)} -> {_expr_str(new_form)}"
+            elif old_total is not None and new_total is not None:
+                shown = f"{_expr_str(old_total)} -> {_expr_str(new_total)}"
+            else:
+                a_ne, b_ne = next((a, b) for a, b in zip(dims_old, raw) if not _dim_eq(a, b))
+                shown = f"{_dim_str(a_ne)} -> {_dim_str(b_ne)}"
             ctx.api.fail(
-                f"reshape changes total size: {_expr_str(old_total)} -> "
-                f"{_expr_str(new_total)} "
-                f"(shapes {_dims_str(dims_old)} vs {raw_str})",
+                f"reshape changes total size: {shown} (shapes {_dims_str(dims_old)} vs {raw_str})",
                 ctx.context,
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        if len(dims_old) == len(raw):
-            # Sums the product form cannot spell ((N+1)*M vs N*M,
-            # issue #137): same rank with a single provably-unequal dim
-            # pair and the rest equal means the totals differ (up to a
-            # zero factor the int path already ignores) — error instead
-            # of tracking the request.
-            ne_idx = -1
-            single = True
-            for i, (a, b) in enumerate(zip(dims_old, raw)):
-                if _dim_eq(a, b):
-                    continue
-                if _dims_provably_ne(a, b, nonzero=True):
-                    if ne_idx != -1:
-                        single = False
-                        break
-                    ne_idx = i
-                else:
-                    single = False
-                    break
-            if ne_idx != -1 and single:
-                a_ne = dims_old[ne_idx]
-                b_ne = raw[ne_idx]
-                ctx.api.fail(
-                    f"reshape changes total size: {_dim_str(a_ne)} -> {_dim_str(b_ne)} "
-                    f"(shapes {_dims_str(dims_old)} vs {raw_str})",
-                    ctx.context,
-                    code=NUMTY_SHAPE,
-                )
-                return ctx.default_return_type
         totals_equal = forms_equal or (
             old_total is not None and new_total is not None and old_total == new_total
         )
@@ -539,6 +506,48 @@ def _solve_reshape(
             return _ndarray_type(ctx, list(raw), dtype)
         dims_new = raw
     return _ndarray_type(ctx, dims_new, dtype)
+
+
+def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> Outcome[Shape]:
+    """shaperules' answer for a reshape of the plugin's sizes; -1 stays -1."""
+    held: dict[object, int | Type] = {}
+    operand = tuple(_rule_size(d, held) for d in dims_old)
+    asked = [d if isinstance(d, int) and d == -1 else _rule_size(d, held) for d in raw]
+    return _sr.reshape(operand, asked)
+
+
+def _reshape_inferred(
+    dims_old: Sequence[int | Type], raw: Sequence[int | Type]
+) -> _LinForm | _DivForm | _MonoForm | None:
+    """The size -1 stands for, when the element count divides exactly, else None.
+
+    `(N, 2)` into `(-1,)` is `2*N`; `(B, C, H, W)` into `(B, -1)` is
+    `C*H*W`. The second is true unless `B` is 0, where -1 has no one
+    value: the rule says so and gives the quotient as its likely
+    reading, which is what a type checker wants.
+    """
+    answer = _reshape_answer(dims_old, raw)
+    if isinstance(answer, Unknown):
+        if not isinstance(answer.likely, Known):
+            return None
+        answer = answer.likely
+    if not isinstance(answer, Known):
+        return None
+    size = answer.value[list(raw).index(-1)]
+    if isinstance(size, int):
+        return _LinForm((), size)
+    if isinstance(size, AnyDim) or any("#" in name for name in _names(size)):
+        # No exact quotient, or one over a size nothing is known of.
+        return None
+    return size
+
+
+def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> bool:
+    """Whether no sizes, or only an empty array, make a reshape with no -1 work."""
+    answer = _reshape_answer(dims_old, raw)
+    if isinstance(answer, Unknown):
+        return isinstance(answer.likely, Refused)
+    return isinstance(answer, Refused)
 
 
 def _actuals(ctx: FunctionContext | MethodContext) -> Iterator[tuple[ArgKind, Type, Expression]]:
@@ -668,12 +677,17 @@ def _parse_axis_arg(pair: tuple[Type, Expression | None] | None) -> list[int] | 
     tp, expr = pair
     if _is_none_type(tp):
         return "none"
-    return _int_shape_from_arg(tp, expr)
+    axes = _int_shape_from_arg(tp, expr)
+    if axes is None:
+        return None
+    if isinstance(expr, (TupleExpr, ListExpr)) or isinstance(get_proper_type(tp), TupleType):
+        # numpy reads `axis=(0,)` and `axis=0` differently for a 0-d array.
+        return _AxisSequence(axes)
+    return axes
 
 
 def _normalize_axis(ax: int, ndim: int) -> int | None:
-    norm = ax + ndim if ax < 0 else ax
-    return norm if 0 <= norm < ndim else None
+    return _normalized_axis(ax, ndim)
 
 
 def _normalize_axis_0d(ax: int, ndim: int) -> int | None:
@@ -737,6 +751,35 @@ def _fail_duplicate_axis(
         ctx.context,
         code=NUMTY_AXIS,
     )
+
+
+def _fail_axis_refusal(
+    ctx: FunctionContext | MethodContext,
+    op: str,
+    refusal: Refusal,
+    axes: Sequence[int],
+    dims: Sequence[int | Type],
+    what: str | None = None,
+) -> bool:
+    """Report a rule's refusal about one axis, in the plugin's words.
+
+    The rule (shaperules) says which axis is at fault and why; the
+    message and the code are the plugin's. `what` names the argument
+    when it is not "{op} axis" ("swapaxes axis1", "moveaxis source").
+
+    Returns:
+        Whether the refusal was one of the two reported here: an axis
+        out of range, or an axis named twice.
+    """
+    if refusal.axis is None:
+        return False
+    if refusal.kind == "axis-out-of-range":
+        _fail_axis(ctx, what or f"{op} axis", refusal.axis, dims)
+        return True
+    if refusal.kind == "axis-repeated":
+        _fail_duplicate_axis(ctx, op, refusal.axis, axes, dims)
+        return True
+    return False
 
 
 def _validate_axes(
@@ -898,19 +941,24 @@ def _solve_transpose(
 def _apply_permutation(
     ctx: FunctionContext | MethodContext, dims: list[int | Type], dtype: Type, axes: list[int]
 ) -> Type:
-    ndim = len(dims)
-    normalized = _validate_axes(ctx, "transpose", axes, dims, unique=False)
-    if normalized is None:
-        return ctx.default_return_type
-    if sorted(normalized) != list(range(ndim)):
+    shape, held = _carry(dims)
+    out = _rule_dims(_sr.transpose(shape, axes), held)
+    if isinstance(out, Refusal):
+        # An axis out of range is reported as such, also among too many
+        # or too few axes; anything else is not a permutation.
+        for ax in axes:
+            if _check_axis(ctx, "transpose axis", ax, dims) is None:
+                return ctx.default_return_type
         ctx.api.fail(
-            f"transpose axes {tuple(axes)} are not a permutation of {ndim} "
+            f"transpose axes {tuple(axes)} are not a permutation of {len(dims)} "
             f"dimensions (shape {_dims_str(dims)})",
             ctx.context,
             code=NUMTY_AXIS,
         )
         return ctx.default_return_type
-    return _ndarray_type(ctx, [dims[ax] for ax in normalized], dtype)
+    if out is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, out, dtype)
 
 
 def _solve_transpose_unpack(
@@ -1012,21 +1060,16 @@ def _promote_dtypes(dta: Type, dtb: Type) -> str | None:
 
 
 def _promote_all(ctx: FunctionContext | MethodContext, dtypes: list[Type]) -> Type | None:
-    """Pairwise promotion across many dtypes, else None to bail."""
+    """Promotion across many dtypes, all at once as numpy does it, else None to bail."""
     names: list[str] = []
     for dtype in dtypes:
         name = _dtype_fullname(dtype)
         if name is None:
             return None
         names.append(name)
-    result = names[0]
-    for name in names[1:]:
-        if name == result:
-            continue
-        promoted = _promote_strong(result, name)
-        if promoted is None:
-            return None
-        result = promoted
+    result = _promote_many(names)
+    if result is None:
+        return None
     for dtype in dtypes:
         if _dtype_fullname(dtype) == result:
             return dtype
@@ -1039,37 +1082,29 @@ def _solve_squeeze(
     dtype: Type,
     axis: list[int] | None | str,
 ) -> Type:
-    ndim = len(dims)
-    if not isinstance(axis, list):
-        if axis in ("absent", "none"):
-            if any(not isinstance(d, int) for d in dims):
-                # A symbolic dim could be 1 at runtime: bail out.
-                return ctx.default_return_type
-            return _ndarray_type(ctx, [d for d in dims if d != 1], dtype)
+    if not isinstance(axis, list) and axis not in ("absent", "none"):
         return ctx.default_return_type
-    if not _check_unique_axes(ctx, dims, axis, "squeeze"):
-        return ctx.default_return_type
-    chosen: list[int] = []
-    for ax in axis:
-        norm = _check_axis(ctx, "squeeze axis", ax, dims, ndim, zero_d=True)
-        if norm is None:
+    shape, held = _carry(dims)
+    axes = axis if isinstance(axis, list) else None
+    # No likely reading: a size that is not a literal could be 1 at
+    # runtime, and then the rank of the result is another one.
+    out = _rule_dims(_sr.squeeze(shape, _axis_argument(axes)), held, likely=False)
+    if isinstance(out, Refusal):
+        assert axes is not None
+        if _fail_axis_refusal(ctx, "squeeze", out, axes, dims):
             return ctx.default_return_type
-        if ndim == 0:
-            # 0-d input with axis 0/-1: nothing to squeeze.
-            chosen.append(norm)
-            continue
-        if not isinstance(dims[norm], int):
-            return ctx.default_return_type
-        if dims[norm] != 1:
+        if out.kind == "squeeze-size" and out.axis is not None:
+            written = next(ax for ax in axes if _normalized_axis(ax, len(dims)) == out.axis)
             ctx.api.fail(
-                f"squeeze axis {ax} has size {dims[norm]}, not 1 "
+                f"squeeze axis {written} has size {dims[out.axis]}, not 1 "
                 f"(shape {_dims_str(dims)})",
                 ctx.context,
                 code=NUMTY_SHAPE,
             )
-            return ctx.default_return_type
-        chosen.append(norm)
-    return _ndarray_type(ctx, [d for i, d in enumerate(dims) if i not in chosen], dtype)
+        return ctx.default_return_type
+    if out is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, out, dtype)
 
 
 def _solve_expand_dims(
@@ -1077,26 +1112,22 @@ def _solve_expand_dims(
 ) -> Type:
     if not isinstance(axis, list):
         return ctx.default_return_type
-    ndim = len(dims)
-    total = ndim + len(axis)
-    normalized: list[int] = []
-    for ax in axis:
-        norm = ax + total if ax < 0 else ax
-        if not 0 <= norm < total:
+    shape, held = _carry(dims)
+    out = _rule_dims(_sr.expand_dims(shape, tuple(axis)), held)
+    if isinstance(out, Refusal):
+        if out.kind == "axis-out-of-range":
+            # The axis counts in the result, which has the new axes too.
             ctx.api.fail(
-                f"expand_dims axis {ax} is out of range for {ndim} dimensions "
+                f"expand_dims axis {out.axis} is out of range for {len(dims)} dimensions "
                 f"with {len(axis)} new axes (shape {_dims_str(dims)})",
                 ctx.context,
                 code=NUMTY_AXIS,
             )
-            return ctx.default_return_type
-        if norm in normalized:
-            _fail_duplicate_axis(ctx, "expand_dims", ax, axis, dims)
-            return ctx.default_return_type
-        normalized.append(norm)
-    out = list(dims)
-    for ax in sorted(normalized):
-        out.insert(ax, 1)
+        else:
+            _fail_axis_refusal(ctx, "expand_dims", out, axis, dims)
+        return ctx.default_return_type
+    if out is None:
+        return ctx.default_return_type
     return _ndarray_type(ctx, out, dtype)
 
 
@@ -1205,15 +1236,14 @@ def _swapaxes_solve(
     axis1: int,
     axis2: int,
 ) -> Type:
-    ndim = len(dims)
-    n1 = _check_axis(ctx, "swapaxes axis1", axis1, dims, ndim)
-    if n1 is None:
+    shape, held = _carry(dims)
+    out = _rule_dims(_sr.swapaxes(shape, axis1, axis2), held)
+    if isinstance(out, Refusal):
+        first = _normalized_axis(axis1, len(dims)) is None
+        _fail_axis_refusal(ctx, "swapaxes", out, [axis1, axis2], dims, "swapaxes axis1" if first else "swapaxes axis2")
         return ctx.default_return_type
-    n2 = _check_axis(ctx, "swapaxes axis2", axis2, dims, ndim)
-    if n2 is None:
+    if out is None:
         return ctx.default_return_type
-    out = list(dims)
-    out[n1], out[n2] = out[n2], out[n1]
     return _ndarray_type(ctx, out, dtype)
 
 
@@ -1270,40 +1300,6 @@ def swapaxes_method_hook(ctx: MethodContext) -> Type:
     return _swapaxes_solve(ctx, dims, dtype, ax1, ax2)
 
 
-def _moveaxis_permutation(
-    ndim: int, source: list[int], dest: list[int]
-) -> list[int] | None:
-    """Permutation for moveaxis: dest positions hold source axes."""
-    if len(source) != len(dest):
-        return None
-    if len(set(source)) != len(source):
-        return None
-    if len(set(dest)) != len(dest):
-        return None
-    # Normalize already done by caller; just validate range here.
-    for s in source:
-        if not 0 <= s < ndim:
-            return None
-    for d in dest:
-        if not 0 <= d < ndim:
-            return None
-    res: list[int | None] = [None] * ndim
-    for s, d in zip(source, dest):
-        if res[d] is not None:
-            return None
-        res[d] = s
-    remaining = [i for i in range(ndim) if i not in source]
-    it = iter(remaining)
-    for i in range(ndim):
-        if res[i] is None:
-            try:
-                res[i] = next(it)
-            except StopIteration:
-                return None
-    # res now holds original axis indices in new order
-    return [int(x) for x in res if x is not None]
-
-
 def _parse_shape_like(pair: tuple[Type, Expression | None] | None) -> list[int] | None:
     if pair is None:
         return None
@@ -1318,7 +1314,6 @@ def moveaxis_function_hook(ctx: FunctionContext) -> Type:
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
-    ndim = len(dims)
     # source and destination: formal names source, destination
     src_pair = _formal_pair(ctx, "source")
     dst_pair = _formal_pair(ctx, "destination")
@@ -1330,23 +1325,24 @@ def moveaxis_function_hook(ctx: FunctionContext) -> Type:
     dst_list = _parse_shape_like(dst_pair)
     if src_list is None or dst_list is None:
         return ctx.default_return_type
-    # Normalize
-    norm_src = _validate_axes(ctx, "moveaxis source", src_list, dims, unique=False)
-    if norm_src is None:
+    shape, held = _carry(dims)
+    out = _rule_dims(_sr.moveaxis(shape, tuple(src_list), tuple(dst_list)), held)
+    if isinstance(out, Refusal):
+        if out.kind == "axis-out-of-range":
+            # Report the argument the axis came from: the rule reads the
+            # sources first.
+            in_source = any(_normalized_axis(ax, len(dims)) is None for ax in src_list)
+            _fail_axis(ctx, "moveaxis source axis" if in_source else "moveaxis destination axis", out.axis, dims)
+        else:
+            ctx.api.fail(
+                f"moveaxis source {tuple(src_list)} and destination {tuple(dst_list)} "
+                f"must have same length and no duplicates",
+                ctx.context,
+                code=NUMTY_AXIS,
+            )
         return ctx.default_return_type
-    norm_dst = _validate_axes(ctx, "moveaxis destination", dst_list, dims, unique=False)
-    if norm_dst is None:
+    if out is None:
         return ctx.default_return_type
-    perm = _moveaxis_permutation(ndim, norm_src, norm_dst)
-    if perm is None:
-        ctx.api.fail(
-            f"moveaxis source {tuple(src_list)} and destination {tuple(dst_list)} "
-            f"must have same length and no duplicates",
-            ctx.context,
-            code=NUMTY_AXIS,
-        )
-        return ctx.default_return_type
-    out = [dims[i] for i in perm]
     return _ndarray_type(ctx, out, dtype)
 
 

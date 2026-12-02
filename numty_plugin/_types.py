@@ -27,8 +27,9 @@ if TYPE_CHECKING:
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from ._forms import (
     _DivForm, _LinForm, _MonoForm, _coeff_vars_to_form, _form_has_clash, _form_has_unknown, _form_mul,
-    _forms_provably_ne, _is_unknown_fullname, _lin_add, _lin_scale, _mono_normalize,
+    _form_has_site_unknown, _forms_provably_ne, _is_unknown_fullname, _lin_add, _lin_scale, _mono_normalize,
 )
+from ._rules import Dim, _compared
 from ._exprs import (
     _expr_constituents, _expr_str, _form_of, _seen_vars,
 )
@@ -256,6 +257,34 @@ def _same_own_size(a: int | Type, b: int | Type) -> bool:
     if b.fullname in _OWN_NAME_OF.get(a.id, ()) or a.fullname in _OWN_NAME_OF.get(b.id, ()):
         return True
     return False
+
+
+def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim:
+    """A dim of the plugin's as a size for a shaperules rule that compares sizes.
+
+    A literal is itself and a named size or a formula over names is its
+    canonical form, so the rule proves what the plugin's own algebra
+    proves (`N` is `N`, `N+1` is never `N`). An unknown minted at a call
+    site, a plain `int` and `Any` each go in as a name of their own:
+    nothing is proven from them. `held` remembers the object behind each
+    size, for `_rule_dim` to bring the answer back.
+    """
+    from numty_plugin import _resolve_dim
+    if isinstance(d, int):
+        return d
+    form = _resolve_dim(d) if isinstance(d, TypeVarType) else None
+    if form is not None and _form_has_site_unknown(form):
+        form = None
+    size = _compared(form)
+    if isinstance(size, int):
+        return size
+    held.setdefault(size, d)
+    return size
+
+
+def _rule_dim(size: object, held: dict[object, int | Type]) -> int | Type:
+    """A size of a rule's answer as the plugin's dim: see `_rule_size`."""
+    return size if isinstance(size, int) else held[size]
 
 
 def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:

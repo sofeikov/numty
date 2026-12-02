@@ -59,6 +59,17 @@ the averaged axis; `weights: F64[N] | None` is checked on its array
 member, and named sizes that differ are `numty-names`), `diff` (concrete lengths subtract, bad axes and
 negative orders error), `cumsum`/`cumprod` (shape-preserving).
 
+What each reduction refuses is read from
+[shaperules](https://github.com/sofeikov/shaperules) by the reduction's
+name, as NumPy has it: an axis out of range or named twice is an error
+for all of them; `mean`, `std`, `var`, `median` and `average` refuse
+`axis=0` on a 0-d array, where `sum`, `max` and `any` accept it;
+`axis=(0,)` on a 0-d array is an error for every one; `max`, `min`,
+`ptp`, `argmax` and their `nan` forms have no value for an axis with no
+elements (`np.max(x, axis=0)` of a `(0, 3)` array, unless `initial=` is
+given); and `average` of a `(0, 3)` array along axis 1 has no elements
+to divide by.
+
 ## Matmul family
 
 `matmul` solves inner dims and batch-broadcasts
@@ -220,8 +231,10 @@ one name (`(d, d) += (3, 3)`) and an `int` or unknown axis stay
 silent, and two different names are a `[numty-names]` report. Promotion matches
 NumPy (`np.result_type` over the full dtype matrix, plus weak Python
 and numpy scalars; a size taken from a shape, `X.shape[0]` or
-`len(X)`, is a Python `int`, so `X / len(X)` keeps `X`'s shape): float ufuncs pick the smallest float (`sqrt(uint8)`
-is `float16`), true division of ints is `float64` (`f32 / u8` stays
+`len(X)`, is a Python `int`, so `X / len(X)` keeps `X`'s shape): what a ufunc call returns is read from NumPy's own tables (`sqrt(uint8)`
+is `float16`, `hypot(int8, uint8)` is `float16`, `power` of two bool arrays is `int8`)
+for every ufunc of one or two inputs and one output, a call NumPy has no loop for
+(`floor` of a complex array, `bitwise_and` of a float one) is a `[numty-broadcast]` error, true division of ints is `float64` (`f32 / u8` stays
 `float32`), `rng(..., dtype=np.float32)` is honored, `clip` promotes
 across all operands, `linalg.solve` maps ints to `float64` and rejects
 `float16`, and reductions keep NumPy dtypes (`sum` of ints is `int64`,

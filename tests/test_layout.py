@@ -526,6 +526,7 @@ _LAYERS = (
     "_errors",
     "_dtypes",
     "_forms",
+    "_rules",
     "_unknowns",
     "_exprs",
     "_types",
