@@ -3706,6 +3706,22 @@ def _revealed_shape(note: str) -> str:
     return "(" + ", ".join(sizes) + ("," if len(sizes) == 1 else "") + ")"
 
 
+def test_reshape_into_a_multiple_of_the_elements() -> None:
+    # `N` elements into `(2*N, -1)`: half an element a row, and for N of
+    # 0 the -1 has no one value. numpy raises for every N. shaperules
+    # 0.5.1 proves it, and the plugin had an unknown for the -1. Found by
+    # the differential oracle.
+    result = run_mypy(FIXTURES / "bad_reshape_multiple.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [7, 8], result.stdout
+    for line, target in ((7, "(2*N, -1)"), (8, "(3*N, -1)")):
+        wanted = f"the other sizes never divide the number of elements (shapes (N,) vs {target})  [numty-shape]"
+        assert any(wanted in text for text in errors[line]), result.stdout
+    assert reveals_by_line(result)[9].startswith('"numpy.ndarray[tuple[N, Literal[1]], '), result.stdout
+    assert _run_fixture("bad_reshape_multiple.py") == ["ValueError"] * 8
+
+
 def test_reshape_of_an_unknown_total_is_not_an_error() -> None:
     # `x.reshape(2, -1).reshape(x.shape)`: the first reshape is (2, ?U),
     # and the second was reported as changing the total size, "2*?U ->

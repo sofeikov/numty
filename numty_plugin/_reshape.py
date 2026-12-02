@@ -409,6 +409,19 @@ def _solve_reshape(
                 [inferred if d == -1 else d for d in raw],
                 dtype,
             )
+        if (old_vars or new_vars) and isinstance(_reshape_answer(dims_old, raw), Refused):
+            # The rule proves it for sizes over names: no size makes the
+            # other sizes divide the number of elements. `P` elements
+            # into `(2*P, -1)` is half an element a row, and for `P` of
+            # 0 the -1 has no one value. Literal sizes have their own
+            # message, below.
+            ctx.api.fail(
+                f"reshape cannot infer -1: the other sizes never divide the number of elements "
+                f"(shapes {_dims_str(dims_old)} vs {raw_str})",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+            return ctx.default_return_type
         kept = _reshape_kept_axes(dims_old, raw)
         if kept is not None:
             return _ndarray_type(ctx, kept, dtype)
