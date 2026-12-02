@@ -1417,11 +1417,14 @@ def _asarray_dynamic(
     return _ndarray_type(ctx, dims, dtype)
 
 
-def _solve_ufunc(ctx: FunctionContext | MethodContext, name: str) -> Type:
+def _solve_ufunc(ctx: FunctionContext | MethodContext, name: str, integers: str | None = None) -> Type:
     """A one-input ufunc: the operand's shape, the dtype from numpy's table.
 
     `name` is the ufunc. For a function that is not a ufunc it is the
-    ufunc whose table the function follows (`absolute` for `np.real`).
+    ufunc whose table the function follows (`absolute` for `np.real`),
+    and `integers` the one type it returns for a bool or an integer
+    operand where that ufunc returns another (`np.sinc` multiplies by pi
+    first: float64, where `np.sin` of int8 is float16).
     """
     pairs = _all_positionals_expanded(ctx)
     if pairs is None:
@@ -1430,10 +1433,10 @@ def _solve_ufunc(ctx: FunctionContext | MethodContext, name: str) -> Type:
         return ctx.default_return_type
     if _formal_pair(ctx, "where") is not None:
         return ctx.default_return_type
-    dist = _distribute_solve([pairs[0][0]], lambda t: _ufunc_types(ctx, name, t))
+    dist = _distribute_solve([pairs[0][0]], lambda t: _ufunc_types(ctx, name, t, integers))
     if dist is not None:
         return _apply_out_dtype(ctx, dist)
-    return _apply_out_dtype(ctx, _ufunc_types(ctx, name, pairs[0][0]))
+    return _apply_out_dtype(ctx, _ufunc_types(ctx, name, pairs[0][0], integers))
 
 
 _FAMILY_WORD = {"b": "bool", "i": "integer", "u": "integer", "f": "float", "c": "complex"}
@@ -1449,7 +1452,9 @@ def _no_loop(ctx: FunctionContext | MethodContext, name: str, what: str) -> Type
     return ctx.default_return_type
 
 
-def _ufunc_types(ctx: FunctionContext | MethodContext, name: str, tp: Type) -> Type:
+def _ufunc_types(
+    ctx: FunctionContext | MethodContext, name: str, tp: Type, integers: str | None = None
+) -> Type:
     part = _parts_or_unpack(tp) or _known_rank_parts(tp)
     whole_var = None
     if part is None:
@@ -1465,6 +1470,8 @@ def _ufunc_types(ctx: FunctionContext | MethodContext, name: str, tp: Type) -> T
                 return ctx.default_return_type
             if out == _NO_LOOP:
                 return _no_loop(ctx, name, f"{_short_name(key[1])} inputs")
+            if integers is not None and _kind_of(key[1]) in ("b", "i", "u"):
+                out = integers
             dtype = _construct_dtype(ctx, out)
             if dtype is None:
                 return ctx.default_return_type
@@ -1487,6 +1494,9 @@ def _ufunc_types(ctx: FunctionContext | MethodContext, name: str, tp: Type) -> T
         # No loop for the whole family: floor of a complex array, invert
         # of a float one, negative of a bool one.
         return _no_loop(ctx, name, f"{_FAMILY_WORD[family]} inputs")
+    if integers is not None and family in ("b", "i", "u"):
+        fixed = _construct_dtype(ctx, integers)
+        return _out(fixed) if fixed is not None else ctx.default_return_type
     # `np.intp` is read as int64 (issue #223).
     exact = _loose_dtype_name(dtype)
     if exact is not None:
@@ -1514,9 +1524,9 @@ def _ufunc_types(ctx: FunctionContext | MethodContext, name: str, tp: Type) -> T
     return _out(ctx.api.named_generic_type(DTYPE_FULLNAME, [AnyType(TypeOfAny.special_form)]))
 
 
-def ufunc_function_hook(ctx: FunctionContext, like: str) -> Type:
-    """A numpy function that is not a ufunc and types like the ufunc `like`."""
-    return _solve_ufunc(ctx, like)
+def ufunc_function_hook(ctx: FunctionContext, like: str, integers: str | None = None) -> Type:
+    """A numpy function that is not a ufunc and types like the ufunc `like`: see `_solve_ufunc`."""
+    return _solve_ufunc(ctx, like, integers)
 
 
 def _solve_round(

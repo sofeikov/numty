@@ -1889,7 +1889,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "append": append_function_hook,
             "insert": insert_function_hook,
             "delete": delete_function_hook,
-            "sinc": partial(ufunc_function_hook, like="sin"),
+            "sinc": partial(ufunc_function_hook, like="sin", integers="numpy.float64"),
         },
         "numpy.lib._histograms_impl": {"histogram": histogram_function_hook},
         "numpy.lib._nanfunctions_impl": {
