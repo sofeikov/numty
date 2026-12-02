@@ -600,7 +600,19 @@ def _ufunc_method_dtype(ctx: FunctionContext | MethodContext, operand_dtype: Typ
     result = _ufunc_method_result(str(name.value), _dtype_family(operand_dtype), _dtype_fullname(operand_dtype))
     if result == _SAME:
         return operand_dtype
-    if result is None or result == _NO_LOOP:
+    if result == _NO_LOOP:
+        # numpy raises TypeError: the ufunc's result is another type than
+        # its operands, so it cannot be fed back in (`np.less.reduce` of
+        # an int array), or it has no loop for the type at all
+        # (`np.bitwise_and.reduce` of a float one).
+        shown = (_dtype_fullname(operand_dtype) or "").rsplit(".", 1)[-1] or "these"
+        ctx.api.fail(
+            f"ufunc '{name.value}' cannot be reduced over {shown} elements",
+            ctx.context,
+            code=NUMTY_BROADCAST,
+        )
+        return _ufunc_any_dtype()
+    if result is None:
         return _ufunc_any_dtype()
     dtype = _construct_dtype(ctx, result)
     return dtype if dtype is not None else _ufunc_any_dtype()
