@@ -328,3 +328,42 @@ def _ufunc_promotes(name: str) -> bool:
             return False
         found = True
     return found
+
+
+@cache
+def _ufunc_method_result(name: str, family: str | None, exact: str | None) -> str | None:
+    """What `ufunc.reduce`, `.accumulate` and `.reduceat` return for an operand.
+
+    Read from shaperules' table for the ufunc's methods, which is not
+    the table of its calls: `np.add.reduce` of int8 is int64.
+
+    Args:
+        name: The ufunc's numpy name.
+        family: The operand's family (b, i, u, f, c) when it is known.
+        exact: The operand's dtype fullname when it is known exactly.
+
+    Returns:
+        `_SAME` for the operand's own dtype, a dtype fullname, `_NO_LOOP`
+        where numpy has no such reduction, None when nothing is known:
+        the exact answer for an exact type, else the answer every type
+        of the family shares.
+    """
+    def cell(member: str) -> str | None:
+        answer = _rules.ufunc_method_dtype(name, member)
+        if isinstance(answer, Known):
+            return _NUMPY + answer.value
+        return _NO_LOOP if isinstance(answer, Refused) else None
+
+    rule_name = _rule_name(exact) if exact is not None else None
+    if rule_name is not None:
+        found = cell(rule_name)
+        return _SAME if found == exact else found
+    members = _FAMILY_MEMBERS.get(family or "", ())
+    cells = {member: cell(member) for member in members}
+    if not cells or None in cells.values():
+        return None
+    results = set(cells.values())
+    if all(found == _NUMPY + member for member, found in cells.items()):
+        return _SAME
+    return results.pop() if len(results) == 1 else None
+
