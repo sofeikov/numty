@@ -3513,6 +3513,27 @@ def test_stack_ok_clean() -> None:
     assert "error:" not in result.stdout
 
 
+def test_slice_lengths_come_from_shaperules() -> None:
+    # A slice with literal bounds over an axis that is a name: the length
+    # is shaperules' `slice_length`. It proves one where one holds for
+    # every size of the axis, which the plugin did only for a unit step:
+    # `N` by `::2` is `(N+1)//2`, and `N+2` by `-2:` is 2. The plugin had
+    # an unknown for both. Where the length depends on the size (`N` by
+    # `:3`) it is still an unknown. The fixture checks the formulas on
+    # numpy for several N.
+    result = run_mypy(FIXTURES / "slice_lengths_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    lengths = {
+        7: "(N+1)//2", 8: "(N+2)//3", 9: "N", 10: "(N+1)//2", 11: "N+1", 12: "N", 13: "Literal[2]",
+        14: "(N+1)//2+1", 15: "N-2", 16: "?U@16", 17: "?U@17",
+    }
+    assert sorted(notes) == sorted(lengths), result.stdout
+    for line, length in lengths.items():
+        assert notes[line].startswith(f'"numpy.ndarray[tuple[{length}], '), (line, notes[line])
+    assert _run_fixture("slice_lengths_ok.py") == ["lengths hold"]
+
+
 def test_three_arrays_promote_together() -> None:
     # numpy promotes the items of a join all at once. A fold over pairs is
     # wider for some mixes and depends on the order: int8 with uint8 is
