@@ -3605,6 +3605,29 @@ def _revealed_dtype(note: str) -> str:
     return named.group(1)
 
 
+def test_ufunc_method_with_no_loop_is_an_error() -> None:
+    # `np.less.reduce` of an int array raises TypeError: the bool result
+    # cannot be compared with an int again. shaperules' table for the
+    # methods says which reductions numpy does not have, and the plugin
+    # typed them `dtype[Any]` without a word. The fixture makes each call.
+    result = run_mypy(FIXTURES / "bad_ufunc_method_no_loop.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    wording = {
+        7: "ufunc 'less' cannot be reduced over int8 elements",
+        8: "ufunc 'equal' cannot be reduced over float64 elements",
+        9: "ufunc 'bitwise_and' cannot be reduced over float64 elements",
+        10: "ufunc 'subtract' cannot be reduced over bool elements",
+    }
+    assert sorted(errors) == sorted(wording), result.stdout
+    for line, text in wording.items():
+        assert any(f"{text}  [numty-broadcast]" in found for found in errors[line]), result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("bad_ufunc_method_no_loop.py")
+    assert ran[:4] == ["TypeError"] * 4, ran
+    assert [_revealed_dtype(notes[11]), _revealed_dtype(notes[12])] == ran[4:], result.stdout
+
+
 def test_ufunc_method_dtypes_are_numpys() -> None:
     # `np.add.reduce`, `.accumulate` and `.reduceat` read shaperules' table
     # for the methods, which numpy generated. The plugin had three sets of
