@@ -17,8 +17,8 @@ from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _promote_many, _promote_strong, _promote_weak, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
-from ._rules import Doubt, Known, Refused, _sr
-from ._types import _dim_str, _named_size, _rule_dim, _rule_size
+from ._rules import Known, Refused, _sr
+from ._types import _rule_dim, _rule_size
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
     _fold_int, _has_unpack, _int_value, _ndarray_parts, _ndarray_type,
@@ -71,7 +71,7 @@ from ._linalg import (
 from ._broadcast_core import (
     _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name, _merge_unpack_dims,
     _solve_broadcast, _whole_shape_operands, _whole_shape_type, _whole_shape_var,
-    _broadcast_clash, _doubtful_axis, _settle_broadcast,
+    _broadcast_clash, _broadcast_columns, _settle_broadcast,
 )
 
 def _broadcast_result(
@@ -748,66 +748,6 @@ def _broadcast_shapes(
             return None
         dims = merged
     return dims
-
-
-def _broadcast_columns(
-    ctx: FunctionContext | MethodContext, shapes: list[list[int | Type]], op: str
-) -> list[int | Type] | None:
-    """Broadcast three or more shapes, each axis read across all of them.
-
-    The rule is shaperules' `broadcast`. A pairwise merge forgets what
-    an earlier pair met: `2` with `N+1` is an unknown, and that unknown
-    with another `N+1` is the name, so `np.where(c, x, y)` of `(M, 2)`,
-    `(N+1,)` and `(N+1,)` came out `(M, N+1)` where numpy gives
-    `(M, 2)`. And two literals that never fit could hide behind a name
-    met first (issue #183). The rule sees the whole column.
-
-    For a column it could not decide, the plugin's policy for a pair
-    (`_doubtful_axis`) is applied along the column, and a column with a
-    literal other than 1 in it gets no name: it is an unknown, as a
-    literal against a name is for two operands (issue #138).
-    """
-    from numty_plugin import _fresh_unknown
-    held: dict[object, int | Type] = {}
-    answer = _sr.broadcast(*(tuple(_rule_size(d, held) for d in shape) for shape in shapes))
-    listing = ", ".join(_dims_str(shape) for shape in shapes)
-
-    def clash(k: int, sizes: tuple[object, ...]) -> None:
-        x, y = (_rule_dim(size, held) for size in sizes)
-        ctx.api.fail(
-            f"{op} shapes disagree: broadcast shapes disagree at trailing axis {k}: "
-            f"{_dim_str(x)} vs {_dim_str(y)} (shapes {listing})",
-            ctx.context,
-            code=NUMTY_BROADCAST,
-        )
-
-    if isinstance(answer, Known):
-        return [_rule_dim(size, held) for size in answer.value]
-    if isinstance(answer, Refused):
-        axis = answer.refusal.axis
-        assert axis is not None
-        clash(-axis - 1, answer.refusal.sizes)
-        return None
-    assert answer.partial is not None
-    out: list[int | Type] = [0] * len(answer.partial)
-    for k, part in enumerate(reversed(answer.partial)):
-        if not isinstance(part, Doubt):
-            out[-k - 1] = _rule_dim(part, held)
-            continue
-        if isinstance(part.likely, Refused):
-            clash(k, part.likely.refusal.sizes)
-            return None
-        column = [shape[-k - 1] for shape in shapes if len(shape) > k]
-        column = [d for d in column if not (isinstance(d, int) and d == 1)]
-        settled = column[0]
-        for other in column[1:]:
-            if _dim_eq(settled, other) or _same_own_size(settled, other):
-                continue
-            settled = _doubtful_axis(ctx, settled, other, k, [], [], listing)
-        if any(isinstance(d, int) for d in column) and _named_size(settled):
-            settled = _fresh_unknown(ctx, "bcast", k)
-        out[-k - 1] = settled
-    return out
 
 
 def _specs_dtype(
