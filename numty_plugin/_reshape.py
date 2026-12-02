@@ -609,8 +609,17 @@ def _all_positionals_expanded(
             seen_star.add(id(expr))
             proper = get_proper_type(tp)
             if isinstance(proper, TupleType):
-                for item in proper.items:
-                    out.append((item, None))
+                # A starred display (`*(2, n * m)`) spells each item:
+                # keep its expression, so a size written as arithmetic
+                # is read as one, as it is without the star.
+                written: list[Expression | None] = [None] * len(proper.items)
+                if (
+                    isinstance(expr, (TupleExpr, ListExpr))
+                    and len(expr.items) == len(proper.items)
+                    and not any(isinstance(item, StarExpr) for item in expr.items)
+                ):
+                    written = list(expr.items)
+                out.extend(zip(proper.items, written))
             else:
                 return None
         elif kind == ARG_STAR2:
