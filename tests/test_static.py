@@ -3683,6 +3683,19 @@ def _revealed_shape(note: str) -> str:
     return "(" + ", ".join(sizes) + ("," if len(sizes) == 1 else "") + ")"
 
 
+def test_reshape_of_an_unknown_total_is_not_an_error() -> None:
+    # `x.reshape(2, -1).reshape(x.shape)`: the first reshape is (2, ?U),
+    # and the second was reported as changing the total size, "2*?U ->
+    # M*N", from the literal factor alone. An unknown size can hold any
+    # number of elements. Found by the differential oracle (seed 20).
+    result = run_mypy(FIXTURES / "reshape_unknown_total_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    assert notes[8].startswith('"numpy.ndarray[tuple[Literal[2], ?U@7], '), result.stdout
+    assert notes[9].startswith('"numpy.ndarray[tuple[M, N], '), result.stdout
+    assert _run_fixture("reshape_unknown_total_ok.py") == ["(4, 3)"]
+
+
 def test_starred_display_is_a_requested_shape() -> None:
     # `x.reshape(*(2, n * m))`: the items of a starred display came in as
     # types alone, so a size written as arithmetic was a plain `int` and

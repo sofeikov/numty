@@ -455,7 +455,12 @@ def _solve_reshape(
         # that (N+1, 2) spells as a literal, and an unknown may hide any.
         both_formed = old_form is not None and new_form is not None
         literal_only = all(_is_bare_name_dim(d) for d in [*dims_old, *raw])
-        if size_new != size_old and not forms_equal and (both_formed or literal_only):
+        # A shape with an unknown size (`?U`, from an earlier reshape or a
+        # mask) can hold any number of elements: its literal factors say
+        # nothing about the total. `(2, ?U)` into `(P, N)` is what
+        # `x.reshape(2, -1).reshape(x.shape)` asks, and it is valid.
+        open_total = _has_unknown_dim(dims_old) or _has_unknown_dim(raw)
+        if size_new != size_old and not forms_equal and (both_formed or literal_only) and not open_total:
             if old_form is not None and new_form is not None:
                 ctx.api.fail(
                     f"reshape changes total size: {_expr_str(old_form)} -> "
