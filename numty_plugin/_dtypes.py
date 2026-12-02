@@ -197,13 +197,8 @@ def _ufunc_cell(name: str, operands: tuple[str | type, ...]) -> str | None:
 @cache
 def _ufunc_arity(name: str) -> int | None:
     """How many inputs a ufunc takes, 1 or 2, else None when it is not covered."""
-    if name not in _UFUNC_NAMES:
-        return None
-    try:
-        _rules.ufunc_dtypes(name, "float64")
-    except ValueError:
-        return 2
-    return 1
+    arity = _rules.ufunc_arity(name)
+    return None if arity is None else arity[0]
 
 
 def _ufunc_dtype(name: str, specs: Sequence[tuple[str, str]]) -> str | None:

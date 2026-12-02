@@ -158,7 +158,7 @@ def _reduced_dims(
         return out
     if not report or _fail_axis_refusal(ctx, op, out, axis or [], dims):
         return None
-    if out.kind == "reduce-empty":
+    if out.kind in ("reduce-empty", "quantile-empty"):
         ctx.api.fail(
             f"{op} has no value for an axis with no elements (shape {_dims_str(dims)})",
             ctx.context,
@@ -1194,21 +1194,16 @@ def percentile_function_hook(ctx: FunctionContext) -> Type:
     keepdims = _fold_flag(_formal_pair(ctx, "keepdims"))
     if keepdims is None:
         keepdims = False
-    ndim = len(dims_a)
-    if axis in ("absent", "none"):
-        remaining: list[int | Type] = [1] * ndim if keepdims else []
-    else:
-        assert isinstance(axis, list)
-        normed = _validate_axes(ctx, "percentile", axis, dims_a, unique=False)
-        if normed is None:
-            return ctx.default_return_type
-        if len(set(normed)) != len(normed):
-            return ctx.default_return_type
-        removed = set(normed)
-        if keepdims:
-            remaining = [1 if i in removed else d for i, d in enumerate(dims_a)]
-        else:
-            remaining = [d for i, d in enumerate(dims_a) if i not in removed]
+    # The axes are shaperules' `reduce_shape`, by the function's own
+    # name: the four differ (an empty reduction is an IndexError for
+    # quantile and percentile, and NaN for their nan twins).
+    name = getattr(getattr(ctx.context, "callee", None), "name", None)
+    if name not in ("percentile", "quantile", "nanpercentile", "nanquantile"):
+        name = "percentile"
+    wanted = axis if isinstance(axis, list) else None
+    remaining = _reduced_dims(ctx, name, dims_a, wanted, keepdims)
+    if remaining is None:
+        return ctx.default_return_type
     ks = _dtype_kind_size(dtype_a)
     if ks is None:
         return ctx.default_return_type

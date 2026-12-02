@@ -22,12 +22,11 @@ import shaperules as _sr
 from shaperules import Doubt, Known, Refusal, Refused, Unknown  # noqa: F401 (Doubt: for the solvers)
 from shaperules.dims import normalize as _normalize
 
-from shaperules import AnyDim, Dim, Form  # noqa: F401 (AnyDim: for the solvers)
+from shaperules import AnyDim, Dim, Form, Outcome, Shape  # noqa: F401 (for the solvers)
 from shaperules.forms import names as _names  # noqa: F401
 
 if TYPE_CHECKING:
     from mypy.types import Type
-    from shaperules import Outcome, Shape
 
 _REDUCTIONS = frozenset(_sr.reduce_shape_names())
 
@@ -110,15 +109,11 @@ def _rule_dims(
 def _reduction_answer(op: str, shape: Shape, axis: int | tuple[int, ...] | None, keepdims: bool) -> Outcome[Shape]:
     """The shape a reduction leaves, by the reduction's numpy name.
 
-    A name shaperules has no entry for (`reduce` of a ufunc, `nanargmax`)
-    gets the rule of `np.sum`, or of `np.argmax` for an `arg` reduction.
+    A name shaperules has no entry for (`reduce` of a ufunc) gets the
+    rule of `np.sum`.
     """
     if op in _REDUCTIONS:
         return _sr.reduce_shape(op, shape, axis, keepdims)
-    if "arg" in op:
-        if isinstance(axis, tuple):
-            return _sr.reduce_shape("argmax", shape, axis, keepdims)
-        return _sr.arg_reduce(shape, axis, keepdims)
     return _sr.reduce(shape, axis, keepdims)
 
 
