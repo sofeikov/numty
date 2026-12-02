@@ -751,6 +751,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
+    { name = "shaperules" },
 ]
 
 [package.dev-dependencies]
@@ -767,7 +768,10 @@ docs = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "numpy", specifier = ">=2.5" }]
+requires-dist = [
+    { name = "numpy", specifier = ">=2.5" },
+    { name = "shaperules", specifier = ">=0.4.0" },
+]
 
 [package.metadata.requires-dev]
 dev = [
@@ -974,6 +978,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/b9/ab/d8e407669ffe5014429baf780c2df47e001968a6e4c17f615e2e7b13a9ba/ruff-0.17.4-py3-none-win32.whl", hash = "sha256:3971a78cba76298b284c8321e6d40d93045ed348bec5c369d85099efc97fb7cf", size = 9931993, upload-time = "2026-11-05T18:52:11.169Z" },
     { url = "https://files.pythonhosted.org/packages/bd/15/42af8a72d8946e3c9efd2bbf6641e462b6832783b0d043d63ef5b280ba7f/ruff-0.17.4-py3-none-win_amd64.whl", hash = "sha256:67c5a894fc054cf41f75f7afa24815de5a74329d97634126c2a1015740ff4e8c", size = 10292922, upload-time = "2026-11-05T18:52:13.436Z" },
     { url = "https://files.pythonhosted.org/packages/68/9e/f1dbffcfb8ff25dadbc21f87a8b73c3848abe4abada9d4b08ccef8bec40c/ruff-0.17.4-py3-none-win_arm64.whl", hash = "sha256:181ae38a9a8fb94925bf7d0794327b48d7fd7f4b50cfd84c0e999cc09ef8d131", size = 9889396, upload-time = "2026-11-05T18:52:15.549Z" },
+]
+
+[[package]]
+name = "shaperules"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/65/62/c4bdd6e01fbb780adf76263719e2a7a5ed07ac7196bfc5a5bcdef75b5e4a/shaperules-0.4.0.tar.gz", hash = "sha256:998f60127cb778bd2cb78aa394a8114a0d4fc16d110947f112cce6f63e230fe1", size = 188172, upload-time = "2026-12-02T07:16:57.686Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7b/e5/a1f619b5f72f82dad9a07b8f86146ca774b1618a56386f123ed0b8a9fc4b/shaperules-0.4.0-py3-none-any.whl", hash = "sha256:a0c4441a9f9d107ca851f11a9e6ca969fe846f87294536c3403f039e7dd22148", size = 42154, upload-time = "2026-12-02T07:16:56.446Z" },
 ]
 
 [[package]]

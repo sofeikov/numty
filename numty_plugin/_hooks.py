@@ -1830,7 +1830,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "append": append_function_hook,
             "insert": insert_function_hook,
             "delete": delete_function_hook,
-            "sinc": partial(ufunc_function_hook, group="float"),
+            "sinc": partial(ufunc_function_hook, like="sin", integers="numpy.float64"),
         },
         "numpy.lib._histograms_impl": {"histogram": histogram_function_hook},
         "numpy.lib._nanfunctions_impl": {
@@ -1872,13 +1872,13 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "tri": tri_function_hook,
         },
         "numpy.lib._type_check_impl": {
-            "imag": partial(ufunc_function_hook, group="real"),
-            "real": partial(ufunc_function_hook, group="real"),
+            "imag": partial(ufunc_function_hook, like="absolute"),
+            "real": partial(ufunc_function_hook, like="absolute"),
             "nan_to_num": copy_function_hook,
         },
         "numpy.lib._ufunclike_impl": {
-            "isneginf": partial(ufunc_function_hook, group="bool"),
-            "isposinf": partial(ufunc_function_hook, group="bool"),
+            "isneginf": partial(ufunc_function_hook, like="isinf"),
+            "isposinf": partial(ufunc_function_hook, like="isinf"),
         },
         "numpy.linalg._linalg": {
             # numpy.linalg.tensordot is np.tensordot with keyword-only

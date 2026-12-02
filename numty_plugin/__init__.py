@@ -28,8 +28,7 @@ from ._trace import (  # noqa: F401
 )
 from ._dtypes import (  # noqa: F401
     _DATETIME_FULLNAMES, _DTYPE_BASE, _DTYPE_INFO, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
-    _NAME_OF_KIND_SIZE, _UFUNC_ABS, _UFUNC_BINARY_BOOL, _UFUNC_BINARY_FLOAT, _UFUNC_BINARY_PROMOTE,
-    _UFUNC_BOOL, _UFUNC_FLOAT, _UFUNC_KEEP, _UFUNC_NO_COMPLEX, _UFUNC_REAL, _WEAK_DEFAULT,
+    _NAME_OF_KIND_SIZE, _WEAK_DEFAULT,
     _WEAK_SCALARS, _datetime_string_kind, _promote_strong, _promote_weak,
 )
 from ._forms import (  # noqa: F401
@@ -78,10 +77,10 @@ from ._broadcast import (  # noqa: F401
     _apply_ndmin, _asarray_array_type, _broadcast_dims, _broadcast_dims_unpack, _broadcast_result,
     _broadcast_shapes, _broadcast_to_compatible, _broadcast_to_types, _clip_types, _combine_specs,
     _compare_types, _display_element_kind, _is_bool_operand, _is_builtin_int, _is_plain_bool,
-    _logical_types, _merge_shape_lists, _operand_spec, _smallest_float, _solve_asarray,
+    _logical_types, _merge_shape_lists, _operand_spec, _solve_asarray,
     _solve_broadcast_to, _solve_clip, _solve_round, _solve_truediv_pair, _solve_ufunc,
-    _solve_ufunc_binary_bool, _solve_ufunc_binary_float, _solve_where, _specs_dtype, _truediv_types,
-    _ufunc_bool_types, _ufunc_call_solve, _ufunc_float_types, _ufunc_name, _ufunc_types,
+    _solve_ufunc_binary, _solve_where, _specs_dtype, _truediv_types,
+    _ufunc_binary_types, _ufunc_call_solve, _ufunc_name, _ufunc_types,
     _where_types, angle_function_hook, asarray_function_hook, broadcast_method_hook,
     broadcast_to_function_hook, clip_function_hook, clip_method_hook, compare_method_hook,
     divmod_function_hook, divmod_method_hook, floordiv_mod_pow_method_hook, inplace_method_hook,
@@ -166,7 +165,7 @@ from ._reshape import (  # noqa: F401
     _construct_datetime_dtype, _weak_name, _scalar_key, _promote_dtypes, _promote_all,
     _solve_squeeze, _solve_expand_dims, reshape_method_hook, reshape_function_hook,
     transpose_method_hook, transpose_function_hook, _swapaxes_solve, swapaxes_function_hook,
-    swapaxes_method_hook, _moveaxis_permutation, _parse_shape_like, moveaxis_function_hook,
+    swapaxes_method_hook, _parse_shape_like, moveaxis_function_hook,
     rollaxis_function_hook, _matrix_transpose_solve, matrix_transpose_function_hook,
     mt_attribute_hook, permute_dims_function_hook, append_function_hook, insert_function_hook,
     delete_function_hook, squeeze_method_hook, squeeze_function_hook, expand_dims_function_hook,

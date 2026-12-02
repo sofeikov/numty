@@ -35,7 +35,10 @@ def _ensure_batch() -> None:
     if _BATCH_READY:
         return
     _BATCH_READY = True
-    files = sorted(FIXTURES.glob("*.py"))
+    # Not the files a test writes and removes while it runs
+    # (`_tmp_expr_bad.py`): another worker's batch could list one and
+    # find it gone, and mypy then stops with "Cannot read file".
+    files = sorted(path for path in FIXTURES.glob("*.py") if not path.name.startswith("_tmp_"))
     if not files:
         return
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
@@ -3510,6 +3513,260 @@ def test_stack_ok_clean() -> None:
     assert "error:" not in result.stdout
 
 
+def test_quantiles_numpy_refuses() -> None:
+    # The quantile reductions ask shaperules' `reduce_shape` by their own
+    # names. quantile and percentile of an axis with no elements raise
+    # IndexError and were typed as if valid; an axis named twice raises
+    # and was passed over; an error named the function "percentile"
+    # whichever of the four it was. The nan twins return NaN for an
+    # empty axis. The fixture makes each call on numpy.
+    result = run_mypy(FIXTURES / "bad_quantile_rules.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    wording = {
+        12: "quantile has no value for an axis with no elements (shape (0, 3))  [numty-shape]",
+        13: "percentile has no value for an axis with no elements (shape (0, 3))  [numty-shape]",
+        14: "quantile axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]",
+        15: "quantile has duplicate axis 0 in (0, 0) (shape (2, 3))  [numty-axis]",
+    }
+    assert sorted(errors) == sorted(wording), result.stdout
+    for line, text in wording.items():
+        assert any(text in found for found in errors[line]), result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("bad_quantile_rules.py")
+    assert ran[:4] == ["IndexError", "IndexError", "AxisError", "ValueError"], ran
+    for line, shape in zip((16, 17, 18), ran[4:]):
+        assert _revealed_shape(notes[line]) == shape, (line, notes[line], shape)
+
+
+def test_slice_lengths_come_from_shaperules() -> None:
+    # A slice with literal bounds over an axis that is a name: the length
+    # is shaperules' `slice_length`. It proves one where one holds for
+    # every size of the axis, which the plugin did only for a unit step:
+    # `N` by `::2` is `(N+1)//2`, and `N+2` by `-2:` is 2. The plugin had
+    # an unknown for both. Where the length depends on the size (`N` by
+    # `:3`) it is still an unknown. The fixture checks the formulas on
+    # numpy for several N.
+    result = run_mypy(FIXTURES / "slice_lengths_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    lengths = {
+        7: "(N+1)//2", 8: "(N+2)//3", 9: "N", 10: "(N+1)//2", 11: "N+1", 12: "N", 13: "Literal[2]",
+        14: "(N+1)//2+1", 15: "N-2", 16: "?U@16", 17: "?U@17",
+    }
+    assert sorted(notes) == sorted(lengths), result.stdout
+    for line, length in lengths.items():
+        assert notes[line].startswith(f'"numpy.ndarray[tuple[{length}], '), (line, notes[line])
+    assert _run_fixture("slice_lengths_ok.py") == ["lengths hold"]
+
+
+def test_three_arrays_promote_together() -> None:
+    # numpy promotes the items of a join all at once. A fold over pairs is
+    # wider for some mixes and depends on the order: int8 with uint8 is
+    # int16, and int16 with float16 is float32, but the three are float16.
+    # The promotion is shaperules' `promote_all`, checked against numpy for
+    # every combination of four element types.
+    result = run_mypy(FIXTURES / "promote_many_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    f16 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._16Bit]]"
+    assert notes[7] == f'"numpy.ndarray[tuple[Literal[3], Literal[3]], {f16}]"', result.stdout
+    assert notes[8] == notes[7], result.stdout
+    assert notes[9] == f'"numpy.ndarray[tuple[Literal[9]], {f16}]"', result.stdout
+    assert "signedinteger[numpy._typing._nbit_base._16Bit]" in notes[10], result.stdout
+    assert "numpy.float64" in notes[11] or "_64Bit" in notes[11], result.stdout
+    assert notes[12] == f'"numpy.ndarray[tuple[Literal[3]], {f16}]"', result.stdout
+    assert _run_fixture("promote_many_ok.py") == ["float16", "float16", "float16", "int16", "float64", "float16"]
+
+
+def _revealed_dtype(note: str) -> str:
+    """numpy's name for the element type of a revealed array or scalar."""
+    families = (("unsignedinteger", "uint"), ("signedinteger", "int"), ("floating", "float"))
+    for family, prefix in families:
+        sized = re.search(family + r"\[numpy\._typing\._nbit_base\._(\d+)Bit\]", note)
+        if sized is not None:
+            return prefix + sized.group(1)
+    named = re.search(r"numpy\.(bool|float64|complex128)\b", note)
+    assert named is not None, note
+    return named.group(1)
+
+
+def test_ufunc_dtypes_are_numpys() -> None:
+    # What a ufunc returns for its operand types is read from shaperules'
+    # tables, which are generated from numpy. Every reveal is compared with
+    # the dtype numpy gives for the same call when the fixture runs. The
+    # calls are ones the plugin had no answer for (arcsinh, deg2rad, the
+    # bitwise ufuncs, gcd, copysign, float_power, heaviside), two it had
+    # wrong (sqrt of True, absolute of a complex scalar) and ones it had
+    # right.
+    result = run_mypy(FIXTURES / "ufunc_table_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("ufunc_table_ok.py")
+    lines = range(11, 31)
+    assert sorted(notes) == list(lines), result.stdout
+    assert len(ran) == len(lines), ran
+    for line, dtype in zip(lines, ran):
+        assert _revealed_dtype(notes[line]) == dtype, (line, notes[line], dtype)
+    # Arrays keep their shape, scalars stay scalars.
+    assert notes[11].startswith('"numpy.ndarray[tuple[Literal[3]], '), result.stdout
+    assert notes[23] == '"numpy.floating[numpy._typing._nbit_base._16Bit]"', result.stdout
+    assert notes[24] == '"numpy.float64"', result.stdout
+
+
+def test_ufunc_with_no_loop_is_an_error() -> None:
+    # numpy raises TypeError when a ufunc has no loop for the operand
+    # types. Which calls those are is read from the same tables, and the
+    # fixture makes each call to see the TypeError.
+    result = run_mypy(FIXTURES / "bad_ufunc_no_loop.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    wording = {
+        11: "ufunc 'positive' not supported for bool inputs",
+        12: "ufunc 'negative' not supported for bool inputs",
+        13: "ufunc 'floor' not supported for complex inputs",
+        14: "ufunc 'invert' not supported for float inputs",
+        15: "ufunc 'bitwise_count' not supported for float inputs",
+        16: "numpy boolean subtract is not supported, use bitwise_xor instead",
+        17: "ufunc 'hypot' not supported for complex inputs",
+        18: "ufunc 'bitwise_and' not supported for int64 with uint64: they have no common integer type",
+        19: "ufunc 'gcd' not supported for float inputs",
+        20: "ufunc 'copysign' not supported for complex inputs",
+        21: "ufunc 'ldexp' not supported for a float second operand",
+        22: "ufunc 'sign' not supported for bool inputs",
+    }
+    assert sorted(errors) == sorted(wording), result.stdout
+    for line, text in wording.items():
+        assert len(errors[line]) == 1, result.stdout
+        assert f"{text}  [numty-broadcast]" in errors[line][0], result.stdout
+    assert _run_fixture("bad_ufunc_no_loop.py") == ["TypeError"] * len(wording)
+
+
+def _revealed_shape(note: str) -> str:
+    """The shape of a revealed array as numpy prints it; `()` for a scalar."""
+    if "numpy.ndarray[" not in note:
+        return "()"
+    inner = note.split("numpy.ndarray[tuple[", 1)[1].split("], numpy.dtype", 1)[0]
+    sizes = re.findall(r"Literal\[(\d+)\]", inner)
+    return "(" + ", ".join(sizes) + ("," if len(sizes) == 1 else "") + ")"
+
+
+def test_reductions_numpy_refuses() -> None:
+    # What each reduction refuses is shaperules' `reduce_shape`, which is
+    # held against the numpy function of each name. median and average
+    # refuse axis 0 of a 0-d array as mean does; a tuple (0,) is not the
+    # single axis 0; max, min, ptp and argmax have no value for an empty
+    # axis; average has none for an empty result. The fixture makes each
+    # call on numpy to see the exception.
+    result = run_mypy(FIXTURES / "bad_reduction_rules.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    empty = "has no value for an axis with no elements (shape (0, 3))  [numty-shape]"
+    wording = {
+        12: "median axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]",
+        13: "average axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]",
+        14: "sum axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]",
+        15: f"max {empty}",
+        16: f"min {empty}",
+        17: f"ptp {empty}",
+        18: f"nanmax {empty}",
+        19: f"argmax {empty}",
+        20: f"max {empty}",
+        21: "average divides by the number of results, and the result has no elements (shape (0, 3))  [numty-shape]",
+        22: "sum has duplicate axis -2 in (0, -2) (shape (2, 3))  [numty-axis]",
+        23: "prod axis -3 is out of range for 2 dimensions (shape (2, 3))  [numty-axis]",
+    }
+    assert sorted(errors) == sorted(wording), result.stdout
+    for line, text in wording.items():
+        assert len(errors[line]) == 1, result.stdout
+        assert text in errors[line][0], result.stdout
+    ran = _run_fixture("bad_reduction_rules.py")
+    assert ran == ["AxisError"] * 3 + ["ValueError"] * 6 + ["ZeroDivisionError", "ValueError", "AxisError"], ran
+
+
+def test_reductions_numpy_accepts() -> None:
+    # The neighbours of the refused calls: sum and max take axis 0 of a
+    # 0-d array, the sum of an empty axis is 0, `initial=` gives an
+    # empty maximum its value, mean of an empty axis is nan. Every shape
+    # is compared with the one numpy returns when the fixture runs.
+    result = run_mypy(FIXTURES / "reduction_rules_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("reduction_rules_ok.py")
+    lines = range(12, 23)
+    assert sorted(notes) == list(lines), result.stdout
+    assert len(ran) == len(lines), ran
+    for line, shape in zip(lines, ran):
+        assert _revealed_shape(notes[line]) == shape, (line, notes[line], shape)
+
+
+def test_three_operands_keep_a_literal_in_doubt() -> None:
+    # `np.where(c, x, y)` of (M, 2), (N+1,) and (N+1,): the shapes were
+    # merged pair by pair, 2 with N+1 became an unknown, and the unknown
+    # with the second N+1 became the name, so the result read (M, N+1).
+    # numpy gives (M, 2) whenever the call is valid. shaperules reads the
+    # whole column, and the axis is an unknown, as a literal against a
+    # name is for two operands (issue #138). Found by the differential
+    # oracle (seed 5).
+    result = run_mypy(FIXTURES / "broadcast_three_operands_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    assert notes[7].startswith('"numpy.ndarray[tuple[M, ?U@7], '), result.stdout
+    assert notes[8].startswith('"numpy.ndarray[tuple[M, ?U@8], '), result.stdout
+    assert notes[9].startswith('"numpy.ndarray[tuple[N+1], '), result.stdout
+    assert _run_fixture("broadcast_three_operands_ok.py") == ["(5, 2)", "(5, 2)"]
+
+
+def test_joined_items_that_never_agree_past_the_first() -> None:
+    # (N, 2), (3, 2) and (4, 2) joined along axis 1: 3 and 4 never agree
+    # on axis 0, whatever N is. The items were compared with the first
+    # one only, and N against a literal is not an error, so nothing was
+    # reported. shaperules' `concatenate` and `stack` read each axis
+    # across all the items. numpy raises for every N.
+    result = run_mypy(FIXTURES / "bad_join_later_items.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [7, 8, 9], result.stdout
+    for line, op in ((7, "concatenate"), (8, "stack"), (9, "hstack")):
+        wanted = f"{op} dimension 0 differs: 3 vs 4 (shapes (3, 2) vs (4, 2))  [numty-shape]"
+        assert any(wanted in text for text in errors[line]), result.stdout
+    # Two items, a name against a literal: still not an error.
+    assert "tuple[?U@10, Literal[4]]" in reveals_by_line(result)[10], result.stdout
+    assert _run_fixture("bad_join_later_items.py") == ["ValueError"] * 9
+def test_sinc_and_average_dtypes_are_numpys() -> None:
+    # np.sinc multiplies its operand by pi before the sine, so an integer
+    # or bool array gives float64, where the plugin typed it as np.sin
+    # does (float16 for int8). np.average with no weights is the mean:
+    # float64 for an integer array, where the plugin gave the dtype of a
+    # sum (int64). Every reveal is compared with the dtype numpy returns.
+    result = run_mypy(FIXTURES / "function_dtypes_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("function_dtypes_ok.py")
+    lines = range(11, 21)
+    assert sorted(notes) == list(lines), result.stdout
+    assert len(ran) == len(lines), ran
+    for line, dtype in zip(lines, ran):
+        if dtype == "complex64":
+            assert "complexfloating[numpy._typing._nbit_base._32Bit" in notes[line], result.stdout
+            continue
+def test_operators_read_the_ufunc_tables() -> None:
+    # An operator is its ufunc: what numpy returns where that is not the
+    # promotion of the operands is read from the same tables as for a
+    # call of the ufunc. Two bool arrays under `<<` and `>>` are int8
+    # (the plugin said bool), as they are under `//` and `**`. Every
+    # reveal is compared with the dtype numpy returns.
+    result = run_mypy(FIXTURES / "operator_tables_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("operator_tables_ok.py")
+    lines = range(7, 15)
+    assert sorted(notes) == list(lines), result.stdout
+    assert ran == ["int8", "int8", "int8", "int8", "bool", "bool", "int16", "int64"], ran
+    for line, dtype in zip(lines, ran):
+        assert _revealed_dtype(notes[line]) == dtype, (line, notes[line], dtype)
+
+
 def test_builders_intp_keeps_typevar() -> None:
     # Issue #223: np.full(len(x), v, dtype=np.intp) is (T,) like the tuple
     # shape and like np.int64, not (int,).
@@ -5159,7 +5416,12 @@ def test_polars_to_numpy() -> None:
         result.stdout
     )
     polars_answer = '"numpy.ndarray[Any, Any]"'
-    assert reveals_by_line(result) == {
+    reveals = reveals_by_line(result)
+    # structured=True keeps polars' own answer, and polars changed it: an
+    # untyped array in older releases, a 1-D array of records in 2.2.0.
+    structured = reveals.pop(16)
+    assert structured in (polars_answer, f'"{_ND}[tuple[int], numpy.dtype[numpy.void]]"'), result.stdout
+    assert reveals == {
         7: polars_answer,
         8: f'"{_ND}[tuple[int], {_F64}]"',
         9: f'"{_ND}[tuple[int], {_F32}]"',
@@ -5169,7 +5431,6 @@ def test_polars_to_numpy() -> None:
         13: polars_answer,
         14: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
         15: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
-        16: polars_answer,
         17: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
         19: f'"{_ND}[tuple[?U@19c], {_F64}]"',
         20: f'"{_ND}[tuple[int, int], numpy.dtype[Any]]"',
