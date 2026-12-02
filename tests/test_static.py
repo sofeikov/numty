@@ -3513,6 +3513,32 @@ def test_stack_ok_clean() -> None:
     assert "error:" not in result.stdout
 
 
+def test_quantiles_numpy_refuses() -> None:
+    # The quantile reductions ask shaperules' `reduce_shape` by their own
+    # names. quantile and percentile of an axis with no elements raise
+    # IndexError and were typed as if valid; an axis named twice raises
+    # and was passed over; an error named the function "percentile"
+    # whichever of the four it was. The nan twins return NaN for an
+    # empty axis. The fixture makes each call on numpy.
+    result = run_mypy(FIXTURES / "bad_quantile_rules.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    wording = {
+        12: "quantile has no value for an axis with no elements (shape (0, 3))  [numty-shape]",
+        13: "percentile has no value for an axis with no elements (shape (0, 3))  [numty-shape]",
+        14: "quantile axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]",
+        15: "quantile has duplicate axis 0 in (0, 0) (shape (2, 3))  [numty-axis]",
+    }
+    assert sorted(errors) == sorted(wording), result.stdout
+    for line, text in wording.items():
+        assert any(text in found for found in errors[line]), result.stdout
+    notes = reveals_by_line(result)
+    ran = _run_fixture("bad_quantile_rules.py")
+    assert ran[:4] == ["IndexError", "IndexError", "AxisError", "ValueError"], ran
+    for line, shape in zip((16, 17, 18), ran[4:]):
+        assert _revealed_shape(notes[line]) == shape, (line, notes[line], shape)
+
+
 def test_slice_lengths_come_from_shaperules() -> None:
     # A slice with literal bounds over an axis that is a name: the length
     # is shaperules' `slice_length`. It proves one where one holds for
