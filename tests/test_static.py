@@ -3665,6 +3665,21 @@ def _revealed_shape(note: str) -> str:
     return "(" + ", ".join(sizes) + ("," if len(sizes) == 1 else "") + ")"
 
 
+def test_starred_display_is_a_requested_shape() -> None:
+    # `x.reshape(*(2, n * m))`: the items of a starred display came in as
+    # types alone, so a size written as arithmetic was a plain `int` and
+    # the reshape was not checked. Found by the differential oracle. They
+    # keep their expressions now, as without the star.
+    result = run_mypy(FIXTURES / "bad_reshape_starred.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [7, 8], result.stdout
+    for line in (7, 8):
+        assert "reshape changes total size: M*M*N -> 2*M*M*N" in errors[line][0], result.stdout
+    assert reveals_by_line(result)[9].startswith('"numpy.ndarray[tuple[N, M], '), result.stdout
+    assert _run_fixture("bad_reshape_starred.py") == ["ValueError", "ValueError", "(2, 3)"]
+
+
 def test_reductions_numpy_refuses() -> None:
     # What each reduction refuses is shaperules' `reduce_shape`, which is
     # held against the numpy function of each name. median and average
