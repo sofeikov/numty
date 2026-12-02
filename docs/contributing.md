@@ -57,8 +57,10 @@ What a doubtful axis becomes is the plugin's policy (`_doubtful_axis`):
 the `[numty-names]` report for two different names, the named side
 against an unknown, a fresh unknown otherwise. `concatenate`, `stack`
 and the stacking helpers ask the rule the same way which sizes never
-agree across the items. Reshape and indexing are still decided in the
-plugin.
+agree across the items. The length of a slice with literal bounds over
+a named axis is the rule's `slice_length` (`_sliced_size`). Reshape,
+slices with bounds that are variables, and indexing by arrays and masks
+are still decided in the plugin.
 
 To try a change to shaperules against numty before it is released, build
 its wheel and install it over the published one:

@@ -25,7 +25,9 @@ import ast
 
 from ._returns import _module_ast
 from ._casts import _report_cast
-from ._index_sources import _past_overload_trial, _strided_count, _symbolic_slice, _tuple_target_value
+from ._index_sources import (
+    _past_overload_trial, _sliced_size, _strided_count, _symbolic_slice, _tuple_target_value,
+)
 from ._unknowns import _fresh_mask_count
 from ._ops import flatnonzero_function_hook
 from ._reshape import (
@@ -1113,13 +1115,11 @@ def _consume_one(
         except ValueError:
             ctx.api.fail("slice step is zero", ctx.context, code=NUMTY_AXIS)
             return None
-    if begin == "missing" and end == "missing":
-        if stride == "missing" or stride in (1, -1):
-            return [size]
-        if stride == 0:
-            ctx.api.fail("slice step is zero", ctx.context, code=NUMTY_AXIS)
-            return None
-    return [_fresh_unknown(ctx, role, pos)]
+    if stride == 0:
+        ctx.api.fail("slice step is zero", ctx.context, code=NUMTY_AXIS)
+        return None
+    sliced = _sliced_size(ctx, pos, size, begin, end, stride)
+    return [sliced if sliced is not None else _fresh_unknown(ctx, role, pos)]
 
 
 def _consume_prefix(
@@ -1388,7 +1388,7 @@ def _solve_getitem(
     dtype: Type,
     pair: tuple[Type, Expression | None],
 ) -> Type:
-    from numty_plugin import _broadcast_result, _fresh_unknown, _materialize_dim, _resolve_dim
+    from numty_plugin import _broadcast_result, _fresh_unknown
     pairs = _index_pairs(ctx, pair)
     if pairs is None:
         return ctx.default_return_type
@@ -1612,39 +1612,19 @@ def _solve_getitem(
                             "slice step is zero", ctx.context, code=NUMTY_AXIS
                         )
                         return ctx.default_return_type
-            elif begin == "missing" and end == "missing":
-                if stride == "missing" or stride in (1, -1):
-                    frag = size
-                elif stride == 0:
-                    ctx.api.fail(
-                        "slice step is zero", ctx.context, code=NUMTY_AXIS
-                    )
-                    return ctx.default_return_type
-                else:
-                    frag = _fresh_unknown(ctx, "slice", dim) if shared is None else shared
-            elif (stride == "missing" or stride == 1) and (
-                begin == "missing" or (isinstance(begin, int) and begin >= 0)
-            ) and (end == "missing" or (isinstance(end, int) and end < 0)):
-                # Literal [s:e] on a linear dim N+c removes s from the
-                # front and -e from the back: (N+2)[1:-1] is (N,)
-                # (issue #62). Anything else (negative starts, positive
-                # ends, steps) depends on the runtime length: bail out.
-                fa = _resolve_dim(size)
-                if isinstance(fa, _LinForm):
-                    s = 0 if begin == "missing" else begin
-                    e = 0 if end == "missing" else end
-                    assert isinstance(s, int) and isinstance(e, int)
-                    frag = _materialize_dim(
-                        ctx,
-                        "slice",
-                        dim,
-                        _LinForm(fa.coeffs, fa.const + e - s),
-                        prefer=size if isinstance(size, TypeVarType) else None,
-                    )
-                else:
-                    frag = _fresh_unknown(ctx, "slice", dim) if shared is None else shared
+            elif stride == 0:
+                ctx.api.fail(
+                    "slice step is zero", ctx.context, code=NUMTY_AXIS
+                )
+                return ctx.default_return_type
             else:
-                frag = _fresh_unknown(ctx, "slice", dim) if shared is None else shared
+                # Literal bounds on an axis that is not a literal: the
+                # length is shaperules' (`_sliced_size`), else unknown.
+                sliced = _sliced_size(ctx, dim, size, begin, end, stride)
+                if sliced is not None:
+                    frag = sliced
+                else:
+                    frag = _fresh_unknown(ctx, "slice", dim) if shared is None else shared
             (kept_after if (has_trigger and not front and adv_seen) else kept_before).append(frag)
             dim += 1
     if not has_trigger:

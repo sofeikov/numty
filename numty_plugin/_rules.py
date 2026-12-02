@@ -22,7 +22,8 @@ import shaperules as _sr
 from shaperules import Doubt, Known, Refusal, Refused, Unknown  # noqa: F401 (Doubt: for the solvers)
 from shaperules.dims import normalize as _normalize
 
-from shaperules import Dim, Form
+from shaperules import AnyDim, Dim, Form  # noqa: F401 (AnyDim: for the solvers)
+from shaperules.forms import names as _names  # noqa: F401
 
 if TYPE_CHECKING:
     from mypy.types import Type
