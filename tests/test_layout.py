@@ -529,6 +529,7 @@ _LAYERS = (
     "_rules",
     "_unknowns",
     "_exprs",
+    "_bindings",
     "_types",
     "_callbind",
     "_returns",
