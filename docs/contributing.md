@@ -19,6 +19,60 @@ on `demo.py:30` and `demo.py:34`; `uvx pyright@1.1.408 --pythonpath
 `--pythonpath` it cannot find numpy). ty 0.0.97 is pinned in the dev group,
 and `tests/test_ty.py` holds the ty line to exactly those two.
 
+## The rules it shares: shaperules
+
+The dim algebra (the canonical forms `N+1`, `N//2`, `H*W` and their
+arithmetic), the dtype promotion and the result type of each ufunc are
+not in this repository. They are
+[shaperules](https://github.com/sofeikov/shaperules), a library of
+NumPy's shape and dtype rules with no type checker in it, so that code
+other than a mypy plugin can use the same rules.
+[numty_plugin/_forms.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_forms.py) and
+[numty_plugin/_dtypes.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_dtypes.py)
+re-export them under the plugin's names and keep what is numty's own: how
+an unknown size is named, and the names numpy's stubs give the element
+types. The plugin has no list of ufuncs of its own: which solver a ufunc
+call goes to, what it returns and whether NumPy has a loop for the
+operand types are read from shaperules' tables, which are generated
+from NumPy.
+
+The rules that drop, add or reorder axes are shaperules' too: the
+reductions, `squeeze`, `expand_dims`, `transpose`, `swapaxes` and
+`moveaxis`.
+[numty_plugin/_rules.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_rules.py)
+carries a shape into the rule and its answer back. A literal size goes
+in as itself and every other size as a name of its own, since these
+rules move sizes and never compare two of them. The plugin reads the
+shape and the axis out of mypy's types, and writes the error message and
+its code from what the rule refused.
+
+Broadcasting and the matrix product are shaperules' as well
+(`_broadcast_result`, `_matmul_result`). These rules compare sizes, so a
+size goes in as what the plugin knows of it (`_rule_size`): a literal as
+itself, a named size or a formula as its canonical form, and an unknown
+minted at a call site, a plain `int` or `Any` as a name of its own, from
+which nothing is proven. The rule answers with the proven axes, the
+sizes that never fit, and a `Doubt` for each axis it could not decide.
+What a doubtful axis becomes is the plugin's policy (`_doubtful_axis`):
+the `[numty-names]` report for two different names, the named side
+against an unknown, a fresh unknown otherwise. `concatenate`, `stack`
+and the stacking helpers ask the rule the same way which sizes never
+agree across the items. The length of a slice with literal bounds over
+a named axis is the rule's `slice_length` (`_sliced_size`). A reshape
+asks the rule what -1 stands for and whether the element counts can
+ever be equal (`_reshape_inferred`, `_reshape_never_fits`); how a
+request that cannot be checked is tracked stays the plugin's. Slices
+with bounds that are variables, and indexing by arrays and masks, are
+still decided in the plugin.
+
+To try a change to shaperules against numty before it is released, build
+its wheel and install it over the published one:
+
+```sh
+(cd ../shaperules && uv build --wheel)
+uv pip install --reinstall ../shaperules/dist/shaperules-*.whl
+```
+
 ## Repository layout
 
 - [numty](https://github.com/sofeikov/numty/tree/main/numty/__init__.py) — rank aliases, generic shape

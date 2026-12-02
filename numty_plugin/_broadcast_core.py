@@ -12,11 +12,18 @@ from mypy.types import (
 )
 from mypy.subtypes import is_same_type
 
+from collections.abc import Sequence
+
 from ._errors import NUMTY_BROADCAST, _swallowed
-from ._forms import _DivForm, _forms_provably_ne, _LinForm
-from ._dtypes import _promote_strong, _promote_weak
+from ._rules import Doubt, Known, Refused, _sr
 from ._types import (
-    DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve,
+    _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _report_mask_names, _report_names, _rule_dim,
+    _rule_size,
+)
+from ._forms import _DivForm, _forms_provably_ne, _LinForm
+from ._dtypes import _promote_many, _promote_strong, _promote_weak
+from ._types import (
+    DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _dims_provably_ne, _distribute_solve,
     _named_size, _ndarray_parts, _ndarray_type, _same_own_size, _unpack_shape,
 )
 from ._reshape import (
@@ -121,6 +128,136 @@ def _abstract_floating(ctx: FunctionContext | MethodContext) -> Type | None:
     except Exception:
         _swallowed(ctx, "_abstract_floating")
         return None
+
+
+def _broadcast_clash(a: list[int | Type], b: list[int | Type], k: int) -> str:
+    """The message for two shapes that never broadcast at trailing axis k."""
+    x, y = a[-k - 1], b[-k - 1]
+    return (
+        f"broadcast shapes disagree at trailing axis {k}: "
+        f"{_dim_str(x)} vs {_dim_str(y)} (shapes {_dims_str(a)} vs {_dims_str(b)})"
+    )
+
+
+def _settle_broadcast(
+    ctx: FunctionContext | MethodContext | None,
+    partial: Sequence[object],
+    a: list[int | Type],
+    b: list[int | Type],
+    held: dict[object, int | Type],
+) -> tuple[list[int | Type] | None, str | None]:
+    """A broadcast the rule left in doubt, settled by the plugin's policy.
+
+    `partial` is shaperules' answer for the broadcast of `a` and `b`:
+    the proven size at each axis, and a `Doubt` at each axis it could
+    not decide. Read from the last axis, as the shapes align, so the
+    first clash met is the one reported.
+
+    Returns:
+        (dims, None); (None, message) for sizes that never fit; (None,
+        None) to bail when there is no context to mint an unknown in.
+    """
+    out: list[int | Type] = [0] * len(partial)
+    for k, part in enumerate(reversed(partial)):
+        if not isinstance(part, Doubt):
+            out[-k - 1] = _rule_dim(part, held)
+            continue
+        if isinstance(part.likely, Refused):
+            # Never equal (N vs N-1 from np.diff, issue #32): they fit
+            # only when one of them is 1, and that is an error to show.
+            return None, _broadcast_clash(a, b, k)
+        if ctx is None:
+            return None, None
+        out[-k - 1] = _doubtful_axis(ctx, a[-k - 1], b[-k - 1], k, a, b)
+    return out, None
+
+
+def _doubtful_axis(
+    ctx: FunctionContext | MethodContext,
+    x: int | Type,
+    y: int | Type,
+    k: int,
+    a: list[int | Type],
+    b: list[int | Type],
+    listing: str | None = None,
+) -> int | Type:
+    """The size of a broadcast axis the rule could not decide: the plugin's policy.
+
+    Two different names are the `[numty-names]` report. A name against
+    a size nothing is known of is the name (issue 333). Anything else,
+    a literal against a name among them (issue #138), is a fresh unknown.
+    """
+    from numty_plugin import _fresh_unknown
+    shown = listing if listing is not None else f"{_dims_str(a)} vs {_dims_str(b)}"
+    where = f"broadcast at trailing axis {k} (shapes {shown})"
+    _report_names(ctx, x, y, where)
+    _report_mask_names(ctx, x, y, where)
+    kept = _kept_name(x, y)
+    if kept is not None:
+        return kept
+    clash = _named_sizes_differ(x, y) or _clash_dim(x) or _clash_dim(y)
+    return _fresh_unknown(ctx, "clash" if clash else "bcast", k)
+
+
+def _broadcast_columns(
+    ctx: FunctionContext | MethodContext, shapes: list[list[int | Type]], op: str
+) -> list[int | Type] | None:
+    """Broadcast three or more shapes, each axis read across all of them.
+
+    The rule is shaperules' `broadcast`. A pairwise merge forgets what
+    an earlier pair met: `2` with `N+1` is an unknown, and that unknown
+    with another `N+1` is the name, so `np.where(c, x, y)` of `(M, 2)`,
+    `(N+1,)` and `(N+1,)` came out `(M, N+1)` where numpy gives
+    `(M, 2)`. And two literals that never fit could hide behind a name
+    met first (issue #183). The rule sees the whole column.
+
+    For a column it could not decide, the plugin's policy for a pair
+    (`_doubtful_axis`) is applied along the column, and a column with a
+    literal other than 1 in it gets no name: it is an unknown, as a
+    literal against a name is for two operands (issue #138).
+    """
+    from numty_plugin import _fresh_unknown
+    held: dict[object, int | Type] = {}
+    answer = _sr.broadcast(*(tuple(_rule_size(d, held) for d in shape) for shape in shapes))
+    listing = ", ".join(_dims_str(shape) for shape in shapes)
+
+    def clash(k: int, sizes: tuple[object, ...]) -> None:
+        x, y = (_rule_dim(size, held) for size in sizes)
+        ctx.api.fail(
+            f"{op} shapes disagree: broadcast shapes disagree at trailing axis {k}: "
+            f"{_dim_str(x)} vs {_dim_str(y)} (shapes {listing})",
+            ctx.context,
+            code=NUMTY_BROADCAST,
+        )
+
+    if isinstance(answer, Known):
+        return [_rule_dim(size, held) for size in answer.value]
+    if isinstance(answer, Refused):
+        axis = answer.refusal.axis
+        assert axis is not None
+        clash(-axis - 1, answer.refusal.sizes)
+        return None
+    assert answer.partial is not None
+    out: list[int | Type] = [0] * len(answer.partial)
+    for k, part in enumerate(reversed(answer.partial)):
+        if not isinstance(part, Doubt):
+            out[-k - 1] = _rule_dim(part, held)
+            continue
+        if isinstance(part.likely, Refused):
+            clash(k, part.likely.refusal.sizes)
+            return None
+        column = [shape[-k - 1] for shape in shapes if len(shape) > k]
+        column = [d for d in column if not (isinstance(d, int) and d == 1)]
+        settled = column[0]
+        for other in column[1:]:
+            if _dim_eq(settled, other) or _same_own_size(settled, other):
+                continue
+            settled = _doubtful_axis(ctx, settled, other, k, [], [], listing)
+        if any(isinstance(d, int) for d in column) and _named_size(settled):
+            settled = _fresh_unknown(ctx, "bcast", k)
+        out[-k - 1] = settled
+    return out
+
 
 
 def _fallback_dtype(
@@ -238,7 +375,15 @@ def _fallback_dtype(
         # Every array dtype is known: normal numpy promotion, arrays and
         # numpy scalars first, Python scalars last.
         current: tuple[str, str] | None = None
-        for spec in [("strong", name) for _, name, _ in strong if name is not None] + [
+        strong_names = [name for _, name, _ in strong if name is not None]
+        if len(strong_names) > 2:
+            # All at once, as numpy promotes them: a fold over pairs is
+            # wider for some mixes (int8, uint8, float16).
+            joined = _promote_many(strong_names)
+            if joined is None:
+                return any_dtype
+            strong_names = [joined]
+        for spec in [("strong", name) for name in strong_names] + [
             ("weak", name) for _, name in weak
         ]:
             if current is None:

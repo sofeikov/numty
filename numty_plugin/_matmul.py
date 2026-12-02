@@ -40,8 +40,10 @@ from ._types import (
     _union_members, _union_results, _unknown_offset, _unpack_shape,
 )
 from ._broadcast_core import (
-    _merge_unpack_dims, _same_unpack, _solve_broadcast,
+    _broadcast_clash, _merge_unpack_dims, _same_unpack, _settle_broadcast, _solve_broadcast,
 )
+from ._rules import Known, Refused, _sr
+from ._types import _rule_dim, _rule_size, _same_own_size
 from ._reshape import (
     _mixed_result,
 )
@@ -160,36 +162,57 @@ def _matmul_result(
     bail instead, unless the site ran once (issue 352: `q @ r` of one
     `np.linalg.qr`).
     """
-    from numty_plugin import _broadcast_result
     pair = _contracted_pair(a, b)
     if pair is None:
         return None, None
     x, y = pair
     if _is_same_unknown(x, y) and not _is_one_size_unknown(x):
         return None, None
-    matched, message = _matmul_inner(x, y)
-    if message is not None:
-        return None, message
-    if not matched:
+    # The rule is shaperules' `matmul`: a vector is a row on the left and
+    # a column on the right, the inner sizes must be equal with no
+    # stretching, the axes before the last two broadcast.
+    held: dict[object, int | Type] = {}
+    left = [_rule_size(d, held) for d in a]
+    right = [_rule_size(d, held) for d in b]
+    inner = 0 if len(b) == 1 else len(b) - 2
+    if _is_plain_int(x) or _is_plain_int(y):
+        # A plain `int` (dynamic) inner size is assumed to match: it
+        # never reaches the output, and unknown is not an error.
+        right[inner] = left[-1]
+    batch_a, batch_b = a[:-2], b[:-2]
+    for back in range(1, min(len(batch_a), len(batch_b)) + 1):
+        if _same_own_size(batch_a[-back], batch_b[-back]):
+            right[len(batch_b) - back] = left[len(batch_a) - back]
+    answer = _sr.matmul(tuple(left), tuple(right))
+    if isinstance(answer, Known):
+        return [_rule_dim(size, held) for size in answer.value], None
+    if isinstance(answer, Refused):
+        refusal = answer.refusal
+        if refusal.kind == "matmul-core":
+            return None, f"matmul inner dimensions disagree: {_dim_str(x)} vs {_dim_str(y)}"
+        if refusal.kind == "matmul-batch" and refusal.axis is not None:
+            cause = _broadcast_clash(batch_a, batch_b, -refusal.axis - 1)
+            return None, _matmul_batch_clash(batch_a, batch_b, cause)
+        return None, None
+    assert answer.partial is not None
+    if any(doubt.kind == "matmul-core" for doubt in answer.doubts):
         _report_contracted(
             ctx, x, y, f"matmul inner dimensions (shapes {_dims_str(a)} vs {_dims_str(b)})"
         )
-    if len(a) == 1 and len(b) == 1:
-        return [], None
-    if len(a) == 1:
-        return [*b[:-2], b[-1]], None
-    if len(b) == 1:
-        return a[:-1], None
-    batch_a, batch_b = a[:-2], b[:-2]
-    batch, cause = _broadcast_result(batch_a, batch_b, ctx)
+    # The result is the broadcast of the leading axes, then the row
+    # count and the column count that are not a vector's.
+    tail = int(len(a) > 1) + int(len(b) > 1)
+    lead = answer.partial[: len(answer.partial) - tail]
+    batch, cause = _settle_broadcast(ctx, lead, batch_a, batch_b, held)
     if cause is not None:
-        return None, (
-            f"matmul batch dimensions disagree: {_dims_str(batch_a)} vs {_dims_str(batch_b)}"
-            f" ({cause})"
-        )
+        return None, _matmul_batch_clash(batch_a, batch_b, cause)
     if batch is None:
         return None, None
-    return [*batch, a[-2], b[-1]], None
+    return [*batch, *(_rule_dim(size, held) for size in answer.partial[len(lead):])], None
+
+
+def _matmul_batch_clash(batch_a: list[int | Type], batch_b: list[int | Type], cause: str) -> str:
+    return f"matmul batch dimensions disagree: {_dims_str(batch_a)} vs {_dims_str(batch_b)} ({cause})"
 
 
 def _matmul_unpack_dims(

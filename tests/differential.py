@@ -189,6 +189,13 @@ def _distinct_names(case: "Case") -> list[str]:
     return sorted(names)
 
 
+# The sizes each name takes when a silent rejection is probed. 1 to 3 tell
+# "never works" from "works when two names are equal". 6 is there for the
+# reshape targets: `F64[P].reshape((-1, 2, 3))` works when 6 divides `P`,
+# which no size from 1 to 3 does, so the probe called it a miss.
+_PROBE_SIZES = (1, 2, 3, 6)
+
+
 def _always_raises(case: "Case") -> bool:
     """True when numpy rejects `case` under every small size assignment.
 
@@ -196,7 +203,7 @@ def _always_raises(case: "Case") -> bool:
     allowed, mixing correct silence (`F64[N] + F64[M]`, where `N` could
     equal `M`) with genuine misses (a literal axis out of range for a
     known rank). Trying every combination of sizes 1-3 for each
-    distinct name separates them: if any assignment succeeds (or raises
+    distinct name (and 6, see `_PROBE_SIZES`) separates them: if any assignment succeeds (or raises
     a data-dependent error, which the oracle skips), the miss is
     unprovable by design and stays allowed. Only an assignment-proof
     rejection becomes a `MISSED_ERROR` failure. `SIZE_ASSIGNMENTS`
@@ -239,7 +246,7 @@ def _always_raises(case: "Case") -> bool:
     names = _distinct_names(case)
     if not names:
         return True
-    for combo in itertools.product((1, 2, 3), repeat=len(names)):
+    for combo in itertools.product(_PROBE_SIZES, repeat=len(names)):
         mapping = dict(zip(names, combo))
         try:
             ns = case.runtime_namespace(mapping, ())

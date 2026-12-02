@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING
 from mypy.nodes import (
     AssignmentStmt, Block, Expression, ListExpr, NameExpr, OperatorAssignmentStmt, OpExpr, StarExpr, TupleExpr,
 )
-from mypy.types import Type
+from mypy.types import Type, TypeVarType
 
 from ._errors import _trial_failed
 from ._forms import _LinForm, _MonoForm, _canon_div, _form_has_unknown, _form_mul, _lin_add, _lin_scale
+from ._rules import AnyDim, Known, Unknown, _names, _sr
+from ._types import _rule_size
 
 if TYPE_CHECKING:
     from mypy.plugin import FunctionContext, MethodContext
@@ -56,6 +58,56 @@ class _FromEnd:
 def _is_size_bound(bound: object) -> bool:
     """A slice bound that is a size, or one counted from the end."""
     return isinstance(bound, (Type, _FromEnd))
+
+
+def _sliced_size(
+    ctx: FunctionContext | MethodContext, dim: int, size: int | Type, begin: object, end: object, stride: object
+) -> int | Type | None:
+    """The length of a slice with literal bounds over an axis that is not a literal.
+
+    The rule is shaperules' `slice_length`. It proves a length where
+    one holds for every size of the axis: a whole axis by a step (`N`
+    by `::2` is `(N+1)//2`), or bounds the axis is known to reach
+    (`N+2` by `1:-1` is `N`, `N+2` by `-2:` is 2). Where the length
+    depends on how the axis compares with the bounds it gives a likely
+    reading, for an axis longer than them. The plugin takes that one
+    for a unit step from a start at or after 0 to an end counted from
+    the back (`N` by `1:-1` is `N-2`, issue #62): the reading a person
+    means there. For a positive end or a start from the back it does
+    not (`N` by `:3` is 3 only when `N` is at least 3), and the caller
+    mints an unknown.
+
+    Returns:
+        The length, or None when the plugin claims none.
+    """
+    from numty_plugin import _materialize_dim
+    if "unknown" in (begin, end, stride) or stride == 0:
+        return None
+    bounds: list[int | None] = []
+    for bound in (begin, end, stride):
+        if bound != "missing" and not isinstance(bound, int):
+            return None
+        bounds.append(bound if isinstance(bound, int) else None)
+    held: dict[object, int | Type] = {}
+    axis = _rule_size(size, held)
+    answer = _sr.slice_length(axis, slice(*bounds))
+    if isinstance(answer, Unknown):
+        start, stop, step = bounds
+        meant = step in (None, 1) and (start is None or start >= 0) and (stop is None or stop < 0)
+        if not meant or not isinstance(answer.likely, Known):
+            return None
+        answer = answer.likely
+    if not isinstance(answer, Known):
+        return None
+    length = answer.value
+    if isinstance(length, int):
+        return length
+    if length == axis:
+        return size
+    if isinstance(length, AnyDim) or any("#" in name for name in _names(length)):
+        # A length over a size nothing is known of.
+        return None
+    return _materialize_dim(ctx, "slice", dim, length, prefer=size if isinstance(size, TypeVarType) else None)
 
 
 def _symbolic_slice(

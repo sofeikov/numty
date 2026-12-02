@@ -27,8 +27,12 @@ from ._dtypes import (
     _DATETIME_FULLNAMES, _DTYPE_INFO, _GENERIC_KIND, _WEAK_DEFAULT, _datetime_string_kind, _kind_bits_name,
 )
 
+from collections.abc import Sequence
+
+from ._rules import Doubt, Known, Refusal, Refused, _sr
+from ._types import _rule_size
 from ._types import (
-    _int_value, _dim_value, _dim_eq, _dims_provably_ne, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
+    _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
     _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _report_names,
     _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _has_unpack,
@@ -1582,26 +1586,30 @@ def _concat_merge(
     from numty_plugin import _fresh_unknown
 
     out = list(items[0][0])
-    # Issue #183: fail on any provably-different dim even when an
-    # earlier dim is only possibly different (e.g. dstack of (P, 3)
-    # with (2,): P vs 1 could match, but 3 vs 2 never can). Scan all
-    # dims for a hard mismatch first, bailing only when none exists.
+    # The rule is shaperules' `concatenate`: every axis but the joined
+    # one must hold one size across the items. It reads each axis across
+    # all of them, so two sizes that never agree are an error also when
+    # an earlier item's size there is only possibly different (issue
+    # #183: dstack of (P, 3) with (2,)), and also when neither is the
+    # first item's ((N, 2), (3, 2), (4, 2) along axis 1).
+    held: dict[object, int | Type] = {}
+    shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
+    answer = _sr.concatenate(shapes, norm)
+    if isinstance(answer, Refused):
+        clash = _join_clash(op, answer.refusal, shapes, [dims for dims, _ in items])
+        if clash is None:
+            return ctx.default_return_type
+        ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
+        return ctx.default_return_type
+    settled = answer.value if isinstance(answer, Known) else answer.partial
+    # The axes the rule proved hold one size; the others are the plugin's
+    # to settle, below.
+    proven = {
+        i for i, part in enumerate(settled or ()) if i != norm and not isinstance(part, Doubt)
+    }
     for dims, _ in items[1:]:
         for i, d in enumerate(dims):
-            if i != norm and not _dim_eq(out[i], d):
-                if (isinstance(out[i], int) and isinstance(d, int)) or _dims_provably_ne(
-                    out[i], d
-                ):
-                    ctx.api.fail(
-                        f"{op} dimension {i} differs: {_dim_str(out[i])} vs {_dim_str(d)} "
-                        f"(shapes {_dims_str(out)} vs {_dims_str(dims)})",
-                        ctx.context,
-                        code=NUMTY_SHAPE,
-                    )
-                    return ctx.default_return_type
-    for dims, _ in items[1:]:
-        for i, d in enumerate(dims):
-            if i != norm and not _dim_eq(out[i], d):
+            if i != norm and i not in proven and not _dim_eq(out[i], d):
                 # Issue #227: a plain-int (dynamic) axis never proves
                 # equal, but the rank is known. Mint ?U instead of
                 # bailing to Any so the shape stays solved.
@@ -1623,6 +1631,28 @@ def _concat_merge(
             # mints a fresh unknown, never a bail to Any.
             out[norm] = _dim_add2(ctx, op, norm, acc, extra)
     return _ndarray_type(ctx, out, dtype)
+
+
+def _join_clash(
+    op: str,
+    refusal: Refusal,
+    shapes: Sequence[Sequence[object]],
+    dims: Sequence[list[int | Type]],
+) -> str | None:
+    """The message for items whose sizes never agree on an axis that is not joined.
+
+    The rule names the axis and the two sizes; the message shows the
+    first item holding each. None for a refusal of another sort.
+    """
+    axis = refusal.axis
+    if axis is None or len(refusal.sizes) != 2:
+        return None
+    first = next(i for i, shape in enumerate(shapes) if shape[axis] == refusal.sizes[0])
+    second = next(i for i, shape in enumerate(shapes) if shape[axis] == refusal.sizes[1])
+    return (
+        f"{op} dimension {axis} differs: {_dim_str(dims[first][axis])} vs {_dim_str(dims[second][axis])} "
+        f"(shapes {_dims_str(dims[first])} vs {_dims_str(dims[second])})"
+    )
 
 
 def _stack_solve(
@@ -1864,11 +1894,22 @@ def _stack_new_axis(
         # of a `Bool[int, int]`, whose arrays share it).
         return _dim_eq(x, y) or (_is_same_unknown(x, y) and _is_one_size_unknown(x))
 
+    if len({len(dims) for dims, _ in items}) == 1:
+        # The rule is shaperules' `stack`: the items must all have one
+        # shape. Sizes that never agree are the error, whichever items
+        # hold them (issue #251: a provable difference comes before the
+        # dynamic sizes of another axis). The stack axis is not in the
+        # message (issue #266): it has no effect on this error.
+        held: dict[object, int | Type] = {}
+        shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
+        answer = _sr.stack(shapes)
+        if isinstance(answer, Refused):
+            clash = _join_clash("stack", answer.refusal, shapes, [dims for dims, _ in items])
+            if clash is not None:
+                ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
+                return ctx.default_return_type
     for dims, _ in items[1:]:
         if len(dims) != len(first) or not all(same(x, y) for x, y in zip(first, dims)):
-            provable = len(dims) != len(first) or any(
-                _dims_provably_ne(x, y) for x, y in zip(first, dims)
-            )
             if len(dims) != len(first):
                 ctx.api.fail(
                     "stack ranks differ: "
@@ -1877,42 +1918,13 @@ def _stack_new_axis(
                     code=NUMTY_SHAPE,
                 )
                 return ctx.default_return_type
-            # Same rank: name the first differing dimension and its values,
-            # like concatenate does. The stack axis is not in the message
-            # (issue #266): it has no effect on this error.
-            # A provable difference comes first (issue #251): in (?, 3) vs
-            # (?, 4) the error is axis 1, not the two dynamic dims of axis 0.
+            # Same rank and no sizes that never agree: the first axis
+            # the plugin cannot prove equal is the one in doubt.
             diff_at: int | None = None
             for i, (x, y) in enumerate(zip(first, dims)):
-                if _dims_provably_ne(x, y):
+                if not _dim_eq(x, y):
                     diff_at = i
                     break
-            if diff_at is None:
-                for i, (x, y) in enumerate(zip(first, dims)):
-                    if not _dim_eq(x, y):
-                        diff_at = i
-                        break
-            if diff_at is not None and (
-                all(isinstance(d, int) for d in dims)
-                and all(isinstance(d, int) for d in first)
-            ):
-                x, y = first[diff_at], dims[diff_at]
-                ctx.api.fail(
-                    f"stack dimension {diff_at} differs: {_dim_str(x)} vs {_dim_str(y)} "
-                    f"(shapes {_dims_str(first)} vs {_dims_str(dims)})",
-                    ctx.context,
-                    code=NUMTY_SHAPE,
-                )
-                return ctx.default_return_type
-            if provable and diff_at is not None:
-                x, y = first[diff_at], dims[diff_at]
-                ctx.api.fail(
-                    f"stack dimension {diff_at} differs: {_dim_str(x)} vs {_dim_str(y)} "
-                    f"(shapes {_dims_str(first)} vs {_dims_str(dims)})",
-                    ctx.context,
-                    code=NUMTY_SHAPE,
-                )
-                return ctx.default_return_type
             # Issue #227: plain-int (dynamic) axes never prove equal but
             # the rank is known. Mint ?U for the differing axes instead
             # of bailing to Any. Issue #259: the same for an `Any` axis.

@@ -23,8 +23,15 @@ import numty_codmod
 import numty_plugin
 from numty_convert import numpy_alias
 from numty_plugin._builders import _scalar_ret_name, _scalar_spec
-from numty_plugin._dtypes import _kind_bits_name, _nbit_tag_bits
+from numty_plugin._dtypes import (
+    _NO_LOOP, _SAME, _kind_bits_name, _nbit_tag_bits, _ufunc_arity, _ufunc_dtype, _ufunc_family_refused,
+    _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
+)
 from numty_plugin._errors import NUMTY_AXIS
+from numty_plugin._rules import (
+    Refusal, _AxisSequence, _axis_argument, _back, _carry, _compared, _normalized_axis, _reduction_answer,
+    _rule_dims,
+)
 from numty_plugin._reshape import (
     _bound_args, _check_axis, _dtype_kind_size, _fail_axis, _fail_duplicate_axis, _nbit_bits,
     _nbit_bytes, _validate_axes,
@@ -409,3 +416,114 @@ def test_code_enabled_follows_mypys_rule() -> None:
             expected = Errors(options).is_error_code_enabled(code)
             assert _code_enabled(options, code) == expected, (code, disabled, enabled)
     assert not _code_enabled(None, NUMTY_NAMES)
+
+
+def test_ufunc_dtype_reads_numpys_table() -> None:
+    # An exact answer for operand types that are known exactly.
+    assert _ufunc_arity("sqrt") == 1 and _ufunc_arity("add") == 2
+    assert _ufunc_arity("matmul") is None and _ufunc_arity("no_such_ufunc") is None
+    assert _ufunc_dtype("sqrt", [("strong", "numpy.int8")]) == "numpy.float16"
+    assert _ufunc_dtype("sqrt", [("weak", "builtins.int")]) == "numpy.float64"
+    assert _ufunc_dtype("true_divide", [("strong", "numpy.int32"), ("strong", "numpy.int32")]) == "numpy.float64"
+    assert _ufunc_dtype("power", [("strong", "numpy.bool"), ("strong", "numpy.bool")]) == "numpy.int8"
+    assert _ufunc_dtype("subtract", [("strong", "numpy.bool"), ("strong", "numpy.bool")]) == _NO_LOOP
+    assert _ufunc_dtype("hypot", [("strong", "numpy.float64"), ("weak", "builtins.complex")]) == _NO_LOOP
+    # Not covered: a type outside the fourteen, a ufunc with no table.
+    assert _ufunc_dtype("sqrt", [("strong", "numpy.timedelta64")]) is None
+    assert _ufunc_dtype("matmul", [("strong", "numpy.int8"), ("strong", "numpy.int8")]) is None
+
+
+def test_ufunc_family_readings() -> None:
+    # What the tables say of a type known only by its family.
+    assert _ufunc_family_result("sqrt", "f") == _SAME
+    assert _ufunc_family_result("sqrt", "i") is None  # float16, float32 or float64
+    assert _ufunc_family_result("absolute", "f") == _SAME
+    assert _ufunc_family_result("absolute", "c") is None  # float32 or float64
+    assert _ufunc_family_result("isnan", "c") == "numpy.bool"
+    assert _ufunc_family_result("bitwise_count", "i") == "numpy.uint8"
+    assert _ufunc_family_result("negative", None) == _SAME
+    assert _ufunc_family_result("square", None) == _SAME  # bool aside: int8
+    assert _ufunc_family_result("isfinite", None) == "numpy.bool"
+    assert _ufunc_family_result("sqrt", None) is None
+    assert _ufunc_family_refused("floor", 0, "c")
+    assert _ufunc_family_refused("negative", 0, "b")
+    assert _ufunc_family_refused("floor_divide", 1, "c")
+    assert _ufunc_family_refused("ldexp", 1, "f") and not _ufunc_family_refused("ldexp", 0, "f")
+    assert not _ufunc_family_refused("subtract", 0, "b")  # only bool with bool
+    assert not _ufunc_family_refused("sqrt", 0, "c")
+
+
+def test_ufunc_solver_choice() -> None:
+    # Which solver a two-input ufunc goes to is read off its table.
+    for name in ("add", "subtract", "multiply", "power", "floor_divide", "maximum", "bitwise_and", "gcd"):
+        assert _ufunc_promotes(name), name
+    for name in ("hypot", "true_divide", "less", "logical_and", "copysign", "float_power", "sqrt"):
+        assert not _ufunc_promotes(name), name
+    for name in ("less", "equal", "logical_or", "isnan", "signbit"):
+        assert _ufunc_fixed_result(name) == "numpy.bool", name
+    assert _ufunc_fixed_result("add") is None
+    assert _ufunc_fixed_result("bitwise_count") == "numpy.uint8"
+
+
+def test_rules_carry_a_shape_and_bring_it_back() -> None:
+    # A literal size goes to the rule as itself; anything else as a name
+    # of its own, and comes back as the object it stood for.
+    # Stand-ins for mypy types: the carrier never looks inside one.
+    unknown: Any = object()
+    named: Any = object()
+    shape, held = _carry([3, unknown, 1, named])
+    assert shape[0] == 3 and shape[2] == 1
+    assert not isinstance(shape[1], int) and shape[1] != shape[3]
+    assert _back(shape, held) == [3, unknown, 1, named]
+    assert _back((shape[3], 1, shape[1]), held) == [named, 1, unknown]
+
+
+def test_rules_axis_argument() -> None:
+    # One integer and a tuple of one integer are two arguments to numpy.
+    assert _axis_argument([0]) == 0
+    assert _axis_argument(_AxisSequence([0])) == (0,)
+    assert _axis_argument([0, 1]) == (0, 1)
+    assert _axis_argument([]) == ()
+    assert _axis_argument(None) is None
+    assert _normalized_axis(-1, 3) == 2 and _normalized_axis(3, 3) is None and _normalized_axis(0, 0) is None
+
+
+def test_rules_reduction_by_name() -> None:
+    size: Any = object()
+    shape, held = _carry([size, 0])
+    # A size the rule knows nothing of is assumed to have an element.
+    assert _rule_dims(_reduction_answer("max", shape, 0, False), held) == [0]
+    refusal = _rule_dims(_reduction_answer("max", shape, 1, False), held)
+    assert isinstance(refusal, Refusal) and refusal.kind == "reduce-empty"
+    assert _rule_dims(_reduction_answer("sum", shape, 1, True), held) == [size, 1]
+    # sum takes axis 0 of a 0-d array, median does not, and a name
+    # shaperules has no entry for follows sum.
+    assert _rule_dims(_reduction_answer("sum", (), 0, False), {}) == []
+    out_of_range = _rule_dims(_reduction_answer("median", (), 0, False), {})
+    assert isinstance(out_of_range, Refusal) and out_of_range.axis == 0
+    assert _rule_dims(_reduction_answer("reduce", (), 0, False), {}) == []
+    # No likely reading where the rank is in doubt.
+    assert _rule_dims(_reduction_answer("nanmean", (), 0, False), {}) == []
+    assert _rule_dims(_reduction_answer("nanmean", (), 0, False), {}, likely=False) is None
+
+
+def test_rules_size_for_a_comparing_rule() -> None:
+    # A form is itself, a constant form is its integer, and a size the
+    # plugin draws no proof from is a name no other size has.
+    form = numty_plugin._LinForm((("mod.N", 1),), 1)
+    assert _compared(form) == form
+    assert _compared(numty_plugin._LinForm((), 4)) == 4
+    first, second = _compared(None), _compared(None)
+    assert first != second and not isinstance(first, int)
+
+
+def test_reshape_asks_the_rule() -> None:
+    from numty_plugin._reshape import _reshape_inferred, _reshape_never_fits
+
+    # What -1 stands for, when the element count divides exactly.
+    assert _reshape_inferred([4, 3], [2, -1]) == numty_plugin._LinForm((), 6)
+    assert _reshape_inferred([4, 3], [5, -1]) is None
+    # Element counts that are never equal.
+    assert _reshape_never_fits([6], [4])
+    assert not _reshape_never_fits([6], [2, 3])
+

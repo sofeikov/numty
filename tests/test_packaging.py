@@ -22,6 +22,7 @@ experience is clean and single-sourced.
 import os
 import shutil
 import subprocess
+import time
 import zipfile
 from pathlib import Path
 
@@ -43,6 +44,25 @@ def _run(cmd: list[str], **kwargs) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(
         cmd, capture_output=True, text=True, timeout=600, **kwargs
     )
+
+
+def _install(args: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    """`uv pip install`, tried again when the index does not show a release yet.
+
+    A version of a dependency published minutes ago can be missing from
+    the index a runner sees: after each shaperules release one CI job
+    failed here with "only shaperules<=... is available" while its twin
+    passed. That is not a packaging fault, so the install is repeated
+    with the index re-read, a few times. Any other failure is returned
+    at once.
+    """
+    result = _run([uv, "pip", "install", *args], cwd=cwd)
+    for _ in range(4):
+        if result.returncode == 0 or "No solution found" not in result.stderr:
+            break
+        time.sleep(45)
+        result = _run([uv, "pip", "install", "--refresh", *args], cwd=cwd)
+    return result
 
 
 def _scrubbed_env() -> dict[str, str]:
@@ -87,11 +107,7 @@ def test_wheel_has_package_markers(tmp_path: Path) -> None:
 def test_wheel_install_checks_out_of_tree(tmp_path: Path) -> None:
     wheel = _build_wheel(tmp_path / "dist")
     python = _fresh_venv(tmp_path / "isoenv")
-    result = _run(
-        [uv, "pip", "install", "--python", str(python),
-         str(wheel), "mypy==2.4.1", "numpy>=2.5"],
-        cwd=tmp_path,
-    )
+    result = _install(["--python", str(python), str(wheel), "mypy==2.4.1", "numpy>=2.5"], tmp_path)
     assert result.returncode == 0, result.stderr
 
     proj = tmp_path / "proj"
@@ -122,11 +138,7 @@ def test_wheel_install_checks_out_of_tree(tmp_path: Path) -> None:
 
 def test_editable_install_imports_live_from_one_place(tmp_path: Path) -> None:
     python = _fresh_venv(tmp_path / "editenv")
-    result = _run(
-        [uv, "pip", "install", "--python", str(python),
-         "-e", str(ROOT), "numpy>=2.5"],
-        cwd=tmp_path,
-    )
+    result = _install(["--python", str(python), "-e", str(ROOT), "numpy>=2.5"], tmp_path)
     assert result.returncode == 0, result.stderr
 
     probe = (
