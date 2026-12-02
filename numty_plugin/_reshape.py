@@ -19,20 +19,21 @@ from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
     _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
-from ._forms import _DivForm, _MonoForm, _canon_div, _form_has_unknown, _forms_provably_ne
+from ._forms import _DivForm, _LinForm, _MonoForm, _form_has_unknown
 from ._rules import (
-    Refusal, _AxisSequence, _axis_argument, _carry, _normalized_axis, _rule_dims, _sr,
+    AnyDim, Known, Outcome, Refusal, Refused, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
+    _normalized_axis, _rule_dims, _sr,
 )
 from ._exprs import _expr_str
 
 from ._types import (
-    _int_value, _dim_value, _dim_eq, _dims_provably_ne, _dim_str, _dim_add2,
+    _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2,
     _is_bare_name_dim, _linear_product, _reshape_total_form, _fold_int,
     _ndarray_parts, _ndarray_type, _shape_from_arg, _int_shape_from_arg, NDARRAY_FULLNAME,
     INT_FULLNAME, DTYPE_FULLNAME, STR_FULLNAME,
 )
 from ._types import (
-    _unpack_shape,
+    _rule_size, _unpack_shape,
 )
 from ._dtypes import (
     _DTYPE_BASE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
@@ -378,13 +379,9 @@ def _solve_reshape(
         # Exact division of the canonical total by the known divisor
         # (ints and symbolic dims alike): N*2/2, N*K/N=K, B*C*H*W/B=C*H*W.
         # Beats the ?U below whenever exactly divisible.
-        old_form = _linear_product(dims_old)
-        divisor_form = _linear_product([d for d in raw if d != -1])
-        quot = (
-            _canon_div(old_form, divisor_form)
-            if old_form is not None and divisor_form is not None
-            else None
-        )
+        # The division is shaperules' `reshape`, which gives -1 its size
+        # when the element count divides exactly.
+        quot = _reshape_inferred(dims_old, raw)
         if quot is not None:
             inferred = _materialize_dim(ctx, "reshape", 0, quot)
             return _ndarray_type(
@@ -452,63 +449,30 @@ def _solve_reshape(
                     code=NUMTY_SHAPE,
                 )
             return ctx.default_return_type
-        if _forms_provably_ne(old_form, new_form, nonzero=True):
-            # Same int total but provably-unequal symbolic totals
-            # (N+1 vs N, N+2 vs N*1 from off-by-pad, issue #63):
-            # no assignment of N satisfies the equality, so the call
-            # always raises — error instead of tracking the request.
-            assert old_form is not None and new_form is not None
-            ctx.api.fail(
-                f"reshape changes total size: {_expr_str(old_form)} -> "
-                f"{_expr_str(new_form)} "
-                f"(shapes {_dims_str(dims_old)} vs {raw_str})",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
         old_total = _reshape_total_form(dims_old)
         new_total = _reshape_total_form(raw)
-        if _forms_provably_ne(old_total, new_total, nonzero=True):
-            # Single-dim sums the product form cannot spell (N+1 vs N,
-            # N+2 vs N): same vars, different consts, always unequal.
-            assert old_total is not None and new_total is not None
+        if _reshape_never_fits(dims_old, raw):
+            # The rule is shaperules' `reshape`: the element counts are
+            # never equal, or equal only where a size is 0. `N+1` into
+            # `N`, `N+2` into `N*1` from an off-by-pad (issue #63), and
+            # `(N+1, M)` into `(N, M)`, whose counts are sums no form
+            # spells (issue #137). No sizes make the call work, so it is
+            # an error and not a request to track. The message shows the
+            # counts where they have a form, else the one axis that
+            # differs.
+            if old_form is not None and new_form is not None:
+                shown = f"{_expr_str(old_form)} -> {_expr_str(new_form)}"
+            elif old_total is not None and new_total is not None:
+                shown = f"{_expr_str(old_total)} -> {_expr_str(new_total)}"
+            else:
+                a_ne, b_ne = next((a, b) for a, b in zip(dims_old, raw) if not _dim_eq(a, b))
+                shown = f"{_dim_str(a_ne)} -> {_dim_str(b_ne)}"
             ctx.api.fail(
-                f"reshape changes total size: {_expr_str(old_total)} -> "
-                f"{_expr_str(new_total)} "
-                f"(shapes {_dims_str(dims_old)} vs {raw_str})",
+                f"reshape changes total size: {shown} (shapes {_dims_str(dims_old)} vs {raw_str})",
                 ctx.context,
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        if len(dims_old) == len(raw):
-            # Sums the product form cannot spell ((N+1)*M vs N*M,
-            # issue #137): same rank with a single provably-unequal dim
-            # pair and the rest equal means the totals differ (up to a
-            # zero factor the int path already ignores) — error instead
-            # of tracking the request.
-            ne_idx = -1
-            single = True
-            for i, (a, b) in enumerate(zip(dims_old, raw)):
-                if _dim_eq(a, b):
-                    continue
-                if _dims_provably_ne(a, b, nonzero=True):
-                    if ne_idx != -1:
-                        single = False
-                        break
-                    ne_idx = i
-                else:
-                    single = False
-                    break
-            if ne_idx != -1 and single:
-                a_ne = dims_old[ne_idx]
-                b_ne = raw[ne_idx]
-                ctx.api.fail(
-                    f"reshape changes total size: {_dim_str(a_ne)} -> {_dim_str(b_ne)} "
-                    f"(shapes {_dims_str(dims_old)} vs {raw_str})",
-                    ctx.context,
-                    code=NUMTY_SHAPE,
-                )
-                return ctx.default_return_type
         totals_equal = forms_equal or (
             old_total is not None and new_total is not None and old_total == new_total
         )
@@ -542,6 +506,48 @@ def _solve_reshape(
             return _ndarray_type(ctx, list(raw), dtype)
         dims_new = raw
     return _ndarray_type(ctx, dims_new, dtype)
+
+
+def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> Outcome[Shape]:
+    """shaperules' answer for a reshape of the plugin's sizes; -1 stays -1."""
+    held: dict[object, int | Type] = {}
+    operand = tuple(_rule_size(d, held) for d in dims_old)
+    asked = [d if isinstance(d, int) and d == -1 else _rule_size(d, held) for d in raw]
+    return _sr.reshape(operand, asked)
+
+
+def _reshape_inferred(
+    dims_old: Sequence[int | Type], raw: Sequence[int | Type]
+) -> _LinForm | _DivForm | _MonoForm | None:
+    """The size -1 stands for, when the element count divides exactly, else None.
+
+    `(N, 2)` into `(-1,)` is `2*N`; `(B, C, H, W)` into `(B, -1)` is
+    `C*H*W`. The second is true unless `B` is 0, where -1 has no one
+    value: the rule says so and gives the quotient as its likely
+    reading, which is what a type checker wants.
+    """
+    answer = _reshape_answer(dims_old, raw)
+    if isinstance(answer, Unknown):
+        if not isinstance(answer.likely, Known):
+            return None
+        answer = answer.likely
+    if not isinstance(answer, Known):
+        return None
+    size = answer.value[list(raw).index(-1)]
+    if isinstance(size, int):
+        return _LinForm((), size)
+    if isinstance(size, AnyDim) or any("#" in name for name in _names(size)):
+        # No exact quotient, or one over a size nothing is known of.
+        return None
+    return size
+
+
+def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> bool:
+    """Whether no sizes, or only an empty array, make a reshape with no -1 work."""
+    answer = _reshape_answer(dims_old, raw)
+    if isinstance(answer, Unknown):
+        return isinstance(answer.likely, Refused)
+    return isinstance(answer, Refused)
 
 
 def _actuals(ctx: FunctionContext | MethodContext) -> Iterator[tuple[ArgKind, Type, Expression]]:

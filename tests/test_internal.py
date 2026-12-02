@@ -516,3 +516,14 @@ def test_rules_size_for_a_comparing_rule() -> None:
     first, second = _compared(None), _compared(None)
     assert first != second and not isinstance(first, int)
 
+
+def test_reshape_asks_the_rule() -> None:
+    from numty_plugin._reshape import _reshape_inferred, _reshape_never_fits
+
+    # What -1 stands for, when the element count divides exactly.
+    assert _reshape_inferred([4, 3], [2, -1]) == numty_plugin._LinForm((), 6)
+    assert _reshape_inferred([4, 3], [5, -1]) is None
+    # Element counts that are never equal.
+    assert _reshape_never_fits([6], [4])
+    assert not _reshape_never_fits([6], [2, 3])
+
