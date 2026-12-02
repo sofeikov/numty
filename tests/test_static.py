@@ -35,7 +35,10 @@ def _ensure_batch() -> None:
     if _BATCH_READY:
         return
     _BATCH_READY = True
-    files = sorted(FIXTURES.glob("*.py"))
+    # Not the files a test writes and removes while it runs
+    # (`_tmp_expr_bad.py`): another worker's batch could list one and
+    # find it gone, and mypy then stops with "Cannot read file".
+    files = sorted(path for path in FIXTURES.glob("*.py") if not path.name.startswith("_tmp_"))
     if not files:
         return
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
