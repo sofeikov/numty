@@ -3650,6 +3650,23 @@ def test_reductions_numpy_accepts() -> None:
         assert _revealed_shape(notes[line]) == shape, (line, notes[line], shape)
 
 
+def test_three_operands_keep_a_literal_in_doubt() -> None:
+    # `np.where(c, x, y)` of (M, 2), (N+1,) and (N+1,): the shapes were
+    # merged pair by pair, 2 with N+1 became an unknown, and the unknown
+    # with the second N+1 became the name, so the result read (M, N+1).
+    # numpy gives (M, 2) whenever the call is valid. shaperules reads the
+    # whole column, and the axis is an unknown, as a literal against a
+    # name is for two operands (issue #138). Found by the differential
+    # oracle (seed 5).
+    result = run_mypy(FIXTURES / "broadcast_three_operands_ok.py")
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    assert notes[7].startswith('"numpy.ndarray[tuple[M, ?U@7], '), result.stdout
+    assert notes[8].startswith('"numpy.ndarray[tuple[M, ?U@8], '), result.stdout
+    assert notes[9].startswith('"numpy.ndarray[tuple[N+1], '), result.stdout
+    assert _run_fixture("broadcast_three_operands_ok.py") == ["(5, 2)", "(5, 2)"]
+
+
 def test_builders_intp_keeps_typevar() -> None:
     # Issue #223: np.full(len(x), v, dtype=np.intp) is (T,) like the tuple
     # shape and like np.int64, not (int,).

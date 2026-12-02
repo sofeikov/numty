@@ -29,7 +29,8 @@ from numty_plugin._dtypes import (
 )
 from numty_plugin._errors import NUMTY_AXIS
 from numty_plugin._rules import (
-    Refusal, _AxisSequence, _axis_argument, _back, _carry, _normalized_axis, _reduction_answer, _rule_dims,
+    Refusal, _AxisSequence, _axis_argument, _back, _carry, _compared, _normalized_axis, _reduction_answer,
+    _rule_dims,
 )
 from numty_plugin._reshape import (
     _bound_args, _check_axis, _dtype_kind_size, _fail_axis, _fail_duplicate_axis, _nbit_bits,
@@ -504,3 +505,14 @@ def test_rules_reduction_by_name() -> None:
     # No likely reading where the rank is in doubt.
     assert _rule_dims(_reduction_answer("nanmean", (), 0, False), {}) == []
     assert _rule_dims(_reduction_answer("nanmean", (), 0, False), {}, likely=False) is None
+
+
+def test_rules_size_for_a_comparing_rule() -> None:
+    # A form is itself, a constant form is its integer, and a size the
+    # plugin draws no proof from is a name no other size has.
+    form = numty_plugin._LinForm((("mod.N", 1),), 1)
+    assert _compared(form) == form
+    assert _compared(numty_plugin._LinForm((), 4)) == 4
+    first, second = _compared(None), _compared(None)
+    assert first != second and not isinstance(first, int)
+

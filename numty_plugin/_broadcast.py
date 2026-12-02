@@ -17,10 +17,12 @@ from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _promote_many, _promote_strong, _promote_weak, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
+from ._rules import Doubt, Known, Refused, Unknown, _sr
+from ._types import _named_size, _rule_dim, _rule_size
 from ._types import (
-    DTYPE_FULLNAME, INT_FULLNAME, _clash_dim, _dim_eq, _dim_str, _dim_value, _dims_provably_ne, _distribute_solve,
-    _fold_int, _has_unpack, _int_value, _kept_name, _named_sizes_differ, _ndarray_parts, _ndarray_type,
-    _parts_or_unpack, _report_mask_names, _report_names, _same_own_size, _shape_from_arg, _split_flat, _union_members,
+    DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
+    _fold_int, _has_unpack, _int_value, _ndarray_parts, _ndarray_type,
+    _parts_or_unpack, _same_own_size, _shape_from_arg, _split_flat, _union_members,
 )
 from ._sequences import _comprehension_length
 from ._reshape import (
@@ -69,6 +71,7 @@ from ._linalg import (
 from ._broadcast_core import (
     _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name, _merge_unpack_dims,
     _solve_broadcast, _whole_shape_operands, _whole_shape_type, _whole_shape_var,
+    _broadcast_clash, _settle_broadcast,
 )
 
 def _broadcast_result(
@@ -87,46 +90,26 @@ def _broadcast_result(
     Without ctx the old bail is kept (callers without shape
     context); every ctx-bearing caller passes it.
     """
-    from numty_plugin import _fresh_unknown
-    out: list[int | Type] = []
-    for k, (x, y) in enumerate(zip(reversed(a), reversed(b))):
-        if _dim_eq(x, y) or _same_own_size(x, y):
+    # The rule is shaperules' `broadcast`: which axes are proven, which
+    # never fit, which are in doubt. What to do with a doubtful axis is
+    # the plugin's, below.
+    held: dict[object, int | Type] = {}
+    left = [_rule_size(d, held) for d in a]
+    right = [_rule_size(d, held) for d in b]
+    for back in range(1, min(len(a), len(b)) + 1):
+        if _same_own_size(a[-back], b[-back]):
             # One selection count, or one size a call chose, on both
             # sides: the result keeps it (no proof is drawn from it).
-            out.append(x)
-        elif isinstance(x, int) and x == 1:
-            out.append(y)
-        elif isinstance(y, int) and y == 1:
-            out.append(x)
-        elif isinstance(x, int) and isinstance(y, int):
-            return None, (
-                f"broadcast shapes disagree at trailing axis {k}: "
-                f"{x} vs {y} (shapes {_dims_str(a)} vs {_dims_str(b)})"
-            )
-        elif _dims_provably_ne(x, y):
-            return None, (
-                f"broadcast shapes disagree at trailing axis {k}: "
-                f"{_dim_str(x)} vs {_dim_str(y)} (shapes {_dims_str(a)} vs {_dims_str(b)})"
-            )
-        elif ctx is None:
-            return None, None
-        else:
-            _report_names(
-                ctx, x, y, f"broadcast at trailing axis {k} (shapes {_dims_str(a)} vs {_dims_str(b)})"
-            )
-            _report_mask_names(
-                ctx, x, y, f"broadcast at trailing axis {k} (shapes {_dims_str(a)} vs {_dims_str(b)})"
-            )
-            kept = _kept_name(x, y)
-            if kept is None:
-                clash = _named_sizes_differ(x, y) or _clash_dim(x) or _clash_dim(y)
-                role = "clash" if clash else "bcast"
-                out.append(_fresh_unknown(ctx, role, k))
-            else:
-                out.append(kept)
-    shared = min(len(a), len(b))
-    prefix = a[: len(a) - shared] + b[: len(b) - shared]
-    return [*prefix, *reversed(out)], None
+            right[-back] = left[-back]
+    answer = _sr.broadcast(tuple(left), tuple(right))
+    if isinstance(answer, Known):
+        return [_rule_dim(size, held) for size in answer.value], None
+    if isinstance(answer, Refused):
+        axis = answer.refusal.axis
+        assert axis is not None
+        return None, _broadcast_clash(a, b, -axis - 1)
+    assert answer.partial is not None
+    return _settle_broadcast(ctx, answer.partial, a, b, held)
 
 
 _BITWISE_UFUNC = {
@@ -734,7 +717,37 @@ def _broadcast_shapes(
         if merged is None:
             return None
         dims = merged
-    return dims
+    return _literal_columns_unknown(ctx, shapes, dims)
+
+
+def _literal_columns_unknown(
+    ctx: FunctionContext | MethodContext, shapes: list[list[int | Type]], dims: list[int | Type]
+) -> list[int | Type]:
+    """Three or more operands: no name for an axis a literal size is in doubt on.
+
+    The shapes are merged pair by pair, and a pair forgets what an
+    earlier one met. `2` with `N+1` is an unknown, and that unknown with
+    another `N+1` is the name: `np.where(c, x, y)` of `(M, 2)`, `(N+1,)`
+    and `(N+1,)` came out `(M, N+1)`, where numpy gives `(M, 2)`
+    whenever the call is valid. shaperules' `broadcast` reads the whole
+    column at once. Where a literal other than 1 is among the sizes it
+    could not settle, the axis is an unknown, as a literal against a
+    name is for two operands (issue #138).
+    """
+    from numty_plugin import _fresh_unknown
+    if len(shapes) < 3 or any(_has_unpack(shape) for shape in shapes):
+        return dims
+    held: dict[object, int | Type] = {}
+    answer = _sr.broadcast(*(tuple(_rule_size(d, held) for d in shape) for shape in shapes))
+    if not isinstance(answer, Unknown) or answer.partial is None or len(answer.partial) != len(dims):
+        return dims
+    out = list(dims)
+    for k, part in enumerate(reversed(answer.partial)):
+        if not isinstance(part, Doubt) or not any(isinstance(size, int) for size in part.sizes):
+            continue
+        if _named_size(out[-k - 1]):
+            out[-k - 1] = _fresh_unknown(ctx, "bcast", k)
+    return out
 
 
 def _specs_dtype(

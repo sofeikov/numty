@@ -44,9 +44,19 @@ carries a shape into the rule and its answer back. A literal size goes
 in as itself and every other size as a name of its own, since these
 rules move sizes and never compare two of them. The plugin reads the
 shape and the axis out of mypy's types, and writes the error message and
-its code from what the rule refused. The rules that compare sizes
-(broadcasting, the matrix product, joins, reshape, indexing) are still
-decided in the plugin.
+its code from what the rule refused.
+
+Broadcasting and the matrix product are shaperules' as well
+(`_broadcast_result`, `_matmul_result`). These rules compare sizes, so a
+size goes in as what the plugin knows of it (`_rule_size`): a literal as
+itself, a named size or a formula as its canonical form, and an unknown
+minted at a call site, a plain `int` or `Any` as a name of its own, from
+which nothing is proven. The rule answers with the proven axes, the
+sizes that never fit, and a `Doubt` for each axis it could not decide.
+What a doubtful axis becomes is the plugin's policy (`_doubtful_axis`):
+the `[numty-names]` report for two different names, the named side
+against an unknown, a fresh unknown otherwise. Joins, reshape and
+indexing are still decided in the plugin.
 
 To try a change to shaperules against numty before it is released, build
 its wheel and install it over the published one:
