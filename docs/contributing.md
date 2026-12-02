@@ -58,9 +58,12 @@ the `[numty-names]` report for two different names, the named side
 against an unknown, a fresh unknown otherwise. `concatenate`, `stack`
 and the stacking helpers ask the rule the same way which sizes never
 agree across the items. The length of a slice with literal bounds over
-a named axis is the rule's `slice_length` (`_sliced_size`). Reshape,
-slices with bounds that are variables, and indexing by arrays and masks
-are still decided in the plugin.
+a named axis is the rule's `slice_length` (`_sliced_size`). A reshape
+asks the rule what -1 stands for and whether the element counts can
+ever be equal (`_reshape_inferred`, `_reshape_never_fits`); how a
+request that cannot be checked is tracked stays the plugin's. Slices
+with bounds that are variables, and indexing by arrays and masks, are
+still decided in the plugin.
 
 To try a change to shaperules against numty before it is released, build
 its wheel and install it over the published one:
