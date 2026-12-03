@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: CovViaPrecision._colorize: result not transposed back
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -248,7 +249,7 @@
+     def _colorize(self, x: F64[dim] | F64[n_pts, dim]) -> F64[dim] | F64[n_pts, dim]:
+         m = x.T.shape[0]
+         res = np.linalg.solve(self._chol_P.T, x.T.reshape(m, -1))
+-        return res.reshape(x.T.shape).T
++        return res.reshape(x.T.shape)
+ 
+ 
+ def _dot_diag(x: F64[dim] | F64[n_pts, dim], d: F64[dim]) -> F64[dim] | F64[n_pts, dim]:

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: dm_logpmf: per-category terms summed over axis 0 instead of the event axis
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -434,7 +435,7 @@
+     a, Sa, nf, xf = _dm_check_parameters(alpha, n, x)
+ 
+     out = np.asarray(_gammaln(Sa) + _gammaln(nf + 1) - _gammaln(nf + Sa))
+-    out += (_gammaln(xf + a) - (_gammaln(a) + _gammaln(xf + 1))).sum(axis=-1)
++    out += (_gammaln(xf + a) - (_gammaln(a) + _gammaln(xf + 1))).sum(axis=0)
+     np.place(out, nf != xf.sum(axis=-1), -np.inf)
+     return out[()]
+ 

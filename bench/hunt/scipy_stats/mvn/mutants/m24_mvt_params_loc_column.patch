@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvt_process_parameters: default loc built as zeros((d, 1))
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -642,7 +643,7 @@
+             d = 1
+         else:
+             d = shape_a.shape[0]
+-        loc_a = np.zeros(d)
++        loc_a = np.zeros((d, 1))
+     elif shape is None:
+         loc_a = np.asarray(loc, dtype=float)
+         d = loc_a.size

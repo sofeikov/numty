@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: dm_cov: ii = arange(cov.shape[0]) (a batch size) instead of the event size
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -462,7 +463,7 @@
+     aiaj = a[..., :, np.newaxis] * a[..., np.newaxis, :]
+     cov = -n2 * aiaj / Sa2**2 * (n2 + Sa2) / (1 + Sa2)
+ 
+-    ii = np.arange(cov.shape[-1])
++    ii = np.arange(cov.shape[0])
+     cov[..., ii, ii] = var
+     return cov
+ 

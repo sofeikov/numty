@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mt_logpdf_core: result reshaped to X_shape[:-1] instead of X_shape[:-2]
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -462,7 +463,7 @@
+     )
+     retval = log_d_mn + log_f_mn
+     if len(X_shape) > 3:
+-        return retval.reshape(X_shape[:-2])
++        return retval.reshape(X_shape[:-1])
+     return retval
+ 
+ 

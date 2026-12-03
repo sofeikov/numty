@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: CovViaPrecision._whiten: self._chol_P @ x (operands swapped)
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -235,7 +236,7 @@
+         self._allow_singular = False
+ 
+     def _whiten(self, x: F64[dim] | F64[n_pts, dim]) -> F64[dim] | F64[n_pts, dim]:
+-        return x @ self._chol_P
++        return self._chol_P @ x
+ 
+     @property
+     def covariance(self) -> F64[dim, dim]:

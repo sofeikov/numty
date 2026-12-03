@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: iw_inv_standard_rvs: off-diagonal normals drawn as (n_tril, *shape)
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -471,7 +472,7 @@
+     # Random normal variates for off-diagonal elements
+     tri_rows, tri_cols = np.tril_indices(d, k=-1)
+     n_tril = d * (d - 1) // 2
+-    A[..., tri_rows, tri_cols] = random_state.normal(size=(*shape, n_tril))
++    A[..., tri_rows, tri_cols] = random_state.normal(size=(n_tril, *shape))
+ 
+     # Random chi variates for diagonal elements
+     rows = np.arange(d)

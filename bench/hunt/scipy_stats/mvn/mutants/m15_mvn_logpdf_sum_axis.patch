@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvn_logpdf_core: Mahalanobis sum over axis=0 (the points) instead of the last axis
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -508,7 +509,7 @@
+     dev = x - mean
+     log_det_cov1 = np.asarray(log_det_cov)[..., np.newaxis]
+     rank1 = np.asarray(rank)[..., np.newaxis]
+-    maha = np.sum(np.square(cov_object.whiten(dev)), axis=-1)
++    maha = np.sum(np.square(cov_object.whiten(dev)), axis=0)
+     return -0.5 * (rank1 * _LOG_2PI + log_det_cov1 + maha)
+ 
+ 

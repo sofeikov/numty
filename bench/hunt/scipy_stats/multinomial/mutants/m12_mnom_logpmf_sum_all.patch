@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mnom_logpmf_core: np.sum without axis=-1 (one total for the whole batch)
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -306,7 +307,7 @@
+ 
+ 
+ def mnom_logpmf_core(x: I64[*batch, k], n: I64[*batch], p: F64[*batch, k]) -> F64[*batch]:
+-    return _gammaln(n + 1) + np.sum(_xlogy(x, p) - _gammaln(x + 1), axis=-1)
++    return _gammaln(n + 1) + np.sum(_xlogy(x, p) - _gammaln(x + 1))
+ 
+ 
+ def mnom_logpmf(x: I64[*batch, k], n: I64[*batch], p: F64[*batch, k]) -> F64[*batch] | float:

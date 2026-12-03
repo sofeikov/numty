@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mn_entropy: dummy mean built as (n_cols, n_rows)
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -294,7 +295,7 @@
+     colcov: F64[n_cols, n_cols],
+ ) -> float:
+     """Log of the matrix normal differential entropy."""
+-    dummy_mean = np.zeros((rowcov.shape[0], colcov.shape[0]))
++    dummy_mean = np.zeros((colcov.shape[0], rowcov.shape[0]))
+     dims, _, rowcov_f, colcov_f = mn_process_parameters(dummy_mean, rowcov, colcov)
+     rowpsd = PSD(rowcov_f, allow_singular=False)
+     colpsd = PSD(colcov_f, allow_singular=False)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: w_process_quantiles: checks x.shape[1:3] against (d, d) instead of x.shape[0:2]
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -173,7 +174,7 @@
+         )
+ 
+     # Now we have 3-dim array; should have shape [dim, dim, *]
+-    if not x3.shape[0:2] == (d, d):
++    if not x3.shape[1:3] == (d, d):
+         raise ValueError(
+             f"Quantiles have incompatible dimensions: should be {(d, d)}, got {x3.shape[0:2]}."
+         )

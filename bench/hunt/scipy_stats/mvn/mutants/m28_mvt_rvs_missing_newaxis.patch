@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvt_rvs: z / np.sqrt(x), missing [..., None]
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -752,7 +753,7 @@
+         x = rng.chisquare(df_f, size=size) / df_f
+ 
+     z: F64[n_draws, dim] = rng.multivariate_normal(np.zeros(d), shape_f, size=size)
+-    samples = loc_f + z / np.sqrt(x)[..., None]
++    samples = loc_f + z / np.sqrt(x)
+     return _squeeze_output(samples)
+ 
+ 

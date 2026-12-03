@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mt_logpdf_core: 4-D quantiles flattened to (-1, n, m) instead of (-1, m, n)
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -439,7 +440,7 @@
+     X_shape = X.shape
+     X3: F64[int, n_rows, n_cols]
+     if X.ndim > 3:
+-        X3 = X.reshape(-1, m, n)
++        X3 = X.reshape(-1, n, m)
+     else:
+         X3 = X  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-4 member reaches the rank-3 branch
+     X_centered = X3 - mean[np.newaxis, ...]

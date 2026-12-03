@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvt_rvs: df == inf mixing variable built as ones((size, 1))
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -747,7 +748,7 @@
+ 
+     x: F64[n_draws]
+     if np.isinf(df_f):
+-        x = np.ones(size)
++        x = np.ones((size, 1))
+     else:
+         x = rng.chisquare(df_f, size=size) / df_f
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _inv_standard_rvs: off-diagonal normals drawn as (n_tril, n_samples)
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -497,7 +498,7 @@
+     # Random normal variates for off-diagonal elements
+     tri_rows, tri_cols = np.tril_indices(d, k=-1)
+     n_tril = d * (d - 1) // 2
+-    A[..., tri_rows, tri_cols] = random_state.normal(size=(n_samples, n_tril))
++    A[..., tri_rows, tri_cols] = random_state.normal(size=(n_tril, n_samples))
+ 
+     rows = np.arange(d)
+     chi_dfs = (df - d + 1) + rows

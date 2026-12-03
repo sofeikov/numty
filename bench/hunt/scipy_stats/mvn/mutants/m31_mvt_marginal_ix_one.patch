@@ -1,0 +1,15 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvt_marginal: shape_f[np.ix_(dims)] (rows only) instead of np.ix_(dims, dims)
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -768,6 +769,6 @@
+     dims = _validate_marginal_input(dimensions, n)
+ 
+     loc_m = loc_f[dims]
+-    shape_m = shape_f[np.ix_(dims, dims)]
++    shape_m = shape_f[np.ix_(dims)]
+ 
+     return loc_m, shape_m, df_f

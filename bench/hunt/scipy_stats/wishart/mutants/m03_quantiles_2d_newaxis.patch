@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: w_process_quantiles: one matrix lifted as x[np.newaxis, :, :] (point axis first)
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -158,7 +159,7 @@
+             raise ValueError(
+                 f"Quantiles must be square if they are two dimensional, but x.shape = {str(x_a.shape)}."
+             )
+-        x3 = x_a[:, :, np.newaxis]  # type: ignore[numty-axis, assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 1-D member is indexed with two slices
++        x3 = x_a[np.newaxis, :, :]  # type: ignore[numty-axis, assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 1-D member is indexed with two slices
+     elif x_a.ndim == 3:
+         if not x_a.shape[0] == x_a.shape[1]:
+             raise ValueError(

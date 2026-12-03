@@ -1,124 +1,124 @@
 scipy_stats/matrix_normal: clean errors {'default': 0, 'names': 0}; real bugs 32/32 mutants; caught default 18, +names 0; silent 7 (caught 1)
-  [-] silent  m01_psd_scale_rows.py: PSD.__init__: U scales the rows of u, np.sqrt(s_pinv)[:, np.newaxis], instead of the columns (square)
-  [D] crash   m02_psd_V_rows.py: PSD.__init__: V = u[s <= eps] selects rows instead of columns
-  [-] silent  m03_support_norm_axis.py: PSD._support_mask: norm over axis=0 (the points) instead of the last axis
-  [D] crash   m04_mn_params_rowcov_identity.py: mn_process_parameters: scalar rowcov expanded with identity(meanshape[1]) (columns instead of rows)
-  [D] crash   m05_mn_params_mean_zeros_swapped.py: mn_process_parameters: default mean built as zeros((numcols, numrows))
-  [D] crash   m06_mn_params_dims_swapped.py: mn_process_parameters: dims = (numcols, numrows)
-  [-] crash   m07_mn_quantiles_newaxis_place.py: mn_process_quantiles: a single matrix lifted as X[:, np.newaxis] instead of X[np.newaxis, :]
-  [D] crash   m08_mn_logpdf_moveaxis_swapped.py: mn_logpdf_core: np.moveaxis(X - mean, 0, -1) (source and destination swapped)
-  [D] crash   m09_mn_logpdf_dot_swapped.py: mn_logpdf_core: np.dot(row_prec_rt, roll_dev) (operands swapped)
-  [D] crash   m10_mn_logpdf_row_for_col.py: mn_logpdf_core: tensordot with row_prec_rt.T instead of col_prec_rt.T
-  [-] silent  m11_mn_logpdf_col_forgot_T.py: mn_logpdf_core: tensordot with col_prec_rt, forgot .T (square)
-  [D] silent  m12_mn_logpdf_sum_axis.py: mn_logpdf_core: outer sum over axis=-1 (the batch) instead of axis=0 (the columns)
-  [D] crash   m13_mn_logpdf_factors_swapped.py: mn_logpdf: row and column precision factors passed in swapped positions
-  [D] crash   m14_mn_rvs_size_dims.py: mn_rvs: variates drawn as (dims[0], size, dims[1]) instead of (dims[1], size, dims[0])
-  [D] crash   m15_mn_rvs_einsum_out.py: mn_rvs: einsum output written 'ikj' instead of 'ijk'
-  [-] silent  m16_mn_rvs_rowchol_T.py: mn_rvs: einsum reads rowchol as 'pj' (transposed Cholesky factor, square)
-  [-] silent  m17_mn_rvs_reshape_reversed.py: mn_rvs: single draw reshaped to mean.shape[::-1]
-  [-] crash   m18_mn_entropy_dummy_swapped.py: mn_entropy: dummy mean built as (n_cols, n_rows)
-  [D] crash   m19_mt_logpdf_reshape_swapped.py: mt_logpdf_core: 4-D quantiles flattened to (-1, n, m) instead of (-1, m, n)
-  [-] crash   m20_mt_logpdf_forgot_transpose.py: mt_logpdf_core: first einsum operand is X_centered, forgot .transpose(0, 2, 1)
-  [-] crash   m21_mt_logpdf_spreads_swapped.py: mt_logpdf_core: invrow_spread and invcol_spread swapped in the einsum
-  [-] crash   m22_mt_logpdf_identity_m.py: mt_logpdf_core: np.identity(m) instead of np.identity(n)
-  [D] crash   m23_mt_logpdf_mean_newaxis.py: mt_logpdf_core: mean[..., np.newaxis] instead of mean[np.newaxis, ...]
-  [-] crash   m24_mt_logpdf_reshape_back.py: mt_logpdf_core: result reshaped to X_shape[:-1] instead of X_shape[:-2]
-  [-] crash   m25_mt_logpdf_wrong_psd.py: mt_logpdf: invrow_spread taken from colpsd
-  [D] crash   m26_inv_std_zeros_order.py: _inv_standard_rvs: A = zeros((d, d, n_samples)) (draw axis last)
-  [-] crash   m27_inv_std_normal_size.py: _inv_standard_rvs: off-diagonal normals drawn as (n_tril, n_samples)
-  [-] silent  m28_invwishart_solve_no_T.py: _invwishart_rvs: dropped the final .T of the triangular solve (square)
-  [D] crash   m29_chol_reshape_order.py: _cholesky_invwishart_rvs: result reshaped to (*scale.shape, size)
-  [D] crash   m30_mt_rvs_colchol_newaxis.py: mt_rvs: colchol lifted as [..., np.newaxis] instead of [np.newaxis, ...]
-  [D] crash   m31_mt_rvs_colchol_from_row.py: mt_rvs: tall branch draws colchol from row_spread
-  [D] crash   m32_mt_rvs_mean_newaxis.py: mt_rvs: mean_f[..., np.newaxis] + t_raw instead of mean_f[np.newaxis, ...]
+  [-] silent  m01_psd_scale_rows.patch: PSD.__init__: U scales the rows of u, np.sqrt(s_pinv)[:, np.newaxis], instead of the columns (square)
+  [D] crash   m02_psd_V_rows.patch: PSD.__init__: V = u[s <= eps] selects rows instead of columns
+  [-] silent  m03_support_norm_axis.patch: PSD._support_mask: norm over axis=0 (the points) instead of the last axis
+  [D] crash   m04_mn_params_rowcov_identity.patch: mn_process_parameters: scalar rowcov expanded with identity(meanshape[1]) (columns instead of rows)
+  [D] crash   m05_mn_params_mean_zeros_swapped.patch: mn_process_parameters: default mean built as zeros((numcols, numrows))
+  [D] crash   m06_mn_params_dims_swapped.patch: mn_process_parameters: dims = (numcols, numrows)
+  [-] crash   m07_mn_quantiles_newaxis_place.patch: mn_process_quantiles: a single matrix lifted as X[:, np.newaxis] instead of X[np.newaxis, :]
+  [D] crash   m08_mn_logpdf_moveaxis_swapped.patch: mn_logpdf_core: np.moveaxis(X - mean, 0, -1) (source and destination swapped)
+  [D] crash   m09_mn_logpdf_dot_swapped.patch: mn_logpdf_core: np.dot(row_prec_rt, roll_dev) (operands swapped)
+  [D] crash   m10_mn_logpdf_row_for_col.patch: mn_logpdf_core: tensordot with row_prec_rt.T instead of col_prec_rt.T
+  [-] silent  m11_mn_logpdf_col_forgot_T.patch: mn_logpdf_core: tensordot with col_prec_rt, forgot .T (square)
+  [D] silent  m12_mn_logpdf_sum_axis.patch: mn_logpdf_core: outer sum over axis=-1 (the batch) instead of axis=0 (the columns)
+  [D] crash   m13_mn_logpdf_factors_swapped.patch: mn_logpdf: row and column precision factors passed in swapped positions
+  [D] crash   m14_mn_rvs_size_dims.patch: mn_rvs: variates drawn as (dims[0], size, dims[1]) instead of (dims[1], size, dims[0])
+  [D] crash   m15_mn_rvs_einsum_out.patch: mn_rvs: einsum output written 'ikj' instead of 'ijk'
+  [-] silent  m16_mn_rvs_rowchol_T.patch: mn_rvs: einsum reads rowchol as 'pj' (transposed Cholesky factor, square)
+  [-] silent  m17_mn_rvs_reshape_reversed.patch: mn_rvs: single draw reshaped to mean.shape[::-1]
+  [-] crash   m18_mn_entropy_dummy_swapped.patch: mn_entropy: dummy mean built as (n_cols, n_rows)
+  [D] crash   m19_mt_logpdf_reshape_swapped.patch: mt_logpdf_core: 4-D quantiles flattened to (-1, n, m) instead of (-1, m, n)
+  [-] crash   m20_mt_logpdf_forgot_transpose.patch: mt_logpdf_core: first einsum operand is X_centered, forgot .transpose(0, 2, 1)
+  [-] crash   m21_mt_logpdf_spreads_swapped.patch: mt_logpdf_core: invrow_spread and invcol_spread swapped in the einsum
+  [-] crash   m22_mt_logpdf_identity_m.patch: mt_logpdf_core: np.identity(m) instead of np.identity(n)
+  [D] crash   m23_mt_logpdf_mean_newaxis.patch: mt_logpdf_core: mean[..., np.newaxis] instead of mean[np.newaxis, ...]
+  [-] crash   m24_mt_logpdf_reshape_back.patch: mt_logpdf_core: result reshaped to X_shape[:-1] instead of X_shape[:-2]
+  [-] crash   m25_mt_logpdf_wrong_psd.patch: mt_logpdf: invrow_spread taken from colpsd
+  [D] crash   m26_inv_std_zeros_order.patch: _inv_standard_rvs: A = zeros((d, d, n_samples)) (draw axis last)
+  [-] crash   m27_inv_std_normal_size.patch: _inv_standard_rvs: off-diagonal normals drawn as (n_tril, n_samples)
+  [-] silent  m28_invwishart_solve_no_T.patch: _invwishart_rvs: dropped the final .T of the triangular solve (square)
+  [D] crash   m29_chol_reshape_order.patch: _cholesky_invwishart_rvs: result reshaped to (*scale.shape, size)
+  [D] crash   m30_mt_rvs_colchol_newaxis.patch: mt_rvs: colchol lifted as [..., np.newaxis] instead of [np.newaxis, ...]
+  [D] crash   m31_mt_rvs_colchol_from_row.patch: mt_rvs: tall branch draws colchol from row_spread
+  [D] crash   m32_mt_rvs_mean_newaxis.patch: mt_rvs: mean_f[..., np.newaxis] + t_raw instead of mean_f[np.newaxis, ...]
 scipy_stats/mvn: clean errors {'default': 0, 'names': 0}; real bugs 32/32 mutants; caught default 21, +names 0; silent 11 (caught 7)
-  [D] crash   m01_psd_support_swapped.py: PSD._support_mask: self.V.T @ x instead of x @ self.V
-  [D] crash   m02_precision_whiten_swapped.py: CovViaPrecision._whiten: self._chol_P @ x (operands swapped)
-  [-] silent  m03_precision_cov_solve_order.py: CovViaPrecision.covariance: the two triangular solves use the transposed factor in the wrong order (square)
-  [-] silent  m04_precision_colorize_forgot_T.py: CovViaPrecision._colorize: x.reshape(m, -1), forgot .T before the reshape (same shape, scrambled values)
-  [-] crash   m05_precision_colorize_no_final_T.py: CovViaPrecision._colorize: result not transposed back
-  [D] crash   m06_diagonal_support_expand_axis.py: CovViaDiagonal._support_mask: np.expand_dims(i_zero, -1) instead of -2
-  [D] crash   m07_diagonal_support_any_axis.py: CovViaDiagonal._support_mask: np.any over axis=0 (the points) instead of the components
-  [-] crash   m08_cholesky_whiten_m.py: CovViaCholesky._whiten: m = x.shape[0] instead of x.T.shape[0]
-  [-] crash   m09_cholesky_whiten_reshape.py: CovViaCholesky._whiten: x.T.reshape(-1, m) instead of (m, -1)
-  [D] silent  m10_eigen_expand_axis.py: CovViaEigendecomposition.__init__: np.expand_dims(eigenvalues, -1) instead of -2 (square)
-  [D] crash   m11_eigen_support_axis.py: CovViaEigendecomposition._support_mask: norm over axis=0 instead of the last axis
-  [D] crash   m12_mvn_params_mean_zeros.py: mvn_process_parameters_psd: default mean built as zeros((d, d))
-  [D] crash   m13_mvn_params_cov_broadcast.py: mvn_process_parameters_covariance: mean broadcast to (d, d) instead of (d,)
-  [-] silent  m14_mvn_quantiles_newaxis_place.py: mvn_process_quantiles: one point lifted as x[:, np.newaxis] instead of x[np.newaxis, :]
-  [D] crash   m15_mvn_logpdf_sum_axis.py: mvn_logpdf_core: Mahalanobis sum over axis=0 (the points) instead of the last axis
-  [D] crash   m16_mvn_rvs_shape_swapped.py: mvn_rvs: normals drawn as (dim, size) instead of (size, dim)
-  [D] crash   m17_mvn_rvs_mean_newaxis.py: mvn_rvs: mean_f[:, np.newaxis] added to the colorized draws
-  [-] crash   m18_mvn_rvs_args_swapped.py: mvn_rvs: multivariate_normal(cov, mean, size) (mean and covariance swapped)
-  [D] crash   m19_mvn_fit_mean_axis.py: mvn_fit: mean over axis=1 (the components) instead of axis=0
-  [D] silent  m20_mvn_fit_cov_outer.py: mvn_fit: centered_data @ centered_data.T instead of centered_data.T @ centered_data
-  [-] crash   m21_mvn_fit_shape_unpack.py: mvn_fit: d, n_vectors = x.shape (unpacked in the wrong order)
-  [D] silent  m22_mvn_marginal_diag_index.py: mvn_marginal: covariance[dims, dims] (pairs of indices) instead of covariance[np.ix_(dims, dims)]
-  [D] silent  m23_mvn_marginal_mean_slice.py: mvn_marginal: mean_f[:len(dims)] instead of mean_f[dims]
-  [-] crash   m24_mvt_params_loc_column.py: mvt_process_parameters: default loc built as zeros((d, 1))
-  [D] crash   m25_mvt_logpdf_dot_swapped.py: mvt_logpdf_core: np.dot(prec_U, dev) (operands swapped)
-  [D] silent  m26_mvt_logpdf_sum_axis.py: mvt_logpdf_core: Mahalanobis sum over axis=0 (the points) instead of the last axis
-  [D] crash   m27_mvt_logpdf_loc_column.py: mvt_logpdf_core: dev = x - loc[:, np.newaxis]
-  [D] crash   m28_mvt_rvs_missing_newaxis.py: mvt_rvs: z / np.sqrt(x), missing [..., None]
-  [-] crash   m29_mvt_rvs_zeros_size.py: mvt_rvs: normal mean built as zeros(size) instead of zeros(d)
-  [D] silent  m30_mvt_rvs_ones_column.py: mvt_rvs: df == inf mixing variable built as ones((size, 1))
-  [-] silent  m31_mvt_marginal_ix_one.py: mvt_marginal: shape_f[np.ix_(dims)] (rows only) instead of np.ix_(dims, dims)
-  [D] silent  m32_mvn_marginal_rows_only.py: mvn_marginal: returns covariance[dims] (rows only) as the covariance of the marginal
+  [D] crash   m01_psd_support_swapped.patch: PSD._support_mask: self.V.T @ x instead of x @ self.V
+  [D] crash   m02_precision_whiten_swapped.patch: CovViaPrecision._whiten: self._chol_P @ x (operands swapped)
+  [-] silent  m03_precision_cov_solve_order.patch: CovViaPrecision.covariance: the two triangular solves use the transposed factor in the wrong order (square)
+  [-] silent  m04_precision_colorize_forgot_T.patch: CovViaPrecision._colorize: x.reshape(m, -1), forgot .T before the reshape (same shape, scrambled values)
+  [-] crash   m05_precision_colorize_no_final_T.patch: CovViaPrecision._colorize: result not transposed back
+  [D] crash   m06_diagonal_support_expand_axis.patch: CovViaDiagonal._support_mask: np.expand_dims(i_zero, -1) instead of -2
+  [D] crash   m07_diagonal_support_any_axis.patch: CovViaDiagonal._support_mask: np.any over axis=0 (the points) instead of the components
+  [-] crash   m08_cholesky_whiten_m.patch: CovViaCholesky._whiten: m = x.shape[0] instead of x.T.shape[0]
+  [-] crash   m09_cholesky_whiten_reshape.patch: CovViaCholesky._whiten: x.T.reshape(-1, m) instead of (m, -1)
+  [D] silent  m10_eigen_expand_axis.patch: CovViaEigendecomposition.__init__: np.expand_dims(eigenvalues, -1) instead of -2 (square)
+  [D] crash   m11_eigen_support_axis.patch: CovViaEigendecomposition._support_mask: norm over axis=0 instead of the last axis
+  [D] crash   m12_mvn_params_mean_zeros.patch: mvn_process_parameters_psd: default mean built as zeros((d, d))
+  [D] crash   m13_mvn_params_cov_broadcast.patch: mvn_process_parameters_covariance: mean broadcast to (d, d) instead of (d,)
+  [-] silent  m14_mvn_quantiles_newaxis_place.patch: mvn_process_quantiles: one point lifted as x[:, np.newaxis] instead of x[np.newaxis, :]
+  [D] crash   m15_mvn_logpdf_sum_axis.patch: mvn_logpdf_core: Mahalanobis sum over axis=0 (the points) instead of the last axis
+  [D] crash   m16_mvn_rvs_shape_swapped.patch: mvn_rvs: normals drawn as (dim, size) instead of (size, dim)
+  [D] crash   m17_mvn_rvs_mean_newaxis.patch: mvn_rvs: mean_f[:, np.newaxis] added to the colorized draws
+  [-] crash   m18_mvn_rvs_args_swapped.patch: mvn_rvs: multivariate_normal(cov, mean, size) (mean and covariance swapped)
+  [D] crash   m19_mvn_fit_mean_axis.patch: mvn_fit: mean over axis=1 (the components) instead of axis=0
+  [D] silent  m20_mvn_fit_cov_outer.patch: mvn_fit: centered_data @ centered_data.T instead of centered_data.T @ centered_data
+  [-] crash   m21_mvn_fit_shape_unpack.patch: mvn_fit: d, n_vectors = x.shape (unpacked in the wrong order)
+  [D] silent  m22_mvn_marginal_diag_index.patch: mvn_marginal: covariance[dims, dims] (pairs of indices) instead of covariance[np.ix_(dims, dims)]
+  [D] silent  m23_mvn_marginal_mean_slice.patch: mvn_marginal: mean_f[:len(dims)] instead of mean_f[dims]
+  [-] crash   m24_mvt_params_loc_column.patch: mvt_process_parameters: default loc built as zeros((d, 1))
+  [D] crash   m25_mvt_logpdf_dot_swapped.patch: mvt_logpdf_core: np.dot(prec_U, dev) (operands swapped)
+  [D] silent  m26_mvt_logpdf_sum_axis.patch: mvt_logpdf_core: Mahalanobis sum over axis=0 (the points) instead of the last axis
+  [D] crash   m27_mvt_logpdf_loc_column.patch: mvt_logpdf_core: dev = x - loc[:, np.newaxis]
+  [D] crash   m28_mvt_rvs_missing_newaxis.patch: mvt_rvs: z / np.sqrt(x), missing [..., None]
+  [-] crash   m29_mvt_rvs_zeros_size.patch: mvt_rvs: normal mean built as zeros(size) instead of zeros(d)
+  [D] silent  m30_mvt_rvs_ones_column.patch: mvt_rvs: df == inf mixing variable built as ones((size, 1))
+  [-] silent  m31_mvt_marginal_ix_one.patch: mvt_marginal: shape_f[np.ix_(dims)] (rows only) instead of np.ix_(dims, dims)
+  [D] silent  m32_mvn_marginal_rows_only.patch: mvn_marginal: returns covariance[dims] (rows only) as the covariance of the marginal
 scipy_stats/wishart: clean errors {'default': 0, 'names': 0}; real bugs 28/28 mutants; caught default 11, +names 0; silent 7 (caught 0)
-  [D] crash   m01_quantiles_scalar_newaxis.py: w_process_quantiles: scalar x expanded with np.eye(d)[np.newaxis, :, :] (point axis first)
-  [-] crash   m02_quantiles_diag_newaxis.py: w_process_quantiles: diagonal x lifted as np.diag(x)[np.newaxis, :, :] (point axis first)
-  [-] crash   m03_quantiles_2d_newaxis.py: w_process_quantiles: one matrix lifted as x[np.newaxis, :, :] (point axis first)
-  [-] crash   m04_quantiles_shape_check.py: w_process_quantiles: checks x.shape[1:3] against (d, d) instead of x.shape[0:2]
-  [D] crash   m05_w_logpdf_logdet_len.py: w_logpdf_core: log_det_x = empty(x.shape[0]) (dim instead of the point count)
-  [D] crash   m06_w_logpdf_buffer_reversed.py: w_logpdf_core: scale_inv_x = empty(x.shape[::-1]) (point axis first)
-  [-] crash   m07_w_logpdf_loop_bound.py: w_logpdf_core: loops over range(x.shape[0]) (dim) instead of the points
-  [D] crash   m08_w_logpdf_point_first_axis.py: w_logpdf_core: _cholesky_logdet(x[i]) takes a point from the first axis
-  [D] crash   m09_w_logpdf_store_first_axis.py: w_logpdf_core: scale_inv_x[i] = ... stores along the first axis
-  [-] silent  m10_w_logpdf_cho_solve_order.py: w_logpdf_core: the two triangular solves use C and C.T in the wrong order (square)
-  [D] crash   m11_w_var_outer_scale.py: w_var_core: np.outer(diag, scale) instead of np.outer(diag, diag)
-  [-] crash   m12_std_rvs_cov_reshape.py: w_standard_rvs: covariances reshaped to (n_tril,) + shape instead of shape + (n_tril,)
-  [-] silent  m13_std_rvs_var_reshape_direct.py: w_standard_rvs: variances reshaped straight to shape + (d,), without the reversed shape and .T (same shape, scrambled draws)
-  [-] crash   m14_std_rvs_var_no_T.py: w_standard_rvs: variances not transposed after the reshape
-  [-] crash   m15_std_rvs_var_shape_not_reversed.py: w_standard_rvs: variances reshaped to (d,) + shape, not the reversed shape (differs for a size of several axes)
-  [D] crash   m16_std_rvs_zeros_order.py: w_standard_rvs: A = zeros((d, d) + shape) (sample axes last)
-  [-] crash   m17_std_rvs_tril_k.py: w_standard_rvs: np.tril_indices(d) includes the diagonal (k=-1 dropped)
-  [-] silent  m18_w_rvs_AtA.py: w_rvs_core: np.dot(CA.T, CA) instead of np.dot(CA, CA.T) (square)
-  [-] silent  m19_w_rvs_ndindex_slice.py: w_rvs_core: iterates np.ndindex(A.shape[:-1]) (one axis too many)
-  [D] crash   m20_iw_logpdf_logdet_shape.py: iw_logpdf_core: log_det_x = empty(x.shape[:-1]) (a (dim, dim) buffer)
-  [D] crash   m21_iw_logpdf_point_mid_axis.py: iw_logpdf_core: _cholesky_logdet(x[:, i, :]) takes a point from the middle axis
-  [-] silent  m22_iw_logpdf_solve_swapped.py: iw_logpdf_core: np.linalg.solve(C, Cx) instead of solve(Cx, C) (square)
-  [-] silent  m23_iw_var_no_outer.py: iw_var_core: diag * diag instead of np.outer(diag, diag) (broadcasts over the rows)
-  [D] crash   m24_inv_std_zeros_order.py: iw_inv_standard_rvs: A = zeros((d,) + shape + (d,))
-  [-] crash   m25_inv_std_normal_size.py: iw_inv_standard_rvs: off-diagonal normals drawn as (n_tril, *shape)
-  [-] crash   m26_inv_std_chi_size.py: iw_inv_standard_rvs: chi-square variates drawn as (d, *shape)
-  [D] crash   m27_inv_std_diag_no_ellipsis.py: iw_inv_standard_rvs: A[rows, rows] = ..., missing the leading Ellipsis
-  [-] silent  m28_iw_entropy_range.py: iw_entropy_core: psi evaluated at range(1, d) (one point short; the sum hides it)
+  [D] crash   m01_quantiles_scalar_newaxis.patch: w_process_quantiles: scalar x expanded with np.eye(d)[np.newaxis, :, :] (point axis first)
+  [-] crash   m02_quantiles_diag_newaxis.patch: w_process_quantiles: diagonal x lifted as np.diag(x)[np.newaxis, :, :] (point axis first)
+  [-] crash   m03_quantiles_2d_newaxis.patch: w_process_quantiles: one matrix lifted as x[np.newaxis, :, :] (point axis first)
+  [-] crash   m04_quantiles_shape_check.patch: w_process_quantiles: checks x.shape[1:3] against (d, d) instead of x.shape[0:2]
+  [D] crash   m05_w_logpdf_logdet_len.patch: w_logpdf_core: log_det_x = empty(x.shape[0]) (dim instead of the point count)
+  [D] crash   m06_w_logpdf_buffer_reversed.patch: w_logpdf_core: scale_inv_x = empty(x.shape[::-1]) (point axis first)
+  [-] crash   m07_w_logpdf_loop_bound.patch: w_logpdf_core: loops over range(x.shape[0]) (dim) instead of the points
+  [D] crash   m08_w_logpdf_point_first_axis.patch: w_logpdf_core: _cholesky_logdet(x[i]) takes a point from the first axis
+  [D] crash   m09_w_logpdf_store_first_axis.patch: w_logpdf_core: scale_inv_x[i] = ... stores along the first axis
+  [-] silent  m10_w_logpdf_cho_solve_order.patch: w_logpdf_core: the two triangular solves use C and C.T in the wrong order (square)
+  [D] crash   m11_w_var_outer_scale.patch: w_var_core: np.outer(diag, scale) instead of np.outer(diag, diag)
+  [-] crash   m12_std_rvs_cov_reshape.patch: w_standard_rvs: covariances reshaped to (n_tril,) + shape instead of shape + (n_tril,)
+  [-] silent  m13_std_rvs_var_reshape_direct.patch: w_standard_rvs: variances reshaped straight to shape + (d,), without the reversed shape and .T (same shape, scrambled draws)
+  [-] crash   m14_std_rvs_var_no_T.patch: w_standard_rvs: variances not transposed after the reshape
+  [-] crash   m15_std_rvs_var_shape_not_reversed.patch: w_standard_rvs: variances reshaped to (d,) + shape, not the reversed shape (differs for a size of several axes)
+  [D] crash   m16_std_rvs_zeros_order.patch: w_standard_rvs: A = zeros((d, d) + shape) (sample axes last)
+  [-] crash   m17_std_rvs_tril_k.patch: w_standard_rvs: np.tril_indices(d) includes the diagonal (k=-1 dropped)
+  [-] silent  m18_w_rvs_AtA.patch: w_rvs_core: np.dot(CA.T, CA) instead of np.dot(CA, CA.T) (square)
+  [-] silent  m19_w_rvs_ndindex_slice.patch: w_rvs_core: iterates np.ndindex(A.shape[:-1]) (one axis too many)
+  [D] crash   m20_iw_logpdf_logdet_shape.patch: iw_logpdf_core: log_det_x = empty(x.shape[:-1]) (a (dim, dim) buffer)
+  [D] crash   m21_iw_logpdf_point_mid_axis.patch: iw_logpdf_core: _cholesky_logdet(x[:, i, :]) takes a point from the middle axis
+  [-] silent  m22_iw_logpdf_solve_swapped.patch: iw_logpdf_core: np.linalg.solve(C, Cx) instead of solve(Cx, C) (square)
+  [-] silent  m23_iw_var_no_outer.patch: iw_var_core: diag * diag instead of np.outer(diag, diag) (broadcasts over the rows)
+  [D] crash   m24_inv_std_zeros_order.patch: iw_inv_standard_rvs: A = zeros((d,) + shape + (d,))
+  [-] crash   m25_inv_std_normal_size.patch: iw_inv_standard_rvs: off-diagonal normals drawn as (n_tril, *shape)
+  [-] crash   m26_inv_std_chi_size.patch: iw_inv_standard_rvs: chi-square variates drawn as (d, *shape)
+  [D] crash   m27_inv_std_diag_no_ellipsis.patch: iw_inv_standard_rvs: A[rows, rows] = ..., missing the leading Ellipsis
+  [-] silent  m28_iw_entropy_range.patch: iw_entropy_core: psi evaluated at range(1, d) (one point short; the sum hides it)
 scipy_stats/multinomial: clean errors {'default': 0, 'names': 0}; real bugs 28/28 mutants; caught default 3, +names 0; silent 4 (caught 0)
-  [D] crash   m01_dir_input_last_axis.py: _dirichlet_check_input: the missing component summed over axis 1 (the points) instead of axis 0
-  [-] crash   m02_dir_input_hstack.py: _dirichlet_check_input: np.hstack instead of np.vstack for the missing component
-  [-] silent  m03_dir_input_tile.py: _dirichlet_check_input: np.tile(alphalt1, n) instead of np.repeat(..., axis=-1) before the reshape (same shape, wrong layout)
-  [-] crash   m04_dir_input_reshape_reversed.py: _dirichlet_check_input: alphalt1 reshaped to xf.shape[::-1]
-  [D] crash   m05_dir_input_simplex_axis.py: _dirichlet_check_input: simplex check sums over axis 1 (the points) instead of axis 0
-  [-] crash   m06_dir_logpdf_no_T.py: dir_logpdf_core: xlogy(alpha - 1, x) without the two transposes
-  [-] crash   m07_dir_logpdf_sum_axis.py: dir_logpdf_core: sum over axis 1 (the points) instead of axis 0 (the components)
-  [-] silent  m08_dir_cov_forgot_diag.py: dir_cov: a - np.outer(a, a), forgot np.diag (broadcasts over the rows)
-  [-] crash   m09_mnom_params_sum_axis.py: mnom_process_parameters: p summed over axis 0 instead of the event axis
-  [-] silent  m10_mnom_params_any_no_axis.py: mnom_process_parameters: np.any(p < 0) without axis=-1 (one flag for the whole batch)
-  [-] crash   m11_mnom_quantiles_sum_axis.py: mnom_process_quantiles: counts summed over axis 0 instead of the event axis
-  [-] silent  m12_mnom_logpmf_sum_all.py: mnom_logpmf_core: np.sum without axis=-1 (one total for the whole batch)
-  [-] crash   m13_mnom_logpmf_newaxis.py: mnom_logpmf_core: gammaln(n + 1)[..., np.newaxis] added to the per-entry sum
-  [-] crash   m14_mnom_mean_missing_newaxis.py: mnom_mean: n * p, missing [..., np.newaxis]
-  [-] crash   m15_mnom_cov_one_newaxis.py: mnom_cov: nn = n[..., np.newaxis] (one new axis instead of two)
-  [-] crash   m16_mnom_cov_einsum_inner.py: mnom_cov: einsum '...j,...j->...j' (elementwise product) instead of the outer product '...j,...k->...jk'
-  [-] crash   m17_mnom_cov_diag_no_ellipsis.py: mnom_cov: result[i, i] += ..., missing the leading Ellipsis
-  [-] crash   m18_mnom_cov_p_first_axis.py: mnom_cov: n * p[i] (indexes the batch axis) instead of p[..., i]
-  [-] crash   m19_mnom_entropy_sum_axis.py: mnom_entropy: entr(p) summed over axis 0 instead of the event axis
-  [-] crash   m20_mnom_entropy_new_shape.py: mnom_entropy: support axis appended as (1,) * axes + x.shape instead of x.shape + (1,) * axes
-  [-] crash   m21_mnom_entropy_sum_one_axis.py: mnom_entropy: term2 summed over the event axis only, the support axis left in
-  [-] crash   m22_dm_check_sum_axis.py: _dm_check_parameters: alpha summed over axis 0 instead of the event axis
-  [-] crash   m23_dm_logpmf_sum_axis.py: dm_logpmf: per-category terms summed over axis 0 instead of the event axis
-  [-] crash   m24_dm_mean_missing_newaxis.py: dm_mean: Sa used without [..., np.newaxis]
-  [D] crash   m25_dm_cov_aiaj_same_axis.py: dm_cov: a[..., np.newaxis] * a[..., np.newaxis] (both factors as columns)
-  [-] crash   m26_dm_cov_one_newaxis.py: dm_cov: n and Sa lifted with one new axis instead of two
-  [-] crash   m27_dm_cov_diag_no_ellipsis.py: dm_cov: cov[ii, ii] = var, missing the leading Ellipsis
-  [-] crash   m28_dm_cov_arange_first_axis.py: dm_cov: ii = arange(cov.shape[0]) (a batch size) instead of the event size
+  [D] crash   m01_dir_input_last_axis.patch: _dirichlet_check_input: the missing component summed over axis 1 (the points) instead of axis 0
+  [-] crash   m02_dir_input_hstack.patch: _dirichlet_check_input: np.hstack instead of np.vstack for the missing component
+  [-] silent  m03_dir_input_tile.patch: _dirichlet_check_input: np.tile(alphalt1, n) instead of np.repeat(..., axis=-1) before the reshape (same shape, wrong layout)
+  [-] crash   m04_dir_input_reshape_reversed.patch: _dirichlet_check_input: alphalt1 reshaped to xf.shape[::-1]
+  [D] crash   m05_dir_input_simplex_axis.patch: _dirichlet_check_input: simplex check sums over axis 1 (the points) instead of axis 0
+  [-] crash   m06_dir_logpdf_no_T.patch: dir_logpdf_core: xlogy(alpha - 1, x) without the two transposes
+  [-] crash   m07_dir_logpdf_sum_axis.patch: dir_logpdf_core: sum over axis 1 (the points) instead of axis 0 (the components)
+  [-] silent  m08_dir_cov_forgot_diag.patch: dir_cov: a - np.outer(a, a), forgot np.diag (broadcasts over the rows)
+  [-] crash   m09_mnom_params_sum_axis.patch: mnom_process_parameters: p summed over axis 0 instead of the event axis
+  [-] silent  m10_mnom_params_any_no_axis.patch: mnom_process_parameters: np.any(p < 0) without axis=-1 (one flag for the whole batch)
+  [-] crash   m11_mnom_quantiles_sum_axis.patch: mnom_process_quantiles: counts summed over axis 0 instead of the event axis
+  [-] silent  m12_mnom_logpmf_sum_all.patch: mnom_logpmf_core: np.sum without axis=-1 (one total for the whole batch)
+  [-] crash   m13_mnom_logpmf_newaxis.patch: mnom_logpmf_core: gammaln(n + 1)[..., np.newaxis] added to the per-entry sum
+  [-] crash   m14_mnom_mean_missing_newaxis.patch: mnom_mean: n * p, missing [..., np.newaxis]
+  [-] crash   m15_mnom_cov_one_newaxis.patch: mnom_cov: nn = n[..., np.newaxis] (one new axis instead of two)
+  [-] crash   m16_mnom_cov_einsum_inner.patch: mnom_cov: einsum '...j,...j->...j' (elementwise product) instead of the outer product '...j,...k->...jk'
+  [-] crash   m17_mnom_cov_diag_no_ellipsis.patch: mnom_cov: result[i, i] += ..., missing the leading Ellipsis
+  [-] crash   m18_mnom_cov_p_first_axis.patch: mnom_cov: n * p[i] (indexes the batch axis) instead of p[..., i]
+  [-] crash   m19_mnom_entropy_sum_axis.patch: mnom_entropy: entr(p) summed over axis 0 instead of the event axis
+  [-] crash   m20_mnom_entropy_new_shape.patch: mnom_entropy: support axis appended as (1,) * axes + x.shape instead of x.shape + (1,) * axes
+  [-] crash   m21_mnom_entropy_sum_one_axis.patch: mnom_entropy: term2 summed over the event axis only, the support axis left in
+  [-] crash   m22_dm_check_sum_axis.patch: _dm_check_parameters: alpha summed over axis 0 instead of the event axis
+  [-] crash   m23_dm_logpmf_sum_axis.patch: dm_logpmf: per-category terms summed over axis 0 instead of the event axis
+  [-] crash   m24_dm_mean_missing_newaxis.patch: dm_mean: Sa used without [..., np.newaxis]
+  [D] crash   m25_dm_cov_aiaj_same_axis.patch: dm_cov: a[..., np.newaxis] * a[..., np.newaxis] (both factors as columns)
+  [-] crash   m26_dm_cov_one_newaxis.patch: dm_cov: n and Sa lifted with one new axis instead of two
+  [-] crash   m27_dm_cov_diag_no_ellipsis.patch: dm_cov: cov[ii, ii] = var, missing the leading Ellipsis
+  [-] crash   m28_dm_cov_arange_first_axis.patch: dm_cov: ii = arange(cov.shape[0]) (a batch size) instead of the event size

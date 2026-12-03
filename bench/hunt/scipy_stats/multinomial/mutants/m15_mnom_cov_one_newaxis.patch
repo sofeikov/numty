@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mnom_cov: nn = n[..., np.newaxis] (one new axis instead of two)
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -338,7 +339,7 @@
+     """Covariance matrix of the multinomial distribution."""
+     n, p, npcond = mnom_process_parameters(n, p)
+ 
+-    nn = n[..., np.newaxis, np.newaxis]
++    nn = n[..., np.newaxis]
+     result: F64[*batch, k, k] = nn * np.einsum("...j,...k->...jk", -p, p)
+ 
+     # change the diagonal

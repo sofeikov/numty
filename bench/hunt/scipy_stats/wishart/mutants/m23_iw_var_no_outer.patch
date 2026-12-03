@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: iw_var_core: diag * diag instead of np.outer(diag, diag) (broadcasts over the rows)
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -447,7 +448,7 @@
+     if df > d + 3:
+         var = (df - d + 1) * scale**2
+         diag = scale.diagonal()  # 1 x dim array
+-        var += (df - d - 1) * np.outer(diag, diag)
++        var += (df - d - 1) * (diag * diag)
+         var /= (df - d) * (df - d - 1) ** 2 * (df - d - 3)
+         return var
+     return None

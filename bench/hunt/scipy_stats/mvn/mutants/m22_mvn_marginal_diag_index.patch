@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvn_marginal: covariance[dims, dims] (pairs of indices) instead of covariance[np.ix_(dims, dims)]
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -617,7 +618,7 @@
+     dims = _validate_marginal_input(dimensions, n)
+ 
+     mean_m = mean_f[dims]
+-    cov_m = cov_object.covariance[np.ix_(dims, dims)]
++    cov_m = cov_object.covariance[dims, dims]
+ 
+     return mean_m, cov_m
+ 

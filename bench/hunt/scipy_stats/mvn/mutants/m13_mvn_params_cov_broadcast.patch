@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvn_process_parameters_covariance: mean broadcast to (d, d) instead of (d,)
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -456,7 +457,7 @@
+         f"and so `mean` must be broadcastable to shape {(d,)}"
+     )
+     try:
+-        mean_b = np.broadcast_to(mean1, d)
++        mean_b = np.broadcast_to(mean1, (d, d))
+     except ValueError as e:
+         raise ValueError(message) from e
+     return d, mean_b, cov

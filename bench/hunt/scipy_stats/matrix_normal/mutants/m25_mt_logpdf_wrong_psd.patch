@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mt_logpdf: invrow_spread taken from colpsd
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -478,7 +479,7 @@
+     Xq = mt_process_quantiles(X, dims)
+     rowpsd = PSD(row_f, allow_singular=False)
+     colpsd = PSD(col_f, allow_singular=False)
+-    invrow_spread = rowpsd.pinv
++    invrow_spread = colpsd.pinv
+     invcol_spread = colpsd.pinv
+     logdetrow_spread = rowpsd.log_pdet
+     logdetcol_spread = colpsd.log_pdet

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: dm_mean: Sa used without [..., np.newaxis]
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -442,7 +443,7 @@
+ def dm_mean(alpha: F64[*batch, k], n: I64[*batch]) -> F64[*batch, k]:
+     """Mean of a Dirichlet multinomial distribution."""
+     a, Sa, nf, _ = _dm_check_parameters(alpha, n)
+-    n1, Sa1 = nf[..., np.newaxis], Sa[..., np.newaxis]
++    n1, Sa1 = nf[..., np.newaxis], Sa
+     return n1 * a / Sa1
+ 
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: iw_logpdf_core: log_det_x = empty(x.shape[:-1]) (a (dim, dim) buffer)
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -380,7 +381,7 @@
+     ``C`` is the lower Cholesky factor of the scale matrix.
+     """
+     # Retrieve tr(scale x^{-1})
+-    log_det_x = np.empty(x.shape[-1])
++    log_det_x = np.empty(x.shape[:-1])
+     tr_scale_x_inv = np.empty(x.shape[-1])
+     if d > 1:
+         for i in range(x.shape[-1]):

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mt_logpdf_core: np.identity(m) instead of np.identity(n)
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -443,7 +444,7 @@
+     else:
+         X3 = X  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-4 member reaches the rank-3 branch
+     X_centered = X3 - mean[np.newaxis, ...]
+-    det_arg = np.identity(n) + np.einsum(
++    det_arg = np.identity(m) + np.einsum(
+         "nij,njk,nkl,nlp->nip",
+         X_centered.transpose(0, 2, 1),
+         invrow_spread[np.newaxis, ...],

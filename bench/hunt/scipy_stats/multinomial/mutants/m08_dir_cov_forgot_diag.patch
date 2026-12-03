@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: dir_cov: a - np.outer(a, a), forgot np.diag (broadcasts over the rows)
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -223,7 +224,7 @@
+     alpha0 = np.sum(alpha)
+     a = alpha / alpha0
+ 
+-    cov: F64[k, k] = (np.diag(a) - np.outer(a, a)) / (alpha0 + 1)
++    cov: F64[k, k] = (a - np.outer(a, a)) / (alpha0 + 1)
+     return _squeeze_output(cov)
+ 
+ 
