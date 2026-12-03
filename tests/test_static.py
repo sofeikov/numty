@@ -6097,6 +6097,23 @@ def test_keepdims_with_an_unread_axis_keeps_the_rank_only() -> None:
     assert errors[28][0].endswith("[assignment]") and errors[33][0].endswith("[return-value]"), errors
 
 
+def test_set_operations_give_one_unknown_axis() -> None:
+    # Issue 406: `np.intersect1d` and `np.union1d` were `ndarray[Any, Any]`.
+    result = run_mypy(FIXTURES / "set_ops_1d.py")
+    assert result.returncode == 0, result.stdout
+    got = reveals_by_line(result)
+    i64 = "numpy.dtype[numpy.signedinteger["
+    for line in (15, 16, 17):
+        assert f"numpy.ndarray[tuple[?U@{line}], {i64}" in got[line], result.stdout
+    # The two dtypes promote; setdiff1d keeps the first array's.
+    assert "numpy.ndarray[tuple[?U@18], numpy.dtype[numpy.float64]]" in got[18], result.stdout
+    assert f"numpy.ndarray[tuple[?U@19], {i64}" in got[19], result.stdout
+    # return_indices makes a tuple: left to the stubs.
+    assert got[20].endswith('"tuple[Any, ...]"'), result.stdout
+    assert "numpy.ndarray[tuple[?U@21, N], numpy.dtype[numpy.float64]]" in got[21], result.stdout
+    assert _run_fixture("set_ops_1d.py") == ["float64 int64"]
+
+
 def test_array_any_items() -> None:
     # `np.array` of rows or of a display with `Any` items next to a
     # certain scalar: one value per item, or numpy refuses the ragged

@@ -53,7 +53,7 @@ from ._builders import (
     vstack_function_hook, hstack_function_hook, dstack_function_hook, column_stack_function_hook,
     stack_function_hook,
 )
-from ._joins import block_function_hook, c_getitem_hook, r_getitem_hook
+from ._joins import block_function_hook, c_getitem_hook, r_getitem_hook, set_op_function_hook
 from ._arange import arange_function_hook
 from ._matmul import (
     _matmul_names_report, _matmul_result, _matmul_unpack_dims, _operand_parts, matmul_hook,
@@ -1852,6 +1852,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.lib._arraysetops_impl": {
             "isin": isin_function_hook,
             "unique": unique_function_hook,
+            **{op: partial(set_op_function_hook, op=op) for op in ("intersect1d", "setdiff1d", "setxor1d", "union1d")},
         },
         "numpy.lib._function_base_impl": {
             "angle": angle_function_hook,

@@ -13,7 +13,7 @@ from ._dtypes import _WEAK_DEFAULT
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._types import _ndarray_parts, _ndarray_type, INT_FULLNAME
 from ._reshape import (
-    _all_positionals, _construct_dtype, _dims_str, _known_rank_parts, _promote_all, _scalar_key,
+    _all_positionals, _construct_dtype, _dims_str, _formal_pair, _known_rank_parts, _promote_all, _scalar_key,
 )
 from ._builders import _concat_merge, _default_dtype, _scalar_ret_name, _stack_promote
 
@@ -208,3 +208,23 @@ def block_function_hook(ctx: FunctionContext) -> Type:
     if out is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, out, dtype)
+
+
+def set_op_function_hook(ctx: FunctionContext, op: str) -> Type:
+    """union1d / intersect1d / setdiff1d / setxor1d of two arrays (issue 406).
+
+    One axis whose length depends on the values, like `np.unique`. The
+    dtype is the promotion of the two, and the first array's for
+    `setdiff1d`. `return_indices` makes a tuple: the stubs' answer.
+    """
+    from numty_plugin import _fresh_unknown
+    pairs = _all_positionals(ctx)
+    if len(pairs) < 2 or _formal_pair(ctx, "return_indices") is not None:
+        return ctx.default_return_type
+    first, second = _ndarray_parts(pairs[0][0]), _ndarray_parts(pairs[1][0])
+    if first is None or second is None:
+        return ctx.default_return_type
+    dtype = first[1] if op == "setdiff1d" else _promote_all(ctx, [first[1], second[1]])
+    if dtype is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, [_fresh_unknown(ctx, op, 0)], dtype)
