@@ -3034,6 +3034,24 @@ def test_trace_sums_the_first_two_axes() -> None:
     assert _run_fixture("trace_result.py") == ["(3,) int64"]
 
 
+def test_reductions_of_an_intp_array() -> None:
+    # Issue 421: `np.cumsum(lengths)` of an `Intp[K]` array was
+    # `ndarray[Any, Any]`, so `np.split(X, np.cumsum(lengths))` was
+    # `list[Any]`. `np.intp` has no one width; it reads as int64 (issue 223).
+    result = run_mypy(FIXTURES / "intp_reductions.py")
+    assert result.returncode == 0, result.stdout
+    got = reveals_by_line(result)
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]]"
+    for line in (14, 15, 16):
+        assert f"numpy.ndarray[tuple[K], {i64}" in got[line], result.stdout
+    assert got[17].endswith('"numpy.signedinteger[numpy._typing._nbit_base._64Bit]"'), result.stdout
+    assert f"numpy.ndarray[tuple[M], {i64}" in got[18], result.stdout
+    assert "numpy.ndarray[tuple[K], numpy.dtype[numpy.signedinteger[" in got[19], result.stdout
+    assert "numpy.ndarray[tuple[K], numpy.dtype[numpy.float64]]" in got[20], result.stdout
+    for line in (21, 22):
+        assert f"list[numpy.ndarray[tuple[?U@{line}, M], numpy.dtype[numpy.float64]]]" in got[line], result.stdout
+
+
 def test_provable_linear_mismatch() -> None:
     # Issue #32: same-var different-const dims (N vs N-1 from np.diff,
     # N vs N+2 from np.pad) are provably unequal, so broadcast/matmul/

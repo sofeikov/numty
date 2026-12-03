@@ -34,7 +34,7 @@ from ._reshape import (
 )
 from ._builders import (
     _apply_out_dtype, _builder_shape, _default_dtype, _dims_fit_intp, _explicit_dtype, _named_dtype,
-    _scalar_spec,
+    _scalar_ret_name, _scalar_spec,
 )
 from ._heads import _record_index_on
 from ._linalg import (
@@ -50,6 +50,20 @@ from ._linalg import (
     _maybe_scalar, _scalar_of_dtype,
 )
 
+def _dtype_name_loose(dtype: Type) -> str | None:
+    """`_dtype_fullname`, with `np.intp` read as int64 (issue #223).
+
+    `np.intp` is `signedinteger[_32Bit | _64Bit]`, which has no one
+    name, so a sum or a cumsum of an `Intp` array had no answer
+    (issue 421).
+    """
+    name = _dtype_fullname(dtype)
+    proper = get_proper_type(dtype)
+    if name is None and isinstance(proper, Instance) and proper.args:
+        return _scalar_ret_name(proper.args[0])
+    return name
+
+
 def _reduction_out_dtype(
     ctx: FunctionContext | MethodContext, op: str, dtype: Type
 ) -> Type | None:
@@ -60,7 +74,7 @@ def _reduction_out_dtype(
     max/min/median keep the input dtype (median of ints promotes like
     mean). Anything else bails.
     """
-    name = _dtype_fullname(dtype)
+    name = _dtype_name_loose(dtype)
     if name is None:
         return _family_reduction_dtype(op, dtype)
     kind = _kind_of(name)
@@ -1469,7 +1483,7 @@ def _cumsum_solve(
             dtype_pair = _formal_pair(ctx, "dtype")
             if dtype_pair is not None and not _is_none_type(dtype_pair[0]):
                 return ctx.default_return_type
-            name = _dtype_fullname(dtype)
+            name = _dtype_name_loose(dtype)
             if name in (
                 "numpy.bool",
                 "numpy.int8",
@@ -1508,7 +1522,7 @@ def _cumsum_solve(
     # bool/signed -> int64, unsigned -> uint64, float/complex keep).
     # Solving from the input keeps every overload candidate identical,
     # which keeps mypy's overload resolution from discarding it.
-    name = _dtype_fullname(dtype)
+    name = _dtype_name_loose(dtype)
     if name in ("numpy.bool", "numpy.int8", "numpy.int16", "numpy.int32", "numpy.int64"):
         promoted = _construct_dtype(ctx, "numpy.int64")
         if promoted is None:
