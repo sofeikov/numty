@@ -87,7 +87,8 @@ KNOWN_GAPS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "MISSED_ERROR",
-        r"reshape\(a\d+, \(a\d+\.shape\[0\] \+ 1, -1\)\)",
+        # `np.reshape(a0, (...))`, `a0.reshape((...))` and `a0.reshape(*(...))`.
+        r"reshape\((a\d+, )?\*?\(a\d+\.shape\[0\] \+ 1, -1\)\)",
         "P or K*K elements into (P+1, -1) rows: P+1 never divides them for a size of 1 "
         "or more, which is number theory neither numty nor shaperules has (and 0 works)",
     ),
