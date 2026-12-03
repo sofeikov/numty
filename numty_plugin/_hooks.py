@@ -85,7 +85,7 @@ from ._reshape import (
 )
 from ._reductions import (
     allany_method_hook, allany_function_hook, reduction_method_hook, ufunc_method_hook,
-    arg_method_hook, arg_function_hook, rng_method_hook, legacy_rand_hook, percentile_function_hook,
+    arg_method_hook, arg_function_hook, rng_method_hook, legacy_rand_hook, RNG_METHODS, percentile_function_hook,
     reduction_function_hook, average_function_hook, cumsum_function_hook, cumsum_method_hook,
     ravel_method_hook, flatten_method_hook, ravel_function_hook, diff_function_hook,
 )
@@ -800,15 +800,7 @@ class NumtyPlugin(Plugin):
         if hook is not None:
             return hook
         short = fullname.rsplit(".", 1)[-1]
-        if fullname.startswith("numpy.random._generator.Generator.") and short in {
-            "normal",
-            "integers",
-            "random",
-            "standard_normal",
-            "uniform",
-            "choice",
-            "permutation",
-        }:
+        if fullname.startswith("numpy.random._generator.Generator.") and short in RNG_METHODS:
             return partial(rng_method_hook, op=short)
         return None
 
@@ -969,25 +961,9 @@ class NumtyPlugin(Plugin):
             "argpartition",
         }:
             return partial(arg_method_hook, op=short)
-        if fullname.startswith("numpy.random._generator.Generator.") and short in {
-            "normal",
-            "integers",
-            "random",
-            "standard_normal",
-            "uniform",
-            "choice",
-            "permutation",
-        }:
+        if fullname.startswith("numpy.random._generator.Generator.") and short in RNG_METHODS:
             return partial(rng_method_hook, op=short)
-        if fullname.startswith("numpy.random.mtrand.RandomState.") and short in {
-            "normal",
-            "integers",
-            "random",
-            "standard_normal",
-            "uniform",
-            "choice",
-            "permutation",
-        }:
+        if fullname.startswith("numpy.random.mtrand.RandomState.") and short in RNG_METHODS:
             return partial(rng_method_hook, op=short)
         if fullname.startswith("numpy.random.mtrand.RandomState.") and short in {
             "rand",
