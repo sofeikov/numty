@@ -1,0 +1,19 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mt_logpdf_core: invrow_spread and invcol_spread swapped in the einsum
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -446,9 +447,9 @@
+     det_arg = np.identity(n) + np.einsum(
+         "nij,njk,nkl,nlp->nip",
+         X_centered.transpose(0, 2, 1),
++        invcol_spread[np.newaxis, ...],
++        X_centered,
+         invrow_spread[np.newaxis, ...],
+-        X_centered,
+-        invcol_spread[np.newaxis, ...],
+         optimize=True,
+     )
+     _, logdet = np.linalg.slogdet(det_arg)

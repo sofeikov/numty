@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvn_process_parameters_psd: default mean built as zeros((d, d))
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -409,7 +410,7 @@
+ 
+     # Check input sizes and return full arrays for mean and cov if necessary
+     if mean is None:
+-        mean = np.zeros(d)
++        mean = np.zeros((d, d))
+     mean = np.asarray(mean, dtype=float)
+ 
+     if cov is None:

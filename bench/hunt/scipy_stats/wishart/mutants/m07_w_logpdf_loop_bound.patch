@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: w_logpdf_core: loops over range(x.shape[0]) (dim) instead of the points
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -197,7 +198,7 @@
+     log_det_x = np.empty(x.shape[-1])
+     scale_inv_x = np.empty(x.shape)
+     tr_scale_inv_x = np.empty(x.shape[-1])
+-    for i in range(x.shape[-1]):
++    for i in range(x.shape[0]):
+         _, log_det_x[i] = _cholesky_logdet(x[:, :, i])
+         # scipy.linalg.cho_solve((C, True), x[:, :, i])
+         scale_inv_x[:, :, i] = np.linalg.solve(C.T, np.linalg.solve(C, x[:, :, i]))

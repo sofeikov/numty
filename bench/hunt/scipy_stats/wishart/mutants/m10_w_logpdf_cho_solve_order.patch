@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: w_logpdf_core: the two triangular solves use C and C.T in the wrong order (square)
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -200,7 +201,7 @@
+     for i in range(x.shape[-1]):
+         _, log_det_x[i] = _cholesky_logdet(x[:, :, i])
+         # scipy.linalg.cho_solve((C, True), x[:, :, i])
+-        scale_inv_x[:, :, i] = np.linalg.solve(C.T, np.linalg.solve(C, x[:, :, i]))
++        scale_inv_x[:, :, i] = np.linalg.solve(C, np.linalg.solve(C.T, x[:, :, i]))
+         tr_scale_inv_x[i] = scale_inv_x[:, :, i].trace()
+ 
+     # Log PDF

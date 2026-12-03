@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: CovViaEigendecomposition._support_mask: norm over axis=0 instead of the last axis
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -354,7 +355,7 @@
+ 
+     def _support_mask(self, x: F64[n_pts, dim]) -> Bool[n_pts]:
+         """Whether each row of x lies in the support of the distribution."""
+-        residual = np.linalg.norm(x @ self._null_basis, axis=-1)
++        residual = np.linalg.norm(x @ self._null_basis, axis=0)
+         in_support = residual < self._eps
+         return in_support
+ 

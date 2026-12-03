@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: dm_cov: n and Sa lifted with one new axis instead of two
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -458,7 +459,7 @@
+     a, Sa, nf, _ = _dm_check_parameters(alpha, n)
+     var = dm_var(a, n)
+ 
+-    n2, Sa2 = nf[..., np.newaxis, np.newaxis], Sa[..., np.newaxis, np.newaxis]
++    n2, Sa2 = nf[..., np.newaxis], Sa[..., np.newaxis]
+     aiaj = a[..., :, np.newaxis] * a[..., np.newaxis, :]
+     cov = -n2 * aiaj / Sa2**2 * (n2 + Sa2) / (1 + Sa2)
+ 

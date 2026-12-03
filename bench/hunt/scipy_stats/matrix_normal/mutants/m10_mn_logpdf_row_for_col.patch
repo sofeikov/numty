@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mn_logpdf_core: tensordot with row_prec_rt.T instead of col_prec_rt.T
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -241,7 +242,7 @@
+     """
+     numrows, numcols = dims
+     roll_dev = np.moveaxis(X - mean, -1, 0)
+-    scale_dev = np.tensordot(col_prec_rt.T, np.dot(roll_dev, row_prec_rt), 1)
++    scale_dev = np.tensordot(row_prec_rt.T, np.dot(roll_dev, row_prec_rt), 1)
+     maha = np.sum(np.sum(np.square(scale_dev), axis=-1), axis=0)
+     return -0.5 * (numrows * numcols * _LOG_2PI + numcols * log_det_rowcov + numrows * log_det_colcov + maha)
+ 

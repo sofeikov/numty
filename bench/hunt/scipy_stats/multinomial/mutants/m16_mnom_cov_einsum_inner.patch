@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mnom_cov: einsum '...j,...j->...j' (elementwise product) instead of the outer product '...j,...k->...jk'
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -339,7 +340,7 @@
+     n, p, npcond = mnom_process_parameters(n, p)
+ 
+     nn = n[..., np.newaxis, np.newaxis]
+-    result: F64[*batch, k, k] = nn * np.einsum("...j,...k->...jk", -p, p)
++    result: F64[*batch, k, k] = nn * np.einsum("...j,...j->...j", -p, p)
+ 
+     # change the diagonal
+     for i in range(p.shape[-1]):

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: PSD.__init__: V = u[s <= eps] selects rows instead of columns
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -112,7 +113,7 @@
+         U: F64[dim, dim] = np.multiply(u, np.sqrt(s_pinv))
+ 
+         self.eps = 1e3 * eps
+-        self.V: F64[dim, int] = u[:, s <= eps]
++        self.V: F64[dim, int] = u[s <= eps]
+ 
+         self.rank = len(d)
+         self.U = U

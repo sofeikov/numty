@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: dir_logpdf_core: xlogy(alpha - 1, x) without the two transposes
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -186,7 +187,7 @@
+ def dir_logpdf_core(x: F64[k] | F64[k, n_pts], alpha: F64[k]) -> np.float64 | F64[n_pts]:
+     """Log of the Dirichlet probability density function (upstream ``_logpdf``)."""
+     lnB = _lnB(alpha)
+-    return -lnB + np.sum((_xlogy(alpha - 1, x.T)).T, 0)
++    return -lnB + np.sum(_xlogy(alpha - 1, x), 0)
+ 
+ 
+ def dir_logpdf(

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvn_rvs: mean_f[:, np.newaxis] added to the colorized draws
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -544,7 +545,7 @@
+     else:
+         shape = (size, cov_object.shape[-1])
+         x = random_state.normal(size=shape)
+-        return mean_f + cov_object.colorize(x)
++        return mean_f[:, np.newaxis] + cov_object.colorize(x)
+ 
+ 
+ def mvn_entropy(mean: F64[dim] | None, cov: F64[dim, dim] | F64[dim] | float | Covariance[dim] = 1) -> float:

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: CovViaCholesky._whiten: m = x.shape[0] instead of x.T.shape[0]
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -304,7 +305,7 @@
+         return self._factor @ self._factor.T
+ 
+     def _whiten(self, x: F64[dim] | F64[n_pts, dim]) -> F64[dim] | F64[n_pts, dim]:
+-        m = x.T.shape[0]
++        m = x.shape[0]
+         res = np.linalg.solve(self._factor, x.T.reshape(m, -1))
+         return res.reshape(x.T.shape).T
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvt_logpdf_core: np.dot(prec_U, dev) (operands swapped)
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -705,7 +706,7 @@
+         return mvn_logpdf_core(x, loc, cov_object)
+ 
+     dev = x - loc
+-    maha = np.square(np.dot(dev, prec_U)).sum(axis=-1)
++    maha = np.square(np.dot(prec_U, dev)).sum(axis=-1)
+ 
+     t = 0.5 * (df + d)
+     A = math.lgamma(t)

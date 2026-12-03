@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: CovViaEigendecomposition.__init__: np.expand_dims(eigenvalues, -1) instead of -2 (square)
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -317,7 +318,7 @@
+         eigenvalues, eigenvectors = eigendecomposition
+         message = "The shapes of `eigenvalues` and `eigenvectors` must be compatible."
+         try:
+-            eigenvalues2 = np.expand_dims(eigenvalues, -2)
++            eigenvalues2 = np.expand_dims(eigenvalues, -1)
+             eigenvectors, eigenvalues2 = np.broadcast_arrays(eigenvectors, eigenvalues2)
+             eigenvalues = eigenvalues2[..., 0, :]
+         except ValueError:

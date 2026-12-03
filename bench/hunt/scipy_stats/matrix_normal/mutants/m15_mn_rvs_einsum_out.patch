@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mn_rvs: einsum output written 'ikj' instead of 'ijk'
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -278,7 +279,7 @@
+     # The variates are drawn as (n_cols, size, n_rows) and transposed, to
+     # keep the random stream of older versions (scipy/scipy#12312).
+     std_norm = random_state.standard_normal(size=(dims[1], size, dims[0])).transpose(1, 2, 0)
+-    out = mean_f + np.einsum("jp,ipq,kq->ijk", rowchol, std_norm, colchol, optimize=True)
++    out = mean_f + np.einsum("jp,ipq,kq->ikj", rowchol, std_norm, colchol, optimize=True)
+     if size == 1:
+         return out.reshape(mean_f.shape)
+     return out

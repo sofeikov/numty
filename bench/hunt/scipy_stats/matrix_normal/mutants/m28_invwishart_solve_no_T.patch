@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _invwishart_rvs: dropped the final .T of the triangular solve (square)
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -515,7 +516,7 @@
+     for index in range(size):
+         if d > 1:
+             # trsm(1., A[index], C, side=1, lower=True): solve X @ A[index] = C
+-            CA = np.linalg.solve(np.tril(A[index]).T, C.T).T
++            CA = np.linalg.solve(np.tril(A[index]).T, C.T)
+             # trmm(1., CA, CA, side=1, lower=True, trans_a=True): CA @ tril(CA).T
+             A[index] = CA @ np.tril(CA).T
+         else:

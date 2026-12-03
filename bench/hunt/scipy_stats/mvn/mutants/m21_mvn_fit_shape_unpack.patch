@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvn_fit: d, n_vectors = x.shape (unpacked in the wrong order)
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -563,7 +564,7 @@
+     if x.ndim != 2:
+         raise ValueError("`x` must be two-dimensional.")
+ 
+-    n_vectors, d = x.shape
++    d, n_vectors = x.shape
+ 
+     # parameter estimation
+     # reference: https://home.ttic.edu/~shubhendu/Slides/Estimation.pdf

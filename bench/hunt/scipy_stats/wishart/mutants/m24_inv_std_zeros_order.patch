@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: iw_inv_standard_rvs: A = zeros((d,) + shape + (d,))
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -466,7 +467,7 @@
+     n: int, shape: tuple[n_draws], d: dim, df: float, random_state: np.random.RandomState
+ ) -> F64[n_draws, dim, dim]:
+     """Lower-triangular factors ``A`` with ``A A'`` standard Wishart, ``(*shape, dim, dim)``."""
+-    A = np.zeros(shape + (d, d))
++    A = np.zeros((d,) + shape + (d,))
+ 
+     # Random normal variates for off-diagonal elements
+     tri_rows, tri_cols = np.tril_indices(d, k=-1)

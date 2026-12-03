@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mnom_mean: n * p, missing [..., np.newaxis]
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -329,7 +330,7 @@
+ def mnom_mean(n: I64[*batch], p: F64[*batch, k]) -> F64[*batch, k]:
+     """Mean of the multinomial distribution."""
+     n, p, npcond = mnom_process_parameters(n, p)
+-    result = n[..., np.newaxis] * p
++    result = n * p
+     result[npcond] = np.nan
+     return result
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mnom_process_parameters: p summed over axis 0 instead of the event axis
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -256,7 +257,7 @@
+     p = np.array(p, dtype=np.float64, copy=True)
+ 
+     # true for bad p
+-    pcond = np.abs(1 - p.sum(axis=-1)) > eps
++    pcond = np.abs(1 - p.sum(axis=0)) > eps
+     pcond |= np.any(p < 0, axis=-1)
+     pcond |= np.any(p > 1, axis=-1)
+ 

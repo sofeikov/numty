@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: PSD.__init__: U scales the rows of u, np.sqrt(s_pinv)[:, np.newaxis], instead of the columns (square)
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -109,7 +110,7 @@
+             msg = "When `allow_singular is False`, the input matrix must be symmetric positive definite."
+             raise np.linalg.LinAlgError(msg)
+         s_pinv = _pinv_1d(s, eps)
+-        U: F64[dim, dim] = np.multiply(u, np.sqrt(s_pinv))
++        U: F64[dim, dim] = np.multiply(u, np.sqrt(s_pinv)[:, np.newaxis])
+ 
+         self.eps = 1e3 * eps
+         self.V: F64[dim, int] = u[:, s <= eps]

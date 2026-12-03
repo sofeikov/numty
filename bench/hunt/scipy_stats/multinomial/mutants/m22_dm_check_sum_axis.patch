@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _dm_check_parameters: alpha summed over axis 0 instead of the event axis
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -423,7 +424,7 @@
+         raise ValueError("`n` must be a non-negative integer.")
+     nf = n_int.astype(np.float64)
+ 
+-    sum_alpha = np.sum(alpha, axis=-1)
++    sum_alpha = np.sum(alpha, axis=0)
+     sum_alpha, nf = np.broadcast_arrays(sum_alpha, nf)
+ 
+     return alpha, sum_alpha, nf, xf

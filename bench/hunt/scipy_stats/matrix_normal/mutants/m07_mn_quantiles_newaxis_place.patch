@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mn_process_quantiles: a single matrix lifted as X[:, np.newaxis] instead of X[np.newaxis, :]
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -219,7 +220,7 @@
+     """Make the last two axes label the components of each data point."""
+     X = np.asarray(X, dtype=float)
+     if X.ndim == 2:
+-        X = X[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-3 member is lifted too
++        X = X[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-3 member is lifted too
+     if X.shape[-2:] != dims:
+         raise ValueError("The shape of array `X` is not compatible with the distribution parameters.")
+     return X  # type: ignore[return-value]  # NUMTY: the lifted (1, n_rows, n_cols) member is not tracked through the rebinding under the .ndim test

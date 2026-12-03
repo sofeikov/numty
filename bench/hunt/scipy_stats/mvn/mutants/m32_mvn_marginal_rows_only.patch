@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvn_marginal: returns covariance[dims] (rows only) as the covariance of the marginal
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -619,7 +620,7 @@
+     mean_m = mean_f[dims]
+     cov_m = cov_object.covariance[np.ix_(dims, dims)]
+ 
+-    return mean_m, cov_m
++    return mean_m, cov_object.covariance[dims]
+ 
+ 
+ # ---------------------------------------------------------- multivariate_t

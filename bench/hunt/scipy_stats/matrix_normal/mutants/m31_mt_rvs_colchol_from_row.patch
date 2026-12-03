@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mt_rvs: tall branch draws colchol from row_spread
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -557,7 +558,7 @@
+         colchol = np.linalg.cholesky(col_f)[np.newaxis, ...]
+     else:
+         rowchol = np.linalg.cholesky(row_f)[np.newaxis, ...]
+-        colchol = _cholesky_invwishart_rvs(df_f, col_f, size, random_state)
++        colchol = _cholesky_invwishart_rvs(df_f, row_f, size, random_state)
+ 
+     t_raw = np.einsum("ijp,ipq,ikq->ijk", rowchol, std_norm, colchol, optimize=True)
+     t_centered = mean_f[np.newaxis, ...] + t_raw

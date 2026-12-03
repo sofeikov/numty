@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: w_var_core: np.outer(diag, scale) instead of np.outer(diag, diag)
+ """scipy.stats wishart and invwishart, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -258,7 +259,7 @@
+ def w_var_core(d: int, df: float, scale: F64[dim, dim]) -> F64[dim, dim]:
+     var = scale**2
+     diag = scale.diagonal()  # 1 x dim array
+-    var += np.outer(diag, diag)
++    var += np.outer(diag, scale)
+     var *= df
+     return var
+ 

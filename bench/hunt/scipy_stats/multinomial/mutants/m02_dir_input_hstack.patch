@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _dirichlet_check_input: np.hstack instead of np.vstack for the missing component
+ """scipy.stats multinomial, dirichlet_multinomial and dirichlet, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -142,7 +143,7 @@
+         if xk.ndim == 1:
+             xf = np.append(x, xk)
+         elif xk.ndim == 2:
+-            xf = np.vstack((x, xk))
++            xf = np.hstack((x, xk))
+         else:
+             raise ValueError(
+                 "The input must be one dimensional or a two dimensional matrix containing the entries."

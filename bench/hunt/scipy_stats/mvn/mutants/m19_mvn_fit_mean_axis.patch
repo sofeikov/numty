@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: mvn_fit: mean over axis=1 (the components) instead of axis=0
+ """scipy.stats multivariate_normal, multivariate_t and the Covariance classes, annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -578,7 +579,7 @@
+             raise ValueError(msg)
+         mean = fix_mean
+     else:
+-        mean = x.mean(axis=0)
++        mean = x.mean(axis=1)
+ 
+     if fix_cov is not None:
+         # input validation for `fix_cov`

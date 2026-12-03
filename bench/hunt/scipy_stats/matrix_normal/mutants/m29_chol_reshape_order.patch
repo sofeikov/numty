@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _cholesky_invwishart_rvs: result reshaped to (*scale.shape, size)
+ """scipy.stats matrix_normal and matrix_t, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -532,7 +533,7 @@
+     chol_samples = np.empty_like(iw_samples)
+     for idx in range(size):
+         chol_samples[idx] = np.linalg.cholesky(iw_samples[idx]).reshape(iw_samples.shape[1:])
+-    return chol_samples.reshape((size, *scale.shape))
++    return chol_samples.reshape((*scale.shape, size))
+ 
+ 
+ def mt_rvs(
