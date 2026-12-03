@@ -10,7 +10,9 @@ is a known 2x3 float64, plus `eye(3)`, `arange(6)`, and `atleast_2d`
 promoting `(N,)` to `(1, N)`. `np.arange` with a step of 1 has
 `stop - start` entries for a literal start, with the stop folded like a
 builder's size: `np.arange(m + 1)` is `(M+1,)` and `np.arange(1, m + 1)`
-is `(M,)`, as `x[1:]` is `(N-1,)`. A builder keeps its shape when the
+is `(M,)`, as `x[1:]` is `(N-1,)`. A start that is an `int` expression
+is read like the bound of a slice: `np.arange(ws, we)` is `(?we-?ws,)`,
+the size of `x[ws:we]`, and `np.arange(i, i + 3)` is `(3,)`. A builder keeps its shape when the
 `dtype=` it is given is `Any` (`np.full((n, k), np.nan,
 dtype=other.dtype)` with a bare `np.ndarray` is `(int, int)` with dtype
 `Any`). `np.eye(n)` and `np.identity(n)` read their size like a

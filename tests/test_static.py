@@ -7519,6 +7519,35 @@ def test_union_entry_points_catch() -> None:
     }, result.stdout
 
 
+# Issue 359: `np.arange(ws, we)` with `int` bounds has `we - ws` entries, as
+# the slice `x[ws:we]` has, so the two are compared.
+def test_arange_int_bounds() -> None:
+    result = run_mypy(FIXTURES / "arange_int_bounds.py")
+    assert _messages_by_line(result) == {
+        25: [
+            "broadcast at trailing axis 0 (shapes (c, ?we-?ws) vs (?we-?ws+1,)): "
+            "?we-?ws and ?we-?ws+1 are 1 apart  [numty-names]"
+        ],
+    }, result.stdout
+    notes = reveals_by_line(result)
+    # A float start: the dtype is the stubs' own.
+    assert notes.pop(22).startswith(f'"{_ND}[tuple[int], '), result.stdout
+    assert notes == {
+        12: f'"{_ND}[tuple[?we-?ws], {_INTP}]"',
+        13: f'"{_ND}[tuple[?we-?ws], {_INTP}]"',
+        14: f'"{_ND}[tuple[?we-?ws], {_INTP}]"',
+        15: f'"{_ND}[tuple[-?i+N], {_INTP}]"',
+        # The variable cancels: the count holds for every value of it.
+        16: f'"{_ND}[tuple[Literal[3]], {_INTP}]"',
+        17: f'"{_ND}[tuple[Literal[0]], {_INTP}]"',
+        18: f'"{_ND}[tuple[?we-?ws], {_F64}]"',
+        21: f'"{_ND}[tuple[int], {_INTP}]"',
+        23: f'"{_ND}[tuple[int], {_INTP}]"',
+        31: f'"{_ND}[tuple[int], {_INTP}]"',
+    }, result.stdout
+    assert _run_fixture("arange_int_bounds.py") == ["(3,) (3,) (0,)"]
+
+
 # Issue 355: the call-site check missed a conflict next to an `int` axis or
 # in a union-of-heads formal, read an overload item mypy did not select, and
 # a free name in the callee's return turned `int` + name into `object`.
