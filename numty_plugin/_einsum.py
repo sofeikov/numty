@@ -161,6 +161,15 @@ def _einsum_solve(
                     # label within one operand ('ii' with (1, 3))
                     # still conflicts, as it does in numpy.
                     label_size[label] = max(known, size)
+                elif (
+                    (known == 1 or size == 1)
+                    and label_first_operand[label] != oi
+                    and label not in bound_labels_seen
+                ):
+                    # The same against a size that is not a literal
+                    # (issue 413): `n` over (B, N, M) and (1, M, K) is B.
+                    if known == 1:
+                        label_size[label] = size
                 elif (isinstance(known, int) and isinstance(size, int)) or _dims_provably_ne(known, size):
                     first_dims = label_first_dims.get(label, [])
                     return None, (
