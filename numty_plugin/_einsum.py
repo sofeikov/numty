@@ -114,6 +114,7 @@ def _einsum_solve(
     label_first_dims: dict[str, list[int | Type]] = {}
     counts: dict[str, int] = {}
     ell_inputs: list[list[int | Type]] = []
+    undecided = False
     for oi, (dims, term) in enumerate(zip(shapes, terms)):
         parsed = _parse_einsum_term(term)
         if parsed is None:
@@ -177,7 +178,9 @@ def _einsum_solve(
                         where = f"einsum label '{label}' (shapes {_dims_str(first_dims)} vs {_dims_str(dims)})"
                         _report_names(ctx, known, size, where)
                         _report_mask_names(ctx, known, size, where)
-                    return None, None
+                    # The rest is still looked at: a later label or the
+                    # ellipsis dims may never fit.
+                    undecided = True
             bound_labels_seen.add(label)
     broadcast: list[int | Type] | None = None
     for edims in ell_inputs:
@@ -190,6 +193,8 @@ def _einsum_solve(
         if out is None:
             return None, None
         broadcast = out
+    if undecided:
+        return None, None
     ell_out = broadcast or []
     if not explicit:
         once = sorted(label for label, count in counts.items() if count == 1)
