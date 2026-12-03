@@ -401,6 +401,32 @@ def test_ts_families_agree_with_the_signature(tmp_path: Path) -> None:
     assert stats["numpy raises, flagged"] == 2 * n_sizes * n_prefix, stats
 
 
+def test_reshape_into_one_more_row_is_known_in_every_spelling() -> None:
+    # P elements into (P+1, -1): the known gap was matched for the function
+    # alone, so the method and the starred target (read since #384) were
+    # reported as misses on seeds 101 to 125.
+    import re
+
+    (pattern,) = [pattern for kind, pattern, _ in d.KNOWN_GAPS if kind == "MISSED_ERROR"]
+    for expr in (
+        "np.reshape(a0, (a0.shape[0] + 1, -1))",
+        "a0.reshape((a0.shape[0] + 1, -1))",
+        "a0.reshape(*(a0.shape[0] + 1, -1))",
+        "a0.reshape((a0.shape[0] + 1, -1)).reshape(-1)",
+        "a0.reshape(*(a0.shape[0] + 1, -1)).reshape(a0.shape)",
+    ):
+        assert re.search(pattern, expr), expr
+    # Other targets are not excused: a miss on them still fails.
+    for expr in (
+        "a0.reshape((a0.shape[0] + 2, -1))",
+        "a0.reshape((a0.shape[0], -1))",
+        "a0.reshape(*(a0.shape[1] + 1, -1))",
+        "np.reshape(a0, (*a1.shape, -1))",
+        "a0.reshape((2 * a0.shape[0], -1))",
+    ):
+        assert not re.search(pattern, expr), expr
+
+
 def test_known_gaps_are_narrow() -> None:
     # A known gap excuses one finding kind on one call shape, nothing else.
     import re
