@@ -27,8 +27,9 @@ from ._reshape import (
     _normalize_axis, _parse_axis_arg,
 )
 from ._linalg import (
-    _linalg_tuple,
+    _linalg_tuple, _maybe_scalar,
 )
+from ._reductions import _reduction_out_dtype
 from ._matmul import (
     _matmul_promoted,
 )
@@ -199,19 +200,34 @@ def tril_function_hook(ctx: FunctionContext) -> Type:
     return ctx.default_return_type
 
 
+def _trace_result(ctx: FunctionContext | MethodContext, array: Type) -> Type:
+    """trace: the sum along the first two axes, with sum's dtype (issue 412).
+
+    The first two axes go: a matrix gives a scalar and `(A, B, N)`
+    gives `(N,)`. Written axes, a dtype or an out leave the answer to
+    the stubs.
+    """
+    if not _rank_check_hook(ctx, array, "trace", min_rank=2):
+        return ctx.default_return_type
+    parts = _ndarray_parts(array)
+    if parts is None or any(_formal_pair(ctx, name) is not None for name in ("axis1", "axis2", "dtype", "out")):
+        return ctx.default_return_type
+    dims, dtype = parts
+    out_dtype = _reduction_out_dtype(ctx, "sum", dtype)
+    if out_dtype is None:
+        return ctx.default_return_type
+    return _maybe_scalar(ctx, list(dims[2:]), out_dtype)
+
+
 def trace_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    if not _rank_check_hook(ctx, pairs[0][0], "trace", min_rank=2):
-        return ctx.default_return_type
-    return ctx.default_return_type
+    return _trace_result(ctx, pairs[0][0])
 
 
 def trace_method_hook(ctx: MethodContext) -> Type:
-    if not _rank_check_hook(ctx, ctx.type, "trace", min_rank=2):
-        return ctx.default_return_type
-    return ctx.default_return_type
+    return _trace_result(ctx, ctx.type)
 
 
 def corrcoef_function_hook(ctx: FunctionContext) -> Type:
