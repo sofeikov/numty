@@ -57,6 +57,41 @@ def _dims_str(dims: Sequence[int | Type]) -> str:
     return f"({inner})"
 
 
+
+def _join_pins_twice(
+    ctx: FunctionContext | MethodContext,
+    op: str,
+    shapes: Sequence[Sequence[object]],
+    held: dict[object, int | Type],
+    skip: int | None,
+    dims: Sequence[Sequence[int | Type]],
+) -> bool:
+    """Report joined items that need one named size to be two literals.
+
+    The items must agree on every axis but `skip`, so a name beside a 2
+    on one axis and a 3 on another fits no size: `(M, M, 3)` with
+    `(2, K, M)` along axis 1. `shapes` are the items' rule sizes (see
+    `_rule_size`), where an unknown is a name of its own and pins
+    nothing. True when reported.
+    """
+    pinned: dict[object, int] = {}
+    for axis in range(len(shapes[0])):
+        column = {shape[axis] for shape in shapes}
+        literals = {size for size in column if isinstance(size, int)}
+        if axis == skip or len(literals) != 1:
+            continue
+        (literal,) = literals
+        for size in column - literals:
+            if pinned.setdefault(size, literal) != literal:
+                ctx.api.fail(
+                    f"{op} needs {_dim_str(held[size])} to be both {pinned[size]} and {literal} "
+                    f"(shapes {' vs '.join(_dims_str(d) for d in dims)})",
+                    ctx.context,
+                    code=NUMTY_SHAPE,
+                )
+                return True
+    return False
+
 def _reshape_new_dims(
     pairs: list[tuple[Type, Expression | None]],
 ) -> list[int | TypeVarType] | None:
