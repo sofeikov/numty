@@ -132,7 +132,7 @@ Three seeded bugs sit on these lines and are hidden by the ignores (m13, m14, m2
   for "tied" and "full".
 - **Documented prior shapes do not work.** The docstring gives `means_prior`,
   `means_weight`, `covars_prior` and `covars_weight` as "array, shape (n_components, )".
-  With 3 states and 2 features the first, second and fourth raise a broadcast error in
+  With 3 states and 2 features the first three raise a broadcast error in
   the M-step ((3,) against (3, 2)), and an array `covars_weight` raises "truth value
   of an array is ambiguous" in `max(covars_weight - 1, 0)`.
 
