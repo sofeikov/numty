@@ -63,6 +63,7 @@ from ._matmul import (
 )
 from ._ops import (
     flip_function_hook, fliplr_function_hook, flipud_function_hook, trace_function_hook,
+    tril_function_hook,
     trace_method_hook, corrcoef_function_hook, roll_function_hook, gradient_function_hook,
     rot90_function_hook, convolve_function_hook, correlate_function_hook, tile_function_hook,
     repeat_function_hook, repeat_method_hook, pad_function_hook, split_function_hook,
@@ -1913,6 +1914,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "fliplr": fliplr_function_hook,
             "flipud": flipud_function_hook,
             "tri": tri_function_hook,
+            "tril": tril_function_hook,
+            "triu": tril_function_hook,
         },
         "numpy.lib._type_check_impl": {
             "imag": partial(ufunc_function_hook, like="absolute"),

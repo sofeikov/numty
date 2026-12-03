@@ -4224,6 +4224,21 @@ def test_flip_axis_mismatch() -> None:
     )
 
 
+def test_tril_triu_keep_the_shape() -> None:
+    # Issue 412: both were `ndarray[Any, Any]`, shape and dtype lost.
+    result = run_mypy(FIXTURES / "tril_triu_ok.py")
+    assert result.returncode == 0, result.stdout
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    for line in (13, 14, 18):
+        assert f"numpy.ndarray[tuple[N, N], {f64}" in got[line], result.stdout
+    assert f"numpy.ndarray[tuple[B, N, N], {f64}" in got[15], result.stdout
+    # A 1-D input is repeated along a new first axis.
+    assert "numpy.ndarray[tuple[N, N], numpy.dtype[numpy.signedinteger[" in got[16], result.stdout
+    assert f"numpy.ndarray[tuple[Literal[3], Literal[4]], {f64}" in got[17], result.stdout
+    assert _run_fixture("tril_triu_ok.py") == ["(3, 3) (2, 3, 3)"]
+
+
 def test_fliplr_rank_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_fliplr_rank.py"),

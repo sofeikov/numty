@@ -141,6 +141,7 @@ from ._matmul import (  # noqa: F401
 from ._ops import (  # noqa: F401
     _check_each_axis, _roll_shift_matches, _same_shape_hook, flip_function_hook,
     fliplr_function_hook, flipud_function_hook, _rank_check_hook, trace_function_hook,
+    tril_function_hook,
     trace_method_hook,
     corrcoef_function_hook, roll_function_hook, gradient_function_hook,
     _gradient_result, _parse_int_pair, rot90_function_hook, _convolve_solve, _convolve_same_size,
