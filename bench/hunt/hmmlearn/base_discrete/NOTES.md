@@ -82,7 +82,7 @@ One seeded bug sits on the `sample` line and is hidden (m06).
 - **Random methods are not solved.** `random_state.dirichlet(alpha)`,
   `dirichlet(alpha, size=n)`, `gamma(shape, scale, size=(a, b))`, `poisson(lam)`,
   `multinomial(n, pvals)` are `tuple[Any, ...]`, on `RandomState` and on `Generator`.
-  `rand(a, b)` and `normal(size=...)` are solved. Five seeded bugs are missed for this
+  `normal(size=...)` is solved; `rand(a, b)` is solved for literals and not for size names. Five seeded bugs are missed for this
   (m13, m14, m26, m31, m32).
 - **`np.add.at(a, idx, b)` is not checked**; `a[idx] += b` with the same operands is
   (m18).
@@ -127,7 +127,7 @@ One seeded bug sits on the `sample` line and is hidden (m06).
 | m11_stationary_no_T | silent | - | - | uncatchable_square |
 | m12_mstep_trans_stray_T | silent | - | - | uncatchable_square |
 | m13_init_transmat_no_size | silent | - | - | numty_false_negative (`dirichlet` is not solved) |
-| m14_init_emissionprob_swapped | silent | - | - | numty_false_negative (`rand` is solved, the result of the in-place `normalize` call is not tied to the return) |
+| m14_init_emissionprob_swapped | silent | - | - | numty_false_negative (`rand(a, b)` with size names is not solved) |
 | m15_categorical_likelihood_no_T | crash | Y | Y | caught |
 | m16_categorical_likelihood_rows | crash | Y | Y | caught |
 | m17_categorical_likelihood_squeeze0 | crash | - | - | numty_false_negative (`squeeze` of a named axis is `Any`) |
