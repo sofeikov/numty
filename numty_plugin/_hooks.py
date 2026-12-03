@@ -108,6 +108,7 @@ from ._arrays import asarray_function_hook
 from ._interp import interp_function_hook
 from ._broadcast import (
     angle_function_hook, broadcast_method_hook, broadcast_to_function_hook, real_if_close_function_hook,
+    broadcast_arrays_function_hook,
     clip_function_hook, clip_method_hook, compare_method_hook, divmod_function_hook,
     divmod_method_hook, floordiv_mod_pow_method_hook, inplace_method_hook, isclose_function_hook,
     logical_method_hook, round_function_hook, round_method_hook, subtract_method_hook,
@@ -1883,6 +1884,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "tile": tile_function_hook,
         },
         "numpy.lib._stride_tricks_impl": {
+            "broadcast_arrays": broadcast_arrays_function_hook,
             "broadcast_to": broadcast_to_function_hook,
             "sliding_window_view": sliding_window_view_function_hook,
         },

@@ -1309,6 +1309,26 @@ def clip_function_hook(ctx: FunctionContext) -> Type:
     return _solve_clip(ctx)
 
 
+def broadcast_arrays_function_hook(ctx: FunctionContext) -> Type:
+    """np.broadcast_arrays: each array in the one broadcast shape, with its own dtype (issue 412)."""
+    pairs = _all_positionals_expanded(ctx)
+    parts = [_ndarray_parts(tp) for tp, _ in pairs or []]
+    shape: list[int | Type] | None = None
+    for part in parts:
+        if part is None:
+            return ctx.default_return_type
+        out, cause = (list(part[0]), None) if shape is None else _broadcast_result(shape, list(part[0]), ctx)
+        if cause is not None:
+            ctx.api.fail(f"broadcast_arrays: {cause}", ctx.context, code=NUMTY_BROADCAST)
+        if out is None:
+            return ctx.default_return_type
+        shape = out
+    if shape is None:
+        return ctx.default_return_type
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+    return TupleType([_ndarray_type(ctx, list(shape), part[1]) for part in parts if part is not None], fallback)
+
+
 def broadcast_to_function_hook(ctx: FunctionContext) -> Type:
     return _solve_broadcast_to(ctx)
 
