@@ -514,6 +514,21 @@ def test_stack_shape_mismatch() -> None:
     )
 
 
+def test_join_pins_a_name_to_two_literals() -> None:
+    # (M, M, 3) with (2, K, M) along axis 1 needs M to be 2 and 3. Each
+    # axis alone is open, so no rule refused it and the result was Any
+    # without a report. Found by the differential oracle (seeds 126 to 225).
+    result = run_mypy(FIXTURES / "bad_join_pins_twice.py")
+    assert _messages_by_line(result) == {
+        12: ["concatenate needs M to be both 2 and 3 (shapes (M, M, 3) vs (2, K, M))  [numty-shape]"],
+        13: ["stack needs M to be both 3 and 2 (shapes (M, 2) vs (3, M))  [numty-shape]"],
+    }, result.stdout
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[M+3, ?U@14], {_F64}]"',
+        15: f'"{_ND}[tuple[?U@15, M+2], {_F64}]"',
+    }, result.stdout
+
+
 def test_stack_empty_sequence() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_stack_empty.py"),

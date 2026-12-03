@@ -43,7 +43,7 @@ from ._bindings import _is_conditional_branch
 from ._reshape import (
     _check_axis, _fail_axis,
     _all_positionals, _construct_datetime_dtype, _dims_str, _fold_flag, _formal_pair, _is_none_type,
-    _known_rank_parts, _nbit_bits, _promote_all, _scalar_key,
+    _join_pins_twice, _known_rank_parts, _nbit_bits, _promote_all, _scalar_key,
 )
 from ._types import (
     _enum_member_count,
@@ -1633,6 +1633,8 @@ def _concat_merge(
             return ctx.default_return_type
         ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
+    if _join_pins_twice(ctx, op, shapes, held, norm, [dims for dims, _ in items]):
+        return ctx.default_return_type
     settled = answer.value if isinstance(answer, Known) else answer.partial
     # The axes the rule proved hold one size; the others are the plugin's
     # to settle, below.
@@ -1940,6 +1942,8 @@ def _stack_new_axis(
             if clash is not None:
                 ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
                 return ctx.default_return_type
+        elif _join_pins_twice(ctx, "stack", shapes, held, None, [dims for dims, _ in items]):
+            return ctx.default_return_type
     for dims, _ in items[1:]:
         if len(dims) != len(first) or not all(same(x, y) for x, y in zip(first, dims)):
             if len(dims) != len(first):
