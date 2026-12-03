@@ -12,6 +12,7 @@ files.
 | scipy.signal 1.18.1 | `lti_conversion`, `ltisys`, `savgol_zi` | [#339](https://github.com/sofeikov/numty/issues/339) |
 | statsmodels 0.15.0 | `mnlogit`, `var`, `linear_model`, `pca` | [#340](https://github.com/sofeikov/numty/issues/340) |
 | python-control 0.10.2 (main `bfe9380`) | `statesp`, `statefbk`, `timeresp` | [#341](https://github.com/sofeikov/numty/issues/341) |
+| scipy.stats 1.18.1 | `matrix_normal`, `mvn`, `wishart`, `multinomial` | [#343](https://github.com/sofeikov/numty/issues/343) |
 
 Each area has these files:
 
