@@ -4282,6 +4282,26 @@ def test_broadcast_to_reads_a_shape_written_as_one_size() -> None:
     assert sorted(errors) == [17] and errors[17][0].endswith("[numty-shape]"), errors
 
 
+def test_vector_samplers_append_the_vector_length() -> None:
+    # Issue 412: multivariate_normal, dirichlet and multinomial had no
+    # shape, and mean against cov was not compared.
+    result = run_mypy(FIXTURES / "rng_vector_samplers.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[M, N], {f64}" in got[13], result.stdout
+    assert f"numpy.ndarray[tuple[M, Literal[2], N], {f64}" in got[14], result.stdout
+    assert f"numpy.ndarray[tuple[N], {f64}" in got[15], result.stdout
+    assert "numpy.ndarray[tuple[M, N], numpy.dtype[numpy.signedinteger[" in got[16], result.stdout
+    assert f"numpy.ndarray[tuple[M, N], {f64}" in got[17], result.stdout
+    assert f"numpy.ndarray[tuple[N], {f64}" in got[18], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19, 20, 24], errors
+    assert errors[19][0].endswith("(shapes (3,) vs (4, 4)): cov must be (3, 3)  [numty-shape]"), errors
+    assert errors[20][0].endswith("multivariate_normal mean must be 1-D, got shape (N, N)  [numty-shape]"), errors
+    assert errors[24][0].endswith("(shapes (N,) vs (M, M)): N and M are different names  [numty-names]"), errors
+    assert _run_fixture("rng_vector_samplers.py") == ["(4, 2, 3)"]
+
+
 def test_fliplr_rank_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_fliplr_rank.py"),
