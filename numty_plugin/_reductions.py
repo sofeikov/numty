@@ -1008,6 +1008,14 @@ def arg_function_hook(ctx: FunctionContext, op: str) -> Type:
 
 
 RNG_FLOAT_OPS = frozenset({"normal", "random", "standard_normal", "uniform"})
+# Samplers whose result is `size` in float64 once a size is given: the
+# parameters only have to broadcast to it (issue 412).
+RNG_SIZED_FLOAT_OPS = frozenset({
+    "beta", "chisquare", "exponential", "f", "gamma", "gumbel", "laplace", "logistic", "lognormal",
+    "noncentral_chisquare", "pareto", "power", "rayleigh", "standard_cauchy", "standard_exponential",
+    "standard_gamma", "standard_t", "triangular", "vonmises", "wald", "weibull",
+})
+RNG_METHODS = RNG_FLOAT_OPS | RNG_SIZED_FLOAT_OPS | {"integers", "choice", "permutation"}
 
 
 def _parse_size_arg(ctx: MethodContext) -> list[int | Type] | str | None:
@@ -1029,6 +1037,13 @@ def _parse_size_arg(ctx: MethodContext) -> list[int | Type] | str | None:
 
 
 def rng_method_hook(ctx: MethodContext, op: str) -> Type:
+    if op in RNG_SIZED_FLOAT_OPS:
+        size = _parse_size_arg(ctx)
+        dtype = _construct_dtype(ctx, "numpy.float64")
+        # A dtype= (float32 for the standard ones) is the stubs' to answer.
+        if not isinstance(size, list) or dtype is None or _explicit_dtype(ctx):
+            return ctx.default_return_type
+        return _ndarray_type(ctx, size, dtype)
     if op in RNG_FLOAT_OPS:
         size = _parse_size_arg(ctx)
         if not isinstance(size, list):

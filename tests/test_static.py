@@ -5335,6 +5335,25 @@ def test_interp_has_the_shape_of_x() -> None:
     assert _run_fixture("interp_shapes.py") == ["(2, 5) float64"]
 
 
+def test_samplers_with_a_size_have_that_shape() -> None:
+    # Issue 412: `rs.chisquare(3.0, size=(m, n))` and its siblings had no
+    # shape; only normal, uniform, random and standard_normal were read.
+    result = run_mypy(FIXTURES / "rng_sized_samplers.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    for line in (13, 15, 18):
+        assert f"numpy.ndarray[tuple[M, N], {f64}" in got[line], result.stdout
+    assert f"numpy.ndarray[tuple[M], {f64}" in got[14], result.stdout
+    assert f"numpy.ndarray[tuple[Literal[2], Literal[3]], {f64}" in got[16], result.stdout
+    assert f"numpy.ndarray[tuple[N], {f64}" in got[17], result.stdout
+    # A dtype= and a call with no size are left to the stubs.
+    assert "tuple[Any, ...]" in got[19] and got[20].endswith('"Any"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [22], errors
+    assert all(e.endswith("[numty-names]") for e in errors[22]), errors
+    assert _run_fixture("rng_sized_samplers.py") == ["(2, 3)"]
+
+
 def test_union_matmul() -> None:
     # Issue 261: `@` with an array union as an operand is checked by the
     # matmul rule and solved, with one error and no [operator] error.
