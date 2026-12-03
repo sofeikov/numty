@@ -18,7 +18,8 @@ from ._types import (
 )
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
-    _is_none_type, _is_plain_int, _normalize_axis, _parse_axis_arg, _promote_all, _promote_dtypes, _weak_name,
+    _is_none_type, _is_plain_int, _known_rank_parts, _normalize_axis, _parse_axis_arg, _promote_all,
+    _promote_dtypes, _weak_name,
 )
 from ._builders import (
     _fold_single,
@@ -669,7 +670,7 @@ def _linalg_norm(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+    part = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
