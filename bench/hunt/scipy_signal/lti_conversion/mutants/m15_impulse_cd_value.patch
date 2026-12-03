@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: impulse: cd = c @ ad instead of c (domain mistake, same (p, n) shape)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -573,7 +574,7 @@
+ 
+         ad = _expm(a * dt)
+         bd = ad @ b * dt
+-        cd = c
++        cd = c @ ad
+         dd = c @ b * dt
+ 
+     else:

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: NIPALS: eigenvector buffer built with x.shape[0] (nobs) rows
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -133,7 +134,7 @@
+         x = x + 0.0  # Copy
+ 
+     vals: F64[n_comp] = np.zeros(ncomp)
+-    vecs: F64[nvar, n_comp] = np.zeros((x.shape[1], ncomp))
++    vecs: F64[nvar, n_comp] = np.zeros((x.shape[0], ncomp))
+     for i in range(ncomp):
+         max_var_ind = np.argmax(x.var(0))
+         factor: F64[nobs, 1] = x[:, [max_var_ind]]

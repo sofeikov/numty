@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MultinomialModel.fit: optimum reshaped (-1, K) instead of (K, -1)
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -722,7 +723,7 @@
+         xopt, fopt, iterations, warnflag = _fit_newton(
+             f, score, hess, start, maxiter=maxiter, tol=tol
+         )
+-        params: F64[k_exog, "J-1"] = xopt.reshape(self.K, -1, order="F")
++        params: F64[k_exog, "J-1"] = xopt.reshape(-1, self.K, order="F")
+         return params, fopt, iterations, warnflag
+ 
+ 

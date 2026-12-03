@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: outer_product_sum: einsum of A with itself instead of A with B (wrong operand)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -64,7 +65,7 @@
+ 
+ def outer_product_sum(A: F64["n_pts a"], B: F64["n_pts b"]) -> F64["a b"]:
+     """Sum over i of np.outer(A[i], B[i]) (filterpy.common.outer_product_sum)."""
+-    outer = np.einsum("ij,ik->ijk", A, B)
++    outer = np.einsum("ij,ik->ijk", A, A)
+     return np.sum(outer, axis=0)
+ 
+ 

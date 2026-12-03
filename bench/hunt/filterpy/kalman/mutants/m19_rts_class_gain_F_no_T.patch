@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.rts_smoother: gain P F inv(Pp) (forgot .T on the square F)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -442,7 +443,7 @@
+         for k in range(n - 2, -1, -1):
+             Pp[k] = dot(dot(Fs[k + 1], P[k]), Fs[k + 1].T) + Qs[k + 1]
+ 
+-            K[k] = dot(dot(P[k], Fs[k + 1].T), inv(Pp[k]))
++            K[k] = dot(dot(P[k], Fs[k + 1]), inv(Pp[k]))
+             x[k] += dot(K[k], x[k + 1] - dot(Fs[k + 1], x[k]))
+             P[k] += dot(dot(K[k], P[k + 1] - Pp[k]), K[k].T)
+ 

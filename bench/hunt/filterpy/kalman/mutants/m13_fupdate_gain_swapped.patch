@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: module update: K = (H.T P) inv(S) (operands of P H.T swapped, inside the bare try)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -585,7 +586,7 @@
+ 
+     # map system uncertainty into kalman gain
+     try:
+-        K = dot(dot(P, H.T), linalg.inv(S))
++        K = dot(dot(H.T, P), linalg.inv(S))
+     except:  # noqa: E722  (upstream: a bare except, also taken for a singular S)
+         K = dot(dot(P, H.T), 1.0 / S)
+ 

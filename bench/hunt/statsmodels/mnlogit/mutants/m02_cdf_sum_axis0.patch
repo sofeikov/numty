@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MNLogit.cdf: normalizer summed over axis 0 (observations) instead of axis 1
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -735,7 +736,7 @@
+ 
+     def cdf(self, X: F64[n, "J-1"]) -> F64[n, J]:
+         eXB = np.column_stack((np.ones(len(X)), np.exp(X)))
+-        return eXB / eXB.sum(1)[:, None]
++        return eXB / eXB.sum(0)[:, None]
+ 
+     def loglike(self, params: F64[int]) -> float:
+         params2d: F64[k_exog, "J-1"] = params.reshape(self.K, -1, order="F")

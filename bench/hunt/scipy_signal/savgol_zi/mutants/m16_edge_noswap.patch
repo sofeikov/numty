@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _fit_edge: the edge is not swapped to (window, n_channels) before polyfit
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -221,7 +222,7 @@
+     on interp_start:interp_stop into y."""
+     # Get the edge into a (window_length, n_channels) array.
+     x_edge = x[:, window_start:window_stop]
+-    xx_edge: F64["n_win n_channels"] = np.swapaxes(x_edge, -1, 0)
++    xx_edge: F64["n_win n_channels"] = x_edge
+     xx_edge = np.reshape(xx_edge, (xx_edge.shape[0], -1))
+ 
+     # Fit the edges. poly_coeffs has shape (polyorder + 1, n_channels).

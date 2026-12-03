@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: Logit.score: np.dot(X, y - fitted) (swapped operands)
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -342,7 +343,7 @@
+         y = self.endog
+         X = self.exog
+         fitted = self.predict(params)
+-        return np.dot(y - fitted, X)
++        return np.dot(X, y - fitted)
+ 
+     def score_obs(self, params: F64[k_exog]) -> F64[nobs, k_exog]:
+         y = self.endog

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: EKF.update: S = PHT H + R instead of H PHT + R (swapped operands)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -210,7 +211,7 @@
+         H = HJacobian(self.x, *args)
+ 
+         PHT = dot(self.P, H.T)
+-        self.S = dot(H, PHT) + R_mat
++        self.S = dot(PHT, H) + R_mat
+         self.SI = _inv(self.S)
+         self.K = PHT.dot(self.SI)
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_eig: svd dispatch passes x.T
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -169,7 +170,7 @@
+     if method == "eig":
+         return _compute_using_eig(x)
+     elif method == "svd":
+-        return _compute_using_svd(x, svd_full_matrices)
++        return _compute_using_svd(x.T, svd_full_matrices)
+     else:  # method == 'nipals'
+         return _compute_using_nipals(x, ncomp, tol, max_iter)
+ 

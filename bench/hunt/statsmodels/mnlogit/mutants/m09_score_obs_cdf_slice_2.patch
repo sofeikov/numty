@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MNLogit.score_obs: cdf columns sliced [:, 2:] instead of [:, 1:] (off by one)
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -765,7 +766,7 @@
+ 
+     def score_obs(self, params: F64[int]) -> F64[nobs, int]:
+         params2d: F64[k_exog, "J-1"] = params.reshape(self.K, -1, order="F")
+-        firstterm = self.wendog[:, 1:] - self.cdf(np.dot(self.exog, params2d))[:, 1:]
++        firstterm = self.wendog[:, 1:] - self.cdf(np.dot(self.exog, params2d))[:, 2:]
+         # NOTE: might need to switch terms if params is reshaped
+         return (firstterm[:, :, None] * self.exog[:, None, :]).reshape(self.exog.shape[0], -1)
+ 

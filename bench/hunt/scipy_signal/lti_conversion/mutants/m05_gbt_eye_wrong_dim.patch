@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: gbt: identity sized by the inputs, np.eye(b.shape[1]) instead of np.eye(a.shape[0])
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -506,7 +507,7 @@
+     if method == 'gbt':
+         assert alpha is not None
+         # This parameter is used repeatedly - compute once here
+-        ima = np.eye(a.shape[0]) - alpha * dt * a
++        ima = np.eye(b.shape[1]) - alpha * dt * a
+         ad = np.linalg.solve(ima, np.eye(a.shape[0]) + (1.0 - alpha) * dt * a)
+         bd = np.linalg.solve(ima, dt * b)
+ 

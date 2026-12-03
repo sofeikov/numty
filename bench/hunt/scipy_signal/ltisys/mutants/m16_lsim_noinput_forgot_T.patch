@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: lsim zero-input branch: expm(A * dt) instead of expm(A.T * dt) (square)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -390,7 +391,7 @@
+     if no_input:
+         # Zero input: just use matrix exponential
+         # take transpose because state is a row vector
+-        expAT_dt = expm(A.T * dt)
++        expAT_dt = expm(A * dt)
+         for i in range(1, n_steps):
+             xout[i] = xout[i-1] @ expAT_dt
+         yout = squeeze(xout @ C.T)

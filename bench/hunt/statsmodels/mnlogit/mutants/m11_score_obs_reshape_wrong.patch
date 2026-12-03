@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MNLogit.score_obs: result reshaped (-1, nobs) instead of (nobs, -1)
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -767,7 +768,7 @@
+         params2d: F64[k_exog, "J-1"] = params.reshape(self.K, -1, order="F")
+         firstterm = self.wendog[:, 1:] - self.cdf(np.dot(self.exog, params2d))[:, 1:]
+         # NOTE: might need to switch terms if params is reshaped
+-        return (firstterm[:, :, None] * self.exog[:, None, :]).reshape(self.exog.shape[0], -1)
++        return (firstterm[:, :, None] * self.exog[:, None, :]).reshape(-1, self.exog.shape[0])
+ 
+     def hessian(self, params: F64[int]) -> F64[int, int]:
+         params2d: F64[k_exog, "J-1"] = params.reshape(self.K, -1, order="F")

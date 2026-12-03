@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forecast: forcs = np.zeros((k, steps)) (builder dims swapped)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -333,7 +334,7 @@
+             f"y must by have at least order ({p}) observations. Got {y.shape[0]}."
+         )
+     # initial value
+-    forcs = np.zeros((steps, k))
++    forcs = np.zeros((k, steps))
+     if exog is not None and trend_coefs is not None:
+         forcs += np.dot(exog, trend_coefs)
+     # to make existing code (with trend_coefs=intercept and without exog) work:

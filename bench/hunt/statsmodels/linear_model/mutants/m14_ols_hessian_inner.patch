@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: OLS.hessian: np.dot(ssrp, ssrp) (inner) instead of np.outer(ssrp, ssrp)
+ """GLS, WLS, OLS and GLSAR fitting from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -474,7 +475,7 @@
+             ssr = self._wendog_xprod - 2 * np.dot(self._wexog_x_wendog.T, params)
+             ssr += np.dot(params, xtxb)
+             ssrp = -2 * self._wexog_x_wendog + 2 * xtxb
+-            hm = self._wexog_xprod / ssr - np.outer(ssrp, ssrp) / ssr**2
++            hm = self._wexog_xprod / ssr - np.dot(ssrp, ssrp) / ssr**2
+             return -self.nobs * hm / 2
+         else:
+             return -self._wexog_xprod / scale

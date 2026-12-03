@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: spherical_radial_sigmas: allocates 2n+1 points (UKF habit) instead of 2n (wrong builder dim)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -279,7 +280,7 @@
+     n, _ = P.shape
+     xf = x.flatten()
+ 
+-    sigmas = np.empty((2 * n, n))
++    sigmas = np.empty((2 * n + 1, n))
+     U = _cholesky_upper(P) * sqrt(n)
+     for k in range(n):
+         sigmas[k] = xf + U[k]

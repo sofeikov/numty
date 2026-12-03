@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: module predict: dot(u, B) instead of dot(B, u)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -628,7 +629,7 @@
+     alpha: float = 1.0,
+ ) -> tuple[F64[n_x, 1], F64[n_x, n_x]]:
+     """filterpy.kalman.predict for a matrix F (the scalar F form is left out)."""
+-    x = dot(F, x) + dot(B, u)
++    x = dot(F, x) + dot(u, B)
+     P = (alpha * alpha) * dot(dot(F, P), F.T) + Q
+ 
+     return x, P

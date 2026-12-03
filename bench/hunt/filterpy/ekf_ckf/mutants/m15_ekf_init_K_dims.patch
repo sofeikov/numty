@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: EKF.__init__: K initialised zeros((dim_z, dim_x)) instead of (dim_x, dim_z) (wrong builder dim)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -93,7 +94,7 @@
+ 
+         # upstream initialises K as np.zeros(self.x.shape), i.e. (n_x, 1);
+         # the gain is (n_x, n_z), which is what update() stores
+-        self.K: F64[n_x, n_z] = np.zeros((dim_x, dim_z))  # kalman gain
++        self.K: F64[n_x, n_z] = np.zeros((dim_z, dim_x))  # kalman gain
+         self.y = zeros((dim_z, 1))
+         self.S: F64[n_z, n_z] = np.zeros((dim_z, dim_z))  # system uncertainty
+         self.SI: F64[n_z, n_z] = np.zeros((dim_z, dim_z))  # inverse system uncertainty

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: predict A = F_inv P_inv F_inv (forgot .T on the first F_inv; square)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -219,7 +220,7 @@
+     def predict(self, u: F64["n_u 1"] | float = 0) -> None:
+         """Predict next position."""
+         # x = Fx + Bu
+-        A = np.dot(self._F_inv.T, self.P_inv).dot(self._F_inv)
++        A = np.dot(self._F_inv, self.P_inv).dot(self._F_inv)
+         try:
+             AI = self.inv(A)
+             invertable = True

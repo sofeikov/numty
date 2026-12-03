@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: info predict x = x F instead of F x (operands swapped)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -234,7 +235,7 @@
+             self._no_information = True
+ 
+         if invertable:
+-            self.x = np.dot(self._F, self.x) + np.dot(self.B, u)
++            self.x = np.dot(self.x, self._F) + np.dot(self.B, u)
+             self.P_inv = self.inv(AI + self.Q)
+ 
+             # save priors

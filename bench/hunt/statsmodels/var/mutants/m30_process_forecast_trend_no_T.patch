@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: VARProcess.forecast: trend_coefs = coefs_exog without .T ((neqs, k_exog) not (k_exog, neqs))
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -550,7 +551,7 @@
+                 raise ValueError(err_msg)
+         coefs_exog = self.coefs_exog
+         assert coefs_exog is not None
+-        trend_coefs = None if coefs_exog.size == 0 else coefs_exog.T
++        trend_coefs = None if coefs_exog.size == 0 else coefs_exog
+ 
+         exogs: list[F64[n_steps] | Integer[n_steps] | F64[n_steps, k_exog_user]] = []
+         if self.trend.startswith("c"):  # constant term

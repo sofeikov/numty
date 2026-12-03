@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.batch_filter: update(z, R=R, H=F) (wrong loop variable)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -408,7 +409,7 @@
+                 means_p[i, :] = self.x
+                 covariances_p[i, :, :] = self.P
+ 
+-                self.update(z, R=R, H=H)
++                self.update(z, R=R, H=F)
+                 means[i, :] = self.x
+                 covariances[i, :, :] = self.P
+ 

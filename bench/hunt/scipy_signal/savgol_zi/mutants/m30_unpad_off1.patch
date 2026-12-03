@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: filtfilt: unpadding slice y[:, edge:-edge + 1] keeps one extra sample
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -535,7 +536,7 @@
+ 
+     if edge > 0:
+         # Slice the actual signal from the extended signal.
+-        y = y[:, edge:-edge]
++        y = y[:, edge:-edge + 1]
+ 
+     # ext has n_samples + 2*edge samples, a size over the runtime int `edge`.
+     return y  # type: ignore[return-value]  # NUMTY: n_samples + 2*edge has no spelling, so y[:, edge:-edge] is not provably n_samples

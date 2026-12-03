@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_gls_weights: residual variance over axis 1 (per observation)
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -279,7 +280,7 @@
+             "gls can only be used when ncomp < nvar "
+             "so that residuals have non-zero variance"
+         )
+-    var = (errors**2.0).mean(0)
++    var = (errors**2.0).mean(1)
+     new_weights = 1.0 / var
+     new_weights = new_weights / np.sqrt((new_weights**2.0).mean())
+     n_var = transformed.shape[1]

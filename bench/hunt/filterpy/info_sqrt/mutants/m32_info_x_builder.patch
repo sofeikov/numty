@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: information filter state built as zeros((dim_z, 1)) instead of zeros((dim_x, 1))
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -129,7 +130,7 @@
+         self.dim_z = dim_z
+         self.dim_u = dim_u
+ 
+-        self.x: F64["n_x 1"] = np.zeros((dim_x, 1))  # state
++        self.x: F64["n_x 1"] = np.zeros((dim_z, 1))  # state
+         self.P_inv: F64["n_x n_x"] = np.eye(dim_x)  # uncertainty covariance
+         self.Q: F64["n_x n_x"] = np.eye(dim_x)  # process uncertainty
+         self.B: F64["n_x n_u"] | float = 0.0  # control transition matrix

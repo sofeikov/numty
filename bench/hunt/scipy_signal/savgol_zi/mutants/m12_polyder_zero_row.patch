@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _polyder: n <= m returns zeros_like(p[0, ...]), 1-D, instead of one row p[:1, ...]
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -172,7 +173,7 @@
+     else:
+         n = p.shape[0]
+         if n <= m:
+-            result = np.zeros_like(p[:1, ...])
++            result = np.zeros_like(p[0, ...])
+         else:
+             dp = np.asarray(p[:-m, ...], copy=True)
+             for k in range(m):

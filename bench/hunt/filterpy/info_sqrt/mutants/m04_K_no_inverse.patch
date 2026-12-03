@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: gain uses the information matrix S instead of inv(S)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -194,7 +195,7 @@
+             # posterior information matrix (upstream calls it S)
+             S = P_inv + np.dot(H_T, R_inv).dot(H)
+             self.S = S
+-            K = np.dot(self.inv(S), H_T).dot(R_inv)
++            K = np.dot(S, H_T).dot(R_inv)
+             self.K = K
+ 
+             # x = x + Ky

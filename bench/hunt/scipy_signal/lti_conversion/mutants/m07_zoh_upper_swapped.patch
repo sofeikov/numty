@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: zoh: upper block stacked as [B A] instead of [A B] (same (n, n+m) shape)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -526,7 +527,7 @@
+ 
+     elif method == 'zoh':
+         # Build an exponential matrix
+-        em_upper = np.hstack((a, b))
++        em_upper = np.hstack((b, a))
+ 
+         # Need to stack zeros under the a and b matrices
+         em_lower = np.hstack((np.zeros((b.shape[1], a.shape[0])),

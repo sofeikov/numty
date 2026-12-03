@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: reshape_z tests z2.shape[0] instead of z2.shape[1] before transposing
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -66,7 +67,7 @@
+ def reshape_z(z: F64["d 1"], dim_z: d) -> F64["d 1"]:
+     """ensure z is a (dim_z, 1) shaped vector (filterpy.common.reshape_z, ndim=2)"""
+     z2 = np.atleast_2d(z)
+-    if z2.shape[1] == dim_z:
++    if z2.shape[0] == dim_z:
+         z2 = z2.T  # type: ignore[assignment]  # NUMTY: a shape test does not narrow; the check below makes the result (d, 1)
+     if z2.shape != (dim_z, 1):
+         raise ValueError(

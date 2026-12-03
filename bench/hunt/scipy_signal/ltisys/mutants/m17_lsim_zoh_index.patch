@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: lsim ZOH loop: uses U2[i] instead of U2[i-1] (input sample off by one)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -423,7 +424,7 @@
+         Ad = expMT[:n_states, :n_states]  # type: ignore[assignment]  # NUMTY: a slice of an n_states+n_inputs axis bounded by n_states is ?U
+         Bd: F64["n_inputs n_states"] = expMT[n_states:, :n_states]  # type: ignore[assignment]  # NUMTY: a slice of an n_states+n_inputs axis bounded by n_states is ?U
+         for i in range(1, n_steps):
+-            xout[i] = xout[i-1] @ Ad + U2[i-1] @ Bd
++            xout[i] = xout[i-1] @ Ad + U2[i] @ Bd
+     else:
+         # Linear interpolation between steps
+         #   [ x(dt) ]       [ A*dt  B*dt  0 ] [  x0   ]

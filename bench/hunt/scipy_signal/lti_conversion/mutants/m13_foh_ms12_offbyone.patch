@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: foh: ms12 slice n:n+m+1 (one column too many)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -558,7 +559,7 @@
+ 
+         # Get the three blocks from upper rows
+         ms11 = ms_f[:n, 0:n]
+-        ms12 = ms_f[:n, n:n + m]
++        ms12 = ms_f[:n, n:n + m + 1]
+         ms13 = ms_f[:n, n + m:]
+ 
+         ad = ms11  # type: ignore[assignment]  # NUMTY: np.block is not solved, and ms[:n, 0:n] on an n+2m axis is ?U

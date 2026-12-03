@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: UKF.rts_smoother: covariance correction (K (P' - Pb)) K instead of K.T
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -614,7 +615,7 @@
+ 
+             # update the smoothed estimates
+             xs[k] += np.dot(K, self.residual_x(xs[k + 1], xb))
+-            ps[k] += np.dot(K, ps[k + 1] - Pb).dot(K.T)
++            ps[k] += np.dot(K, ps[k + 1] - Pb).dot(K)
+             Ks[k] = K
+ 
+         return (xs, ps, Ks)

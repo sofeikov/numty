@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: Poisson.score_obs: (endog - L) multiplies X without [:, None]
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -574,7 +575,7 @@
+         offset, exposure = self._offset_exposure()
+         X = self.exog
+         L = np.exp(np.dot(X, params) + offset + exposure)
+-        return (self.endog - L)[:, None] * X
++        return (self.endog - L) * X
+ 
+     def score_factor(self, params: F64[k_exog]) -> F64[nobs]:
+         offset, exposure = self._offset_exposure()

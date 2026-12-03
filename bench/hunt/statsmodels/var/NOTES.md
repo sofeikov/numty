@@ -108,38 +108,38 @@ k_ar=2, n_totobs=60, steps=5, k_exog_user=2.
 
 | file | bug kind | runtime | default | names | class |
 |---|---|---|---|---|---|
-| m01_forecast_cov_phi_no_T.py | forgot_T | silent | - | - | uncatchable_square |
-| m02_compute_acov_no_T.py | forgot_T | crash | yes | yes | caught |
-| m03_acf_to_acorr_wrong_index.py | wrong_index | silent | yes | yes | caught |
-| m04_ma_rep_builder_maxn.py | wrong_builder_dim | crash | - | - | annotation_too_weak |
-| m05_ma_rep_swapped.py | swapped_operands | same | - | - | not_a_bug |
-| m06_comp_matrix_concat_axis0.py | wrong_axis | crash | - | - | numty_false_negative |
-| m07_comp_matrix_identity_offby1.py | off_by_one_slice | crash | - | - | numty_false_negative |
-| m08_var_acf_block_transposed.py | wrong_index | silent | - | - | uncatchable_square |
-| m09_var_acf_eye_dim.py | wrong_builder_dim | crash | - | - | numty_false_negative |
-| m10_forecast_builder_swapped.py | wrong_builder_dim | crash | yes | yes | caught |
-| m11_forecast_y_offby1.py | wrong_index | silent | - | - | uncatchable_value_only |
-| m12_forecast_dot_swapped.py | swapped_operands | silent | - | - | uncatchable_square |
-| m13_forecast_exog_dot_swapped.py | swapped_operands | crash | - | - | numty_false_negative |
-| m14_forecast_vars_no_diag.py | wrong_index | crash | yes | yes | caught |
-| m15_compute_acov_mean_axis1.py | wrong_axis | crash | yes | yes | caught |
-| m16_char_mat_sum_axis1.py | wrong_axis | crash | yes | yes | caught |
-| m17_acovs_to_acorrs_no_outer.py | missing_newaxis_or_keepdims | silent | - | - | uncatchable_value_only |
-| m18_results_swapaxes_01.py | wrong_axis | crash | yes | yes | caught |
-| m19_results_forgot_swapaxes.py | forgot_T | silent | - | - | uncatchable_square |
-| m20_results_coefs_exog_no_T.py | forgot_T | crash | yes | yes | caught |
-| m21_fittedvalues_extra_T.py | forgot_T | crash | - | - | annotation_too_weak |
-| m22_resid_slice_offby1.py | off_by_one_slice | crash | - | - | numty_false_negative |
-| m23_cov_alpha_kn.py | other | silent | - | - | uncatchable_value_only |
-| m24_cov_sigma_T_swapped.py | forgot_T | crash | - | - | annotation_too_weak |
-| m25_stderr_reshape_swapped.py | wrong_reshape | crash | - | - | annotation_too_weak |
-| m26_bmat_zeros_dim.py | wrong_builder_dim | crash | - | - | annotation_too_weak |
-| m27_estimate_ysample_offby1.py | off_by_one_slice | crash | - | - | numty_false_negative |
-| m28_estimate_sse_outer.py | forgot_T | crash | - | - | numty_false_negative |
-| m29_get_var_endog_no_reverse.py | other | silent | - | - | uncatchable_value_only |
-| m30_process_forecast_trend_no_T.py | forgot_T | crash | - | - | annotation_too_weak |
-| m31_mse_builder_steps_plus1.py | wrong_builder_dim | crash | yes | yes | caught |
-| m32_intercept_row_not_col.py | wrong_index | crash | yes | yes | caught |
+| m01_forecast_cov_phi_no_T.patch | forgot_T | silent | - | - | uncatchable_square |
+| m02_compute_acov_no_T.patch | forgot_T | crash | yes | yes | caught |
+| m03_acf_to_acorr_wrong_index.patch | wrong_index | silent | yes | yes | caught |
+| m04_ma_rep_builder_maxn.patch | wrong_builder_dim | crash | - | - | annotation_too_weak |
+| m05_ma_rep_swapped.patch | swapped_operands | same | - | - | not_a_bug |
+| m06_comp_matrix_concat_axis0.patch | wrong_axis | crash | - | - | numty_false_negative |
+| m07_comp_matrix_identity_offby1.patch | off_by_one_slice | crash | - | - | numty_false_negative |
+| m08_var_acf_block_transposed.patch | wrong_index | silent | - | - | uncatchable_square |
+| m09_var_acf_eye_dim.patch | wrong_builder_dim | crash | - | - | numty_false_negative |
+| m10_forecast_builder_swapped.patch | wrong_builder_dim | crash | yes | yes | caught |
+| m11_forecast_y_offby1.patch | wrong_index | silent | - | - | uncatchable_value_only |
+| m12_forecast_dot_swapped.patch | swapped_operands | silent | - | - | uncatchable_square |
+| m13_forecast_exog_dot_swapped.patch | swapped_operands | crash | - | - | numty_false_negative |
+| m14_forecast_vars_no_diag.patch | wrong_index | crash | yes | yes | caught |
+| m15_compute_acov_mean_axis1.patch | wrong_axis | crash | yes | yes | caught |
+| m16_char_mat_sum_axis1.patch | wrong_axis | crash | yes | yes | caught |
+| m17_acovs_to_acorrs_no_outer.patch | missing_newaxis_or_keepdims | silent | - | - | uncatchable_value_only |
+| m18_results_swapaxes_01.patch | wrong_axis | crash | yes | yes | caught |
+| m19_results_forgot_swapaxes.patch | forgot_T | silent | - | - | uncatchable_square |
+| m20_results_coefs_exog_no_T.patch | forgot_T | crash | yes | yes | caught |
+| m21_fittedvalues_extra_T.patch | forgot_T | crash | - | - | annotation_too_weak |
+| m22_resid_slice_offby1.patch | off_by_one_slice | crash | - | - | numty_false_negative |
+| m23_cov_alpha_kn.patch | other | silent | - | - | uncatchable_value_only |
+| m24_cov_sigma_T_swapped.patch | forgot_T | crash | - | - | annotation_too_weak |
+| m25_stderr_reshape_swapped.patch | wrong_reshape | crash | - | - | annotation_too_weak |
+| m26_bmat_zeros_dim.patch | wrong_builder_dim | crash | - | - | annotation_too_weak |
+| m27_estimate_ysample_offby1.patch | off_by_one_slice | crash | - | - | numty_false_negative |
+| m28_estimate_sse_outer.patch | forgot_T | crash | - | - | numty_false_negative |
+| m29_get_var_endog_no_reverse.patch | other | silent | - | - | uncatchable_value_only |
+| m30_process_forecast_trend_no_T.patch | forgot_T | crash | - | - | annotation_too_weak |
+| m31_mse_builder_steps_plus1.patch | wrong_builder_dim | crash | yes | yes | caught |
+| m32_intercept_row_not_col.patch | wrong_index | crash | yes | yes | caught |
 
 Misses by cause (repros in the seeding scratch dir, `r_*.py`):
 

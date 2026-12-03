@@ -1,0 +1,15 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: place_poles: forgets the A+BK -> A-BK sign flip of the gain
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -1018,7 +1019,6 @@
+                              "another set of poles") from e
+ 
+     # Beware: Kautsky solves A+BK but the usual form is A-BK
+-    gain_matrix = -gain_matrix
+     # K still contains complex with ~=0j imaginary parts, get rid of them
+     gain_matrix = np.real(gain_matrix)
+ 

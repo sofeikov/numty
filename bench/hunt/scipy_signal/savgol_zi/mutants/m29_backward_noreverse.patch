@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: filtfilt: backward pass filters y without reversing it
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -528,7 +529,7 @@
+ 
+     # Backward filter, y0 so that zi*y0 broadcasts.
+     y0 = y[:, -1:]
+-    (y, _) = _lfilter(b, a, y[:, ::-1], zi_row * y0)
++    (y, _) = _lfilter(b, a, y, zi_row * y0)
+ 
+     # Reverse y.
+     y = y[:, ::-1]

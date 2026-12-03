@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: UKF.cross_variance: np.outer(dz, dx) instead of np.outer(dx, dz)
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -501,7 +502,7 @@
+         for i in range(N):
+             dx = self.residual_x(sigmas_f[i], x)
+             dz = self.residual_z(sigmas_h[i], z)
+-            Pxz += self.Wc[i] * np.outer(dx, dz)
++            Pxz += self.Wc[i] * np.outer(dz, dx)
+         return Pxz
+ 
+     def compute_process_sigmas(

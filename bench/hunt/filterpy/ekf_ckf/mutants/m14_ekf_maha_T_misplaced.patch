@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: EKF.mahalanobis: y SI y' instead of y' SI y (transpose on the wrong factor)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -267,7 +268,7 @@
+     def mahalanobis(self) -> float:
+         """Mahalanobis distance of the innovation."""
+         if self._mahalanobis is None:
+-            self._mahalanobis = sqrt(dot(dot(self.y.T, self.SI), self.y).item())
++            self._mahalanobis = sqrt(dot(dot(self.y, self.SI), self.y.T).item())
+         return self._mahalanobis
+ 
+ 

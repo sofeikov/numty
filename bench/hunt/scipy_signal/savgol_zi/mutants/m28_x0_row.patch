@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: filtfilt: initial value x0 taken as the first row ext[:1, :] instead of the first column
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -520,7 +521,7 @@
+ 
+     # Reshape zi and create x0 so that zi*x0 broadcasts to the 'zi' of lfilter.
+     zi_row = np.reshape(zi, (1, zi.size))
+-    x0 = ext[:, :1]
++    x0 = ext[:1, :]
+ 
+     # Forward filter. (The final states are not used; upstream binds them
+     # to `zf` twice.)

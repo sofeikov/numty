@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: wald_test: cparams = R @ params without params[:, None]
+ """GLS, WLS, OLS and GLSAR fitting from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -953,7 +954,7 @@
+         if use_f is None:
+             use_f = self.use_t
+         params = self.params.ravel(order="F")
+-        cparams = np.dot(r_matrix, params[:, None])
++        cparams = np.dot(r_matrix, params)
+         J = float(r_matrix.shape[0])
+         if q_matrix is None:
+             q_matrix = np.zeros(r_matrix.shape[0])

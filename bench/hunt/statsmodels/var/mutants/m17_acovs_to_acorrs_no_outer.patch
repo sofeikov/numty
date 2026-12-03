@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _acovs_to_acorrs: acovs / sd instead of acovs / outer(sd, sd) (missing the second axis)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -428,7 +429,7 @@
+ 
+ def _acovs_to_acorrs(acovs: F64[n_lags, neqs, neqs]) -> F64[n_lags, neqs, neqs]:
+     sd = np.sqrt(np.diag(acovs[0]))
+-    return acovs / np.outer(sd, sd)
++    return acovs / sd
+ 
+ 
+ # ---------------------------------------------------------------------------

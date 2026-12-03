@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: UKF.rts_smoother: backward loop over range(n) instead of range(n - 1)
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -594,7 +595,7 @@
+         xs, ps = Xs.copy(), Ps.copy()
+         sigmas_f: F64[n_sig, n_x] = np.zeros((num_sigmas, dim_x))
+ 
+-        for k in reversed(range(n - 1)):
++        for k in reversed(range(n)):
+             # create sigma points from state estimate, pass through state func
+             sigmas = self.points_fn.sigma_points(xs[k], ps[k])
+             for i in range(num_sigmas):

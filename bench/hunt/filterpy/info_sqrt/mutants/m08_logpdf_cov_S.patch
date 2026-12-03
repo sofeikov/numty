@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: log-likelihood uses the (n_x, n_x) information matrix S as the residual covariance (the upstream bug)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -206,7 +207,7 @@
+             if self.compute_log_likelihood:
+                 # covariance of the residual: H P H' + R
+                 S_y = np.dot(H, self.inv(P_inv)).dot(H_T) + self.inv(R_inv)
+-                self.log_likelihood = logpdf(x=self.y, cov=S_y)
++                self.log_likelihood = logpdf(x=self.y, cov=S)
+                 self.likelihood = math.exp(self.log_likelihood)
+                 if self.likelihood == 0:
+                     self.likelihood = sys.float_info.min

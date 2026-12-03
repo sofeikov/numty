@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: get_update: y = zc - (H x).ravel() (flattened prediction broadcasts to (n_z, n_z))
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -487,7 +488,7 @@
+         P = self.P
+         x = self.x
+ 
+-        y = zc - dot(H, x)
++        y = zc - dot(H, x).ravel()
+ 
+         PHT = dot(P, H.T)
+ 

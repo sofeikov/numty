@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: non-invertible predict FTIX = x' FTI (row) instead of FTI x
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -243,7 +244,7 @@
+         else:
+             I_PF = self._I - np.dot(self.P_inv, self._F_inv)
+             FTI = self.inv(self._F.T)
+-            FTIX = np.dot(FTI, self.x)
++            FTIX = np.dot(self.x.T, FTI)
+             AQI = self.inv(A + self.Q)
+             self.x = np.dot(FTI, np.dot(I_PF, AQI).dot(FTIX))
+ 

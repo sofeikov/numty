@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forecast: np.dot(prior_y, A_i) instead of np.dot(A_i, prior_y) (swapped, square)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -354,7 +355,7 @@
+                 prior_y = forcs[h - i - 1]
+ 
+             # i=1 is coefs[0]
+-            f = f + np.dot(coefs[i - 1], prior_y)
++            f = f + np.dot(prior_y, coefs[i - 1])
+ 
+         forcs[h - 1] = f
+ 

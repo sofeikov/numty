@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: no-information update uses H instead of H.T in dot(H_T, R_inv).dot(z)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -182,7 +183,7 @@
+         x = self.x
+ 
+         if self._no_information:
+-            self.x = np.dot(P_inv, x) + np.dot(H_T, R_inv).dot(z)
++            self.x = np.dot(P_inv, x) + np.dot(H, R_inv).dot(z)
+             self.P_inv = P_inv + np.dot(H_T, R_inv).dot(H)
+             self.log_likelihood = math.log(sys.float_info.min)
+             self.likelihood = sys.float_info.min

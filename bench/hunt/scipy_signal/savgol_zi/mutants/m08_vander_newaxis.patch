@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _polyfit: Vandermonde built with the newaxes swapped, (n_coef, window) instead of (window, n_coef)
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -145,7 +146,7 @@
+ 
+     # Least-squares equation for powers of x: lhs = vander(x, order).
+     powers: F64[n_coef] = np.flip(np.arange(order, dtype=x.dtype))
+-    lhs = x[:, None] ** powers[None, :]
++    lhs = x[None, :] ** powers[:, None]
+ 
+     # Scale lhs to improve the condition number and solve.
+     scale = np.sqrt(np.sum(lhs * lhs, axis=0))

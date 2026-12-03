@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _scale_output: c = dot(self.C, other) (swapped operands, post- instead of pre-multiply)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -233,7 +234,7 @@
+         # For pre-multiplication only the output gets scaled
+         a = self.A
+         b = self.B
+-        c = np.dot(other, self.C)
++        c = np.dot(self.C, other)
+         d = np.dot(other, self.D)
+         return StateSpace(a, b, c, d, **self._dt_dict)
+ 

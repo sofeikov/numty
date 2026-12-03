@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.batch_filter: stores self.P into means_p (wrong variable)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -405,7 +406,7 @@
+         else:
+             for i, (z, F, Q, H, R, B, u) in enumerate(zip(zs, Fs, Qs, Hs, Rs, Bs, us)):
+                 self.predict(u=u, B=B, F=F, Q=Q)
+-                means_p[i, :] = self.x
++                means_p[i, :] = self.P
+                 covariances_p[i, :, :] = self.P
+ 
+                 self.update(z, R=R, H=H)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: fittedvalues: np.dot(endog_lagged.T, params) (stray .T)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -684,7 +685,7 @@
+ 
+     @cached_property
+     def fittedvalues(self) -> F64["n_totobs-k_ar", neqs]:
+-        return np.dot(self.endog_lagged, self.params)
++        return np.dot(self.endog_lagged.T, self.params)
+ 
+     @cached_property
+     def resid(self) -> F64["n_totobs-k_ar", neqs]:

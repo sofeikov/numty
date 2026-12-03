@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _scale_input: forgets to scale D by the input matrix (d = self.D)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -192,7 +193,7 @@
+         a = self.A
+         b = np.dot(self.B, other)
+         c = self.C
+-        d = np.dot(self.D, other)
++        d = self.D
+         return StateSpace(a, b, c, d, **self._dt_dict)
+ 
+     def _scale_input_scalar(

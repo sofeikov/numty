@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: gbt: ad solves with ima.transpose() (square n x n, transpose keeps the shape)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -507,7 +508,7 @@
+         assert alpha is not None
+         # This parameter is used repeatedly - compute once here
+         ima = np.eye(a.shape[0]) - alpha * dt * a
+-        ad = np.linalg.solve(ima, np.eye(a.shape[0]) + (1.0 - alpha) * dt * a)
++        ad = np.linalg.solve(ima.transpose(), np.eye(a.shape[0]) + (1.0 - alpha) * dt * a)
+         bd = np.linalg.solve(ima, dt * b)
+ 
+         # Similarly solve for the output equation matrices

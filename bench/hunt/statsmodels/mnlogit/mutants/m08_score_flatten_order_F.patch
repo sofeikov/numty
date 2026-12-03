@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MNLogit.score: (J-1, K) gradient flattened in F order, mismatching the params layout
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -753,7 +754,7 @@
+         params2d: F64[k_exog, "J-1"] = params.reshape(self.K, -1, order="F")
+         firstterm = self.wendog[:, 1:] - self.cdf(np.dot(self.exog, params2d))[:, 1:]
+         # NOTE: might need to switch terms if params is reshaped
+-        return np.dot(firstterm.T, self.exog).flatten()
++        return np.dot(firstterm.T, self.exog).flatten(order="F")
+ 
+     def loglike_and_score(self, params: F64[int]) -> tuple[float, F64[int]]:
+         params2d: F64[k_exog, "J-1"] = params.reshape(self.K, -1, order="F")

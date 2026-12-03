@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_acov: np.dot(x[lag:], x[:-lag]) without the .T
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -417,7 +418,7 @@
+     result = []
+     for lag in range(nlags + 1):
+         if lag > 0:
+-            r = np.dot(x[lag:].T, x[:-lag])
++            r = np.dot(x[lag:], x[:-lag])
+         else:
+             r = np.dot(x.T, x)
+ 

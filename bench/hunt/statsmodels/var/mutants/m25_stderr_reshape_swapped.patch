@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: stderr: reshape((neqs, df_model)) instead of (df_model, neqs)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -753,7 +754,7 @@
+     def stderr(self) -> F64[int, neqs]:
+         """Standard errors of coefficients, reshaped to match in size"""
+         stderr = np.sqrt(np.diag(self.cov_params()))
+-        return stderr.reshape((self.df_model, self.neqs), order="C")
++        return stderr.reshape((self.neqs, self.df_model), order="C")
+ 
+     @cached_property
+     def stderr_endog_lagged(self) -> F64[int, neqs]:

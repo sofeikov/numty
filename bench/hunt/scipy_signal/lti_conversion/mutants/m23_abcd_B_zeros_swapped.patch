@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: abcd_normalize: missing B rebuilt as zeros (p, n) instead of (n, p)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -331,7 +332,7 @@
+ 
+     # Create zero matrices as needed:
+     A3: F64[n_states, n_states] = np.zeros((n, n), dtype=dtype) if A2.size == 0 else A2
+-    B3: F64[n_states, n_inputs] = np.zeros((n, p), dtype=dtype) if B2.size == 0 else B2
++    B3: F64[n_states, n_inputs] = np.zeros((p, n), dtype=dtype) if B2.size == 0 else B2
+     C3: F64[n_outputs, n_states] = np.zeros((q, n), dtype=dtype) if C2.size == 0 else C2
+     D3: F64[n_outputs, n_inputs] = np.zeros((q, p), dtype=dtype) if D2.size == 0 else D2
+ 

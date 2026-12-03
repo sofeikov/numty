@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: EKF.predict: covariance propagated as F P F instead of F P F' (square, uncatchable)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -241,7 +242,7 @@
+     def predict(self, u: F64[n_u, 1] | float = 0) -> None:
+         """Predict next state (prior) using the state propagation equations."""
+         self.predict_x(u)
+-        self.P = dot(self.F, self.P).dot(self.F.T) + self.Q
++        self.P = dot(self.F, self.P).dot(self.F) + self.Q
+ 
+         # save prior
+         self.x_prior = np.copy(self.x)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: Simplex sigma_points: scaled_unitary = U.dot(I), forgot U.T
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -283,7 +284,7 @@
+             Istar = np.r_[np.c_[Istar, np.zeros((Istar.shape[0]))], row]
+ 
+         I: F64["n_x n_x+1"] = np.sqrt(n) * Istar
+-        scaled_unitary = (U.T).dot(I)
++        scaled_unitary = U.dot(I)
+ 
+         sigmas = self.subtract(xc, -scaled_unitary)
+         return sigmas.T

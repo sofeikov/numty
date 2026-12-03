@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: Simplex sigma_points: x reshaped to a row (1, -1) instead of a column (-1, 1)
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -268,7 +269,7 @@
+         n = self.n
+ 
+         xv: F64[n_x] = np.asarray([x]) if np.isscalar(x) else x  # type: ignore[assignment]  # NUMTY: a scalar x passed the size check above, so n_x is 1 here; no annotation can tie (1,) to n_x in this branch
+-        xc = xv.reshape(-1, 1)
++        xc = xv.reshape(1, -1)
+ 
+         Pm: F64[n_x, n_x] = np.eye(n) * P if np.isscalar(P) else np.atleast_2d(P)
+ 

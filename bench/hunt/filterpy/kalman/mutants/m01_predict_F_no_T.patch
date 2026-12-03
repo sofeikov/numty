@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.predict: P = F P F (forgot .T on the square F)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -171,7 +172,7 @@
+             self.x = dot(F, self.x)
+ 
+         # P = FPF' + Q
+-        self.P = self._alpha_sq * dot(dot(F, self.P), F.T) + Q
++        self.P = self._alpha_sq * dot(dot(F, self.P), F) + Q
+ 
+         self.x_prior = self.x.copy()
+         self.P_prior = self.P.copy()

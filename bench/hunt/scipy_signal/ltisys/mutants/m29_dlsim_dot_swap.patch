@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: dlsim: input term np.dot(u_dt[i, :], system.B) (swapped operands)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -1088,7 +1089,7 @@
+     # Simulate the system
+     for i in range(0, out_samples - 1):
+         xout[i+1, :] = (np.dot(system.A, xout[i, :]) +
+-                        np.dot(system.B, u_dt[i, :]))
++                        np.dot(u_dt[i, :], system.B))
+         yout[i, :] = (np.dot(system.C, xout[i, :]) +
+                       np.dot(system.D, u_dt[i, :]))
+ 

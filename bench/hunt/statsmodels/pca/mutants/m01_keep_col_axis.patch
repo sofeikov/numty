@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _keep_col: NaN columns found with np.any(..., 1) (row axis) instead of axis 0
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -72,7 +73,7 @@
+ 
+ 
+ def _keep_col(x: F64[nobs, nvar]) -> tuple[F64["nobs n_keep"], Bool[nvar]]:
+-    index = np.logical_not(np.any(np.isnan(x), 0))
++    index = np.logical_not(np.any(np.isnan(x), 1))
+     return x[:, index], index
+ 
+ 

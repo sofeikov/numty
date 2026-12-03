@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: ma_rep: phis built with maxn rows instead of maxn + 1
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -225,7 +226,7 @@
+ def ma_rep(coefs: F64[k_ar, neqs, neqs], maxn: int = 10) -> F64[int, neqs, neqs]:
+     """MA(infinity) matrices Phi_0 .. Phi_maxn of a VAR(p)."""
+     p, k, _ = coefs.shape
+-    phis = np.zeros((maxn + 1, k, k))
++    phis = np.zeros((maxn, k, k))
+     phis[0] = np.eye(k)
+ 
+     # recursively compute Phi matrices

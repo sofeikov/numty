@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: fit(pinv): normalized_cov_params = pinv.T @ pinv instead of pinv @ pinv.T
+ """GLS, WLS, OLS and GLSAR fitting from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -273,7 +274,7 @@
+         if method == "pinv":
+             pinv_wexog, singular_values = pinv_extended(self.wexog)
+             self.pinv_wexog = pinv_wexog
+-            self.normalized_cov_params = np.dot(pinv_wexog, np.transpose(pinv_wexog))
++            self.normalized_cov_params = np.dot(np.transpose(pinv_wexog), pinv_wexog)
+             self.wexog_singular_values = singular_values
+             self.rank = int(np.linalg.matrix_rank(np.diag(singular_values)))
+             if self.rank < self.wexog.shape[1]:

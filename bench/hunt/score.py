@@ -5,8 +5,10 @@ Layout of one area (e.g. ``bench/hunt/filterpy/kalman``)::
     clean.py        annotated, standalone, numpy-only extract (must check clean)
     harness.py      ``run(mod) -> dict[str, object]``: calls into ``mod`` with
                     fixed seeds and sizes that never coincide
-    mutants/*.py    full copies of clean.py with one seeded bug each; the first
-                    line is ``# MUTANT: <one-line description>``
+    mutants/*.patch one seeded bug each, as a unified diff against clean.py
+                    whose first added line is ``# MUTANT: <one-line
+                    description>`` (see ``mutants.py``); the full files are
+                    built in a temp directory for the run
     ref_check.py    (optional) compares clean.py against the upstream library
 
 Usage::
@@ -35,6 +37,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from mutants import unpack  # noqa: E402
 MODES = {"default": HERE / "mypy.ini", "names": HERE / "mypy-names.ini"}
 ERR = re.compile(r"^(?P<file>[^:]+):(?P<line>\d+): error: (?P<msg>.*?)(?:\s+\[(?P<code>[\w-]+)\])?$")
 
@@ -161,8 +165,10 @@ def plugin_digest() -> str:
 
 def score(area: Path, static_only: bool, timeout: float) -> dict:
     clean = area / "clean.py"
-    mutants = sorted((area / "mutants").glob("*.py"))
     cache = Path(tempfile.gettempdir()) / "numty-hunt-cache" / plugin_digest() / area.as_posix().replace("/", "_")
+    # The same directory on every run, and files rewritten only when they
+    # change, so mypy's cache still holds for them.
+    mutants = unpack(area, cache / "mutants")
     result: dict = {"area": str(area), "clean": {}, "mutants": []}
     per_mode = {mode: mypy([clean, *mutants], mode, cache) for mode in MODES}
     for mode in MODES:
@@ -173,7 +179,7 @@ def score(area: Path, static_only: bool, timeout: float) -> dict:
         result["clean"]["runtime"] = "ok" if clean_run.get("ok") else clean_run.get("error")
     for m in mutants:
         first = m.read_text().splitlines()[0] if m.read_text() else ""
-        rec = {"file": m.name, "desc": first.removeprefix("# MUTANT:").strip()}
+        rec = {"file": m.with_suffix(".patch").name, "desc": first.removeprefix("# MUTANT:").strip()}
         for mode in MODES:
             errs = per_mode[mode].get(str(m), [])
             new_errs = list(errs)

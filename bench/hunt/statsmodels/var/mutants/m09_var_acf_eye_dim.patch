@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _var_acf: np.eye(k * p**2) instead of np.eye((k * p)**2)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -286,7 +287,7 @@
+     SigU[:k, :k] = sig_u
+ 
+     # vec(ACF) = (I_(kp)^2 - kron(A, A))^-1 vec(Sigma_U)
+-    vecACF = np.linalg.solve(np.eye((k * p) ** 2) - np.kron(A, A), vec(SigU))
++    vecACF = np.linalg.solve(np.eye(k * p**2) - np.kron(A, A), vec(SigU))
+ 
+     acf_full = unvec(vecACF)
+     blocks = [acf_full[:k, k * i : k * (i + 1)] for i in range(p)]

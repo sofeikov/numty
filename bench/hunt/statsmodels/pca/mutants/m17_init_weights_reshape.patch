@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: __init__: user weights reshaped to a column (-1, 1) instead of flattened
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -511,7 +512,7 @@
+         if weights is None:
+             w = np.ones(self._nvar)
+         else:
+-            w = np.array(weights).flatten()
++            w = np.array(weights).reshape(-1, 1)
+             if w.shape[0] != self._nvar:
+                 raise ValueError("weights should have nvar elements")
+             w = w / np.sqrt((w**2.0).mean())

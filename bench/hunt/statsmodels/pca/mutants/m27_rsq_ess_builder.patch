@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_rsquare_and_ic: ess = np.zeros(ncomp) (forgot the +1 for the 0-component model)
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -311,7 +312,7 @@
+     tss = np.sum(tss_indiv)
+     ncomp = factors.shape[1]
+     n_var = transformed.shape[1]
+-    ess = np.zeros(ncomp + 1)
++    ess = np.zeros(ncomp)
+     ess_indiv = np.zeros((ncomp + 1, n_var))
+     for i in range(ncomp + 1):
+         # Projection in the same space as transformed_data

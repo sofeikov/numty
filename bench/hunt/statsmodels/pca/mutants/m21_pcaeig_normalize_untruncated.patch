@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_pca_from_eig: factors normalized by all eigenvalues (vals) instead of vals_k
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -219,7 +220,7 @@
+     coeff = vecs_k.T
+     if normalize:
+         coeff = (coeff.T * np.sqrt(vals_k)).T
+-        factors /= np.sqrt(vals_k)
++        factors /= np.sqrt(vals)
+     return ncomp, vals_k, vecs_k, factors, coeff
+ 
+ 

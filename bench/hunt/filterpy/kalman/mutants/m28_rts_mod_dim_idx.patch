@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: module rts_smoother: dim_x = Xs.shape[2] (wrong axis index, 1)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -693,7 +694,7 @@
+         raise ValueError("length of Xs and Ps must be the same")
+ 
+     n = Xs.shape[0]
+-    dim_x = Xs.shape[1]
++    dim_x = Xs.shape[2]
+ 
+     # smoother gain
+     K = zeros((n, dim_x, dim_x))

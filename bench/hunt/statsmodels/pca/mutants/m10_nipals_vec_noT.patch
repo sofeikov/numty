@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: NIPALS: loading update x.dot(factor) instead of x.T.dot(factor)
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -140,7 +141,7 @@
+         _iter = 0
+         diff = 1.0
+         while diff > tol and _iter < max_iter:
+-            vec = x.T.dot(factor) / (factor.T.dot(factor))
++            vec = x.dot(factor) / (factor.T.dot(factor))
+             vec = vec / np.sqrt(vec.T.dot(vec))
+             factor_last = factor
+             factor = x.dot(vec) / (vec.T.dot(vec))

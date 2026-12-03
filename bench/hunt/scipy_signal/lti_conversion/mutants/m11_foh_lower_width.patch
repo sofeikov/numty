@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: foh: lower zero block (m, n+m) instead of (m, n+2m) (wrong builder dim)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -551,7 +552,7 @@
+ 
+         # Build an exponential matrix similar to 'zoh' method
+         em_upper_f = _block_diag2(np.block([a, b]) * dt, np.eye(m))
+-        em_lower_f = np.zeros((m, n + 2 * m))
++        em_lower_f = np.zeros((m, n + m))
+         em_f = np.block([[em_upper_f], [em_lower_f]])
+ 
+         ms_f = _expm(em_f)

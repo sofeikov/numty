@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: fit(qr): normalized_cov_params = inv(R @ R.T) instead of inv(R.T @ R) (R is square k x k)
+ """GLS, WLS, OLS and GLSAR fitting from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -286,7 +287,7 @@
+             beta = np.dot(pinv_wexog, self.wendog)
+         else:
+             Q, R = np.linalg.qr(self.wexog)
+-            self.normalized_cov_params = np.linalg.inv(np.dot(R.T, R))
++            self.normalized_cov_params = np.linalg.inv(np.dot(R, R.T))
+             self.wexog_singular_values = np.linalg.svd(R, False, False)
+             self.rank = int(np.linalg.matrix_rank(R))
+             self.pinv_wexog = np.linalg.pinv(self.wexog)

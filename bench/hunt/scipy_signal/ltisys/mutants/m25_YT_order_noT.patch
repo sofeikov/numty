@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _YT_loop: update order array not transposed (np.array(update_order) - 1)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -812,7 +813,7 @@
+     update_order[0].extend(r_comp)
+     update_order[1].extend(r_comp+1)
+ 
+-    update_order_arr = np.array(update_order).T-1
++    update_order_arr = np.array(update_order)-1
+     stop = False
+     nb_try = 0
+     cur_rtol = 0.0

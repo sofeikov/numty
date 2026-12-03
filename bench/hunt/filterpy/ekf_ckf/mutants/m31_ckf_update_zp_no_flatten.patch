@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: CKF.update: subtracts the column zp from sigmas_h without flattening it
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -424,7 +425,7 @@
+         m = self._num_sigmas  # literaure uses m for scaling factor
+         xf = self.x.flatten()
+         zpf = zp.flatten()
+-        Pxz = outer_product_sum(self.sigmas_f - xf, self.sigmas_h - zpf) / m
++        Pxz = outer_product_sum(self.sigmas_f - xf, self.sigmas_h - zp) / m
+ 
+         self.K = dot(Pxz, self.SI)  # Kalman gain
+         self.y = self.residual_z(z, zp)  # residual

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: lsim: 1-D U lifted to a row U_in[np.newaxis, :] instead of a column
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -402,7 +403,7 @@
+     # atleast_1d of the union is ndarray[Any, Any] in numty, so this is
+     # accepted; the `ndim == 1` test could not narrow the union anyway.
+     U2: F64["n_steps n_inputs"] = (
+-        U_in[:, np.newaxis] if U_in.ndim == 1 else U_in)
++        U_in[np.newaxis, :] if U_in.ndim == 1 else U_in)
+ 
+     if U2.shape[0] != n_steps:
+         raise ValueError("U must have the same number of rows "

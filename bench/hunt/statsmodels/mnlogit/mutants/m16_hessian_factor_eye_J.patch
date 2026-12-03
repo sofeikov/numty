@@ -1,0 +1,14 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MNLogit.hessian_factor: identity built with np.eye(self.J) instead of J - 1
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -800,5 +801,5 @@
+         pr_nr = pr[:, 1:]  # (nobs, J-1)
+         # w[i,j,l] = -pr_j*(delta_jl - pr_l) = pr_j*pr_l - delta_jl*pr_j
+         hf = np.einsum("ij,ik->ijk", pr_nr, pr_nr)
+-        hf -= np.einsum("ij,jk->ijk", pr_nr, np.eye(self.J - 1))
++        hf -= np.einsum("ij,jk->ijk", pr_nr, np.eye(self.J))
+         return hf

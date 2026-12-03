@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: ma_rep: A_j @ Phi_{i-j} instead of Phi_{i-j} @ A_j (swapped operands, square)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -234,7 +235,7 @@
+             if j > p:
+                 break
+ 
+-            phis[i] += np.dot(phis[i - j], coefs[j - 1])
++            phis[i] += np.dot(coefs[j - 1], phis[i - j])
+ 
+     return phis
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_pca_from_eig: eigenvectors reordered by rows eigenvecs[indices, :]
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -196,7 +197,7 @@
+     indices = np.argsort(eigenvals)
+     indices = indices[::-1]
+     vals = eigenvals[indices]
+-    vecs = eigenvecs[:, indices]
++    vecs = eigenvecs[indices, :]
+     if (vals <= 0).any():
+         # Discard and warn
+         num_good = vals.shape[0] - int((vals <= 0).sum())

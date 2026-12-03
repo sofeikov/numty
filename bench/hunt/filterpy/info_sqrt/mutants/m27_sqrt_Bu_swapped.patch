@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: sqrt predict control term dot(u, B) instead of dot(B, u)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -370,7 +371,7 @@
+     def predict(self, u: F64["n_u 1"] | float = 0) -> None:
+         """Predict next state (prior) with the square-root propagation."""
+         # x = Fx + Bu
+-        self.x = np.dot(self.F, self.x) + np.dot(self.B, u)
++        self.x = np.dot(self.F, self.x) + np.dot(u, self.B)
+ 
+         # P = FPF' + Q
+         _, P2 = _qr_full(np.hstack([np.dot(self.F, self._P1_2), self._Q1_2]).T)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: UKF.update: scalar R expanded with np.eye(dim_x) instead of np.eye(dim_z)
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -453,7 +454,7 @@
+         if R is None:
+             Rm = self.R
+         elif np.isscalar(R):
+-            Rm = np.eye(self._dim_z) * R  # type: ignore[assignment]  # NUMTY: an int-sized builder fits a named size only in `x: T = value`, not in a later assignment to a declared local
++            Rm = np.eye(self._dim_x) * R  # type: ignore[assignment]  # NUMTY: an int-sized builder fits a named size only in `x: T = value`, not in a later assignment to a declared local
+         else:
+             Rm = R
+ 

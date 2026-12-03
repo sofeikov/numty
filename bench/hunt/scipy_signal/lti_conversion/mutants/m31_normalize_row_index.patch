@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: normalize: leading-zero test reads row j instead of column j
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -164,7 +165,7 @@
+     # Count numerator columns that are all zero
+     leading_zeros = 0
+     for j in range(num_n.shape[-1]):
+-        col = num_n[:, j]
++        col = num_n[j, :]
+         if np.all(np.abs(col) <= 1e-14):
+             leading_zeros += 1
+         else:

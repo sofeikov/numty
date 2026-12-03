@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: lsim: state buffer built as (n_states, n_steps) instead of (n_steps, n_states)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -362,7 +363,7 @@
+     n_steps = T.size
+     if X0 is None:
+         X0 = zeros(n_states, sys.A.dtype)
+-    xout = np.empty((n_steps, n_states), sys.A.dtype)
++    xout = np.empty((n_states, n_steps), sys.A.dtype)
+ 
+     if T[0] == 0:
+         xout[0] = X0

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: UKF.batch_filter: covariances buffer built (z_n, dim_x, dim_z) instead of (z_n, dim_x, dim_x)
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -551,7 +552,7 @@
+         means: F64[n_steps, n_x] = np.zeros((z_n, self._dim_x))
+ 
+         # state covariances from Kalman Filter
+-        covariances: F64[n_steps, n_x, n_x] = np.zeros((z_n, self._dim_x, self._dim_x))
++        covariances: F64[n_steps, n_x, n_x] = np.zeros((z_n, self._dim_x, self._dim_z))
+ 
+         for i, (zi, r, dt) in enumerate(zip(zs, Rs, dts)):
+             self.predict(dt=dt, UT=UT)
