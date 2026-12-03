@@ -167,6 +167,7 @@ bound again, such as `rows = x[train]; rows = x[test]`), and
 
 ## Shape math
 
+`tril`/`triu` preserve (a 1-D input becomes `(N, N)`);
 `flip`/`fliplr`/`flipud`/`roll` preserve (with rank floors
 and axis checks; `flip` rejects a repeated axis, `roll` a shift that does
 not match its axes), `rot90` swaps dims on odd turns (equal axes error),

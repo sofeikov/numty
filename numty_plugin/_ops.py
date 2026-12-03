@@ -185,6 +185,20 @@ def _rank_check_hook(
     return True
 
 
+def tril_function_hook(ctx: FunctionContext) -> Type:
+    """tril/triu: the input itself; a 1-D input is repeated into (N, N) (issue 412)."""
+    pairs = _all_positionals(ctx)
+    parts = _ndarray_parts(pairs[0][0]) if pairs else None
+    if parts is None:
+        return ctx.default_return_type
+    dims, dtype = parts
+    if len(dims) >= 2:
+        return pairs[0][0]
+    if len(dims) == 1:
+        return _ndarray_type(ctx, [dims[0], dims[0]], dtype)
+    return ctx.default_return_type
+
+
 def trace_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
