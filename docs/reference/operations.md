@@ -296,6 +296,9 @@ array of the same shape.
 
 ## Ufunc methods
 
+`np.add.at(a, idx, b)` is checked as the write `a[idx] += b`: the index
+is solved against `a`, and `b` has to broadcast into the selection.
+
 `reduce` drops the axis, `accumulate` keeps the shape, `outer` joins the
 two shapes, and `reduceat` has one entry per index, whatever kind of size
 the index array has (`I64[K]`, `I64[int]`). `maximum`, `minimum`, `fmax`

@@ -101,7 +101,7 @@ from ._linalg import (
 )
 from ._indexing import (
     flatnonzero_mask_hook, getitem_method_hook, iter_method_hook,
-    setitem_method_hook, take_along_axis_function_hook, take_function_hook,
+    setitem_method_hook, take_along_axis_function_hook, take_function_hook, ufunc_at_method_hook,
     take_method_hook,
 )
 from ._arrays import asarray_function_hook
@@ -983,7 +983,9 @@ class NumtyPlugin(Plugin):
         }:
             return partial(reduction_method_hook, op=short)
         # ufunc methods (np.add.reduce, .accumulate, .outer, .reduceat):
-        # axis-checked shape solves; .at keeps the stubs (issue #142).
+        # axis-checked shape solves; .at is checked as a write (issue 421).
+        if fullname in {"numpy.ufunc.at", "numpy._typing._ufunc._UFunc_Nin2_Nout1.at"}:
+            return ufunc_at_method_hook
         if short in {"reduce", "accumulate", "outer", "reduceat"} and (
             fullname.startswith("numpy.ufunc.")
             or fullname.startswith("numpy._typing._ufunc.")

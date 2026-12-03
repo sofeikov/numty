@@ -2117,6 +2117,17 @@ def test_setitem_shape_mismatch() -> None:
     assert "cannot assign value of shape (4,) into target of shape (3,)" in errors[5]
 
 
+def test_ufunc_at_is_checked_as_a_write() -> None:
+    # Issue 421: `np.add.at(a, idx, b)` is `a[idx] += b` for shapes.
+    result = run_mypy(FIXTURES / "bad_ufunc_at.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [18, 19, 24, 25], result.stdout
+    assert "into target of shape (N, M): K and M are different names  [numty-names]" in errors[18][0]
+    assert "cannot assign value of shape (N, 3) into target of shape (M,)" in errors[19][0]
+    assert "cannot assign value of shape (2, 5) into target of shape (2, 3)" in errors[24][0]
+    assert "index 7 is out of range for axis 0 with size 4" in errors[25][0]
+
+
 def test_setitem_oob() -> None:
     # Issue #51: out-of-range and mask-length errors fire on writes too.
     result = run_mypy(FIXTURES / "bad_setitem_oob.py")
