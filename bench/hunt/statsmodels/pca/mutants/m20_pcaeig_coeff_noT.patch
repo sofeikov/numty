@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_pca_from_eig: coeff = vecs_k (forgot .T)
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -216,7 +217,7 @@
+     vecs_k = vecs[:, :ncomp]
+     # Select correct number of components to return
+     factors = transformed.dot(vecs_k)
+-    coeff = vecs_k.T
++    coeff = vecs_k
+     if normalize:
+         coeff = (coeff.T * np.sqrt(vals_k)).T
+         factors /= np.sqrt(vals_k)

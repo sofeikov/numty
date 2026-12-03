@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.update: K = SI @ PHT (operands swapped)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -225,7 +226,7 @@
+         self.S = dot(H, PHT) + R
+         self.SI = self.inv(self.S)
+         # K = PH'inv(S)
+-        self.K = dot(PHT, self.SI)
++        self.K = dot(self.SI, PHT)
+ 
+         # x = x + Ky
+         self.x = self.x + dot(self.K, self.y)

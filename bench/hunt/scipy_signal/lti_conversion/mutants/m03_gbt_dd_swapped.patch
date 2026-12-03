@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: gbt: dd uses np.dot(bd, c) instead of np.dot(c, bd) (swapped operands)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -513,7 +514,7 @@
+         # Similarly solve for the output equation matrices
+         cd_t = np.linalg.solve(ima.transpose(), c.transpose())
+         cd = cd_t.transpose()
+-        dd = d + alpha * np.dot(c, bd)
++        dd = d + alpha * np.dot(bd, c)
+ 
+     elif method == 'bilinear' or method == 'tustin':
+         return cont2discrete(system, dt, method="gbt", alpha=0.5)

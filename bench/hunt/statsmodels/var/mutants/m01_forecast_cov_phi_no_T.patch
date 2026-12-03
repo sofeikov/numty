@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forecast_cov: Phi Sigma Phi instead of Phi Sigma Phi' (forgot .T on a square matrix)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -307,7 +308,7 @@
+     for h in range(steps):
+         # Sigma(h) = Sigma(h-1) + Phi Sig_u Phi'
+         phi = ma_coefs[h]
+-        var = phi @ sigma_u @ phi.T
++        var = phi @ sigma_u @ phi
+         forc_covs[h] = prior = prior + var
+ 
+     return forc_covs

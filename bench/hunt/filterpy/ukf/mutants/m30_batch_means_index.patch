@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: UKF.batch_filter: means[:, i] = x instead of means[i, :]
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -556,7 +557,7 @@
+         for i, (zi, r, dt) in enumerate(zip(zs, Rs, dts)):
+             self.predict(dt=dt, UT=UT)
+             self.update(zi, r, UT=UT)
+-            means[i, :] = self.x
++            means[:, i] = self.x
+             covariances[i, :, :] = self.P
+ 
+         return (means, covariances)

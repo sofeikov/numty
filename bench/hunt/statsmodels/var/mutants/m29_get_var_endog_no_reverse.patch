@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: get_var_endog: lag block not reversed (y_{t-p}..y_{t-1} order)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -184,7 +185,7 @@
+     """Lagged regressor matrix Z, rows ``[trend, y_{t-1}, ..., y_{t-p}]``."""
+     nobs = len(y)
+     # Ravel C order, need to put in descending order
+-    Z = np.array([y[t - lags : t][::-1].ravel() for t in range(lags, nobs)])
++    Z = np.array([y[t - lags : t].ravel() for t in range(lags, nobs)])
+ 
+     # Add constant, trend, etc.
+     if trend != "n":

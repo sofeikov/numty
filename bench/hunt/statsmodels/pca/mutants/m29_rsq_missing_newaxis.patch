@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_rsquare_and_ic: penalties used without [:, None]
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -344,7 +345,7 @@
+             np.log(min_dim) / min_dim,
+         ]
+     )
+-    penalty_col = penalties[:, None]
++    penalty_col = penalties
+     ic = log_ess + r * penalty_col
+     return rsquare, ic.T, ess, ess_indiv, tss_indiv
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: comp_matrix: identity column index arange(kp - k1 + 1), one too many
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -206,7 +207,7 @@
+ 
+     # Set I_K matrices
+     if p > 1:
+-        result[np.arange(k1, kp), np.arange(kp - k1)] = 1
++        result[np.arange(k1, kp), np.arange(kp - k1 + 1)] = 1
+ 
+     return result
+ 

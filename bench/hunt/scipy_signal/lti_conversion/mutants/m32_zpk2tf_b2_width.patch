@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: zpk2tf: 2-D numerator built (rows, n_zeros) instead of (rows, n_zeros+1)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -219,7 +220,7 @@
+     k_1 = np.atleast_1d(k_a)
+     if z.ndim > 1:
+         z2 = np.atleast_2d(z)
+-        b2 = np.empty((z2.shape[0], z2.shape[1] + 1), dtype=np.float64)
++        b2 = np.empty((z2.shape[0], z2.shape[1]), dtype=np.float64)
+         ks: list[np.float64] | F64[int] = k_1
+         if k_1.shape[0] == 1:
+             ks = [k_1[0]] * z2.shape[0]

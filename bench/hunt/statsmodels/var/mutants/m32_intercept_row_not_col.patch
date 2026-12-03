@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: VARProcess.__init__: intercept = coefs_exog[0] (first row) instead of coefs_exog[:, 0]
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -477,7 +478,7 @@
+             assert coefs_exog is not None
+             if coefs_exog.ndim == 2:
+                 # NUMTY: no narrowing on .ndim: the 1-D member is indexed too
+-                self.intercept = coefs_exog[:, 0]  # type: ignore[index, numty-axis]
++                self.intercept = coefs_exog[0]  # type: ignore[index, numty-axis]
+             else:
+                 # NUMTY: no narrowing on .ndim: the 2-D member is assigned too
+                 self.intercept = coefs_exog  # type: ignore[assignment]

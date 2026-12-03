@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _lfilter: output reads the state row z[0, :] instead of the column z[:, 0]
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -419,7 +420,7 @@
+         if n == 1:
+             y[:, t] = b_pad[0] * xt
+             continue
+-        yt = b_pad[0] * xt + z[:, 0]
++        yt = b_pad[0] * xt + z[0, :]
+         z[:, :-1] = z[:, 1:] + np.outer(xt, b_pad[1:-1]) - np.outer(yt, a_pad[1:-1])
+         z[:, -1] = b_pad[-1] * xt - a_pad[-1] * yt
+         y[:, t] = yt

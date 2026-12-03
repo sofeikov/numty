@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: module update: KH = H K (operands swapped)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -593,7 +594,7 @@
+     x = x + dot(K, y)
+ 
+     # P = (I-KH)P(I-KH)' + KRK'
+-    KH = dot(K, H)
++    KH = dot(H, K)
+     I_KH = np.eye(KH.shape[0]) - KH
+     P = dot(dot(I_KH, P), I_KH.T) + dot(dot(K, R), K.T)
+ 

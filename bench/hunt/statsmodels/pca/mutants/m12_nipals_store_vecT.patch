@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: NIPALS: stores vec.T into the column vecs[:, [i]]
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -147,7 +148,7 @@
+             diff = float(_norm(factor - factor_last) / _norm(factor))
+             _iter += 1
+         vals[i] = (factor**2).sum()
+-        vecs[:, [i]] = vec
++        vecs[:, [i]] = vec.T
+         if ncomp > 1:
+             x -= factor.dot(vec.T)
+     return vals, vecs

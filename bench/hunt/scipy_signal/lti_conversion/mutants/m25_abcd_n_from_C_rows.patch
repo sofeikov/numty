@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: abcd_normalize: n falls back to C2.shape[0] instead of C2.shape[1]
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -325,7 +326,7 @@
+     C2 = np.atleast_2d(np.asarray(C)) if C is not None else np.zeros((0, 0), dtype=dtype)
+     D2 = np.atleast_2d(np.asarray(D)) if D is not None else np.zeros((0, 0), dtype=dtype)
+ 
+-    n = A2.shape[0] or B2.shape[0] or C2.shape[1]  # try finding non-zero dimensions
++    n = A2.shape[0] or B2.shape[0] or C2.shape[0]  # try finding non-zero dimensions
+     p = B2.shape[1] or D2.shape[1]
+     q = C2.shape[0] or D2.shape[0]
+ 

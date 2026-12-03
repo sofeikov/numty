@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: sosfiltfilt: zi reshaped to (1, n_sections, 2) instead of (n_sections, 1, 2)
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -558,7 +559,7 @@
+     # (n_sections, 2) --> (n_sections, 1, 2) so that zi * x_0 is
+     # (n_sections, n_channels, 2).
+     zi = sosfilt_zi(sos)
+-    zi_3d = np.reshape(zi, (zi.shape[0], 1, 2))
++    zi_3d = np.reshape(zi, (1, zi.shape[0], 2))
+     x_0 = ext[:, :1]
+     # (n_sections, 1, 2) * (n_channels, 1) is (n_sections, n_channels, 2).
+     (y, _) = _sosfilt(sos, ext, zi=zi_3d * x_0)  # type: ignore[arg-type]  # NUMTY: literal 2 broadcast against ?U (x_0's size-1 axis) gives ?U, not 2

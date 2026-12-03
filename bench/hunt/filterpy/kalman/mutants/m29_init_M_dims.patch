@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.__init__: M = zeros((dim_z, dim_x)) (dims swapped)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -124,7 +125,7 @@
+         self.H: F64[n_z, n_x] = zeros((dim_z, dim_x))  # measurement function
+         self.R: F64[n_z, n_z] = eye(dim_z)  # measurement uncertainty
+         self._alpha_sq = 1.0  # fading memory control
+-        self.M: F64[n_x, n_z] = np.zeros((dim_x, dim_z))  # process-measurement cross correlation
++        self.M: F64[n_x, n_z] = np.zeros((dim_z, dim_x))  # process-measurement cross correlation
+         self.z: np.ndarray[tuple[n_z, Literal[1]], np.dtype[Any]] = np.array([[None] * self.dim_z]).T
+ 
+         self.K: F64[n_x, n_z] = np.zeros((dim_x, dim_z))  # kalman gain

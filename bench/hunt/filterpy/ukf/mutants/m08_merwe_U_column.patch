@@ -1,0 +1,18 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: Merwe sigma_points: offsets from columns U[:, k] of the upper Cholesky factor instead of rows U[k]
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -157,8 +158,8 @@
+         sigmas: F64["2*n_x+1 n_x"] = np.zeros((2 * n + 1, n))
+         sigmas[0] = xv
+         for k in range(n):
+-            sigmas[k + 1] = self.subtract(xv, -U[k])
+-            sigmas[n + k + 1] = self.subtract(xv, U[k])
++            sigmas[k + 1] = self.subtract(xv, -U[:, k])
++            sigmas[n + k + 1] = self.subtract(xv, U[:, k])
+ 
+         return sigmas
+ 

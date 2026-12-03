@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _interp_linear: clip upper bound len(t) - 1 instead of len(t) - 2 (idx + 1 can run off the end)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -101,7 +102,7 @@
+     t: F64["n_samples"], u: F64["n_samples n_inputs"], tout: F64["n_out"]
+ ) -> F64["n_out n_inputs"]:
+     """make_interp_spline(t, u, k=1)(tout): piecewise linear, extrapolating."""
+-    idx = np.clip(np.searchsorted(t, tout, side="right") - 1, 0, len(t) - 2)
++    idx = np.clip(np.searchsorted(t, tout, side="right") - 1, 0, len(t) - 1)
+     w = (tout - t[idx]) / (t[idx + 1] - t[idx])
+     return u[idx] + w[:, np.newaxis] * (u[idx + 1] - u[idx])
+ 

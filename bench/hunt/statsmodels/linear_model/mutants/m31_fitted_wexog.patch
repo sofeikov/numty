@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: fittedvalues: predict with the whitened wexog instead of exog
+ """GLS, WLS, OLS and GLSAR fitting from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -644,7 +645,7 @@
+     # in the rest of the class body; the quoted spec still names the TypeVar.
+     @property
+     def fittedvalues(self) -> F64["nobs"]:
+-        return self.model.predict(self.params, self.model.exog)
++        return self.model.predict(self.params, self.model.wexog)
+ 
+     @property
+     def wresid(self) -> F64[n_w]:

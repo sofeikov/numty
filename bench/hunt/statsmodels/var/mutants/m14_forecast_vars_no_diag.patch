@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _forecast_vars: covs[:, inds] (one index) instead of covs[:, inds, inds]
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -369,7 +370,7 @@
+     # Take diagonal for each cov
+     k = len(sig_u)
+     inds = np.arange(k)
+-    return covs[:, inds, inds]
++    return covs[:, inds]
+ 
+ 
+ class ForecastInterval(NamedTuple, Generic[n_steps, neqs]):

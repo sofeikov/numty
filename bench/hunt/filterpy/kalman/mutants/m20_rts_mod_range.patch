@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: module rts_smoother: loop starts at n - 1 (off by one, x[k + 1] out of range)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -699,7 +700,7 @@
+     K = zeros((n, dim_x, dim_x))
+ 
+     x, P, pP = Xs.copy(), Ps.copy(), Ps.copy()
+-    for k in range(n - 2, -1, -1):
++    for k in range(n - 1, -1, -1):
+         pP[k] = dot(dot(Fs[k], P[k]), Fs[k].T) + Qs[k]
+ 
+         K[k] = dot(dot(P[k], Fs[k].T), linalg.inv(pP[k]))

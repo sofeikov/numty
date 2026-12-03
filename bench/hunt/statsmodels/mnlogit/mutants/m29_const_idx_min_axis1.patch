@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _const_idx: column minimum taken over axis=1 (per row)
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -120,7 +121,7 @@
+     exog_max = np.max(exog, axis=0)
+     if not np.isfinite(exog_max).all():
+         raise ValueError("exog contains inf or nans")
+-    exog_min = np.min(exog, axis=0)
++    exog_min = np.min(exog, axis=1)
+     const_idx = np.where(exog_max == exog_min)[0].squeeze()
+     k_constant = const_idx.size
+     if k_constant == 1:

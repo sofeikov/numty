@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: resid: endog[k_ar - 1:] instead of endog[k_ar:]
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -689,7 +690,7 @@
+     @cached_property
+     def resid(self) -> F64["n_totobs-k_ar", neqs]:
+         # NUMTY: endog[k_ar:] is ?U, not n_totobs-k_ar (slice start of a size type)
+-        return self.endog[self.k_ar :] - self.fittedvalues  # type: ignore[return-value]
++        return self.endog[self.k_ar - 1 :] - self.fittedvalues  # type: ignore[return-value]
+ 
+     def sample_acov(self, nlags: int = 1) -> F64[int, neqs, neqs]:
+         return _compute_acov(self.endog[self.k_ar :], nlags=nlags)

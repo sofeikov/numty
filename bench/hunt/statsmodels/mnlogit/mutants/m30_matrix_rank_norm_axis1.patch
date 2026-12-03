@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _matrix_rank_qr: pivot column norms summed over axis=1 (rows) instead of axis=0
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -104,7 +105,7 @@
+     n_diag = min(a.shape[0], n_cols)
+     abs_diag = np.zeros(n_diag)
+     for k in range(n_diag):
+-        norms = np.sqrt((a[:, k:] ** 2).sum(axis=0))
++        norms = np.sqrt((a[:, k:] ** 2).sum(axis=1))
+         j = k + int(np.argmax(norms))
+         a[:, [k, j]] = a[:, [j, k]]
+         abs_diag[k] = norms[j - k]

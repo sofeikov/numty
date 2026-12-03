@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _interp_linear: weights not lifted to a column (w instead of w[:, np.newaxis])
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -103,7 +104,7 @@
+     """make_interp_spline(t, u, k=1)(tout): piecewise linear, extrapolating."""
+     idx = np.clip(np.searchsorted(t, tout, side="right") - 1, 0, len(t) - 2)
+     w = (tout - t[idx]) / (t[idx + 1] - t[idx])
+-    return u[idx] + w[:, np.newaxis] * (u[idx + 1] - u[idx])
++    return u[idx] + w * (u[idx + 1] - u[idx])
+ 
+ 
+ # ---------------------------------------------------------------------------

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: sqrt update writes R2 instead of R2.T into the M block (square)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -347,7 +348,7 @@
+         dim_z = self.dim_z
+         M = self.M
+ 
+-        M[0:dim_z, 0:dim_z] = R2.T
++        M[0:dim_z, 0:dim_z] = R2
+         M[dim_z:, 0:dim_z] = np.dot(self.H, self._P1_2).T
+         M[dim_z:, dim_z:] = self._P1_2.T
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: VARResults.__init__: coefs_exog = params[:endog_start] without .T
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -661,7 +662,7 @@
+         # Need to transpose each coefficient matrix
+         coefs = lagged.swapaxes(1, 2).copy()
+ 
+-        coefs_exog = params[:endog_start].T
++        coefs_exog = params[:endog_start]
+         self.k_exog_user = k_exog_user
+ 
+         _params_info: dict[str, int] = {

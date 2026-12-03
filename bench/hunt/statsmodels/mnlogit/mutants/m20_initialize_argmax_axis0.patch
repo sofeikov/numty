@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MultinomialModel.initialize: endog = wendog.argmax(0) (wrong axis)
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -639,7 +640,7 @@
+     def initialize(self) -> None:
+         super().initialize()
+         # This is also a "whiten" method in other models (eg regression)
+-        self.endog: Intp[nobs] = self.wendog.argmax(1)  # turn it into an array of col idx
++        self.endog: Intp[nobs] = self.wendog.argmax(0)  # turn it into an array of col idx
+         self.J = self.wendog.shape[1]
+         self.K = self.exog.shape[1]
+         self.df_model *= self.J - 1  # for each J - 1 equation.

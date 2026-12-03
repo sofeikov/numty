@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: tf2ss: numerator zero-padded on the right instead of the left (same shape)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -270,7 +271,7 @@
+                 np.array([], float))
+ 
+     # pad numerator to have same number of columns has denominator
+-    num_p = np.hstack((np.zeros((num2.shape[0], K - M), dtype=num2.dtype), num2))
++    num_p = np.hstack((num2, np.zeros((num2.shape[0], K - M), dtype=num2.dtype)))
+ 
+     if num_p.shape[-1] > 0:
+         D = np.atleast_2d(num_p[:, 0])

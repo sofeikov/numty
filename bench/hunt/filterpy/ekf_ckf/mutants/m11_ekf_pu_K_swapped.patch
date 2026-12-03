@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: EKF.predict_update: K = S^-1 PHT instead of PHT S^-1 (swapped operands)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -154,7 +155,7 @@
+         PHT = dot(P, H.T)
+         self.S = dot(H, PHT) + R
+         self.SI = _inv(self.S)
+-        self.K = dot(PHT, self.SI)
++        self.K = dot(self.SI, PHT)
+ 
+         self.y = z_arr - Hx(x, *hx_args)
+         self.x = x + dot(self.K, self.y)

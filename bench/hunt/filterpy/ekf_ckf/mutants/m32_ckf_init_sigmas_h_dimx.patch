@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: CKF.__init__: sigmas_h allocated (2*dim_x, dim_x) instead of (2*dim_x, dim_z) (wrong builder dim)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -354,7 +355,7 @@
+ 
+         # sigma points transformed through f(x) and h(x)
+         self.sigmas_f: F64["2*n_x n_x"] = zeros((2 * self.dim_x, self.dim_x))
+-        self.sigmas_h: F64["2*n_x n_z"] = zeros((2 * self.dim_x, self.dim_z))
++        self.sigmas_h: F64["2*n_x n_z"] = zeros((2 * self.dim_x, self.dim_x))
+ 
+         # Only computed only if requested via property
+         self._log_likelihood: float | None = log(sys.float_info.min)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: place_poles lstsq path: diag_poles built as zeros(B.shape) instead of zeros(A.shape)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -920,7 +921,7 @@
+         #
+         # |a+bi 0| has the obvious eigenvalues a+bi and a-bi
+         # |0 a-bi|
+-        diag_poles = np.zeros(A.shape)
++        diag_poles = np.zeros(B.shape)
+         idx = 0
+         while idx < poles.shape[0]:
+             p = poles[idx]

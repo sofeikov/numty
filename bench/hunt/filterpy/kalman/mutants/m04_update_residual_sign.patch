@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.update: y = Hx - z (residual sign flipped)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -217,7 +218,7 @@
+             H = self.H
+ 
+         # y = z - Hx
+-        self.y = z - dot(H, self.x)
++        self.y = dot(H, self.x) - z
+ 
+         PHT = dot(self.P, H.T)
+ 

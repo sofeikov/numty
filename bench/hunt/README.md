@@ -19,8 +19,11 @@ Each area has these files:
 - `harness.py`: deterministic calls with sizes that never coincide.
 - `ref_check.py`: compares `clean.py` with the upstream library. It needs
   that library installed.
-- `mutants/`: copies of `clean.py`, each with one seeded bug, described on
-  its first line.
+- `mutants/`: one `.patch` per seeded bug, a unified diff against `clean.py`.
+  Its first added line, `# MUTANT: ...`, describes the bug. The scorer builds
+  the full files in a temp directory; `uv run python bench/hunt/mutants.py
+  unpack AREA DIR` writes them out to read or run, and `pack AREA` turns
+  `mutants/*.py` back into patches.
 - `NOTES.md`: what was extracted, the `# NUMTY:` escapes, and the table of
   seeded bugs.
 

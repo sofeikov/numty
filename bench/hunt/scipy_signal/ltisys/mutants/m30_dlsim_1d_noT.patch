@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: dlsim: 1-D input lifted with atleast_2d but not transposed (row instead of column)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -1055,7 +1056,7 @@
+     # atleast_1d of the union is ndarray[Any, Any] in numty (see NOTES.md)
+     u2: F64["n_samples n_inputs"] = u_in
+     if u_in.ndim == 1:
+-        u2 = np.atleast_2d(u_in).T
++        u2 = np.atleast_2d(u_in)
+ 
+     if t is None:
+         out_samples: int = len(u2)

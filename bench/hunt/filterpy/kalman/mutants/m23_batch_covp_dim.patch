@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.batch_filter: covariances_p buffer (n, dim_x, dim_z)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -391,7 +392,7 @@
+ 
+         # state covariances from Kalman Filter
+         covariances = zeros((n, self.dim_x, self.dim_x))
+-        covariances_p = zeros((n, self.dim_x, self.dim_x))
++        covariances_p = zeros((n, self.dim_x, self.dim_z))
+ 
+         if update_first:
+             for i, (z, F, Q, H, R, B, u) in enumerate(zip(zs, Fs, Qs, Hs, Rs, Bs, us)):

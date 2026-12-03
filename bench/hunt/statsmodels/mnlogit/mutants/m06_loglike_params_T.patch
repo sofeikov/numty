@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MNLogit.loglike: linear predictor uses params2d.T (extra transpose)
+ """MNLogit, Logit and Poisson likelihoods from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -740,7 +741,7 @@
+     def loglike(self, params: F64[int]) -> float:
+         params2d: F64[k_exog, "J-1"] = params.reshape(self.K, -1, order="F")
+         d = self.wendog
+-        logprob = np.log(self.cdf(np.dot(self.exog, params2d)))
++        logprob = np.log(self.cdf(np.dot(self.exog, params2d.T)))
+         return float(np.sum(d * logprob))
+ 
+     def loglikeobs(self, params: F64[int]) -> F64[nobs, J]:

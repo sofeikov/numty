@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: savgol_filter: interp path convolves x.T instead of x
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -286,7 +287,7 @@
+             )
+         # Do not pad: the window_length // 2 values at each end come from a
+         # polynomial fitted to the last window_length samples.
+-        y = _convolve1d(x, coeffs, mode="constant")
++        y = _convolve1d(x.T, coeffs, mode="constant")
+         y = _fit_edges_polyfit(x, window_length, polyorder, deriv, delta, y)
+     else:
+         y = _convolve1d(x, coeffs, mode=mode, cval=cval)

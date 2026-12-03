@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _convolve1d: sliding windows taken along axis=0 (channels) instead of axis=1
+ """Savitzky-Golay filtering and filter initial conditions, extracted from SciPy.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), files
+@@ -202,7 +203,7 @@
+         padded = np.pad(x, ((0, 0), (left, right)), mode="constant", constant_values=cval)
+     else:
+         padded = np.pad(x, ((0, 0), (left, right)), mode=_PAD_MODES[mode])
+-    windows = sliding_window_view(padded, n_w, axis=1)
++    windows = sliding_window_view(padded, n_w, axis=0)
+     return windows @ weights[::-1]
+ 
+ 

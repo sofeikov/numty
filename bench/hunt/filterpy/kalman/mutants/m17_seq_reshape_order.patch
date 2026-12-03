@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: update_sequential: H_i reshaped to (dim_x, length) instead of (length, dim_x)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -330,7 +331,7 @@
+         if H_i is None:
+             H_i = self.H[start:stop]
+ 
+-        Hc: F64[n_i, n_x] = np.reshape(H_i, [length, self.dim_x])
++        Hc: F64[n_i, n_x] = np.reshape(H_i, [self.dim_x, length])
+ 
+         # y_i = z_i - H_i @ x
+         y_i = zc - dot(Hc, self.x)

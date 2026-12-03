@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _block_diag2: second block placed at row r2 instead of r1 (wrong index)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -85,7 +86,7 @@
+     r2, c2 = b.shape
+     out = np.zeros((r1 + r2, c1 + c2), dtype=np.result_type(a, b))
+     out[:r1, :c1] = a
+-    out[r1:, c1:] = b
++    out[r2:, c1:] = b
+     return out
+ 
+ 

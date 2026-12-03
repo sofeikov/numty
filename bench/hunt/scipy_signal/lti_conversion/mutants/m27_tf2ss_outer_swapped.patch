@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: tf2ss: np.outer(den_n[1:], num_p[:, 0]) (swapped operands, (K-1, p))
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -290,7 +291,7 @@
+     frow = -np.array([den_n[1:]])
+     A = np.r_[frow, np.eye(K - 2, K - 1)]
+     B = np.eye(K - 1, 1)
+-    C = num_p[:, 1:] - np.outer(num_p[:, 0], den_n[1:])
++    C = num_p[:, 1:] - np.outer(den_n[1:], num_p[:, 0])
+     D2 = D.reshape((C.shape[0], B.shape[1]))
+ 
+     return A, B, C, D2

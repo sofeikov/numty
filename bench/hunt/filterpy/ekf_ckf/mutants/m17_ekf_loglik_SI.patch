@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: EKF.log_likelihood: logpdf with cov=SI instead of S (value-only)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -251,7 +252,7 @@
+     def log_likelihood(self) -> float:
+         """log-likelihood of the last measurement."""
+         if self._log_likelihood is None:
+-            self._log_likelihood = _mvn_logpdf(x=self.y, cov=self.S)
++            self._log_likelihood = _mvn_logpdf(x=self.y, cov=self.SI)
+         return self._log_likelihood
+ 
+     @property

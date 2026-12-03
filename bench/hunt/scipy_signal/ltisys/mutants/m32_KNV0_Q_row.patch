@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _KNV0: orthogonal vector taken as the last row Q[-1, :] instead of the last column (square)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -599,7 +600,7 @@
+     Q, R = np.linalg.qr(transfer_matrix_not_j, mode="complete")
+ 
+     mat_ker_pj = np.dot(ker_pole[j], ker_pole[j].T)
+-    yj = np.dot(mat_ker_pj, Q[:, -1])
++    yj = np.dot(mat_ker_pj, Q[-1, :])
+ 
+     # If Q[:, -1] is "almost" orthogonal to ker_pole[j] its
+     # projection into ker_pole[j] will yield a vector

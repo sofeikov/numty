@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forecast: prior_y = y[h - i] instead of y[h - i - 1] (uses y[0] for the last obs)
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -348,7 +349,7 @@
+             # slightly hackish
+             if h - i <= 0:
+                 # e.g., when h=1, h-1 = 0, which is y[-1]
+-                prior_y = y[h - i - 1]
++                prior_y = y[h - i]
+             else:
+                 # e.g., when h=2, h-1=1, which is forcs[0]
+                 prior_y = forcs[h - i - 1]

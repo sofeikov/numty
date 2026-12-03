@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: ss2tf: nin, nout = D.shape (swapped unpacking)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -367,7 +368,7 @@
+     # Check consistency and make them all floating point 2d arrays:
+     A, B, C, D = abcd_normalize(A, B, C, D)
+ 
+-    nout, nin = D.shape
++    nin, nout = D.shape
+     if input >= nin:
+         raise ValueError("System does not have the input specified.")
+ 

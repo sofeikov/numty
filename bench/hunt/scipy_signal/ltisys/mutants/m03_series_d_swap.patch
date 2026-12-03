@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _series: feedthrough d = dot(other.D, self.D) (swapped operands)
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -182,7 +183,7 @@
+                        np.hstack((zeros((n2, n1)), other.A))))
+         b = np.vstack((np.dot(self.B, other.D), other.B))
+         c = np.hstack((self.C, np.dot(self.D, other.C)))
+-        d = np.dot(self.D, other.D)
++        d = np.dot(other.D, self.D)
+         return StateSpace(a, b, c, d, **self._dt_dict)
+ 
+     def _scale_input(

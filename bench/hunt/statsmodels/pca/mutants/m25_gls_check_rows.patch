@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_gls_weights: full-rank guard compares ncomp to nobs (shape[0]) instead of nvar
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -274,7 +275,7 @@
+         factors, coeff, weights, mu, sigma, standardize, demean, transform=False
+     )
+     errors = transformed - projection
+-    if factors.shape[1] == transformed.shape[1]:
++    if factors.shape[1] == transformed.shape[0]:
+         raise ValueError(
+             "gls can only be used when ncomp < nvar "
+             "so that residuals have non-zero variance"

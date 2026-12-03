@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _estimate_var: sse = resid @ resid.T (nobs x nobs) instead of resid.T @ resid
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -970,7 +971,7 @@
+             k_trend += exog.shape[1]
+         df_resid = avobs - (self.neqs * lags + k_trend)
+ 
+-        sse = np.dot(resid.T, resid)
++        sse = np.dot(resid, resid.T)
+         if df_resid:
+             omega = sse / df_resid
+         else:

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: OLS._setup_score_hess: wexog @ wexog.T instead of wexog.T @ wexog
+ """GLS, WLS, OLS and GLSAR fitting from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -449,7 +450,7 @@
+     def _setup_score_hess(self) -> None:
+         y = self.wendog
+         self._wendog_xprod = np.sum(y * y)
+-        self._wexog_xprod: F64[k_exog, k_exog] = np.dot(self.wexog.T, self.wexog)
++        self._wexog_xprod: F64[k_exog, k_exog] = np.dot(self.wexog, self.wexog.T)
+         self._wexog_x_wendog: F64[k_exog] = np.dot(self.wexog.T, y)
+ 
+     def score(self, params: F64[k_exog], scale: float | None = None) -> F64[k_exog]:

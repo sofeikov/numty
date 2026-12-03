@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _block_diag2: second block placed at out[r2:, r2:] instead of out[r1:, r1:]
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -93,7 +94,7 @@
+     r2 = b.shape[0]
+     out = np.zeros((r1 + r2, r1 + r2))
+     out[:r1, :r1] = a
+-    out[r1:, r1:] = b
++    out[r2:, r2:] = b
+     return out
+ 
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_using_svd: returns Vh instead of Vh.T as the eigenvectors
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -116,7 +117,7 @@
+ ) -> tuple[F64[n_eig], F64[nvar, n_vec]]:
+     """SVD method to compute eigenvalues and eigenvecs."""
+     u, s, v = np.linalg.svd(x, full_matrices=full_matrices)
+-    return s**2.0, v.T
++    return s**2.0, v
+ 
+ 
+ def _compute_using_eig(x: F64[nobs, nvar]) -> tuple[F64[nvar], F64[nvar, nvar]]:

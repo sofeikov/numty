@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: ckf_transform: covariance allocated (m, m) (point count) instead of (n, n) (wrong builder dim)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -293,7 +294,7 @@
+     m, n = Xs.shape
+ 
+     x = sum(Xs, 0)[:, None] / m
+-    P = np.zeros((n, n))
++    P = np.zeros((m, m))
+     xf = x.flatten()
+     for k in range(m):
+         P += np.outer(Xs[k], Xs[k]) - np.outer(xf, xf)

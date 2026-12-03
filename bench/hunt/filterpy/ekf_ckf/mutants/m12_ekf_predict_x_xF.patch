@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: EKF.predict_x: x F instead of F x (swapped operands)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -236,7 +237,7 @@
+ 
+     def predict_x(self, u: F64[n_u, 1] | float = 0) -> None:
+         """Predicts the next state of X."""
+-        self.x = dot(self.F, self.x) + dot(self.B, u)
++        self.x = dot(self.x, self.F) + dot(self.B, u)
+ 
+     def predict(self, u: F64[n_u, 1] | float = 0) -> None:
+         """Predict next state (prior) using the state propagation equations."""

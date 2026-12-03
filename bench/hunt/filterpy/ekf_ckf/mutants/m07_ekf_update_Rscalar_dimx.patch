@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: EKF.update: scalar R expanded with eye(dim_x) instead of eye(dim_z) (wrong builder dim)
+ """Extended and cubature Kalman filters, extracted from filterpy for the numty bug hunt.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -199,7 +200,7 @@
+         if R is None:
+             R_mat = self.R
+         elif np.isscalar(R):
+-            R_mat = eye(self.dim_z) * R
++            R_mat = eye(self.dim_x) * R
+         else:
+             R_mat = R
+ 

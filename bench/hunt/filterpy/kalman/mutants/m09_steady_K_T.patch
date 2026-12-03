@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: update_steadystate: x += K.T @ y (spurious .T on the gain)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -253,7 +254,7 @@
+         zc = reshape_z(z, self.dim_z)
+ 
+         self.y = zc - dot(self.H, self.x)
+-        self.x = self.x + dot(self.K, self.y)
++        self.x = self.x + dot(self.K.T, self.y)
+ 
+         self.z = deepcopy(zc)
+         self.x_post = self.x.copy()

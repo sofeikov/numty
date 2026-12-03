@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: gbt: cd = cd_t, the solved (n, p) block is not transposed back to (p, n)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -512,7 +513,7 @@
+ 
+         # Similarly solve for the output equation matrices
+         cd_t = np.linalg.solve(ima.transpose(), c.transpose())
+-        cd = cd_t.transpose()
++        cd = cd_t
+         dd = d + alpha * np.dot(c, bd)
+ 
+     elif method == 'bilinear' or method == 'tustin':

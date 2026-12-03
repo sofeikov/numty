@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: KalmanFilter.update: scalar R expanded with eye(dim_x) instead of eye(dim_z)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -210,7 +211,7 @@
+         if R is None:
+             R = self.R
+         elif isscalar(R):
+-            R = eye(self.dim_z) * R
++            R = eye(self.dim_x) * R
+ 
+         if H is None:
+             z = reshape_z(z, self.dim_z)

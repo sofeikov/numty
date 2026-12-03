@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: S1_2 slices r[0:dim_z, 0:dim_z + 1] (off by one column)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -352,7 +353,7 @@
+         M[dim_z:, dim_z:] = self._P1_2.T
+ 
+         _, r_decomp = _qr_full(M)
+-        self.S1_2 = r_decomp[0:dim_z, 0:dim_z].T  # type: ignore[assignment]  # NUMTY: [0:n_z] of an n_z+n_x axis is ?U, not n_z
++        self.S1_2 = r_decomp[0:dim_z, 0:dim_z + 1].T  # type: ignore[assignment]  # NUMTY: [0:n_z] of an n_z+n_x axis is ?U, not n_z
+         self.SI1_2 = _pinv(self.S1_2)
+         self.K = np.dot(r_decomp[0:dim_z, dim_z:].T, self.SI1_2)  # type: ignore[assignment]  # NUMTY: [n_z:] of an n_z+n_x axis is ?U, not n_x
+ 

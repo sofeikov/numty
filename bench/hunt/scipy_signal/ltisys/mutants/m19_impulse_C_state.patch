@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: impulse: initial state taken from C instead of B (X = squeeze(sys.C))
+ """LTI simulation and pole placement, extracted from scipy.signal.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854e), file ``scipy/signal/_ltisys.py``:
+@@ -465,7 +466,7 @@
+     """Impulse response of a continuous-time single-input system."""
+     sys = system
+     if X0 is None:
+-        X = squeeze(sys.B)
++        X = squeeze(sys.C)
+     else:
+         X = squeeze(sys.B + X0)
+     if N is None:

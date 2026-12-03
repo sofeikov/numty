@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: info predict P_inv = inv(A + Q) instead of inv(inv(A) + Q) (mixes information and covariance)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -235,7 +236,7 @@
+ 
+         if invertable:
+             self.x = np.dot(self._F, self.x) + np.dot(self.B, u)
+-            self.P_inv = self.inv(AI + self.Q)
++            self.P_inv = self.inv(A + self.Q)
+ 
+             # save priors
+             self.P_inv_prior = np.copy(self.P_inv)

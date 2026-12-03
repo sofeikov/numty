@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: posterior information S = P_inv + H R_inv H' (H and H' swapped)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -192,7 +193,7 @@
+             self.y = z - np.dot(H, x)
+ 
+             # posterior information matrix (upstream calls it S)
+-            S = P_inv + np.dot(H_T, R_inv).dot(H)
++            S = P_inv + np.dot(H, R_inv).dot(H_T)
+             self.S = S
+             K = np.dot(self.inv(S), H_T).dot(R_inv)
+             self.K = K

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: impulse: bd = b @ ad * dt instead of ad @ b * dt (swapped operands)
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -572,7 +573,7 @@
+                              "to strictly proper systems")
+ 
+         ad = _expm(a * dt)
+-        bd = ad @ b * dt
++        bd = b @ ad * dt
+         cd = c
+         dd = c @ b * dt
+ 

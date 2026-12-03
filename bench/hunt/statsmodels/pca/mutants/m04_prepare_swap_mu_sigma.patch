@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _prepare_data: returns (data, sigma, mu) instead of (data, mu, sigma)
+ """Principal Component Analysis from statsmodels, annotated for numty.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99):
+@@ -103,7 +104,7 @@
+         data = adj_data - mu
+     else:
+         data = adj_data
+-    return data / np.sqrt(weights), mu, sigma
++    return data / np.sqrt(weights), sigma, mu
+ 
+ 
+ # ---------------------------------------------------------------------------

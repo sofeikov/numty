@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: unscented_transform: residual loop takes column sigmas[:, k] instead of row sigmas[k]
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -80,7 +81,7 @@
+     else:
+         P = np.zeros((n, n))
+         for k in range(kmax):
+-            yk = residual_fn(sigmas[k], x)
++            yk = residual_fn(sigmas[:, k], x)
+             P += Wc[k] * np.outer(yk, yk)
+ 
+     if noise_cov is not None:

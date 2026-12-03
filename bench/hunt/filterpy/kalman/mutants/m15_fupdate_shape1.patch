@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: module update: reshape_z(z, Hx.shape[1]) (wrong shape index)
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -575,7 +576,7 @@
+         return x, P
+ 
+     Hx = np.atleast_1d(dot(H, x))
+-    zc = reshape_z(z, Hx.shape[0])
++    zc = reshape_z(z, Hx.shape[1])
+ 
+     # error (residual) between measurement and prediction
+     y = zc - Hx

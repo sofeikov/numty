@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: abcd_normalize: q read from C2.shape[1] instead of C2.shape[0]
+ """scipy.signal LTI conversions, extracted and annotated for the numty bug hunt.
+ 
+ Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
+@@ -327,7 +328,7 @@
+ 
+     n = A2.shape[0] or B2.shape[0] or C2.shape[1]  # try finding non-zero dimensions
+     p = B2.shape[1] or D2.shape[1]
+-    q = C2.shape[0] or D2.shape[0]
++    q = C2.shape[1] or D2.shape[0]
+ 
+     # Create zero matrices as needed:
+     A3: F64[n_states, n_states] = np.zeros((n, n), dtype=dtype) if A2.size == 0 else A2

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: get_prediction: adds self.Q, ignoring the Q argument
+ """Linear Kalman filter from filterpy, extracted and shape-annotated for numty.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 (https://github.com/rlabbe/filterpy)
+@@ -471,7 +472,7 @@
+         else:
+             x = dot(F, self.x)
+ 
+-        P = self._alpha_sq * dot(dot(F, self.P), F.T) + Q
++        P = self._alpha_sq * dot(dot(F, self.P), F.T) + self.Q
+ 
+         return x, P
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _var_acf: block taken as acf_full[k*i:k*(i+1), :k] (row block) instead of the column block
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -289,7 +290,7 @@
+     vecACF = np.linalg.solve(np.eye((k * p) ** 2) - np.kron(A, A), vec(SigU))
+ 
+     acf_full = unvec(vecACF)
+-    blocks = [acf_full[:k, k * i : k * (i + 1)] for i in range(p)]
++    blocks = [acf_full[k * i : k * (i + 1), :k] for i in range(p)]
+     acf = np.array(blocks)
+ 
+     # NUMTY: a comprehension over range(p) has p items; numty mints ?U

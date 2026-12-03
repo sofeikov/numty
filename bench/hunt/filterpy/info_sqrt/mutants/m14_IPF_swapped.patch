@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: non-invertible predict I - F_inv P_inv instead of I - P_inv F_inv (square, swapped)
+ """Information filter and square-root Kalman filter, extracted from filterpy.
+ 
+ Upstream: filterpy v2.0.0, commit 1337082 ("Declare long description content
+@@ -241,7 +242,7 @@
+             self.P_inv_prior = np.copy(self.P_inv)
+             self.x_prior = np.copy(self.x)
+         else:
+-            I_PF = self._I - np.dot(self.P_inv, self._F_inv)
++            I_PF = self._I - np.dot(self._F_inv, self.P_inv)
+             FTI = self.inv(self._F.T)
+             FTIX = np.dot(FTI, self.x)
+             AQI = self.inv(A + self.Q)

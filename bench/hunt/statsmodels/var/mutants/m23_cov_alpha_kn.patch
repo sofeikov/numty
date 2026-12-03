@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _cov_alpha: drop k_exog rows instead of k_exog * neqs rows of cov_params
+ """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
+ 
+ Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
+@@ -733,7 +734,7 @@
+     @property
+     def _cov_alpha(self) -> F64[int, int]:
+         """Covariance of the lag coefficients, exog rows dropped."""
+-        kn = self.k_exog * self.neqs
++        kn = self.k_exog
+         return self.cov_params()[kn:, kn:]
+ 
+     @cached_property

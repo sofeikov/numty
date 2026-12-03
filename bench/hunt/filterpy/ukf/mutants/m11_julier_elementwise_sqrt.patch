@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: Julier sigma_points: elementwise np.sqrt of (n+kappa)P instead of the matrix square root
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -215,7 +216,7 @@
+         sigmas: F64["2*n_x+1 n_x"] = np.zeros((2 * n + 1, n))
+ 
+         # implements U'*U = (n+kappa)*P. Returns upper triangular matrix.
+-        U = self.sqrt((n + self.kappa) * Pm)
++        U = np.sqrt((n + self.kappa) * Pm)
+ 
+         sigmas[0] = xv
+         for k in range(n):

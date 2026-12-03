@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: UKF.predict: process UT given the measurement noise R instead of Q
+ """Unscented Kalman filter, sigma points and unscented transform (filterpy).
+ 
+ Extracted from filterpy v2.0.0 (commit 1337082, https://github.com/rlabbe/filterpy):
+@@ -419,7 +420,7 @@
+         self.compute_process_sigmas(dt, fx)
+ 
+         # and pass sigmas through the unscented transform to compute prior
+-        self.x, self.P = UT(self.sigmas_f, self.Wm, self.Wc, self.Q, self.x_mean, self.residual_x)
++        self.x, self.P = UT(self.sigmas_f, self.Wm, self.Wc, self.R, self.x_mean, self.residual_x)
+ 
+         # update sigma points to reflect the new variance of the points
+         self.sigmas_f = self.points_fn.sigma_points(self.x, self.P)
