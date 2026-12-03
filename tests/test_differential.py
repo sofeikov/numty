@@ -473,6 +473,9 @@ REGRESSIONS: list[tuple[str, bool]] = [
     # #168: ascontiguousarray/asfortranarray lift 0-d to (1,).
     ("np.ascontiguousarray(np.ones(()))", False),
     ("np.asfortranarray(np.ones((), dtype=np.float32))", False),
+    # asfortranarray had no hook: the stubs keep `()` for a complex input.
+    ("np.asfortranarray(np.zeros((), dtype=np.complex64))", False),
+    ("np.asfortranarray(np.ones((2, 3)), dtype=np.float32)", False),
     # #170: argsort treats a 0-d array as one element.
     ("np.argsort(np.zeros((), dtype=np.uint8), axis=0)", False),
     ("np.zeros(()).argsort()", False),

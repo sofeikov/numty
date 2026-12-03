@@ -1785,6 +1785,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "asanyarray": asarray_function_hook,
             "asarray": asarray_function_hook,
             "ascontiguousarray": ascontiguousarray_function_hook,
+            "asfortranarray": ascontiguousarray_function_hook,
             "concatenate": concatenate_function_hook,
             "dot": dot_function_hook,
             "empty": zeros_like_hook,
