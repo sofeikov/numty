@@ -23,7 +23,7 @@ from ._rules import (
 from ._types import (
     _int_value, _dim_eq, _dim_add_const, _mul_dims, _fold_int, _ndarray_parts, _parts_or_unpack,
     _has_unpack, _distribute_solve, _split_flat, _ndarray_type, _int_shape_from_arg,
-    _dims_provably_ne, _optional_members, _report_names, _union_results, NDARRAY_FULLNAME,
+    _dim_str, _dims_provably_ne, _optional_members, _report_names, _union_results, NDARRAY_FULLNAME,
 )
 from ._reshape import (
     _check_axis, _fail_axis_refusal, _fail_duplicate_axis, _validate_axes,
@@ -1015,7 +1015,13 @@ RNG_SIZED_FLOAT_OPS = frozenset({
     "noncentral_chisquare", "pareto", "power", "rayleigh", "standard_cauchy", "standard_exponential",
     "standard_gamma", "standard_t", "triangular", "vonmises", "wald", "weibull",
 })
-RNG_METHODS = RNG_FLOAT_OPS | RNG_SIZED_FLOAT_OPS | {"integers", "choice", "permutation"}
+# Samplers of one vector a draw: the vector argument, and the dtype.
+RNG_VECTOR_OPS = {
+    "dirichlet": ("alpha", "numpy.float64"),
+    "multinomial": ("pvals", "numpy.int64"),
+    "multivariate_normal": ("mean", "numpy.float64"),
+}
+RNG_METHODS = RNG_FLOAT_OPS | RNG_SIZED_FLOAT_OPS | set(RNG_VECTOR_OPS) | {"integers", "choice", "permutation"}
 
 
 def _parse_size_arg(ctx: MethodContext) -> list[int | Type] | str | None:
@@ -1036,7 +1042,46 @@ def _parse_size_arg(ctx: MethodContext) -> list[int | Type] | str | None:
     return dims
 
 
+def _rng_vector_draws(ctx: MethodContext, op: str) -> Type:
+    """dirichlet / multinomial / multivariate_normal: `(*size, N)` (issue 412).
+
+    `N` is the length of the vector argument; no size is one draw,
+    `(N,)`. The covariance of `multivariate_normal` is `(N, N)`: sizes
+    that cannot be equal are an error, two different names the names
+    report.
+    """
+    formal, dtype_name = RNG_VECTOR_OPS[op]
+    pair = _formal_pair(ctx, formal)
+    vector = _ndarray_parts(pair[0]) if pair is not None else None
+    size = _parse_size_arg(ctx)
+    dtype = _construct_dtype(ctx, dtype_name)
+    if vector is not None and len(vector[0]) != 1 and op == "multivariate_normal":
+        ctx.api.fail(
+            f"multivariate_normal mean must be 1-D, got shape {_dims_str(vector[0])}", ctx.context, code=NUMTY_SHAPE
+        )
+        return ctx.default_return_type
+    if vector is None or len(vector[0]) != 1 or size is None or dtype is None:
+        return ctx.default_return_type
+    n = vector[0][0]
+    if op == "multivariate_normal":
+        cov_pair = _formal_pair(ctx, "cov")
+        cov = _ndarray_parts(cov_pair[0]) if cov_pair is not None else None
+        if cov is None or len(cov[0]) != 2:
+            return ctx.default_return_type
+        for d in cov[0]:
+            if _dim_eq(d, n):
+                continue
+            where = f"multivariate_normal mean and cov (shapes {_dims_str(vector[0])} vs {_dims_str(cov[0])})"
+            if (isinstance(d, int) and isinstance(n, int)) or _dims_provably_ne(d, n):
+                ctx.api.fail(f"{where}: cov must be ({_dim_str(n)}, {_dim_str(n)})", ctx.context, code=NUMTY_SHAPE)
+                return ctx.default_return_type
+            _report_names(ctx, n, d, where)
+    return _ndarray_type(ctx, [*(size if isinstance(size, list) else []), n], dtype)
+
+
 def rng_method_hook(ctx: MethodContext, op: str) -> Type:
+    if op in RNG_VECTOR_OPS:
+        return _rng_vector_draws(ctx, op)
     if op in RNG_SIZED_FLOAT_OPS:
         size = _parse_size_arg(ctx)
         dtype = _construct_dtype(ctx, "numpy.float64")
