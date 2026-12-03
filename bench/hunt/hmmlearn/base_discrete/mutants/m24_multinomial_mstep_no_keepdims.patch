@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MultinomialHMM M-step: row sums taken without keepdims=True
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -919,7 +920,7 @@
+ 
+     def _do_emission_mstep(self, stats: Stats[n_components, n_features]) -> None:
+         if "e" in self.params:
+-            self.emissionprob_ = stats.obs / stats.obs.sum(axis=1, keepdims=True)
++            self.emissionprob_ = stats.obs / stats.obs.sum(axis=1)
+ 
+ 
+ # ---------------------------------------------------------------------------

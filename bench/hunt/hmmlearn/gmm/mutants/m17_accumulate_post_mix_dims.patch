@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _accumulate_sufficient_statistics: post_mix built (n_samples, nm, nc) instead of (n_samples, nc, nm)
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -657,7 +658,7 @@
+         # samples           (n_samples, n_features)
+         # centered          (n_samples, n_components, n_mix, n_features)
+ 
+-        post_mix = np.zeros((n_samples, nc, nm))
++        post_mix = np.zeros((n_samples, nm, nc))
+         for p in range(nc):
+             log_denses = self._compute_log_weighted_gaussian_densities(X, p)
+             log_normalize(log_denses, axis=-1)

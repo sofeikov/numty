@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_log_likelihood: the tied covariance is passed with covariance_type 'full'
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -451,7 +452,7 @@
+         elif self._is_diag(cv):
+             return log_multivariate_normal_density(X, self.means_, cv, "diag")
+         elif self._is_tied(cv):
+-            return log_multivariate_normal_density(X, self.means_, cv, "tied")
++            return log_multivariate_normal_density(X, self.means_, cv, "full")
+         elif self._is_full(cv):
+             return log_multivariate_normal_density(X, self.means_, cv, "full")
+         raise KeyError(self.covariance_type)

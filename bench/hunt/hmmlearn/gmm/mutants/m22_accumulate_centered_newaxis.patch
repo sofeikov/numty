@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _accumulate_sufficient_statistics: X[:, None, :] instead of X[:, None, None, :]
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -674,7 +675,7 @@
+             stats.m_n += np.einsum("ijk,il->jkl", post_comp_mix, X)
+ 
+         if stats.c_n is not None:  # covariance stats
+-            centered = X[:, None, None, :] - self.means_
++            centered = X[:, None, :] - self.means_
+             c_n = stats.c_n
+ 
+             if self._is_full(c_n):

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _generate_sample_from_state: means_[i_gauss, state] instead of means_[state, i_gauss]
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -708,7 +709,7 @@
+             covs = fill_covars(covars[:, i_gauss], "full", nc, nf)
+         else:
+             raise ValueError(self.covariance_type)
+-        return random_state.multivariate_normal(self.means_[state, i_gauss], covs[state])
++        return random_state.multivariate_normal(self.means_[i_gauss, state], covs[state])
+ 
+     def _do_mstep(self, stats: GMMStats[n_components, n_mix, n_features]) -> None:
+         nc, nm, nf = self.means_.shape

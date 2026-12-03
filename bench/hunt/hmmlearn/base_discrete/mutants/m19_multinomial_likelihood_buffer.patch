@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MultinomialHMM._compute_likelihood: probs built (nc, n_samples) instead of (n_samples, nc)
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -887,7 +888,7 @@
+ 
+     def _compute_likelihood(self, X: I64[n_samples, n_features]) -> F64[n_samples, n_components]:
+         nc = self.startprob_.shape[0]
+-        probs = np.empty((len(X), nc))
++        probs = np.empty((nc, len(X)))
+         n_trials = X.sum(axis=1)
+         for c in range(nc):
+             probs[:, c] = np.exp(multinomial_logpmf(X, n_trials, self.emissionprob_[c, :]))

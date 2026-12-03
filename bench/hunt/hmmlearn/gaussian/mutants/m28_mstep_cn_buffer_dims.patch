@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _do_mstep, tied/full: c_n buffer built (nf, nf, nc) instead of (nc, nf, nf)
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -522,7 +523,7 @@
+                     cv_diag = np.tile(cv_diag.mean(1)[:, None], (1, cv_diag.shape[1]))  # type: ignore[assignment]  # NUMTY: np.tile with a named repeat count gives ?U, not the name
+                 self._covars_ = cv_diag
+             elif stats.obs_obsT is not None:
+-                c_n3 = np.empty((nc, nf, nf))
++                c_n3 = np.empty((nf, nf, nc))
+                 for c in range(nc):
+                     obsmean = np.outer(stats.obs[c], self.means_[c])
+ 

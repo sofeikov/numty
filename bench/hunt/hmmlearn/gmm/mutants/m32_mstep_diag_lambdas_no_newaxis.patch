@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _do_mstep, diag: lambdas without [:, :, None]
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -756,7 +757,7 @@
+                 betas = covars_weight
+                 centered_means2 = centered_means**2
+ 
+-                c_n_diag = lambdas[:, :, None] * centered_means2 + 2 * betas
++                c_n_diag = lambdas * centered_means2 + 2 * betas
+                 c_n_diag += stats_c_n
+                 c_d_diag = stats.post_mix_sum[:, :, None] + 1 + 2 * (alphas + 1)
+                 self.covars_ = c_n_diag / c_d_diag

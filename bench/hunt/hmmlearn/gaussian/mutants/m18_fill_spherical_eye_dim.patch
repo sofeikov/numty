@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: fill_covars, spherical: np.eye(n_components) instead of np.eye(n_features)
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -342,7 +343,7 @@
+         # Regardless of what is passed in, we flatten in
+         # and then expand it to the correct shape
+         flat = np.ravel(covars)
+-        eye = np.eye(n_features)[np.newaxis, :, :]
++        eye = np.eye(n_components)[np.newaxis, :, :]
+         return eye * flat[:, np.newaxis, np.newaxis]
+     raise ValueError(covariance_type)
+ 

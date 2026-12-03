@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _do_mstep: transition counts transposed (stats.trans.T)
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -681,7 +682,7 @@
+             self.startprob_ = np.where(self.startprob_ == 0, 0, startprob_)
+             normalize(self.startprob_)
+         if "t" in self.params:
+-            transmat_ = np.maximum(self.transmat_prior - 1 + stats.trans, 0)
++            transmat_ = np.maximum(self.transmat_prior - 1 + stats.trans.T, 0)
+             self.transmat_ = np.where(self.transmat_ == 0, 0, transmat_)
+             normalize(self.transmat_, axis=1)
+         self._do_emission_mstep(stats)

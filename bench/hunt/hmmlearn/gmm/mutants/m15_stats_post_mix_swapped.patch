@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _initialize_sufficient_statistics: post_mix_sum built (nm, nc) instead of (nc, nm)
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -636,7 +637,7 @@
+             c_n = np.zeros_like(self.covars_)
+         return GMMStats(
+             nobs=0,
+-            post_mix_sum=np.zeros((nc, nm)),
++            post_mix_sum=np.zeros((nm, nc)),
+             post_sum=np.zeros(nc),
+             m_n=m_n,
+             c_n=c_n,

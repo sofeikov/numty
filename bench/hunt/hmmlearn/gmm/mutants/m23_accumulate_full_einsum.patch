@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _accumulate_sufficient_statistics, full: einsum output 'jkl' drops the second feature axis
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -679,7 +680,7 @@
+ 
+             if self._is_full(c_n):
+                 centered_dots = outer_f4(centered)
+-                c_n += np.einsum("ijk,ijklm->jklm", post_comp_mix, centered_dots)
++                c_n += np.einsum("ijk,ijklm->jkl", post_comp_mix, centered_dots)
+             elif self._is_diag(c_n):
+                 centered2 = np.square(centered, out=centered)  # reuse
+                 c_n += np.einsum("ijk,ijkl->jkl", post_comp_mix, centered2)

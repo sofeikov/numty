@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _score_log: the empty first piece is built (nc, 0) instead of (0, nc)
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -391,7 +392,7 @@
+         self, X: I64[n_samples, n_x], lengths: Intp[n_seq] | None = None, *, compute_posteriors: bool
+     ) -> tuple[float, F64[n_samples, n_components]]:
+         log_prob = 0.0
+-        sub_posteriors: list[F64[int, n_components]] = [np.empty((0, self.startprob_.shape[0]))]
++        sub_posteriors: list[F64[int, n_components]] = [np.empty((self.startprob_.shape[0], 0))]
+         for sub_X in split_X_lengths(X, lengths):
+             log_frameprob = self._compute_log_likelihood(sub_X)
+             log_probij, fwdlattice = forward_log(self.startprob_, self.transmat_, log_frameprob)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: CategoricalHMM._compute_likelihood: symbols index the rows (states) of emissionprob_ instead of its columns
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -790,7 +791,7 @@
+         self._check_sum_1("emissionprob_", self.emissionprob_)
+ 
+     def _compute_likelihood(self, X: I64[n_samples, 1]) -> F64[n_samples, n_components]:
+-        return self.emissionprob_[:, X.squeeze(1)].T
++        return self.emissionprob_[X.squeeze(1)].T
+ 
+     def _compute_log_likelihood(self, X: I64[n_samples, 1]) -> F64[n_samples, n_components]:
+         # Probabilities equal to zero do occur, and log(0) = -inf is OK.

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: tied density: covars broadcast to (nf, nf, nf) instead of (nc, nf, nf)
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -113,7 +114,7 @@
+ ) -> F64[n_samples, n_components]:
+     """Compute Gaussian log-density at X for a tied model."""
+     nc, nf = means.shape
+-    cv = np.broadcast_to(covars, (nc, nf, nf))
++    cv = np.broadcast_to(covars, (nf, nf, nf))
+     return _log_multivariate_normal_density_full(X, means, cv)
+ 
+ 

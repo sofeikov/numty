@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: distribute, diag: tile reps (1, n_components) instead of (n_components, 1)
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -274,7 +275,7 @@
+     elif covariance_type == "tied":
+         return tied_cv
+     elif covariance_type == "diag":
+-        return np.tile(np.diag(tied_cv), (n_components, 1))  # type: ignore[return-value]  # NUMTY: np.tile with a named repeat count gives ?U, not the name
++        return np.tile(np.diag(tied_cv), (1, n_components))  # type: ignore[return-value]  # NUMTY: np.tile with a named repeat count gives ?U, not the name
+     elif covariance_type == "full":
+         return np.tile(tied_cv, (n_components, 1, 1))  # type: ignore[return-value]  # NUMTY: np.tile with a named repeat count gives ?U, not the name
+     else:

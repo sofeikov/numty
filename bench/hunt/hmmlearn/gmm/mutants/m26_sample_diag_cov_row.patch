@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _generate_sample_from_state, diag: covars[i_gauss] instead of covars[:, i_gauss]
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -703,7 +704,7 @@
+         elif self._is_spherical(covars):
+             covs = fill_covars(covars[:, i_gauss], "spherical", nc, nf)
+         elif self._is_diag(covars):
+-            covs = fill_covars(covars[:, i_gauss], "diag", nc, nf)
++            covs = fill_covars(covars[i_gauss], "diag", nc, nf)
+         elif self._is_full(covars):
+             covs = fill_covars(covars[:, i_gauss], "full", nc, nf)
+         else:

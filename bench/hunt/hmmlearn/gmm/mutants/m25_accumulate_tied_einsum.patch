@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _accumulate_sufficient_statistics, tied: einsum output 'klm' keeps the mixture axis instead of the state axis
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -689,7 +690,7 @@
+                 c_n += np.einsum("ijk,ijk->jk", post_comp_mix, centered_norm2)
+             elif self._is_tied(c_n):
+                 centered_dots = outer_f4(centered)
+-                c_n += np.einsum("ijk,ijklm->jlm", post_comp_mix, centered_dots)
++                c_n += np.einsum("ijk,ijklm->klm", post_comp_mix, centered_dots)
+ 
+     def _generate_sample_from_state(self, state: int, random_state: np.random.RandomState) -> F64[n_features]:
+         nc, nm, nf = self.means_.shape

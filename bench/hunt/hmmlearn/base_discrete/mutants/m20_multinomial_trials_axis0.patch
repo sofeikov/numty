@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MultinomialHMM._compute_log_likelihood: n_trials summed over axis=0 (samples) instead of features
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -896,7 +897,7 @@
+     def _compute_log_likelihood(self, X: I64[n_samples, n_features]) -> F64[n_samples, n_components]:
+         nc = self.startprob_.shape[0]
+         logprobs = np.empty((len(X), nc))
+-        n_trials = X.sum(axis=1)
++        n_trials = X.sum(axis=0)
+         for c in range(nc):
+             logprobs[:, c] = multinomial_logpmf(X, n_trials, self.emissionprob_[c, :])
+         return logprobs

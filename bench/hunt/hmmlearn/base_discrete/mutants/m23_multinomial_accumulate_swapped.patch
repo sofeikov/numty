@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MultinomialHMM statistics: X.T @ posteriors instead of posteriors.T @ X
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -908,7 +909,7 @@
+         posteriors: F64[n_samples, n_components],
+     ) -> None:
+         if "e" in self.params:
+-            stats.obs += posteriors.T @ X
++            stats.obs += X.T @ posteriors
+ 
+     def _generate_sample_from_state(self, state: int, random_state: np.random.RandomState) -> I64[n_features]:
+         try:

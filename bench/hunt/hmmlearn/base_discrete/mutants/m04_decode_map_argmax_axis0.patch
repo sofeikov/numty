@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _decode_map: argmax over axis=0 (samples) instead of states
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -425,7 +426,7 @@
+     def _decode_map(self, X: I64[n_samples, n_x]) -> tuple[float, Intp[n_samples]]:
+         _, posteriors = self.score_samples(X)
+         log_prob = float(np.max(posteriors, axis=1).sum())
+-        state_sequence = np.argmax(posteriors, axis=1)
++        state_sequence = np.argmax(posteriors, axis=0)
+         return log_prob, state_sequence
+ 
+     def decode(
