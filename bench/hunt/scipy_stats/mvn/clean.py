@@ -317,8 +317,8 @@ class CovViaEigendecomposition(Covariance[dim]):
         eigenvalues, eigenvectors = eigendecomposition
         message = "The shapes of `eigenvalues` and `eigenvectors` must be compatible."
         try:
-            eigenvalues2 = np.expand_dims(eigenvalues, -2)
-            eigenvectors, eigenvalues2 = np.broadcast_arrays(eigenvectors, eigenvalues2)
+            eigenvalues_row = np.expand_dims(eigenvalues, -2)
+            eigenvectors, eigenvalues2 = np.broadcast_arrays(eigenvectors, eigenvalues_row)
             eigenvalues = eigenvalues2[..., 0, :]
         except ValueError:
             raise ValueError(message)

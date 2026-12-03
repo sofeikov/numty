@@ -1093,6 +1093,24 @@ def test_real_if_close_keeps_the_shape() -> None:
     assert sorted(errors) == [16] and errors[16][0].endswith("[return-value]"), errors
 
 
+def test_broadcast_arrays_gives_each_array_the_broadcast_shape() -> None:
+    # Issue 412: the result was `tuple[ndarray[tuple[Any, ...], dtype[Any]], ...]`.
+    result = run_mypy(FIXTURES / "broadcast_arrays_shapes.py")
+    got = reveals_by_line(result)
+    both = "numpy.ndarray[tuple[B, N], numpy.dtype[numpy.float64]]"
+    assert got[13].endswith(f'"tuple[{both}, {both}]"'), result.stdout
+    assert got[15].endswith(f'"{both}"'), result.stdout
+    # Each array keeps its own dtype.
+    assert "numpy.ndarray[tuple[B, N], numpy.dtype[numpy.signedinteger[" in got[16], result.stdout
+    assert got[17].endswith(f'"tuple[{both}]"'), result.stdout
+    assert got[18].count("tuple[Literal[2], Literal[3]]") == 3, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19], errors
+    assert "broadcast_arrays: broadcast shapes disagree at trailing axis 0: 3 vs 4" in errors[19][0], errors
+    assert errors[19][0].endswith("[numty-broadcast]"), errors
+    assert _run_fixture("broadcast_arrays_shapes.py") == ["[(2, 3), (2, 3), (2, 3)]"]
+
+
 def test_percentile_axis_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_percentile_axis.py"),
