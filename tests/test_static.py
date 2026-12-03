@@ -3353,6 +3353,37 @@ def test_linspace_neg_mismatch() -> None:
     )
 
 
+def test_linspace_retstep_complex() -> None:
+    # `retstep=True` returns (samples, step): the hook answered with the
+    # samples alone, so `samples, step = np.linspace(..., retstep=True)`
+    # was reported as unpacking a (4,) array into 2 names. A complex
+    # endpoint gives complex128, where the hook said float64.
+    result = run_mypy(FIXTURES / "linspace_retstep_complex.py")
+    assert result.returncode == 0, result.stdout
+    f64, c128 = "numpy.dtype[numpy.float64]", "numpy.dtype[numpy.complex128]"
+    f32 = "numpy.floating[numpy._typing._nbit_base._32Bit]"
+    notes = reveals_by_line(result)
+    # A `complex` variable may hold a float: the answer is the stubs'.
+    assert "Literal" not in notes.pop(32), result.stdout
+    assert notes == {
+        18: f'"numpy.ndarray[tuple[Literal[4]], {f64}]"',
+        19: '"numpy.float64"',
+        20: f'"tuple[numpy.ndarray[tuple[N], {f64}], numpy.float64]"',
+        21: f'"tuple[numpy.ndarray[tuple[Literal[4]], numpy.dtype[{f32}]], {f32}]"',
+        22: f'"numpy.ndarray[tuple[Literal[4]], {f64}]"',
+        26: f'"numpy.ndarray[tuple[Literal[4]], {c128}]"',
+        27: f'"numpy.ndarray[tuple[Literal[4]], {c128}]"',
+        28: f'"numpy.ndarray[tuple[Literal[4]], {c128}]"',
+        29: f'"tuple[numpy.ndarray[tuple[Literal[4]], {c128}], numpy.complex128 | Any]"',
+        30: f'"numpy.ndarray[tuple[Literal[4]], {f64}]"',
+    }, result.stdout
+    assert _run_fixture("linspace_retstep_complex.py") == [
+        "(4,) float64",
+        "complex128 complex128 complex128",
+        "complex128 complex128",
+    ]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
