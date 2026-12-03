@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_log_weighted_gaussian_densities, tied: the covariances of all states are passed, not covars[i_comp]
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -609,7 +610,7 @@
+                 + log_cur_weights
+             )
+         elif self._is_tied(covars):
+-            return log_multivariate_normal_density(X, cur_means, covars[i_comp], "tied") + log_cur_weights
++            return log_multivariate_normal_density(X, cur_means, covars, "tied") + log_cur_weights
+         elif self._is_diag(covars):
+             return log_multivariate_normal_density(X, cur_means, covars[i_comp], "diag") + log_cur_weights
+         elif self._is_full(covars):

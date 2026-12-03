@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _initialize_sufficient_statistics: trans built (nc, n_obs) instead of (nc, nc)
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -548,7 +549,7 @@
+         return Stats(
+             nobs=0,
+             start=np.zeros(nc),
+-            trans=np.zeros((nc, nc)),
++            trans=np.zeros((nc, self.n_obs)),
+             post=np.zeros(nc),
+             obs=np.zeros((nc, self.n_obs)),
+         )

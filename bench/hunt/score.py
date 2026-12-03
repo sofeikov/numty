@@ -49,6 +49,7 @@ import numpy as np
 def load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # dataclasses look their module up while the class body runs
     spec.loader.exec_module(mod)
     return mod
 

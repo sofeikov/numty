@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _accumulate_sufficient_statistics_log: posteriors[:, 0] (first state) instead of posteriors[0] (first sample)
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -601,7 +602,7 @@
+     ) -> None:
+         stats.nobs += 1
+         if "s" in self.params:
+-            stats.start += posteriors[0]
++            stats.start += posteriors[:, 0]
+         if "t" in self.params:
+             n_samples, n_components = lattice.shape
+             # when the sample is of length 1, it contains no transitions

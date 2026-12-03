@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _accumulate_sufficient_statistics: einsum output 'kjl' instead of 'jkl'
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -487,7 +488,7 @@
+             elif stats.obs_obsT is not None:
+                 # posteriors: (nt, nc); obs: (nt, nf); obs: (nt, nf)
+                 # -> (nc, nf, nf)
+-                stats.obs_obsT += np.einsum("ij,ik,il->jkl", posteriors, X, X)
++                stats.obs_obsT += np.einsum("ij,ik,il->kjl", posteriors, X, X)
+ 
+     def _needs_sufficient_statistics_for_mean(self) -> bool:
+         return "m" in self.params

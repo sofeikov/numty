@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: full density: returns log_prob (nc, ns) without the final transpose
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -141,7 +142,7 @@
+         cv_sol = np.linalg.solve(cv_chol, (X - mu).T).T
+         log_prob[c] = -0.5 * (nf * np.log(2 * np.pi) + (cv_sol**2).sum(axis=1) + cv_log_det)
+ 
+-    return np.transpose(log_prob)
++    return log_prob
+ 
+ 
+ @overload

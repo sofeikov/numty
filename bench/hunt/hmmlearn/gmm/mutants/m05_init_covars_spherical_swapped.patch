@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: init_covars, spherical: built (nm, nc) instead of (nc, nm)
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -371,7 +372,7 @@
+         covars_diag[:] = np.diag(cv)
+         return covars_diag
+     elif covariance_type == "spherical":
+-        covars_sph = np.zeros((nc, nm))
++        covars_sph = np.zeros((nm, nc))
+         covars_sph[:] = cv.mean()
+         return covars_sph
+     raise ValueError(covariance_type)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _fix_priors_shape, full: covars_prior broadcast to (nc, nm, nf) instead of (nc, nm, nf, nf)
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -530,7 +531,7 @@
+         self.means_weight: F64[n_components, n_mix] = np.broadcast_to(means_weight, (nc, nm)).copy()
+ 
+         if self.covariance_type == "full":
+-            self.covars_prior = np.broadcast_to(covars_prior, (nc, nm, nf, nf)).copy()
++            self.covars_prior = np.broadcast_to(covars_prior, (nc, nm, nf)).copy()
+             self.covars_weight = np.broadcast_to(covars_weight, (nc, nm)).copy()
+         elif self.covariance_type == "tied":
+             self.covars_prior = np.broadcast_to(covars_prior, (nc, nf, nf)).copy()

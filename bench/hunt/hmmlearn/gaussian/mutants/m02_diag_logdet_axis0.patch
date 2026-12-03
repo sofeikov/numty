@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: diag density: log-determinant summed over axis=0 (components) instead of features
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -90,7 +91,7 @@
+     with np.errstate(over="ignore"):
+         return -0.5 * (
+             nf * np.log(2 * np.pi)
+-            + np.log(covars).sum(axis=-1)
++            + np.log(covars).sum(axis=0)
+             + ((X[:, None, :] - means) ** 2 / covars).sum(axis=-1)
+         )
+ 

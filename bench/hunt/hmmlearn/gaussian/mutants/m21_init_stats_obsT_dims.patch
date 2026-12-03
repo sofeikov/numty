@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _initialize_sufficient_statistics: obs*obs.T built (nc, nc, nf) instead of (nc, nf, nf)
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -460,7 +461,7 @@
+         nc, nf = self.means_.shape
+         obs_obsT = None
+         if self.covariance_type in ("tied", "full"):
+-            obs_obsT = np.zeros((nc, nf, nf))
++            obs_obsT = np.zeros((nc, nc, nf))
+         return GaussianStats(
+             nobs=0,
+             post=np.zeros(nc),

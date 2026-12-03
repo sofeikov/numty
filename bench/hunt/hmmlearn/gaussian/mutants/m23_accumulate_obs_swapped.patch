@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _accumulate_sufficient_statistics: X.T @ posteriors instead of posteriors.T @ X
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -479,7 +480,7 @@
+ 
+         if self._needs_sufficient_statistics_for_mean():
+             stats.post += posteriors.sum(axis=0)
+-            stats.obs += posteriors.T @ X
++            stats.obs += X.T @ posteriors
+ 
+         if self._needs_sufficient_statistics_for_covars():
+             if self.covariance_type in ("spherical", "diag"):

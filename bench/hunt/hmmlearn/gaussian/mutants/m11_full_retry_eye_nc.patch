@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: full density: the min_covar retry adds eye(nc) instead of eye(nf)
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -133,7 +134,7 @@
+             # The model is most probably stuck in a component with too
+             # few observations, we need to reinitialize this components
+             try:
+-                cv_chol = np.linalg.cholesky(cv + min_covar * np.eye(nf))
++                cv_chol = np.linalg.cholesky(cv + min_covar * np.eye(nc))
+             except np.linalg.LinAlgError:
+                 raise ValueError("'covars' must be symmetric, positive-definite")
+ 

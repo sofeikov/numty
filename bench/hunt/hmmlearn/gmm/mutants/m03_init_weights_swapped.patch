@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: init_weights: built (n_mix, n_components) instead of (n_components, n_mix)
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -312,7 +313,7 @@
+ 
+ 
+ def init_weights(n_components: n_components, n_mix: n_mix) -> F64[n_components, n_mix]:
+-    return np.full((n_components, n_mix), 1 / n_mix)
++    return np.full((n_mix, n_components), 1 / n_mix)
+ 
+ 
+ @overload

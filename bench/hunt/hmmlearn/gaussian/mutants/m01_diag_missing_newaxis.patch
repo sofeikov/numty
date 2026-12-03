@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: diag density: X - means without the X[:, None, :] axis
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -91,7 +92,7 @@
+         return -0.5 * (
+             nf * np.log(2 * np.pi)
+             + np.log(covars).sum(axis=-1)
+-            + ((X[:, None, :] - means) ** 2 / covars).sum(axis=-1)
++            + ((X - means) ** 2 / covars).sum(axis=-1)
+         )
+ 
+ 

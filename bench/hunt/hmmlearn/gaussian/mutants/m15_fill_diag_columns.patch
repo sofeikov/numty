@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: fill_covars, diag: np.diag over the columns of covars (covars.T) instead of its rows
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -335,7 +336,7 @@
+     if covariance_type == "full":
+         return covars
+     elif covariance_type == "diag" and _is_2d(covars):
+-        return np.array([np.diag(cv) for cv in covars])
++        return np.array([np.diag(cv) for cv in covars.T])
+     elif covariance_type == "tied" and _is_2d(covars):
+         return np.tile(covars, (n_components, 1, 1))
+     elif covariance_type == "spherical":

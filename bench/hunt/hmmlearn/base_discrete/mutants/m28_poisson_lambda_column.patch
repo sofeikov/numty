@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: PoissonHMM._compute_log_likelihood: lambdas_[:, c] instead of lambdas_[c]
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -1002,7 +1003,7 @@
+         nc = self.startprob_.shape[0]
+         logprobs = np.empty((len(X), nc))
+         for c in range(nc):
+-            logprobs[:, c] = poisson_logpmf(X, self.lambdas_[c]).sum(axis=1)
++            logprobs[:, c] = poisson_logpmf(X, self.lambdas_[:, c]).sum(axis=1)
+         return logprobs
+ 
+     def _accumulate_emission_statistics(

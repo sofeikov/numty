@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _initialize_sufficient_statistics: lambdas[:, None, :] instead of lambdas[:, :, None]
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -631,7 +632,7 @@
+         c_n = None
+         if "m" in self.params:
+             lambdas, mus = self.means_weight, self.means_prior
+-            m_n = lambdas[:, :, None] * mus
++            m_n = lambdas[:, None, :] * mus
+         if "c" in self.params:
+             c_n = np.zeros_like(self.covars_)
+         return GMMStats(

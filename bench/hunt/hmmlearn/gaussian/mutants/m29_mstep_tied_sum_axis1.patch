@@ -1,0 +1,15 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _do_mstep, tied: c_n summed over axis=1 instead of axis=0 (states)
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -535,6 +536,6 @@
+                     )
+                 cvweight = max(covars_weight - nf, 0)
+                 if self.covariance_type == "tied":
+-                    self._covars_ = (covars_prior + c_n3.sum(axis=0)) / (cvweight + stats.post.sum())
++                    self._covars_ = (covars_prior + c_n3.sum(axis=1)) / (cvweight + stats.post.sum())
+                 elif self.covariance_type == "full":
+                     self._covars_ = (covars_prior + c_n3) / (cvweight + stats.post[:, None, None])

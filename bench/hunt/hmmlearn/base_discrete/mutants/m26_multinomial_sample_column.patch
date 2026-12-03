@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: MultinomialHMM sampling: emissionprob_[:, state] instead of emissionprob_[state, :]
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -915,7 +916,7 @@
+             (n_trials,) = np.unique(np.asarray(self.n_trials))
+         except ValueError:
+             raise ValueError("For sampling, a single n_trials must be given")
+-        return random_state.multinomial(int(n_trials), self.emissionprob_[state, :])
++        return random_state.multinomial(int(n_trials), self.emissionprob_[:, state])
+ 
+     def _do_emission_mstep(self, stats: Stats[n_components, n_features]) -> None:
+         if "e" in self.params:

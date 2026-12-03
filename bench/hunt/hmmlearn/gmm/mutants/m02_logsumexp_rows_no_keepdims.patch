@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: logsumexp_rows: row maximum taken without keepdims=True
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -284,7 +285,7 @@
+ 
+ def logsumexp_rows(a: F64[n, k]) -> F64[n]:
+     """``scipy.special.logsumexp(a, axis=1)``."""
+-    a_max = np.amax(a, axis=1, keepdims=True)
++    a_max = np.amax(a, axis=1)
+     a_max = np.where(np.isfinite(a_max), a_max, 0.0)
+     with np.errstate(divide="ignore"):
+         out = np.log(np.sum(np.exp(a - a_max), axis=1))

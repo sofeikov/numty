@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: init_lambdas: drawn (n_features, n_components) instead of (n_components, n_features)
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -938,7 +939,7 @@
+     return random_state.gamma(
+         shape=mean_X**2 / var_X,
+         scale=var_X / mean_X,  # numpy uses theta = 1 / beta
+-        size=(n_components, n_features),
++        size=(n_features, n_components),
+     )
+ 
+ 

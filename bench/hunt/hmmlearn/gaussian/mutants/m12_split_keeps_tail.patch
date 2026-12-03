@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: split_X_lengths: the empty piece after the last sequence is not dropped
+ """Gaussian emissions and the GaussianHMM M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -219,7 +220,7 @@
+         n_samples = len(X)
+         if cs[-1] != n_samples:
+             raise ValueError(f"lengths array {lengths} doesn't sum to {n_samples} samples")
+-        return np.split(X, cs)[:-1]
++        return np.split(X, cs)
+ 
+ 
+ def _validate_covars(covars: AnyCovars, covariance_type: CovType, n_components: int) -> None:

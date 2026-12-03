@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_posteriors_scaling: normalized over axis=0 (samples) instead of states
+ """The HMM base class with the categorical, multinomial and Poisson models from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -508,7 +509,7 @@
+         self, fwdlattice: F64[n_samples, n_components], bwdlattice: F64[n_samples, n_components]
+     ) -> F64[n_samples, n_components]:
+         posteriors = fwdlattice * bwdlattice
+-        normalize(posteriors, axis=1)
++        normalize(posteriors, axis=0)
+         return posteriors
+ 
+     def _compute_posteriors_log(

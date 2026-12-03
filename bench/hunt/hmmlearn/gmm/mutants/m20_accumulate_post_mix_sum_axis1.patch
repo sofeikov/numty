@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _accumulate_sufficient_statistics: post_comp_mix summed over axis=1 (states) instead of samples
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -667,7 +668,7 @@
+         with np.errstate(under="ignore"):
+             post_comp_mix = post_comp[:, :, None] * post_mix
+ 
+-        stats.post_mix_sum += post_comp_mix.sum(axis=0)
++        stats.post_mix_sum += post_comp_mix.sum(axis=1)
+         stats.post_sum += post_comp.sum(axis=0)
+ 
+         if stats.m_n is not None:  # means stats

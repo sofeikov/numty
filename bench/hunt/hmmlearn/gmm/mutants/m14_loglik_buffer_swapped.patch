@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _compute_log_likelihood: logprobs built (nc, n_samples) instead of (n_samples, nc)
+ """GMMHMM emissions, sufficient statistics and M-step from hmmlearn, annotated for numty.
+ 
+ Extracted from hmmlearn 0.3.3 (commit e01a10e):
+@@ -618,7 +619,7 @@
+ 
+     def _compute_log_likelihood(self, X: F64[n_samples, n_features]) -> F64[n_samples, n_components]:
+         nc, nm, nf = self.means_.shape
+-        logprobs = np.empty((len(X), nc))
++        logprobs = np.empty((nc, len(X)))
+         for i in range(nc):
+             log_denses = self._compute_log_weighted_gaussian_densities(X, i)
+             with np.errstate(under="ignore"):
