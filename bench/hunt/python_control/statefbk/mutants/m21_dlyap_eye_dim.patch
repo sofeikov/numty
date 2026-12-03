@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _solve_discrete_lyapunov: eye(n) instead of eye(n*n)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -160,7 +161,7 @@
+ def _solve_discrete_lyapunov(A: F64["n n"], Q: F64["n n"]) -> F64["n n"]:
+     """X of A X A' - X + Q = 0, from the (n*n, n*n) Kronecker system."""
+     n = A.shape[0]
+-    lhs = np.eye(n * n) - np.kron(A, A)
++    lhs = np.eye(n) - np.kron(A, A)
+     x = solve(lhs, Q.reshape(n * n))
+     return x.reshape((n, n))
+ 

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _solve_care: G = R^-1 B.T @ B, (m, m), instead of B R^-1 B.T
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -109,7 +110,7 @@
+     else:
+         At = A - B @ solve(R, S.T)
+         Qt = Q - S @ solve(R, S.T)
+-    G = B @ solve(R, B.T)
++    G = solve(R, B.T) @ B
+     H = np.block([[At, -G], [-Qt, -At.T]])
+     w, V = np.linalg.eig(H)
+     order = np.argsort(w.real)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: feedback: T1 = eye(ninputs) + ... instead of eye(noutputs)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -493,7 +494,7 @@
+         E_D2 = E_D2_C2[:, :other.ninputs]
+         E_C2 = E_D2_C2[:, other.ninputs:]
+ 
+-        T1 = eye(self.noutputs) + sign * D1 @ E_D2
++        T1 = eye(self.ninputs) + sign * D1 @ E_D2
+         T2 = eye(self.ninputs) + sign * E_D2 @ D1
+ 
+         A = concatenate(

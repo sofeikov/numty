@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _dlsim: xout buffer (n_states, n_out) instead of (n_out, n_states)
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -130,7 +131,7 @@
+     out_samples = int(np.floor(stoptime / sys_dt)) + 1
+ 
+     # Pre-build output arrays
+-    xout = np.zeros((out_samples, A.shape[0]))
++    xout = np.zeros((A.shape[0], out_samples))
+     yout = np.zeros((out_samples, C.shape[0]))
+     tout = np.linspace(0.0, stoptime, num=out_samples)
+ 

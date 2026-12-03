@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _parallel: B stacked with axis=1 instead of axis=0
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -257,7 +258,7 @@
+                                         other.A.shape[-1]))), axis=1),
+             concatenate((zeros((other.A.shape[0], self.A.shape[-1])),
+                          other.A), axis=1)), axis=0)
+-        B = concatenate((self.B, other.B), axis=0)
++        B = concatenate((self.B, other.B), axis=1)
+         C = concatenate((self.C, other.C), axis=1)
+         D = self.D + other.D
+ 

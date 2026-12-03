@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: control_update: x taken as inputs[n:] (n + m entries) instead of the last n
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -511,7 +512,7 @@
+     """Integrator dynamics of the nonlinear controller: C (x - xd)."""
+     # Split input into desired state, nominal input, and current state
+     xd_vec = inputs[0:sys_nstates]
+-    x_vec = inputs[-sys_nstates:]
++    x_vec = inputs[sys_nstates:]
+ 
+     # Compute the integral error in the xy coordinates
+     return C @ (x_vec - xd_vec)

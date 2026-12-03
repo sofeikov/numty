@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: TimeResponseData.states: SISO special case drops the state axis x[0, :, :] instead of the trace axis
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -360,7 +361,7 @@
+         # Special processing for SISO case: always retain state index
+         if self.issiso and self.ntraces == 1 and x.ndim == 3 and \
+              self.squeeze is not False:
+-            x = x[:, 0, :]
++            x = x[0, :, :]
+         return x
+ 
+     @property

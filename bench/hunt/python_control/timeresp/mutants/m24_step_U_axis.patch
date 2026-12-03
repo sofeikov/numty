@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: step_response: unit input written to the column U[:, i] instead of the row U[i, :]
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -674,7 +675,7 @@
+ 
+         # Create a set of single inputs system for simulation
+         U = np.zeros((sys.ninputs, T_arr.size))
+-        U[i, :] = np.ones_like(T_arr)
++        U[:, i] = np.ones_like(T_arr)
+ 
+         _, y, x, _ = _forced_response_arrays(sys, T_arr, U, X0)
+         inpidx = i if input is None else 0

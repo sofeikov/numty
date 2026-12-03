@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _refgain_matrices: reference block eye(ninputs, ni) instead of eye(ni, ninputs)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -583,7 +584,7 @@
+     else:
+         # Discrete time: summer
+         A_lqr = np.eye(C.shape[0])
+-    B_lqr = np.hstack([-np.eye(C.shape[0], sys_ninputs), C])
++    B_lqr = np.hstack([-np.eye(sys_ninputs, C.shape[0]), C])
+     C_lqr = -K[:, sys_nstates:]                     # integral gain (opt)
+     D_lqr = np.hstack([Kf, -K[:, :sys_nstates]])
+     return A_lqr, B_lqr, C_lqr, D_lqr

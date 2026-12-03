@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forced response: identity block of M sized n_states instead of n_inputs
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -555,7 +556,7 @@
+ 
+             M = np.block([[A * dt, B * dt, np.zeros((n_states, n_inputs))],
+                           [np.zeros((n_inputs, n_states + n_inputs)),
+-                           np.identity(n_inputs)],
++                           np.identity(n_states)],
+                           [np.zeros((n_inputs, n_states + 2 * n_inputs))]])
+             expM = expm(M)
+             Ad = expM[:n_states, :n_states]

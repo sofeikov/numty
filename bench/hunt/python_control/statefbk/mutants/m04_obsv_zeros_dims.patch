@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: obsv: buffer zeros((t*n, p)) instead of (t*p, n)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -323,7 +324,7 @@
+         t = n
+ 
+     # Construct the observability matrix
+-    obsv = np.zeros((t * p, n))
++    obsv = np.zeros((t * n, p))
+     obsv[:p, :] = C
+ 
+     for k in range(1, t):

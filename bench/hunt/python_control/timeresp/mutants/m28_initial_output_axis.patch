@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: initial_response: output selected as y[:, output] (a time sample) instead of y[output]
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -711,7 +712,7 @@
+     issiso = sys.issiso() or output is not None
+ 
+     # Select only the given output, if any
+-    yout = y if output is None else y[output]
++    yout = y if output is None else y[:, output]
+ 
+     # Store the response without an input
+     return TimeResponseData(

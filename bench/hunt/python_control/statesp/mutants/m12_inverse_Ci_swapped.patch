@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: inverse: Ci = -C @ Di (operands swapped)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -398,7 +399,7 @@
+         Di = np.linalg.inv(self.D)
+         Ai = self.A - self.B @ Di @ self.C
+         Bi = self.B @ Di
+-        Ci = -Di @ self.C
++        Ci = -self.C @ Di
+         return StateSpace(Ai, Bi, Ci, Di, self.dt)
+ 
+     # -- frequency response -------------------------------------------------

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forced response: Bd0 takes the first n_inputs rows instead of n_states
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -560,7 +561,7 @@
+             expM = expm(M)
+             Ad = expM[:n_states, :n_states]
+             Bd1 = expM[:n_states, n_states+n_inputs:]
+-            Bd0 = expM[:n_states, n_states:n_states + n_inputs] - Bd1
++            Bd0 = expM[:n_inputs, n_states:n_states + n_inputs] - Bd1
+ 
+             for i in range(1, n_steps):
+                 xout[:, i] = (Ad @ xout[:, i-1]

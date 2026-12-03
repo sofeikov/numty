@@ -1,0 +1,18 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _parallel: upper-right zero block built (n2, n1) instead of (n1, n2)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -253,8 +254,8 @@
+ 
+         # Concatenate the various arrays
+         A = concatenate((
+-            concatenate((self.A, zeros((self.A.shape[0],
+-                                        other.A.shape[-1]))), axis=1),
++            concatenate((self.A, zeros((other.A.shape[0],
++                                        self.A.shape[-1]))), axis=1),
+             concatenate((zeros((other.A.shape[0], self.A.shape[-1])),
+                          other.A), axis=1)), axis=0)
+         B = concatenate((self.B, other.B), axis=0)

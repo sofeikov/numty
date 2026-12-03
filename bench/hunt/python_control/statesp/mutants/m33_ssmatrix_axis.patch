@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _ssmatrix: 1-D input becomes a column for axis=1 and a row otherwise (swapped)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -107,7 +108,7 @@
+ 
+     elif ndim == 1:
+         # Passed a row or column vector
+-        shape2 = (1, shape[0]) if axis == 1 else (shape[0], 1)
++        shape2 = (shape[0], 1) if axis == 1 else (1, shape[0])
+ 
+     elif ndim == 0:
+         # Passed a constant; turn into a matrix

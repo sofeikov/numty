@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: horner: C @ xr + D.T (spurious .T on D)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -430,7 +431,7 @@
+         for idx, x_idx in enumerate(x):
+             try:
+                 xr = solve(x_idx * eye(self.nstates) - self.A, self.B)
+-                out[:, :, idx] = self.C @ xr + self.D
++                out[:, :, idx] = self.C @ xr + self.D.T
+             except LinAlgError:
+                 # Evaluating at a pole.
+                 out[:, :, idx] = complex(np.inf, np.nan)

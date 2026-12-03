@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _dlsim: state update uses dot(u, B) instead of dot(B, u)
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -145,7 +146,7 @@
+     # Simulate the system
+     for i in range(0, out_samples - 1):
+         xout[i+1, :] = (np.dot(A, xout[i, :]) +
+-                        np.dot(B, u_dt[i, :]))
++                        np.dot(u_dt[i, :], B))
+         yout[i, :] = (np.dot(C, xout[i, :]) +
+                       np.dot(D, u_dt[i, :]))
+ 

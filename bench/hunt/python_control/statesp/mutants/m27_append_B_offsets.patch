@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: append: second B block placed at [ninputs:, nstates:] (offsets swapped)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -608,7 +609,7 @@
+         A[:self.nstates, :self.nstates] = self.A
+         A[self.nstates:, self.nstates:] = other.A
+         B[:self.nstates, :self.ninputs] = self.B
+-        B[self.nstates:, self.ninputs:] = other.B
++        B[self.ninputs:, self.nstates:] = other.B
+         C[:self.noutputs, :self.nstates] = self.C
+         C[self.noutputs:, self.nstates:] = other.C
+         D[:self.noutputs, :self.ninputs] = self.D

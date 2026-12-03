@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: remove_useless_states: A has the states deleted twice along axis 0
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -172,7 +173,7 @@
+     useless = np.union1d(useless_1, useless_2)
+ 
+     # Remove the useless states.
+-    A_kept = np.delete(np.delete(A, useless, 0), useless, 1)
++    A_kept = np.delete(np.delete(A, useless, 0), useless, 0)
+     B_kept = np.delete(B, useless, 0)
+     C_kept = np.delete(C, useless, 1)
+     # NUMTY: each np.delete gives its own unknown size; that the same index

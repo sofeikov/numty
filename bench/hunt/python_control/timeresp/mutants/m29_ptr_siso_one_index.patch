@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _process_time_response: SISO multi-trace drops one axis instead of two
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -180,7 +181,7 @@
+     elif squeeze is None:
+         if issiso:
+             if signal.ndim == 3:
+-                signal = signal[0][0]   # remove input and output
++                signal = signal[0]   # remove input and output
+             else:
+                 signal = signal[0]      # remove input
+     else:

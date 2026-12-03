@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: __getitem__: D indexed [inpdx, :][:, outdx] (indices swapped)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -627,7 +628,7 @@
+ 
+         return StateSpace(
+             self.A, self.B[:, inpdx], self.C[outdx, :],
+-            self.D[outdx, :][:, inpdx], self.dt)
++            self.D[inpdx, :][:, outdx], self.dt)
+ 
+     # -- dynamics and output ------------------------------------------------
+ 

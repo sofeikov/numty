@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forced response: input sample read as the row U[i-1, :]
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -564,7 +565,7 @@
+ 
+             for i in range(1, n_steps):
+                 xout[:, i] = (Ad @ xout[:, i-1]
+-                              + Bd0 @ U_arr[:, i-1] + Bd1 @ U_arr[:, i])
++                              + Bd0 @ U_arr[i-1, :] + Bd1 @ U_arr[:, i])
+             yout = C @ xout + D @ U_arr
+         tout = T_arr
+ 

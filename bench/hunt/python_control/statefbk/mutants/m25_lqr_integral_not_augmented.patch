@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _lqr_integral: care called with A, B instead of the augmented matrices
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -402,7 +403,7 @@
+     N: F64["n+ni m"] | None, integral_action: F64["ni n"],
+ ) -> tuple[F64["m n+ni"], F64["n+ni n+ni"], Arr[C128, "n+ni"]]:
+     A_aug, B_aug = _augment(A, B, integral_action, discrete=False)
+-    X, L, G = care(A_aug, B_aug, Q, R, N, _Ss="N")
++    X, L, G = care(A, B, Q, R, N, _Ss="N")
+     return G, X, L
+ 
+ 
