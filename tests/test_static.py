@@ -6158,6 +6158,21 @@ def test_set_operations_give_one_unknown_axis() -> None:
     assert _run_fixture("set_ops_1d.py") == ["float64 int64"]
 
 
+def test_transpose_of_a_list_of_arrays() -> None:
+    # Issue 421: `np.transpose(rows)` of a `list[F64[N]]` was
+    # `ndarray[Any, Any]`, where `np.array(rows).T` was `(N, ?U)`.
+    result = run_mypy(FIXTURES / "transpose_list_of_arrays.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[N, ?U@13], {f64}" in got[13], result.stdout
+    assert f"numpy.ndarray[tuple[N, ?U@14], {f64}" in got[14], result.stdout
+    assert f"numpy.ndarray[tuple[M, N, ?U@15], {f64}" in got[15], result.stdout
+    assert f"numpy.ndarray[tuple[N, ?U@16, M], {f64}" in got[16], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19] and errors[19][0].endswith("[assignment]"), errors
+    assert _run_fixture("transpose_list_of_arrays.py") == ["(3, 2)"]
+
+
 def test_array_any_items() -> None:
     # `np.array` of rows or of a display with `Any` items next to a
     # certain scalar: one value per item, or numpy refuses the ragged
