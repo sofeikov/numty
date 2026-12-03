@@ -411,6 +411,25 @@ def test_known_gaps_are_narrow() -> None:
         assert not re.search(pattern, "np.zeros((2, 3)) + np.zeros((2, 3))")
 
 
+def test_squeeze_of_a_named_one_is_known_in_both_spellings(tmp_path: Path) -> None:
+    # Issue 351: squeeze keeps an axis written `N+1`, which numpy drops at
+    # N=0. The function and the method are the same decision; the method
+    # was reported as a wrong shape on seeds 101 to 125.
+    shape = ("N+1", "2*M+1")
+    cases = [
+        d.Case("np.squeeze(a0)", [("a0", "F64", shape)]),
+        d.Case("a0.squeeze()", [("a0", "F64", shape)]),
+    ]
+    findings, stats = d.check(cases, tmp_path)
+    assert not findings, "\n".join(str(f) for f in findings)
+    # Each spelling, under the assignment with N=0 and the one with M=0.
+    assert stats[d.NAMED_ONE] == 4, stats
+    # An axis argument is another call, and is not excused.
+    sizes = {"N": 0, "M": 5}
+    assert not d._squeeze_of_a_named_one(d.Case("a0.squeeze(axis=0)", [("a0", "F64", shape)]), sizes)
+    assert not d._squeeze_of_a_named_one(d.Case("a0.squeeze()", [("a0", "F64", ("N+2", "M"))]), sizes)
+
+
 # Expressions the oracle once caught numty getting wrong, pinned so they
 # stay fixed whatever the generator happens to produce. `raises` marks
 # the ones numpy rejects: numty must flag those rather than type them.
