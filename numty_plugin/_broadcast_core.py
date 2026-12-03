@@ -33,7 +33,7 @@ from ._reshape import (
     _any_rank_type, _construct_datetime_dtype, _construct_dtype, _datetime_kind, _dims_str, _dtype_fullname,
     _known_rank_parts, _promote_dtypes,
 )
-from ._builders import _default_dtype, _scalar_ret_name, _scalar_spec
+from ._builders import _default_dtype, _loose_dtype_name, _scalar_spec
 from ._reshape import _is_numpy_scalar
 from ._linalg import _scalar_family
 
@@ -45,21 +45,6 @@ _WEAK_KIND = {
     "builtins.float": "f",
     "builtins.complex": "c",
 }
-
-
-def _loose_dtype_name(dtype: Type) -> str | None:
-    """Canonical dtype name; np.intp reads as its 64-bit member (issue #223)."""
-    name = _dtype_fullname(dtype)
-    if name is not None:
-        return name
-    proper = get_proper_type(dtype)
-    if (
-        isinstance(proper, Instance)
-        and proper.type.fullname == DTYPE_FULLNAME
-        and proper.args
-    ):
-        return _scalar_ret_name(proper.args[0])
-    return None
 
 
 def _array_dtype(tp: Type) -> Type | None:

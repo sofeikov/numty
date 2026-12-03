@@ -642,7 +642,9 @@ across all operands, `linalg.solve` maps ints to `float64` and rejects
 `float16`, `np.angle` is `arctan2(0, z)` (`angle(int8)` is `float16`,
 `angle(bool)` is `float64`, `angle(complex64)` is `float32`), and
 reductions keep NumPy dtypes (`sum` of ints is `int64`, `mean` is
-`float64`, complex `std` is real).
+`float64`, complex `std` is real; `np.intp` reads as int64, so `np.sum`,
+`np.cumsum`, `np.cumprod` and `.cumsum()` of an `Intp[K]` array are
+int64 with the shape the reduction gives).
 A list or tuple display as an operand of an operator or a ufunc call is
 the array numpy makes of it: a flat display of Python numbers is `(len,)`
 in int64 or float64, not weak like a scalar (`x32 * [1.0, 2.0]` is
