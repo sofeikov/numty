@@ -3446,6 +3446,19 @@ def test_tensordot_size_mismatch() -> None:
     )
 
 
+def test_tensordot_later_pair_mismatch() -> None:
+    # The hook stopped at the first pair it could not decide (`N` against
+    # 3), so 2 against 3 in the next pair was not reported. Found by the
+    # differential oracle (seeds 126 to 225).
+    result = run_mypy(FIXTURES / "bad_tensordot_later_pair.py")
+    message = "tensordot contracted dimensions disagree: 2 vs 3  [numty-shape]"
+    assert _messages_by_line(result) == {11: [message], 12: [message]}, result.stdout
+    assert reveals_by_line(result) == {
+        13: '"numpy.ndarray[tuple[Literal[2], Literal[5]], numpy.dtype[numpy.float64]]"',
+        14: '"numpy.ndarray[Any, Any]"',
+    }, result.stdout
+
+
 def test_tensordot_axis_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_tensordot_axis.py"),

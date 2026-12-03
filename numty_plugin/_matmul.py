@@ -968,13 +968,18 @@ def tensordot_function_hook(ctx: FunctionContext) -> Type:
             contract.append((na, nb))
     drop_a = {i for i, _ in contract}
     drop_b = {j for _, j in contract}
+    # Every pair is looked at: a pair that cannot be decided (`N` against
+    # 3) leaves the result to the stubs, but a later pair that never fits
+    # (2 against 3) is still an error.
+    undecided = False
     for i, j in contract:
         matched, message = _contract_pair("tensordot", dims_a[i], dims_b[j], ctx, (dims_a, dims_b))
         if message is not None:
             ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
             return ctx.default_return_type
-        if not matched:
-            return ctx.default_return_type
+        undecided = undecided or not matched
+    if undecided:
+        return ctx.default_return_type
     out = [d for i, d in enumerate(dims_a) if i not in drop_a] + [
         d for j, d in enumerate(dims_b) if j not in drop_b
     ]
