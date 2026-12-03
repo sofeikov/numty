@@ -16,6 +16,7 @@ from ._forms import _LinForm, _form_has_unknown, _lin_add
 from ._heads import _record_index_on
 
 from ._types import (
+    _builder_fold_dim_expr,
     _dims_provably_ne, _report_mask_names, _report_names,
     _int_value, _dim_value, _dim_eq, _dim_add_const, _dim_add2, _dim_mul_const, _dim_div, _mul_dims,
     _fold_int, _ndarray_parts, _parts_or_unpack, _has_unpack, _ndarray_type, _shape_from_arg,
@@ -472,8 +473,12 @@ def _hook_pair(
     return "incomplete" if found is None else found[0]
 
 
-def _tile_reps(pair: tuple[Type, Expression | None]) -> list[int | None] | None:
-    """reps entries (None = unknown); None whole when absent or garbage."""
+def _tile_reps(ctx: FunctionContext, pair: tuple[Type, Expression | None]) -> list[int | Type | None] | None:
+    """reps entries (None = unknown); None whole when absent or garbage.
+
+    A count that is a size (a name, `a.shape[0]`, a local holding one)
+    is that size, as a builder reads it (issue 418).
+    """
     tp, expr = pair
     if _is_none_type(tp):
         return None
@@ -484,17 +489,19 @@ def _tile_reps(pair: tuple[Type, Expression | None]) -> list[int | None] | None:
             types = list(proper.items)
         else:
             types = [None] * len(expr.items)
-        out: list[int | None] = []
-        for e, t in zip(expr.items, types):
-            value = _fold_int(e)
+        out: list[int | Type | None] = []
+        for i, (e, t) in enumerate(zip(expr.items, types)):
+            value: int | Type | None = _fold_int(e)
             if value is None and t is not None and not _is_none_type(t):
                 dim = _dim_value(t)
                 value = dim if isinstance(dim, int) and not isinstance(dim, bool) else None
+            if value is None:
+                value = _builder_fold_dim_expr(ctx, e, i)
             out.append(value)
         return out
     proper = get_proper_type(tp)
     if isinstance(proper, TupleType):
-        out2: list[int | None] = []
+        out2: list[int | Type | None] = []
         for item in proper.items:
             if _is_none_type(item):
                 return None
@@ -506,7 +513,7 @@ def _tile_reps(pair: tuple[Type, Expression | None]) -> list[int | None] | None:
         value = _fold_int(expr)
     if isinstance(value, int) and not isinstance(value, bool):
         return [value]
-    return [None]
+    return [_builder_fold_dim_expr(ctx, expr, 0) if expr is not None else None]
 
 
 def tile_function_hook(ctx: FunctionContext) -> Type:
@@ -522,10 +529,10 @@ def tile_function_hook(ctx: FunctionContext) -> Type:
     if found == "incomplete" or found is None:
         return ctx.default_return_type
     assert not isinstance(found, str)
-    reps = _tile_reps(found)
+    reps = _tile_reps(ctx, found)
     if reps is None:
         return ctx.default_return_type
-    shown = "[" + ", ".join("?" if r is None else str(r) for r in reps) + "]"
+    shown = "[" + ", ".join(str(r) if isinstance(r, int) else "?" for r in reps) + "]"
     if any(isinstance(r, int) and r < 0 for r in reps):
         ctx.api.fail(f"tile reps must be non-negative, got {shown}", ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
@@ -538,6 +545,8 @@ def tile_function_hook(ctx: FunctionContext) -> Type:
     for i, (d, r) in enumerate(zip(eff, reps)):
         if isinstance(r, int):
             out.append(_dim_mul_const(ctx, "tile", i, d, r))
+        elif r is not None:
+            out.append(_mul_dims(ctx, "tile", i, [d, r]))
         else:
             out.append(_fresh_unknown(ctx, "tile", i))
     return _ndarray_type(ctx, out, dtype)
