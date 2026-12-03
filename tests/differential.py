@@ -93,7 +93,7 @@ KNOWN_GAPS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-# `np.squeeze` with no axis keeps an axis whose size is a name or a
+# `np.squeeze` or `.squeeze()` with no axis keeps an axis whose size is a name or a
 # formula over names: a named size is taken not to be 1 (issue 351).
 # numpy drops the axis under an assignment that makes it 1, which only a
 # formula reaches here (`N+1` at N=0; a bare name is never 1 in
@@ -211,8 +211,8 @@ _PROBE_SIZES = (1, 2, 3, 6)
 
 
 def _squeeze_of_a_named_one(case: "Case", sizes: dict[str, int]) -> bool:
-    """A `np.squeeze(a)` with no axis, where a named size of `a` is 1 under `sizes`."""
-    if not case.symbolic or not re.fullmatch(r"np\.squeeze\(a\d+\)", case.expr):
+    """A `np.squeeze(a)` or `a.squeeze()` with no axis, where a named size of `a` is 1 under `sizes`."""
+    if not case.symbolic or not re.fullmatch(r"np\.squeeze\(a\d+\)|a\d+\.squeeze\(\)", case.expr):
         return False
     for _, _, shape in case.params:
         for dim in shape:
