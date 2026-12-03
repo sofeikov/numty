@@ -765,6 +765,24 @@ def test_einsum_label_conflict() -> None:
     )
 
 
+def test_einsum_later_conflict() -> None:
+    # The solver stopped at the first label it could not decide (2
+    # against `M`), so ellipsis dims and later labels that never fit were
+    # not reported. Found by the differential oracle (seeds 126 to 225).
+    result = run_mypy(FIXTURES / "bad_einsum_later_conflict.py")
+    assert _messages_by_line(result) == {
+        11: [
+            "einsum ellipsis dimensions cannot broadcast: broadcast shapes disagree at trailing axis 0: "
+            "3 vs 2 (shapes (3,) vs (2,))  [numty-broadcast]"
+        ],
+        12: ["einsum label 'k' has conflicting sizes: 5 vs 4 (shapes (M, 5) vs (M, 4))  [numty-shape]"],
+    }, result.stdout
+    assert reveals_by_line(result) == {
+        13: '"Any"',
+        14: '"numpy.ndarray[tuple[Literal[3], Literal[2], Literal[2]], numpy.dtype[numpy.float64]]"',
+    }, result.stdout
+
+
 def test_einsum_rank_mismatch() -> None:
     # Issue 335: one error, with no [arg-type] follow-on per operand.
     assert_single_error(
