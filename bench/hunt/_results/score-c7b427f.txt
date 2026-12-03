@@ -1,0 +1,104 @@
+python_control/statesp: clean errors {'default': 0, 'names': 0}; real bugs 34/34 mutants; caught default 23, +names 0; silent 4 (caught 2)
+  [D] crash   m01_parallel_B_axis.py: _parallel: B stacked with axis=1 instead of axis=0
+  [D] crash   m02_parallel_C_axis.py: _parallel: C stacked with axis=0 instead of axis=1
+  [D] crash   m03_parallel_zeros_dims.py: _parallel: upper-right zero block built (n2, n1) instead of (n1, n2)
+  [D] crash   m04_series_BC_swapped.py: _series: coupling block other.C @ self.B instead of self.B @ other.C
+  [D] crash   m05_series_B_forgot_D.py: _series: lower B block is self.B, forgot @ other.D
+  [-] silent  m06_series_C_order.py: _series: C blocks in the wrong order (self.C first)
+  [D] crash   m07_series_D_swapped.py: _series: D = other.D @ self.D (operands swapped)
+  [D] crash   m08_mul_array_T.py: _mul_array: B = self.B @ other.T (spurious .T on the gain)
+  [D] crash   m09_rmul_array_swapped.py: _rmul_array: C = self.C @ other (operands swapped)
+  [D] silent  m10_add_array_T.py: _add_array: D = self.D + other.T (spurious .T)
+  [D] crash   m11_inverse_Bi_swapped.py: inverse: Bi = Di @ B (operands swapped)
+  [D] crash   m12_inverse_Ci_swapped.py: inverse: Ci = -C @ Di (operands swapped)
+  [D] crash   m13_horner_out_dims.py: horner: output buffer (n_inputs, n_outputs, n_freq), first two dims swapped
+  [D] crash   m14_horner_D_T.py: horner: C @ xr + D.T (spurious .T on D)
+  [D] crash   m15_horner_static_newaxis.py: horner: static gain D[np.newaxis, :, :] instead of D[:, :, np.newaxis]
+  [D] crash   m16_horner_eye_dim.py: horner: x * eye(ninputs) instead of eye(nstates)
+  [-] crash   m17_freq_squeeze_axis.py: _process_frequency_response: squeeze(out, axis=0) instead of the frequency axis 2
+  [D] crash   m18_feedback_F_swapped.py: feedback: F = I - sign * D1 @ D2 (operands swapped, (p, p) instead of (m, m))
+  [-] crash   m19_feedback_split_attr.py: feedback: E_D2 split at other.noutputs instead of other.ninputs
+  [D] crash   m20_feedback_T1_eye.py: feedback: T1 = eye(ninputs) + ... instead of eye(noutputs)
+  [D] crash   m21_feedback_A_block.py: feedback: upper-right A block uses E_D2 instead of E_C2
+  [D] crash   m22_feedback_C_axis.py: feedback: C stacked with axis=0 instead of axis=1
+  [D] crash   m23_feedback_D_swapped.py: feedback: D = T2 @ D1 (operands swapped)
+  [-] silent  m24_lft_F_blocks.py: lft: second block row of F in the wrong order
+  [-] crash   m25_lft_Bres_H.py: lft: Bres uses H11 where H21 belongs
+  [-] crash   m26_lft_D21_slice.py: lft: D21 takes the first rows of D instead of the last ny
+  [-] crash   m27_append_B_offsets.py: append: second B block placed at [ninputs:, nstates:] (offsets swapped)
+  [D] crash   m28_append_C_dims.py: append: C = zeros((n, p)) instead of (p, n)
+  [-] crash   m29_getitem_D_swapped.py: __getitem__: D indexed [inpdx, :][:, outdx] (indices swapped)
+  [-] crash   m30_getitem_B_axis.py: __getitem__: B[inpdx, :] selects rows (states) instead of input columns
+  [D] silent  m31_dynamics_no_reshape.py: dynamics: (B @ u) not flattened, (n,) + (n, 1) broadcasts to (n, n)
+  [D] crash   m32_output_B_for_D.py: output: C x + B u (B used where D belongs)
+  [-] crash   m33_ssmatrix_axis.py: _ssmatrix: 1-D input becomes a column for axis=1 and a row otherwise (swapped)
+  [-] crash   m34_remove_useless_axis.py: remove_useless_states: A has the states deleted twice along axis 0
+python_control/statefbk: clean errors {'default': 0, 'names': 0}; real bugs 34/34 mutants; caught default 23, +names 0; silent 6 (caught 4)
+  [D] crash   m01_ctrb_zeros_dims.py: ctrb: buffer zeros((t*m, n)) instead of (n, t*m)
+  [-] crash   m02_ctrb_dot_swapped.py: ctrb: next block computed as block @ A instead of A @ block
+  [-] crash   m03_ctrb_slice_offbyone.py: ctrb: target slice one column too wide
+  [D] crash   m04_obsv_zeros_dims.py: obsv: buffer zeros((t*n, p)) instead of (t*p, n)
+  [-] crash   m05_obsv_dot_swapped.py: obsv: next block computed as A @ block instead of block @ A
+  [-] crash   m06_obsv_init_axis.py: obsv: first block written to obsv[:, :p] (columns) instead of rows
+  [-] silent  m07_acker_last_column.py: place_acker: returns the last column K[:, -1:] instead of the last row
+  [-] silent  m08_acker_solve_swapped.py: place_acker: solve(pmat, ct) (arguments swapped, both square)
+  [D] crash   m09_care_K_noT.py: care: K = solve(R, B @ X) (forgot B.T)
+  [D] crash   m10_care_closed_loop_swapped.py: care: closed loop A - K @ B instead of A - B @ K
+  [D] crash   m11_care_S_noT.py: care: K = solve(R, B.T X + S) (forgot S.T)
+  [D] crash   m12_dare_G_lhs.py: dare: B X B.T + R instead of B.T X B + R
+  [D] crash   m13_dare_S_noT.py: dare: gain right-hand side adds S instead of S.T
+  [D] crash   m14_solve_care_G_order.py: _solve_care: G = R^-1 B.T @ B, (m, m), instead of B R^-1 B.T
+  [-] crash   m15_solve_care_H_noT.py: _solve_care: Hamiltonian lower-right block -At instead of -At.T
+  [D] crash   m16_solve_care_split_axis.py: _solve_care: U2 taken as columns n: instead of rows n:
+  [-] crash   m17_solve_dare_Z_swapped.py: _solve_dare: lower-left block Qt @ At^-T instead of At^-T @ Qt
+  [D] crash   m18_solve_care_S_noT.py: _solve_care: Qt = Q - S R^-1 S (forgot S.T)
+  [D] crash   m19_sylvester_kron_eye.py: _solve_sylvester: kron(eye(n), A) instead of kron(eye(m), A)
+  [D] silent  m20_sylvester_reshape_dims.py: _solve_sylvester: result reshaped to (m, n) instead of (n, m)
+  [D] crash   m21_dlyap_eye_dim.py: _solve_discrete_lyapunov: eye(n) instead of eye(n*n)
+  [D] crash   m22_augment_zeros_dims.py: _augment: continuous upper-right zero block (ni, n) instead of (n, ni)
+  [D] crash   m23_augment_B_hstack.py: _augment: B_aug built with hstack instead of vstack
+  [D] crash   m24_augment_discrete_eye.py: _augment: discrete summer block eye(nstates) instead of eye(nintegrators)
+  [D] crash   m25_lqr_integral_not_augmented.py: _lqr_integral: care called with A, B instead of the augmented matrices
+  [D] crash   m26_dlqr_N_default_dims.py: _dlqr_plain: default N zeros((m, n)) instead of (n, m)
+  [-] crash   m27_control_output_K_half.py: control_output: state error multiplied by the integral half K[:, n:]
+  [-] crash   m28_control_output_ud_start.py: control_output: ud slice starts at ninputs instead of nstates
+  [-] crash   m29_control_update_x_slice.py: control_update: x taken as inputs[n:] (n + m entries) instead of the last n
+  [D] silent  m30_trajgen_B_zeros.py: _trajgen_matrices: ud block of B has nstates columns instead of ninputs
+  [D] crash   m31_trajgen_D_eye.py: _trajgen_matrices: ud block of D is eye(nstates) instead of eye(ninputs)
+  [D] silent  m32_trajgen_C_half.py: _trajgen_matrices: C_lqr takes the proportional half K[:, :n]
+  [D] crash   m33_refgain_B_eye.py: _refgain_matrices: reference block eye(ninputs, ni) instead of eye(ni, ninputs)
+  [D] silent  m34_refgain_D_full_K.py: _refgain_matrices: D = hstack([Kf, -K]) with all n+ni columns of K (the 0.10.2 release code)
+python_control/timeresp: clean errors {'default': 0, 'names': 0}; real bugs 32/32 mutants; caught default 17, +names 0; silent 5 (caught 0)
+  [D] crash   m01_dlsim_xout_dims.py: _dlsim: xout buffer (n_states, n_out) instead of (n_out, n_states)
+  [D] crash   m02_dlsim_yout_cols.py: _dlsim: yout buffer has C.shape[1] (states) columns instead of outputs
+  [D] crash   m03_dlsim_Bu_swapped.py: _dlsim: state update uses dot(u, B) instead of dot(B, u)
+  [-] crash   m04_dlsim_u_axis.py: _dlsim: input j read as the row u[j, :] instead of the column u[:, j]
+  [D] crash   m05_dlsim_y_D_state.py: _dlsim: output uses dot(D, x) instead of dot(D, u)
+  [D] crash   m06_fr_xout_dims.py: forced response: xout buffer (n_steps, n_states)
+  [D] crash   m07_fr_x0_axis.py: forced response: initial state written to the row xout[0, :]
+  [D] crash   m08_fr_yout_transposed.py: forced response (zero input): yout = xout.T @ C.T, time first
+  [D] crash   m09_fr_expAdt_axis.py: forced response (zero input): steps along rows, xout[i, :] = expAdt @ xout[i-1, :]
+  [D] crash   m10_fr_M_zero_block.py: forced response: zero block of M (n_inputs, n_states), missing the n_inputs columns
+  [D] crash   m11_fr_M_identity.py: forced response: identity block of M sized n_states instead of n_inputs
+  [D] crash   m12_fr_Bd1_slice.py: forced response: Bd1 slice starts at n_states (2*n_inputs columns)
+  [D] crash   m13_fr_Bd0_rows.py: forced response: Bd0 takes the first n_inputs rows instead of n_states
+  [-] silent  m14_fr_Ad_offset.py: forced response: Ad taken from an offset (n_states, n_states) block of expM
+  [D] crash   m15_fr_U_index_axis.py: forced response: input sample read as the row U[i-1, :]
+  [D] crash   m16_fr_yout_D_T.py: forced response: yout = C x + D.T u (spurious .T on D)
+  [D] crash   m17_fr_dlsim_U_no_transpose.py: forced response (discrete): U passed to dlsim without the transpose
+  [D] crash   m18_fr_discrete_x_no_transpose.py: forced response (discrete): xout not transposed back to (n_states, n_steps)
+  [-] crash   m19_fr_legal_shapes_U.py: forced response: legal U shape (n_steps, n_inputs) for a multi-input system
+  [-] crash   m20_fr_legal_shapes_X0.py: forced response: X0 checked against n_inputs instead of n_states
+  [-] crash   m21_step_yout_dims.py: step_response: yout buffer (n_inputs, n_outputs, n_steps)
+  [-] crash   m22_step_xout_dims.py: step_response: xout buffer sized by noutputs instead of nstates
+  [-] crash   m23_step_trace_axis.py: step_response: trace written to yout[inpidx, :, :] instead of yout[:, inpidx, :]
+  [D] crash   m24_step_U_axis.py: step_response: unit input written to the column U[:, i] instead of the row U[i, :]
+  [-] crash   m25_step_x_gets_y.py: step_response: xout trace filled with the outputs y
+  [-] crash   m26_impulse_X0_row.py: impulse_response: X0 = B[i, :] (a row of B, n_inputs long) instead of the column B[:, i]
+  [-] silent  m27_impulse_pulse_index.py: impulse_response: discrete pulse written to U[0, i] instead of U[i, 0]
+  [-] crash   m28_initial_output_axis.py: initial_response: output selected as y[:, output] (a time sample) instead of y[output]
+  [-] silent  m29_ptr_siso_one_index.py: _process_time_response: SISO multi-trace drops one axis instead of two
+  [-] silent  m30_ptr_roll_direction.py: _process_time_response: transpose rolls the axes the wrong way
+  [-] crash   m31_trd_ntraces_swapped.py: TimeResponseData: noutputs and ntraces read from the swapped axes of a 3-D y
+  [-] silent  m32_states_siso_axis.py: TimeResponseData.states: SISO special case drops the state axis x[0, :, :] instead of the trace axis
+
