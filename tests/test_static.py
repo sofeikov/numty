@@ -7579,6 +7579,63 @@ def test_arange_int_bounds() -> None:
     assert _run_fixture("arange_int_bounds.py") == ["(3,) (3,) (0,)"]
 
 
+# A size behind a `*Ts` in a formal was read at its index in the formal, so
+# it came from the right axis of the argument only where `*Ts` stood for one
+# axis. Found by the differential oracle (seeds 101 to 125).
+def test_ts_callsite_axes_ok() -> None:
+    result = run_mypy(FIXTURES / "ts_callsite_axes_ok.py")
+    assert result.returncode == 0, result.stdout
+
+    def arr(shape: str) -> str:
+        return f'"{_ND}[tuple[{shape}], {_F64}]"'
+
+    def lit(*sizes: int) -> str:
+        return arr(", ".join(f"Literal[{size}]" for size in sizes))
+
+    assert reveals_by_line(result) == {
+        23: lit(7, 4),
+        24: lit(2, 7, 4),
+        25: lit(2, 6, 7, 4),
+        26: lit(8, 8),
+        27: lit(2, 6, 8, 8),
+        28: lit(8),
+        29: lit(2, 6, 4, 14),
+        30: lit(7, 8),
+        31: lit(7, 6, 4, 4),
+        35: arr("B, A"),
+        36: arr("Literal[5], Literal[6], B+1, 2*A"),
+        37: arr("A, 2*B"),
+        38: arr("A"),
+        39: arr("Literal[5], Literal[6], A"),
+        40: arr("Literal[5], A"),
+        # The argument has a `*Us` of its own: counted from its end.
+        41: arr("*Us, B, A"),
+        42: arr("*Us, A, 2*B"),
+    }, result.stdout
+
+
+def test_ts_callsite_axes_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_ts_callsite_axes.py")
+
+    def names(first: str, second: str, a: str, b: str) -> str:
+        return f"call-site binding of 'N' ({first}, and {second}): {a} and {b} are different names  [numty-names]"
+
+    def formula(k_axis: int) -> str:
+        return (
+            f"call-site shape conflict for 'K': K = 4 (argument 'x', axis {k_axis}) makes K+2 equal 6, "
+            f"not 7 (argument 'x', axis {k_axis + 1})  [numty-callsite]"
+        )
+
+    assert _messages_by_line(result) == {
+        19: [names("argument 'x', axis 1", "argument 'y', axis 0", "B", "A")],
+        20: [names("argument 'x', axis 3", "argument 'y', axis 0", "B", "A")],
+        21: [names("argument 'x', axis 0", "argument 'x', axis 1", "A", "B")],
+        22: [names("argument 'x', axis 2", "argument 'x', axis 3", "A", "B")],
+        23: [formula(0)],
+        24: [formula(2)],
+    }, result.stdout
+
+
 # Issue 355: the call-site check missed a conflict next to an `int` axis or
 # in a union-of-heads formal, read an overload item mypy did not select, and
 # a free name in the callee's return turned `int` + name into `object`.

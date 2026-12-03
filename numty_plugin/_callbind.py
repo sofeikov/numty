@@ -7,6 +7,8 @@ function-local facade import is used only for a monkeypatch seam
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from mypy.expandtype import expand_type
 from mypy.maptype import map_instance_to_supertype
 from mypy.nodes import ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, Expression, ListExpr, StarExpr, TupleExpr
@@ -98,6 +100,44 @@ def _strip_optional(tp: Type) -> Type:
 _SEQUENCE_FULLNAMES = frozenset(
     {"builtins.list", "collections.abc.Sequence", "typing.Sequence"}
 )
+
+
+def _actual_axes(formal: Type, adims: Sequence[int | Type]) -> dict[int, int]:
+    """Formal dim index -> the axis of the actual it stands for.
+
+    The same index, unless the formal has a `*Ts`: the dims behind it
+    are counted from the end of the actual. `x: F64[*Ts, K, N]` given a
+    `(4, 7)` array has `K` on axis 0, and given `(2, 6, 4, 7)` on axis
+    2; read at index 1, `K` was right only where `*Ts` stood for one
+    axis. An actual with a `*Ts` of its own has no known rank: its dims
+    before that are counted from the start and those after it from the
+    end.
+    """
+    parts = _parts_or_unpack(formal)
+    if parts is None:
+        stripped = _strip_optional(formal)
+        parts = _parts_or_unpack(stripped) if stripped is not formal else None
+    if parts is None:
+        return {}
+    fdims = parts[0]
+
+    def unpack_at(dims: Sequence[int | Type]) -> int | None:
+        for k, d in enumerate(dims):
+            if not isinstance(d, int) and isinstance(get_proper_type(d), UnpackType):
+                return k
+        return None
+
+    f_at, a_at = unpack_at(fdims), unpack_at(adims)
+    if f_at is None:
+        return {k: k for k in range(min(len(fdims), len(adims)))}
+    behind = len(fdims) - f_at - 1
+    if a_at is None and len(adims) < f_at + behind:
+        return {}
+    head = f_at if a_at is None else min(f_at, a_at)
+    tail = behind if a_at is None else min(behind, len(adims) - a_at - 1)
+    axes = {k: k for k in range(head)}
+    axes.update({len(fdims) - 1 - j: len(adims) - 1 - j for j in range(tail)})
+    return axes
 
 
 def _sequence_element(tp: Type) -> Type | None:
@@ -570,12 +610,13 @@ def _callsite_expr_bindings(
         if parts is None:
             continue
         adims, _ = parts
+        axes = _actual_axes(sig.arg_types[i], adims)
         for dim, tvar in positions:
-            if dim >= len(adims):
+            if dim not in axes:
                 continue
             # For *Ts formals the unpack itself sits in the dims list;
             # a formal Ts never binds like a sized dim (issue #185).
-            adim = adims[dim]
+            adim = adims[axes[dim]]
             if not isinstance(adim, int) and isinstance(
                 get_proper_type(adim), UnpackType
             ):

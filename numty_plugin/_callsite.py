@@ -19,12 +19,12 @@ from ._exprs import _expr_str, _form_of, _iter_tvarlikes, _short_var
 from ._forms import _LinForm, _form_has_unknown, _forms_provably_ne
 from ._indexing import _recorded_for_operand
 from ._types import (
-    INT_FULLNAME, NDARRAY_FULLNAME, _dim_str, _dim_value, _dims_provably_ne,
+    INT_FULLNAME, NDARRAY_FULLNAME, _dim_str, _dim_value, _dims_provably_ne, _has_unpack,
     _info_mentions_array, _names_enabled, _ndarray_parts, _parts_or_unpack,
     _report_mask_names, _report_names,
 )
 from ._callbind import (
-    ActualOverrides, _actual_type, _arg_phrase, _formal_name, _shape_tvar_formals, _strip_optional,
+    ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _shape_tvar_formals, _strip_optional,
     _where,
 )
 from ._reshape import _is_plain_int, _known_rank_parts, _scalar_key
@@ -216,13 +216,14 @@ def _report_call_site_names(
             if actual is None:
                 continue
             name = _formal_name(sig, i)
+            axes = _actual_axes(sig.arg_types[i], actual[0])
             for dim, tvar in positions:
-                if dim >= len(actual[0]):
+                if dim not in axes:
                     continue
-                adim = actual[0][dim]
+                adim = actual[0][axes[dim]]
                 if isinstance(adim, int):
                     continue
-                check(tvar, name, dim, adim)
+                check(tvar, name, axes[dim], adim)
         _report_formula_bindings(sig, ctx, overrides)
     except Exception:
         _swallowed(ctx, "_report_call_site_names")
@@ -240,14 +241,17 @@ def _sized_positions(formal: Type, actual: Type) -> list[tuple[int, TypeVarType,
         parts = _parts_or_unpack(stripped) if stripped is not formal else None
     if parts is not None:
         have = _parts_or_unpack(actual)
-        if have is None or len(have[0]) != len(parts[0]):
+        if have is None or (len(have[0]) != len(parts[0]) and not _has_unpack(parts[0])):
             return []
-        return [
-            (axis, tvar, adim)
-            for axis, (tvar, adim) in enumerate(zip(parts[0], have[0]))
-            if isinstance(tvar, TypeVarType)
-            and (isinstance(adim, int) or not isinstance(get_proper_type(adim), UnpackType))
-        ]
+        axes = _actual_axes(formal, have[0])
+        out: list[tuple[int, TypeVarType, int | Type]] = []
+        for dim, tvar in enumerate(parts[0]):
+            if not isinstance(tvar, TypeVarType) or dim not in axes:
+                continue
+            adim = have[0][axes[dim]]
+            if isinstance(adim, int) or not isinstance(get_proper_type(adim), UnpackType):
+                out.append((axes[dim], tvar, adim))
+        return out
     inst = get_proper_type(_strip_optional(formal))
     have_inst = get_proper_type(actual)
     if (
