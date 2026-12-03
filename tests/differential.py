@@ -100,7 +100,17 @@ KNOWN_GAPS: tuple[tuple[str, str, str], ...] = (
 # formula reaches here (`N+1` at N=0; a bare name is never 1 in
 # SIZE_ASSIGNMENTS). That is the decision, not a wrong answer, so it is
 # counted under this key. Any other wrong shape from squeeze still fails.
+# `np.cov` squeezes its result, so a named count of
+# variables that is 1 is the same decision: `(N+1, M)` is `(N+1, N+1)`,
+# and `()` in numpy at N=0.
 NAMED_ONE = "known gap: squeeze keeps a named size that is 1"
+
+# A rejection under every size from `_PROBE_SIZES` that some named size of
+# 0 lifts (`U8[M, P, P].reshape((3 * M,))` needs P*P to be 3, or M to be
+# 0). numty takes a named size to be 0 or more, so it cannot call the
+# line an error, and a proof for sizes of 1 or more is number theory
+# neither numty nor shaperules has. Counted under this key, not failed.
+ZERO_FIT = "known gap: fits only when a named size is 0"
 
 # A symbolic dim that comes out negative under a size assignment (`N-1`
 # at N=0, from `a[1:]`) is counted under this key, not failed, whether
@@ -207,16 +217,28 @@ def _distinct_names(case: "Case") -> list[str]:
 # The sizes each name takes when a silent rejection is probed. 1 to 3 tell
 # "never works" from "works when two names are equal". 6 is there for the
 # reshape targets: `F64[P].reshape((-1, 2, 3))` works when 6 divides `P`,
-# which no size from 1 to 3 does, so the probe called it a miss.
-_PROBE_SIZES = (1, 2, 3, 6)
+# which no size from 1 to 3 does, so the probe called it a miss. 9 is the
+# same for a square: `U8[N, N].reshape((N, 3, 3, -1))` works when 9 divides
+# `N`.
+_PROBE_SIZES = (1, 2, 3, 6, 9)
 
 
 def _squeeze_of_a_named_one(case: "Case", sizes: dict[str, int]) -> bool:
-    """A `np.squeeze(a)` or `a.squeeze()` with no axis, where a named size of `a` is 1 under `sizes`."""
-    if not case.symbolic or not re.fullmatch(r"np\.squeeze\(a\d+\)|a\d+\.squeeze\(\)", case.expr):
+    """A squeeze of `a` where a named size of `a` is 1 under `sizes`.
+
+    `np.squeeze(a)` or `a.squeeze()` with no axis, for any axis of `a`;
+    `np.cov(a)`, for the first (the variables).
+    """
+    if not case.symbolic:
+        return False
+    if re.fullmatch(r"np\.squeeze\(a\d+\)|a\d+\.squeeze\(\)", case.expr):
+        axes = None
+    elif re.fullmatch(r"np\.cov\(a\d+\)", case.expr):
+        axes = 1
+    else:
         return False
     for _, _, shape in case.params:
-        for dim in shape:
+        for dim in shape[:axes]:
             if isinstance(dim, str) and dim != TS_DIM and _dim_size(dim, sizes) == 1:
                 return True
     return False
@@ -272,7 +294,18 @@ def _always_raises(case: "Case") -> bool:
     names = _distinct_names(case)
     if not names:
         return True
-    for combo in itertools.product(_PROBE_SIZES, repeat=len(names)):
+    return _raises_under_all(case, names, _PROBE_SIZES)
+
+
+def _fits_at_zero(case: "Case") -> bool:
+    """True when `case`, which `_always_raises`, works once a named size may be 0."""
+    names = _distinct_names(case)
+    return bool(names) and not _raises_under_all(case, names, (0, *_PROBE_SIZES))
+
+
+def _raises_under_all(case: "Case", names: list[str], probe: tuple[int, ...]) -> bool:
+    """True when numpy rejects `case` for every assignment of `probe` sizes to `names`."""
+    for combo in itertools.product(probe, repeat=len(names)):
         mapping = dict(zip(names, combo))
         try:
             ns = case.runtime_namespace(mapping, ())
@@ -2176,6 +2209,9 @@ def check(
                 return
         if kind == "WRONG_SHAPE" and _squeeze_of_a_named_one(case, sizes):
             count(NAMED_ONE)
+            return
+        if kind == "MISSED_ERROR" and case.symbolic and _fits_at_zero(case):
+            count(ZERO_FIT)
             return
         shown = sizes if case.symbolic else None
         ts_shown: tuple[int, ...] | None = ts_prefix if case.has_ts else None

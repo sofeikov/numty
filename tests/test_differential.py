@@ -456,6 +456,42 @@ def test_squeeze_of_a_named_one_is_known_in_both_spellings(tmp_path: Path) -> No
     assert not d._squeeze_of_a_named_one(d.Case("a0.squeeze()", [("a0", "F64", ("N+2", "M"))]), sizes)
 
 
+def test_cov_of_one_named_variable_is_the_squeeze_decision(tmp_path: Path) -> None:
+    # Seeds 140 and 199: np.cov squeezes its result, so `N+1` variables at
+    # N=0 give `()` where numty says `(N+1, N+1)`. Only the first axis counts.
+    cases = [
+        d.Case("np.cov(a0)", [("a0", "F32", ("N+1", "M"))]),
+        d.Case("np.cov(a0)", [("a0", "I64", ("N+1", "N+2"))]),
+    ]
+    findings, stats = d.check(cases, tmp_path)
+    assert not findings, "\n".join(str(f) for f in findings)
+    assert stats[d.NAMED_ONE] == 2, stats
+    sizes = {"N": 0, "M": 5}
+    assert not d._squeeze_of_a_named_one(d.Case("np.cov(a0)", [("a0", "F64", ("M", "N+1"))]), sizes)
+    assert not d._squeeze_of_a_named_one(d.Case("np.cov(a0, a0)", [("a0", "F64", ("N+1", "M"))]), sizes)
+
+
+def test_a_reshape_that_fits_at_nine_is_not_a_miss(tmp_path: Path) -> None:
+    # Seed 141: N*N elements into (N, 3, 3, -1) work when 9 divides N,
+    # which no probe size up to 6 does.
+    case = d.Case("a0.reshape((*a1.shape, -1))", [("a0", "U8", ("N", "N")), ("a1", "F64", ("N", 3, 3))])
+    assert not d._always_raises(case)
+    findings, _ = d.check([case], tmp_path)
+    assert not findings, "\n".join(str(f) for f in findings)
+
+
+def test_a_fit_at_size_zero_only_is_counted(tmp_path: Path) -> None:
+    # Seed 207: M*P*P elements into (3*M,) need P*P to be 3, or M to be 0.
+    case = d.Case("a0.reshape((a1.size,))", [("a0", "U8", ("M", "P", "P")), ("a1", "U8", ("M", 3))])
+    assert d._always_raises(case) and d._fits_at_zero(case)
+    findings, stats = d.check([case], tmp_path)
+    assert not findings, "\n".join(str(f) for f in findings)
+    assert stats[d.ZERO_FIT] >= 1, stats
+    # A rejection that no size lifts is still a miss.
+    never = d.Case("a0.reshape((7,))", [("a0", "F64", (2, "N", 2))])
+    assert d._always_raises(never) and not d._fits_at_zero(never)
+
+
 # Expressions the oracle once caught numty getting wrong, pinned so they
 # stay fixed whatever the generator happens to produce. `raises` marks
 # the ones numpy rejects: numty must flag those rather than type them.
