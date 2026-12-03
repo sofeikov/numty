@@ -107,7 +107,7 @@ from ._indexing import (
 from ._arrays import asarray_function_hook
 from ._interp import interp_function_hook
 from ._broadcast import (
-    angle_function_hook, broadcast_method_hook, broadcast_to_function_hook,
+    angle_function_hook, broadcast_method_hook, broadcast_to_function_hook, real_if_close_function_hook,
     clip_function_hook, clip_method_hook, compare_method_hook, divmod_function_hook,
     divmod_method_hook, floordiv_mod_pow_method_hook, inplace_method_hook, isclose_function_hook,
     logical_method_hook, round_function_hook, round_method_hook, subtract_method_hook,
@@ -1924,6 +1924,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "imag": partial(ufunc_function_hook, like="absolute"),
             "real": partial(ufunc_function_hook, like="absolute"),
             "nan_to_num": copy_function_hook,
+            "real_if_close": real_if_close_function_hook,
         },
         "numpy.lib._ufunclike_impl": {
             "isneginf": partial(ufunc_function_hook, like="isinf"),

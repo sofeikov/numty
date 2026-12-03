@@ -1081,6 +1081,18 @@ def test_einsum_literal_one_label_broadcasts_against_a_size() -> None:
     assert "einsum label 'n' has conflicting sizes: 1 vs 3" in errors[22][0], errors
 
 
+def test_real_if_close_keeps_the_shape() -> None:
+    # Issue 421: `np.real_if_close(a)` was `ndarray[Any, Any]`.
+    result = run_mypy(FIXTURES / "real_if_close_shape.py")
+    got = reveals_by_line(result)
+    # A complex input is real or complex by its values: the dtype is open.
+    assert got[13].endswith('"numpy.ndarray[tuple[K], Any]"'), result.stdout
+    assert "numpy.ndarray[tuple[K, K], numpy.dtype[numpy.float64]]" in got[14], result.stdout
+    assert got[15].endswith('"numpy.ndarray[tuple[K, K], Any]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [16] and errors[16][0].endswith("[return-value]"), errors
+
+
 def test_percentile_axis_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_percentile_axis.py"),
