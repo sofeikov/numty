@@ -3017,6 +3017,23 @@ def test_broadcast_to_named_sizes_keep_the_target() -> None:
     assert errors[34][0].endswith("[numty-shape]"), errors
 
 
+def test_trace_sums_the_first_two_axes() -> None:
+    # Issue 412: `np.trace(a)` and `a.trace()` were `Any`.
+    result = run_mypy(FIXTURES / "trace_result.py")
+    got = reveals_by_line(result)
+    for line in (13, 14, 15):
+        assert got[line].endswith('"numpy.float64"'), result.stdout
+    for line in (16, 17):
+        assert "numpy.ndarray[tuple[N], numpy.dtype[numpy.float64]]" in got[line], result.stdout
+    # Integers sum to int64, as np.sum does.
+    assert "numpy.signedinteger[" in got[18] and "ndarray" not in got[18], result.stdout
+    # Written axes are left to the stubs.
+    assert got[19].endswith('"Any"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20] and errors[20][0].endswith("[assignment]"), errors
+    assert _run_fixture("trace_result.py") == ["(3,) int64"]
+
+
 def test_provable_linear_mismatch() -> None:
     # Issue #32: same-var different-const dims (N vs N-1 from np.diff,
     # N vs N+2 from np.pad) are provably unequal, so broadcast/matmul/
