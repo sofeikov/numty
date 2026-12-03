@@ -4,6 +4,7 @@ A function-local facade import is used only for a monkeypatch seam (_LAZY_SEAMS)
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 
 from mypy.nodes import (
@@ -422,10 +423,16 @@ def _solve_reshape(
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        kept = _reshape_kept_axes(dims_old, raw)
+        # The literal sizes alone can refuse it when every name of the
+        # input is also asked for: 3 elements into `(3, 3, M, -1)` need
+        # 9*M to divide 3, and `(6, N)` into `(4, N, K, -1)` needs 4*K to
+        # divide 6. No size does that, and a size of 0 leaves -1 with no
+        # one value.
+        literal_clash = (known == 0 or size_old % known != 0) and not (Counter(old_vars) - Counter(new_vars))
+        kept = None if literal_clash else _reshape_kept_axes(dims_old, raw)
         if kept is not None:
             return _ndarray_type(ctx, kept, dtype)
-        if old_vars != new_vars:
+        if old_vars != new_vars and not literal_clash:
             # The inferred dim would absorb a symbolic size (N * 50 is not
             # expressible): track it with a fresh unknown instead of
             # bailing. Requested ints stay (they hold by construction);
@@ -438,7 +445,7 @@ def _solve_reshape(
         if known == 0 or size_old % known != 0:
             detail = (
                 f"(shape {_dims_str(dims_old)} vs {raw_str})"
-                if old_vars
+                if old_vars or new_vars
                 else f"(shape {raw_str})"
             )
             ctx.api.fail(

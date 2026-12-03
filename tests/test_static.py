@@ -7636,6 +7636,33 @@ def test_ts_callsite_axes_catch() -> None:
     }, result.stdout
 
 
+# 3 elements into `(3, 3, M, -1)`: 9*M never divides 3, so numpy raises for
+# every M, and the -1 was a fresh unknown. Found by the differential oracle
+# (seeds 101 to 125) as `np.reshape(a0, (*a1.shape, -1))`.
+def test_reshape_literal_sizes_never_divide() -> None:
+    result = run_mypy(FIXTURES / "bad_reshape_literal_names.py")
+    prefix = "reshape cannot infer -1: total size "
+    assert _messages_by_line(result) == {
+        13: [prefix + "3 is not divisible by 9 (shape (3,) vs (3, 3, M, -1))  [numty-shape]"],
+        14: [prefix + "3 is not divisible by 2 (shape (3,) vs (2, M, -1))  [numty-shape]"],
+        15: [prefix + "12 is not divisible by 5 (shape (12,) vs (M, 5, -1))  [numty-shape]"],
+        16: [prefix + "6 is not divisible by 4 (shape (6, N) vs (4, N, K, -1))  [numty-shape]"],
+    }, result.stdout
+    u8 = "numpy.dtype[numpy.unsignedinteger[numpy._typing._nbit_base._8Bit]]"
+    # Some size makes these fit, so nothing is said.
+    assert reveals_by_line(result) == {
+        20: f'"{_ND}[tuple[M, ?U@20], {u8}]"',
+        21: f'"{_ND}[tuple[M, Literal[4], ?U@21], {u8}]"',
+        22: f'"{_ND}[tuple[Literal[4], K, ?U@22], {u8}]"',
+        23: f'"{_ND}[tuple[Literal[3], N, Literal[2]], {u8}]"',
+    }, result.stdout
+    # numpy refuses the four calls for each of these sizes, 0 included.
+    assert _run_fixture("bad_reshape_literal_names.py") == [
+        *(f"{m} ValueError ValueError ValueError ValueError" for m in (0, 1, 2, 3, 4, 6, 12)),
+        "(3, 1) (3, 4, 1) (4, 1, 3)",
+    ]
+
+
 # Issue 355: the call-site check missed a conflict next to an `int` axis or
 # in a union-of-heads formal, read an overload item mypy did not select, and
 # a free name in the callee's return turned `int` + name into `object`.
