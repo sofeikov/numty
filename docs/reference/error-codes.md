@@ -103,6 +103,9 @@ error: assignment of shape (A,) into target of shape (B,): A and B are different
 error: concatenate dimension 0 (shapes (A, B) vs (B, A)): A and B are different names  [numty-names]
 ```
 
+When a side is a formula the report ends in `different sizes`:
+`N and N*N are different sizes`.
+
 It covers a broadcast (operators, comparisons, ufuncs, `where`), a
 boolean mask, an indexed assignment, `concatenate` and `stack`, a
 contraction (`@`, `matmul`, `dot` and `ndarray.dot`, `inner`,

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _swallowed
 from ._types import (
-    INT_FULLNAME, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve, _fold_int,
+    INT_FULLNAME, _differ_as, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve, _fold_int,
     _has_unpack, _int_value, _named_sizes_differ, _names_enabled, _ndarray_parts, _ndarray_type,
     _parts_or_unpack, _report_mask_names,
     _report_names, _scalar_union_members, _union_members,
@@ -1074,7 +1074,7 @@ def _check_index_positions(
             if isinstance(proper_size, TypeVarType) and proper_size.name != recorded:
                 ctx.api.fail(
                     f"index positions on axis {axis} (shape {_dims_str(dims)}): "
-                    f"{recorded} and {_dim_str(size)} are different names",
+                    f"{recorded} and {_dim_str(size)} are {_differ_as(recorded, _dim_str(size))}",
                     ctx.context,
                     code=NUMTY_NAMES,
                 )

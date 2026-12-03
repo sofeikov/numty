@@ -5967,7 +5967,7 @@ def test_bad_dtype_generic_shapes() -> None:
     assert all(len(texts) == 1 for texts in messages.values()), result.stdout
     for line in (13, 14, 16):
         assert messages[line] == ["matmul inner dimensions disagree: n vs n-1  [numty-shape]"], result.stdout
-    assert messages[15][0].endswith("2*n and n are different names  [numty-names]"), result.stdout
+    assert messages[15][0].endswith("2*n and n are different sizes  [numty-names]"), result.stdout
     assert messages[19] == [
         'Arr dtype "U" must be a TypeVar whose values are numpy scalar types'
         ' (e.g. TypeVar("T", np.float64, np.complex128))  [numty-annotation]'
@@ -6256,7 +6256,7 @@ def test_names_opt_in() -> None:
         "B and A are different names",
         29: "broadcast at trailing axis 0 (shapes (A,) vs (B,)): A and B are different names",
         31: "broadcast at trailing axis 0 (shapes (?U@18,) vs (A,)): ?U@18 and A are different names",
-        34: "broadcast at trailing axis 0 (shapes (B-1,) vs (A,)): B-1 and A are different names",
+        34: "broadcast at trailing axis 0 (shapes (B-1,) vs (A,)): B-1 and A are different sizes",
     }
     assert sorted(errors) == sorted([*expected, 30]), on.stdout
     for line, message in expected.items():
