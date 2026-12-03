@@ -2976,6 +2976,31 @@ def test_offsets_lengths_mismatch() -> None:
     )
 
 
+def test_broadcast_to_named_sizes_keep_the_target() -> None:
+    # Issue 419: a named size against another name was `ndarray[Any, Any]`
+    # and silent. The result has the target shape whenever the call runs,
+    # and two different names are the names report.
+    result = run_mypy(FIXTURES / "broadcast_to_named_sizes.py")
+    got = {line: note.split("numpy.ndarray[")[1] for line, note in reveals_by_line(result).items()}
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert got == {
+        14: f'tuple[K, M], {f64}"',
+        20: f'tuple[M, K], {f64}"',
+        26: f'tuple[K, M], {f64}"',
+        30: f'tuple[Literal[4], Literal[3]], {f64}"',
+        34: f'tuple[Any, ...], {f64}"',
+        35: f'tuple[Literal[3], Literal[4]], {f64}"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20, 21, 26, 34], errors
+    assert len(errors[20]) == 1 and len(errors[26]) == 1, errors
+    tail = "K and M are different names  [numty-names]"
+    assert errors[20][0].endswith(f"broadcast_to of shape (K, 1) to (M, K): {tail}"), errors
+    assert errors[26][0].endswith(f"broadcast_to of shape (K,) to (K, M): {tail}"), errors
+    assert any(e.endswith("[return-value]") for e in errors[21]), errors
+    assert errors[34][0].endswith("[numty-shape]"), errors
+
+
 def test_provable_linear_mismatch() -> None:
     # Issue #32: same-var different-const dims (N vs N-1 from np.diff,
     # N vs N+2 from np.pad) are provably unequal, so broadcast/matmul/
