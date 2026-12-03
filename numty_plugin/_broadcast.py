@@ -1268,6 +1268,23 @@ def round_function_hook(ctx: FunctionContext) -> Type:
     return _solve_round(ctx, pairs[0][0], function=True)
 
 
+def real_if_close_function_hook(ctx: FunctionContext) -> Type:
+    """np.real_if_close: the input's shape (issue 421).
+
+    A real input comes back as it is. A complex one is real or complex
+    by its values, so its dtype is open.
+    """
+    pairs = _all_positionals(ctx)
+    parts = _parts_or_unpack(pairs[0][0]) if pairs else None
+    if parts is None:
+        return ctx.default_return_type
+    dims, dtype = parts
+    name = _dtype_fullname(dtype)
+    if name is None or _kind_of(name) not in ("b", "i", "u", "f"):
+        dtype = AnyType(TypeOfAny.special_form)
+    return _ndarray_type(ctx, list(dims), dtype)
+
+
 def angle_function_hook(ctx: FunctionContext) -> Type:
     """np.angle: the input's shape, in the matching real float dtype.
 
