@@ -11,8 +11,8 @@ from math import prod
 from typing import cast
 
 from mypy.nodes import (
-    CallExpr, Expression, FloatExpr, GeneratorExpr, IntExpr, ListComprehension, ListExpr, MemberExpr, NameExpr,
-    OpExpr, StarExpr, StrExpr, TupleExpr, TypeInfo,
+    CallExpr, ComplexExpr, Expression, FloatExpr, GeneratorExpr, IntExpr, ListComprehension, ListExpr, MemberExpr,
+    NameExpr, OpExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
@@ -42,7 +42,7 @@ from ._returns import _return_any_for_dynamic
 from ._bindings import _is_conditional_branch
 from ._reshape import (
     _check_axis, _fail_axis,
-    _all_positionals, _construct_datetime_dtype, _dims_str, _formal_pair, _is_none_type,
+    _all_positionals, _construct_datetime_dtype, _dims_str, _fold_flag, _formal_pair, _is_none_type,
     _known_rank_parts, _nbit_bits, _promote_all, _scalar_key,
 )
 from ._types import (
@@ -1018,21 +1018,53 @@ def _builder_single_dim(
     return None
 
 
+def _complex_endpoint(pair: tuple[Type, Expression | None], name: str) -> bool | None:
+    """Whether a scalar endpoint is complex; None for a `complex` variable, which may hold a float."""
+    if name != "builtins.complex":
+        return name == "numpy.complex128"
+    expr = pair[1].expr if isinstance(pair[1], UnaryExpr) else pair[1]
+    sides = [expr.left, expr.right] if isinstance(expr, OpExpr) and expr.op in ("+", "-") else [expr]
+    return True if any(isinstance(side, ComplexExpr) for side in sides) else None
+
+
+def _linspace_result(ctx: FunctionContext, array: Type, retstep: bool) -> Type:
+    """`array`, or with `retstep=True` the stubs' `(samples, step)` with `array` as the samples."""
+    if not retstep:
+        return array
+    default = get_proper_type(ctx.default_return_type)
+    if isinstance(default, TupleType) and len(default.items) == 2:
+        return default.copy_modified(items=[array, default.items[1]])
+    return ctx.default_return_type
+
+
 def linspace_function_hook(ctx: FunctionContext) -> Type:
-    """np.linspace: (num,) with explicit dtype or float64 (issue #58).
+    """np.linspace: (num,) with explicit dtype, else float64 or complex128 (issue #58).
 
     Rank-only stubs reject correct Literal annotations, so solve the
     count exactly. Symbolic counts propagate; anything else bails.
+    A complex endpoint makes the samples complex128. `retstep=True`
+    returns `(samples, step)`: the samples get the solved shape and the
+    step stays the stubs'. A `retstep` that is not a literal bails.
     """
+    retstep_pair = _formal_pair(ctx, "retstep")
+    retstep = False if retstep_pair is None else _fold_flag(retstep_pair)
+    if retstep is None:
+        return ctx.default_return_type
     # start/stop may be array-likes, and the result is then (num, *shape):
     # only scalar endpoints are solved here.
+    is_complex = False
     for name, index in (("start", 0), ("stop", 1)):
         end_pair = _formal_pair(ctx, name)
         if end_pair is None:
             positional = _all_positionals(ctx)
             end_pair = positional[index] if len(positional) > index else None
-        if end_pair is not None and _scalar_key(end_pair[0]) is None:
+        if end_pair is None:
+            continue
+        key = _scalar_key(end_pair[0])
+        answer = None if key is None else _complex_endpoint(end_pair, key[1])
+        if answer is None:
             return ctx.default_return_type
+        is_complex = is_complex or answer
     num_pair = _formal_pair(ctx, "num")
     if num_pair is None:
         pairs = _all_positionals(ctx)
@@ -1058,11 +1090,11 @@ def linspace_function_hook(ctx: FunctionContext) -> Type:
         named = _named_dtype(ctx)
         if named is None:
             return ctx.default_return_type
-        return _ndarray_type(ctx, [num], named)
-    dtype = _construct_dtype(ctx, "numpy.float64")
+        return _linspace_result(ctx, _ndarray_type(ctx, [num], named), retstep)
+    dtype = _construct_dtype(ctx, "numpy.complex128" if is_complex else "numpy.float64")
     if dtype is None:
         return ctx.default_return_type
-    return _ndarray_type(ctx, [num], dtype)
+    return _linspace_result(ctx, _ndarray_type(ctx, [num], dtype), retstep)
 
 
 def tri_function_hook(ctx: FunctionContext) -> Type:

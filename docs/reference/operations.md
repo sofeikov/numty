@@ -12,7 +12,10 @@ promoting `(N,)` to `(1, N)`. `np.arange` with a step of 1 has
 builder's size: `np.arange(m + 1)` is `(M+1,)` and `np.arange(1, m + 1)`
 is `(M,)`, as `x[1:]` is `(N-1,)`. A start that is an `int` expression
 is read like the bound of a slice: `np.arange(ws, we)` is `(?we-?ws,)`,
-the size of `x[ws:we]`, and `np.arange(i, i + 3)` is `(3,)`. A builder keeps its shape when the
+the size of `x[ws:we]`, and `np.arange(i, i + 3)` is `(3,)`.
+`np.linspace(a, b, n)` is `(n,)`: float64, or complex128 for a complex
+endpoint, and with `retstep=True` the pair `(samples, step)`. A builder
+keeps its shape when the
 `dtype=` it is given is `Any` (`np.full((n, k), np.nan,
 dtype=other.dtype)` with a bare `np.ndarray` is `(int, int)` with dtype
 `Any`). `np.eye(n)` and `np.identity(n)` read their size like a
