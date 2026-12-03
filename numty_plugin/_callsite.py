@@ -19,7 +19,7 @@ from ._exprs import _expr_str, _form_of, _iter_tvarlikes, _short_var
 from ._forms import _LinForm, _form_has_unknown, _forms_provably_ne
 from ._indexing import _recorded_for_operand
 from ._types import (
-    INT_FULLNAME, NDARRAY_FULLNAME, _dim_str, _dim_value, _dims_provably_ne, _has_unpack,
+    INT_FULLNAME, NDARRAY_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _has_unpack,
     _info_mentions_array, _names_enabled, _ndarray_parts, _parts_or_unpack,
     _report_mask_names, _report_names,
 )
@@ -477,7 +477,7 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
             try:
                 ctx.api.fail(
                     f"index positions on argument '{argname}': "
-                    f"{aname} and {formal_rec} are different names",
+                    f"{aname} and {formal_rec} are {_differ_as(aname, formal_rec)}",
                     ctx.context,
                     code=NUMTY_NAMES,
                 )

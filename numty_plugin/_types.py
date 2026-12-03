@@ -199,6 +199,17 @@ def _named_pair_in(a: Sequence[int | Type], b: Sequence[int | Type]) -> bool:
     return any(_named_sizes_differ(x, y) for x, y in zip(reversed(a), reversed(b)))
 
 
+def _differ_as(a: str, b: str) -> str:
+    """How a names report ends: `N and M are different names`.
+
+    A side that is a formula (`N*N`, `N+1`) is not a name, so the pair
+    is `different sizes` (issue 416). An unknown (`?U@12`, `?c.E`) is
+    a name.
+    """
+    formula = any(c in "+-*/() " for c in a + b)
+    return "different sizes" if formula else "different names"
+
+
 def _report_names(
     ctx: FunctionContext | MethodContext | FunctionSigContext | MethodSigContext,
     a: int | Type,
@@ -215,8 +226,9 @@ def _report_names(
     check is the same either way.
     """
     if _names_enabled(ctx) and _named_sizes_differ(a, b):
+        sa, sb = _dim_str(a), _dim_str(b)
         ctx.api.fail(
-            f"{where}: {_dim_str(a)} and {_dim_str(b)} are different names",
+            f"{where}: {sa} and {sb} are {_differ_as(sa, sb)}",
             ctx.context,
             code=NUMTY_NAMES,
         )
