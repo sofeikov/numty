@@ -105,6 +105,7 @@ from ._indexing import (
     take_method_hook,
 )
 from ._arrays import asarray_function_hook
+from ._interp import interp_function_hook
 from ._broadcast import (
     angle_function_hook, broadcast_method_hook, broadcast_to_function_hook,
     clip_function_hook, clip_method_hook, compare_method_hook, divmod_function_hook,
@@ -1861,6 +1862,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "corrcoef": corrcoef_function_hook,
             "cov": cov_function_hook,
             "diag": diag_function_hook,
+            "interp": interp_function_hook,
             "diff": diff_function_hook,
             "flip": flip_function_hook,
             "gradient": gradient_function_hook,

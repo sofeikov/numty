@@ -169,6 +169,8 @@ bound again, such as `rows = x[train]; rows = x[test]`), and
 
 `tril`/`triu` preserve (a 1-D input becomes `(N, N)`);
 `trace` drops the first two axes (a scalar for a matrix);
+`interp(x, xp, fp)` has the shape of `x` in float64 (a float64 for a
+scalar `x`), and `xp` and `fp` must be one length;
 `flip`/`fliplr`/`flipud`/`roll` preserve (with rank floors
 and axis checks; `flip` rejects a repeated axis, `roll` a shift that does
 not match its axes), `rot90` swaps dims on odd turns (equal axes error),
