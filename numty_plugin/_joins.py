@@ -11,7 +11,7 @@ from mypy.types import AnyType, Instance, TupleType, Type, TypeOfAny, TypeVarTyp
 
 from ._dtypes import _WEAK_DEFAULT
 from ._errors import NUMTY_SHAPE, _swallowed
-from ._types import _ndarray_parts, _ndarray_type, INT_FULLNAME
+from ._types import _dim_eq, _ndarray_parts, _ndarray_type, INT_FULLNAME
 from ._reshape import (
     _all_positionals, _construct_dtype, _dims_str, _formal_pair, _known_rank_parts, _promote_all, _scalar_key,
 )
@@ -46,6 +46,26 @@ def _scalar_item_dtype(
     return None if name is None else _construct_dtype(ctx, name)
 
 
+def _display_of_arrays(ctx: MethodContext, expr: Expression | None) -> Item | None:
+    """`[a, b]` of arrays of one shape as an item: `(2, *shape)`, as `np.array` reads it."""
+    if not isinstance(expr, ListExpr) or not expr.items:
+        return None
+    rows: list[Item] = []
+    for e in expr.items:
+        try:
+            parts = _ndarray_parts(ctx.api.get_expression_type(e))
+        except Exception:
+            _swallowed(ctx, "_display_of_arrays")
+            return None
+        if parts is None:
+            return None
+        if rows and (len(parts[0]) != len(rows[0][0]) or not all(map(_dim_eq, parts[0], rows[0][0]))):
+            return None
+        rows.append((list(parts[0]), parts[1]))
+    dtype = _promote_all(ctx, [dtype for _, dtype in rows])
+    return None if dtype is None else ([len(rows), *rows[0][0]], dtype)
+
+
 def _index_trick_items(ctx: MethodContext) -> list[Item] | None:
     """Items of `np.r_[...]` / `np.c_[...]`: arrays as they are, scalars and 0-d arrays as (1,)."""
     pairs = _all_positionals(ctx)
@@ -53,16 +73,22 @@ def _index_trick_items(ctx: MethodContext) -> list[Item] | None:
         return None
     tp, expr = pairs[0]
     proper = get_proper_type(tp)
-    if not isinstance(proper, TupleType):
-        return None
+    # One item, not a tuple of them: `np.r_[x]`, `np.r_[[a, b]]` (issue 412).
+    item_types = list(proper.items) if isinstance(proper, TupleType) else [tp]
     # expr should mirror the TupleType; if not, fall back to types alone.
     expr_items: list[Expression | None]
-    if isinstance(expr, TupleExpr) and len(expr.items) == len(proper.items):
+    if not isinstance(proper, TupleType):
+        expr_items = [expr]
+    elif isinstance(expr, TupleExpr) and len(expr.items) == len(item_types):
         expr_items = list(expr.items)
     else:
-        expr_items = [None] * len(proper.items)
+        expr_items = [None] * len(item_types)
     items: list[Item] = []
-    for item_tp, item_expr in zip(proper.items, expr_items):
+    for item_tp, item_expr in zip(item_types, expr_items):
+        rows = _display_of_arrays(ctx, item_expr)
+        if rows is not None:
+            items.append(rows)
+            continue
         parts = _ndarray_parts(item_tp)
         if parts is not None:
             dims, dtype = parts

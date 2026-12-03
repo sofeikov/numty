@@ -5404,6 +5404,23 @@ def test_samplers_with_a_size_have_that_shape() -> None:
     assert _run_fixture("rng_sized_samplers.py") == ["(2, 3)"]
 
 
+def test_r_with_one_item() -> None:
+    # Issue 412: `np.r_[[a[0], a[1]]]` and `np.r_[x]` were `Any`: only a
+    # tuple of items was read.
+    result = run_mypy(FIXTURES / "r_single_item.py")
+    assert result.returncode == 0, result.stdout
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[Literal[2], N], {f64}" in got[13], result.stdout
+    assert f"numpy.ndarray[tuple[M], {f64}" in got[14], result.stdout
+    assert f"numpy.ndarray[tuple[N, N], {f64}" in got[15], result.stdout
+    assert f"numpy.ndarray[tuple[N+2, N], {f64}" in got[16], result.stdout
+    # Rows of two different sizes are not one array: left to the stubs.
+    assert got[17].endswith('"Any"'), result.stdout
+    assert f"numpy.ndarray[tuple[M, Literal[1]], {f64}" in got[18], result.stdout
+    assert _run_fixture("r_single_item.py") == ["(2, 3) (3,) (6, 3) (3, 1)"]
+
+
 def test_union_matmul() -> None:
     # Issue 261: `@` with an array union as an operand is checked by the
     # matmul rule and solved, with one error and no [operator] error.
