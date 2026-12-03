@@ -530,6 +530,35 @@ def test_concatenate_empty_sequence() -> None:
     )
 
 
+def test_index_list_out_of_range() -> None:
+    # `x[..., [0, 4]]` on an axis of 4 raises IndexError; a single int
+    # and `np.take` were checked, a list of literal positions was not.
+    # Found by the differential oracle (seeds 126 to 225).
+    result = run_mypy(FIXTURES / "bad_index_list_range.py")
+
+    def out(index: int, axis: int, size: int, shape: str = "(2, 5, 4)") -> list[str]:
+        return [f"index {index} is out of range for axis {axis} with size {size} (shape {shape})  [numty-axis]"]
+
+    assert _messages_by_line(result) == {
+        11: out(4, 2, 4),
+        12: out(4, 2, 4),
+        13: out(-5, 2, 4),
+        14: out(2, 0, 2),
+        15: out(5, 1, 5),
+        16: out(7, 1, 4, "(N, 4)"),
+        17: out(4, 2, 4),
+    }, result.stdout
+    f64 = "numpy.dtype[numpy.float64]"
+    assert reveals_by_line(result) == {
+        18: f'"numpy.ndarray[tuple[Literal[2], Literal[5], Literal[2]], {f64}]"',
+        19: f'"numpy.ndarray[tuple[Literal[2], Literal[5], Literal[4]], {f64}]"',
+        20: f'"numpy.ndarray[tuple[Any, ...], {f64}]"',
+        21: f'"numpy.ndarray[tuple[Literal[2], Literal[4]], {f64}]"',
+        22: f'"numpy.ndarray[tuple[N, Literal[2]], {f64}]"',
+    }, result.stdout
+    assert _run_fixture("bad_index_list_range.py") == [*["IndexError"] * 5, "(2, 5, 2) (2, 5, 4)"]
+
+
 def test_arange_step_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_arange_step.py"),

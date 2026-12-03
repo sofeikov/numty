@@ -978,6 +978,39 @@ def _solve_getitem_unpack(
     return _ndarray_type(ctx, out, dtype)
 
 
+def _literal_positions_overrun(
+    ctx: MethodContext, expr: Expression | None, size: int | Type, axis: int, dims: list[int | Type]
+) -> bool:
+    """Report a list of literal positions that leaves an axis of a known size.
+
+    `x[..., [0, 4]]` on an axis of 4 is numpy's IndexError, as `x[..., 4]`
+    is. The list may be nested; a list with anything but integer
+    literals in it is not looked at.
+    """
+    if not isinstance(size, int) or not isinstance(expr, ListExpr):
+        return False
+    pending: list[Expression] = list(expr.items)
+    values: list[int] = []
+    while pending:
+        item = pending.pop(0)
+        if isinstance(item, ListExpr):
+            pending.extend(item.items)
+            continue
+        value = None if isinstance(item, NameExpr) else _fold_int(item)
+        if value is None:
+            return False
+        values.append(value)
+    for value in values:
+        if not -size <= value < size:
+            ctx.api.fail(
+                f"index {value} is out of range for axis {axis} with size {size} (shape {_dims_str(dims)})",
+                ctx.context,
+                code=NUMTY_AXIS,
+            )
+            return True
+    return False
+
+
 def _check_index_positions(
     ctx: MethodContext,
     pair: tuple[Type, Expression | None],
@@ -997,6 +1030,8 @@ def _check_index_positions(
     expressions.
     """
     tp, expr = pair
+    if _literal_positions_overrun(ctx, expr, size, axis, dims):
+        return True
     members = _union_members(tp)
     if members is not None:
         # An index assigned in both branches of an `if`: each member has
