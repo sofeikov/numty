@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 from mypy.nodes import Expression, OpExpr, StarExpr, TupleExpr
 from mypy.copytype import copy_type
 from mypy.types import (
-    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, UninhabitedType, UnionType,
+    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UninhabitedType, UnionType,
     get_proper_type,
 )
 from ._reshape import (
@@ -932,6 +932,11 @@ def _solve_broadcast_to(ctx: FunctionContext) -> Type:
     dims = _shape_from_arg(shape_pair[0], shape_pair[1])
     if dims is None:
         dims = _display_dims(shape_pair[0], shape_pair[1])
+    if dims is None:
+        # A shape written as one size, `np.broadcast_to(x, n)` (issue 412).
+        size = _dim_value(shape_pair[0])
+        if isinstance(size, TypeVarType) or _is_plain_int(shape_pair[0]):
+            dims = [size if isinstance(size, TypeVarType) else shape_pair[0]]
     if dims is None:
         return ctx.default_return_type
     if any(isinstance(d, int) and d < 0 for d in dims):

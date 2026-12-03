@@ -4256,6 +4256,20 @@ def test_tril_triu_keep_the_shape() -> None:
     assert _run_fixture("tril_triu_ok.py") == ["(3, 3) (2, 3, 3)"]
 
 
+def test_broadcast_to_reads_a_shape_written_as_one_size() -> None:
+    # Issue 412: `np.broadcast_to(x, n)` was `ndarray[Any, Any]` where
+    # `np.broadcast_to(x, (n,))` was `(N,)`.
+    result = run_mypy(FIXTURES / "broadcast_to_scalar_shape.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    for line in (12, 13, 14):
+        assert f"numpy.ndarray[tuple[N], {f64}" in got[line], result.stdout
+    assert f"numpy.ndarray[tuple[Literal[3]], {f64}" in got[15], result.stdout
+    assert f"numpy.ndarray[tuple[int], {f64}" in got[16], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [17] and errors[17][0].endswith("[numty-shape]"), errors
+
+
 def test_fliplr_rank_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_fliplr_rank.py"),
