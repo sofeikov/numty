@@ -1,0 +1,60 @@
+"""_interp.py — np.interp (issue 406).
+
+Top-level imports go to earlier layers only (order in tests/test_layout.py,
+_LAYERS).
+"""
+from __future__ import annotations
+
+from mypy.plugin import FunctionContext
+from mypy.types import Type
+
+from ._errors import NUMTY_SHAPE
+from ._types import _dim_eq, _dims_provably_ne, _ndarray_parts, _ndarray_type, _report_names
+from ._reshape import _construct_dtype, _dims_str, _dtype_fullname, _formal_pair, _scalar_key
+from ._linalg import _kind_of, _scalar_of_dtype
+
+
+def _real(ctx: FunctionContext, name: str) -> list[int | Type] | None:
+    """The sizes of a real array argument, None for anything else."""
+    pair = _formal_pair(ctx, name)
+    parts = _ndarray_parts(pair[0]) if pair is not None else None
+    if parts is None:
+        return None
+    dtype_name = _dtype_fullname(parts[1])
+    if dtype_name is None or _kind_of(dtype_name) not in ("b", "i", "u", "f"):
+        return None
+    return list(parts[0])
+
+
+def interp_function_hook(ctx: FunctionContext) -> Type:
+    """np.interp(x, xp, fp): the shape of `x` in float64, a float64 for a scalar `x`.
+
+    `xp` and `fp` are the sample points and their values: two 1-D arrays
+    of one length. Two literal lengths that differ are an error, two
+    different names the names report. A complex `fp` gives a complex
+    result: the stubs' answer.
+    """
+    xp, fp = _real(ctx, "xp"), _real(ctx, "fp")
+    if xp is None or fp is None or len(xp) != 1 or len(fp) != 1:
+        return ctx.default_return_type
+    a, b = xp[0], fp[0]
+    if not _dim_eq(a, b):
+        if (isinstance(a, int) and isinstance(b, int)) or _dims_provably_ne(a, b):
+            ctx.api.fail(
+                f"interp xp and fp must have the same length (shapes {_dims_str(xp)} vs {_dims_str(fp)})",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+            return ctx.default_return_type
+        _report_names(ctx, a, b, f"interp xp and fp (shapes {_dims_str(xp)} vs {_dims_str(fp)})")
+    f64 = _construct_dtype(ctx, "numpy.float64")
+    x_pair = _formal_pair(ctx, "x")
+    if f64 is None or x_pair is None:
+        return ctx.default_return_type
+    if _scalar_key(x_pair[0]) is not None:
+        scalar = _scalar_of_dtype(f64)
+        return scalar if scalar is not None else ctx.default_return_type
+    x = _real(ctx, "x")
+    if x is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, x, f64)

@@ -5291,6 +5291,24 @@ def test_squeeze_of_a_named_axis_drops_it() -> None:
     assert errors[24][0].endswith("[return-value]"), errors
 
 
+def test_interp_has_the_shape_of_x() -> None:
+    # Issue 406: `np.interp` was `Any`, and xp against fp was not compared.
+    result = run_mypy(FIXTURES / "interp_shapes.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[K], {f64}" in got[15], result.stdout
+    assert got[16].endswith('"numpy.float64"'), result.stdout
+    assert f"numpy.ndarray[tuple[T, M], {f64}" in got[17], result.stdout
+    # A complex fp gives a complex result: left to the stubs.
+    assert got[18].endswith('"Any"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19, 20, 23], errors
+    assert errors[19][0].endswith("interp xp and fp (shapes (T,) vs (M,)): T and M are different names  [numty-names]")
+    assert errors[20][0].endswith("interp xp and fp must have the same length (shapes (3,) vs (4,))  [numty-shape]")
+    assert len(errors[23]) == 2 and all(e.endswith("[numty-names]") for e in errors[23]), errors
+    assert _run_fixture("interp_shapes.py") == ["(2, 5) float64"]
+
+
 def test_union_matmul() -> None:
     # Issue 261: `@` with an array union as an operand is checked by the
     # matmul rule and solved, with one error and no [operator] error.

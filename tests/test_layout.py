@@ -550,6 +550,7 @@ _LAYERS = (
     "_broadcast",
     "_arrays",
     "_fft",
+    "_interp",
     "_casts",
     "_index_sources",
     "_indexing",
