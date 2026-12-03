@@ -18,7 +18,8 @@ from ._types import (
 )
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
-    _is_none_type, _is_plain_int, _normalize_axis, _parse_axis_arg, _promote_all, _promote_dtypes, _weak_name,
+    _is_none_type, _is_plain_int, _known_rank_parts, _normalize_axis, _parse_axis_arg, _promote_all,
+    _promote_dtypes, _weak_name,
 )
 from ._builders import (
     _fold_single,
@@ -158,8 +159,8 @@ def _linalg_solve(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    part_a = _ndarray_parts(pairs[0][0])
-    part_b = _ndarray_parts(pairs[1][0])
+    part_a = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
+    part_b = _ndarray_parts(pairs[1][0]) or _known_rank_parts(pairs[1][0])
     if part_a is None or part_b is None:
         return ctx.default_return_type
     dims_a, dtype_a = part_a
@@ -172,7 +173,10 @@ def _linalg_solve(ctx: FunctionContext) -> Type:
             code=NUMTY_SHAPE,
         )
         return ctx.default_return_type
-    if not _check_dim_eq(
+    # An `int` on one of the two axes is the other's size: `a` has to be
+    # square for the call to run (issue 406).
+    loose = _is_plain_int(dims_a[-1]) or _is_plain_int(dims_a[-2])
+    if not loose and not _check_dim_eq(
         ctx,
         dims_a[-1],
         dims_a[-2],
@@ -180,7 +184,7 @@ def _linalg_solve(ctx: FunctionContext) -> Type:
         f"{_dims_str(dims_a)}",
     ):
         return ctx.default_return_type
-    size = dims_a[-1]
+    size = dims_a[-2] if _is_plain_int(dims_a[-1]) else dims_a[-1]
     if not dims_b:
         ctx.api.fail(
             "linalg.solve: b has 0 dimensions "
@@ -669,7 +673,7 @@ def _linalg_norm(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+    part = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
     if part is None:
         return ctx.default_return_type
     dims, dtype = part

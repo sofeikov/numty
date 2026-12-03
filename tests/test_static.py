@@ -3046,6 +3046,27 @@ def test_trace_sums_the_first_two_axes() -> None:
     assert _run_fixture("trace_result.py") == ["(3,) int64"]
 
 
+def test_linalg_norm_and_solve_with_an_int_axis() -> None:
+    # Issues 406, 413: an `int` on one axis of the operand made
+    # `linalg.norm(a, axis=...)` any rank and `linalg.solve` `Any`.
+    result = run_mypy(FIXTURES / "linalg_int_axis.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[B], {f64}" in got[14], result.stdout
+    assert f"numpy.ndarray[tuple[int], {f64}" in got[15], result.stdout
+    assert got[16].endswith('"numpy.float64"'), result.stdout
+    # `a` has to be square, so the `int` is the size of the named axis.
+    assert f"numpy.ndarray[tuple[N, N], {f64}" in got[20], result.stdout
+    assert f"numpy.ndarray[tuple[N], {f64}" in got[21], result.stdout
+    assert f"numpy.ndarray[tuple[N, M], {f64}" in got[22], result.stdout
+    assert f"numpy.ndarray[tuple[N, N], {f64}" in got[23], result.stdout
+    assert f"numpy.ndarray[tuple[int, int], {f64}" in got[24], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [25, 30], errors
+    assert errors[25][0].endswith("N and M are different names  [numty-names]"), errors
+    assert errors[30][0].endswith("[return-value]"), errors
+
+
 def test_provable_linear_mismatch() -> None:
     # Issue #32: same-var different-const dims (N vs N-1 from np.diff,
     # N vs N+2 from np.pad) are provably unequal, so broadcast/matmul/
