@@ -1200,9 +1200,10 @@ def _solve_squeeze(
     # Named axes: the rule is shaperules' `squeeze`.
     shape, held = _carry(dims)
     axes = axis
-    # No likely reading: a size that is not a literal could be 1 at
-    # runtime, and then the rank of the result is another one.
-    out = _rule_dims(_sr.squeeze(shape, _axis_argument(axes)), held, likely=False)
+    # The likely reading: a named size on a written axis has to be 1
+    # for the call to run, and the result is the input without that
+    # axis (issue 406).
+    out = _rule_dims(_sr.squeeze(shape, _axis_argument(axes)), held)
     if isinstance(out, Refusal):
         assert axes is not None
         if _fail_axis_refusal(ctx, "squeeze", out, axes, dims):

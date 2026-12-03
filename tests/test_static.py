@@ -5221,6 +5221,28 @@ def _errors_by_line(result: "subprocess.CompletedProcess[str]") -> dict[int, lis
     return out
 
 
+def test_squeeze_of_a_named_axis_drops_it() -> None:
+    # Issue 406: `np.squeeze(out, axis=2)` on (P, M, K) was `ndarray[Any, Any]`.
+    # The call runs only when K is 1, and the result is then (P, M).
+    result = run_mypy(FIXTURES / "squeeze_named_axis.py")
+    got = {
+        line: note.split("numpy.ndarray[")[1].split(", numpy.dtype")[0]
+        for line, note in reveals_by_line(result).items()
+    }
+    assert got == {
+        14: "tuple[P, K]",
+        15: "tuple[P, M]",
+        16: "tuple[P, M]",
+        17: "tuple[M]",
+        18: "tuple[P, M, K]",
+        19: "tuple[Any, ...]",
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19, 24], errors
+    assert "squeeze axis 0 has size 2, not 1" in errors[19][0], errors
+    assert errors[24][0].endswith("[return-value]"), errors
+
+
 def test_union_matmul() -> None:
     # Issue 261: `@` with an array union as an operand is checked by the
     # matmul rule and solved, with one error and no [operator] error.
