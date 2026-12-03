@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _solve_dare: lower-left block Qt @ At^-T instead of At^-T @ Qt
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -136,7 +137,7 @@
+         Qt = Q - S @ solve(R, S.T)
+     G = B @ solve(R, B.T)
+     AtinvT = np.linalg.inv(At).T
+-    Z = np.block([[At + G @ AtinvT @ Qt, -G @ AtinvT], [-AtinvT @ Qt, AtinvT]])
++    Z = np.block([[At + G @ AtinvT @ Qt, -G @ AtinvT], [-Qt @ AtinvT, AtinvT]])
+     w, V = np.linalg.eig(Z)
+     order = np.argsort(np.abs(w))
+     if not (np.abs(w[order[n - 1]]) < 1 < np.abs(w[order[n]])):

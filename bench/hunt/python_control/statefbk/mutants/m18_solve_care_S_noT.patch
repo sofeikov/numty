@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _solve_care: Qt = Q - S R^-1 S (forgot S.T)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -108,7 +109,7 @@
+         Qt = Q
+     else:
+         At = A - B @ solve(R, S.T)
+-        Qt = Q - S @ solve(R, S.T)
++        Qt = Q - S @ solve(R, S)
+     G = B @ solve(R, B.T)
+     H = np.block([[At, -G], [-Qt, -At.T]])
+     w, V = np.linalg.eig(H)

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _trajgen_matrices: ud block of D is eye(nstates) instead of eye(ninputs)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -558,7 +559,7 @@
+     B_lqr = np.hstack([-C, np.zeros((C.shape[0], sys_ninputs)), C])
+     C_lqr = -K[:, sys_nstates:]
+     D_lqr = np.hstack([
+-        K[:, 0:sys_nstates], np.eye(sys_ninputs), -K[:, 0:sys_nstates]
++        K[:, 0:sys_nstates], np.eye(sys_nstates), -K[:, 0:sys_nstates]
+     ])
+     return A_lqr, B_lqr, C_lqr, D_lqr
+ 

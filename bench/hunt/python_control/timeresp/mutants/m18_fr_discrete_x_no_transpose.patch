@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forced response (discrete): xout not transposed back to (n_states, n_steps)
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -614,7 +615,7 @@
+         xout_s: F64["n_steps n_states"] = xout_d[::inc, :]
+ 
+         # Transpose the output and state vectors to match local convention
+-        xout = np.transpose(xout_s)
++        xout = xout_s
+         yout = np.transpose(yout_s)
+ 
+     return tout, yout, xout, U_arr

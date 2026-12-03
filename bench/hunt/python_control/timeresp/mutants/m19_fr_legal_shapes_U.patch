@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forced response: legal U shape (n_steps, n_inputs) for a multi-input system
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -514,7 +515,7 @@
+ 
+     # test if U has correct shape and type
+     legal_shapes: list[LegalShape] = \
+-        [(n_steps,), (1, n_steps)] if n_inputs == 1 else [(n_inputs, n_steps)]
++        [(n_steps,), (1, n_steps)] if n_inputs == 1 else [(n_steps, n_inputs)]
+     U_chk = _check_convert_array(U_in, legal_shapes,
+                                  'Parameter `U`: ', squeeze=False,
+                                  transpose=transpose)

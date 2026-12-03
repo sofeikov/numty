@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: lft: second block row of F in the wrong order
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -549,7 +550,7 @@
+         Dbar22 = other.D[nu:, ny:]
+ 
+         # well-posed check
+-        F = np.block([[np.eye(ny), -D22], [-Dbar11, np.eye(nu)]])
++        F = np.block([[np.eye(ny), -D22], [np.eye(nu), -Dbar11]])
+         if matrix_rank(F) != ny + nu:
+             raise ValueError("LFT not well-posed to working precision.")
+ 

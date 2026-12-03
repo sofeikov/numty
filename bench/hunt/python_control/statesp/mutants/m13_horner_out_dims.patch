@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: horner: output buffer (n_inputs, n_outputs, n_freq), first two dims swapped
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -424,7 +425,7 @@
+             return out1
+ 
+         # Preallocate
+-        out = empty((self.noutputs, self.ninputs, len(x)),
++        out = empty((self.ninputs, self.noutputs, len(x)),
+                     dtype=complex)
+ 
+         for idx, x_idx in enumerate(x):

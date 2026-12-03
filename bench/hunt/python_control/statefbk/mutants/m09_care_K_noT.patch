@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: care: K = solve(R, B @ X) (forgot B.T)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -238,7 +239,7 @@
+     # Solve the standard algebraic Riccati equation
+     if S is None:
+         X = _solve_care(A, B, Q, R_m)
+-        K = np.linalg.solve(R_m, B.T @ X)
++        K = np.linalg.solve(R_m, B @ X)
+         E, _ = np.linalg.eig(A - B @ K)
+         return X, E.astype(C128), K
+ 

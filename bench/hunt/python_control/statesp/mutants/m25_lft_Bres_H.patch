@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: lft: Bres uses H11 where H21 belongs
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -577,7 +578,7 @@
+         )
+ 
+         Bres = np.block([
+-            [B1 + B2 @ H21, B2 @ H22],
++            [B1 + B2 @ H11, B2 @ H22],
+             [Bbar1 @ H11, Bbar2 + Bbar1 @ H12]]
+         )
+ 

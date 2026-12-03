@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _solve_care: Hamiltonian lower-right block -At instead of -At.T
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -110,7 +111,7 @@
+         At = A - B @ solve(R, S.T)
+         Qt = Q - S @ solve(R, S.T)
+     G = B @ solve(R, B.T)
+-    H = np.block([[At, -G], [-Qt, -At.T]])
++    H = np.block([[At, -G], [-Qt, -At]])
+     w, V = np.linalg.eig(H)
+     order = np.argsort(w.real)
+     if not (w.real[order[n - 1]] < 0 < w.real[order[n]]):

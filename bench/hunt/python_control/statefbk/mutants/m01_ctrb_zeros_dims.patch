@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: ctrb: buffer zeros((t*m, n)) instead of (n, t*m)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -300,7 +301,7 @@
+         t = n
+ 
+     # Construct the controllability matrix
+-    ctrb = np.zeros((n, t * m))
++    ctrb = np.zeros((t * m, n))
+     ctrb[:, :m] = B_mat
+     for k in range(1, t):
+         ctrb[:, k * m:(k + 1) * m] = np.dot(A, ctrb[:, (k - 1) * m:k * m])

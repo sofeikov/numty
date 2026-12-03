@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _dlsim: input j read as the row u[j, :] instead of the column u[:, j]
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -140,7 +141,7 @@
+     # Pre-interpolate inputs into the desired time steps
+     u_dt = np.zeros((out_samples, B.shape[1]))
+     for j in range(B.shape[1]):
+-        u_dt[:, j] = np.interp(tout, t, u[:, j])
++        u_dt[:, j] = np.interp(tout, t, u[j, :])
+ 
+     # Simulate the system
+     for i in range(0, out_samples - 1):

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _rmul_array: C = self.C @ other (operands swapped)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -369,7 +370,7 @@
+         # Dimension check after broadcasting
+         if self.noutputs != other.shape[1]:
+             raise ValueError("array has incompatible shape")
+-        C = other @ self.C
++        C = self.C @ other
+         D = other @ self.D
+         return StateSpace(self.A, self.B, C, D, self.dt)
+ 

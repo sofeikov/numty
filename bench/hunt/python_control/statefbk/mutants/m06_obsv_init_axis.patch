@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: obsv: first block written to obsv[:, :p] (columns) instead of rows
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -324,7 +325,7 @@
+ 
+     # Construct the observability matrix
+     obsv = np.zeros((t * p, n))
+-    obsv[:p, :] = C
++    obsv[:, :p] = C
+ 
+     for k in range(1, t):
+         obsv[k * p:(k + 1) * p, :] = np.dot(obsv[(k - 1) * p:k * p, :], A)

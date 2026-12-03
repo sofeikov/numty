@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: inverse: Bi = Di @ B (operands swapped)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -397,7 +398,7 @@
+             raise TypeError("system must be square")
+         Di = np.linalg.inv(self.D)
+         Ai = self.A - self.B @ Di @ self.C
+-        Bi = self.B @ Di
++        Bi = Di @ self.B
+         Ci = -Di @ self.C
+         return StateSpace(Ai, Bi, Ci, Di, self.dt)
+ 

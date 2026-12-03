@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _augment: discrete summer block eye(nstates) instead of eye(nintegrators)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -377,7 +378,7 @@
+     if discrete:
+         A_aug = np.block([
+             [A, np.zeros((nstates, nintegrators))],
+-            [C, np.eye(nintegrators)]
++            [C, np.eye(nstates)]
+         ])
+     else:
+         A_aug = np.block([

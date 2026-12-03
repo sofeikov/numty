@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: control_output: state error multiplied by the integral half K[:, n:]
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -534,7 +535,7 @@
+     x_vec = inputs[-sys_nstates:]
+ 
+     # Compute the control law
+-    u = ud_vec - K[:, 0:sys_nstates] @ (x_vec - xd_vec)
++    u = ud_vec - K[:, sys_nstates:] @ (x_vec - xd_vec)
+     if nintegrators > 0:
+         u -= K[:, sys_nstates:] @ states
+ 

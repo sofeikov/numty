@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forced response: Ad taken from an offset (n_states, n_states) block of expM
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -558,7 +559,7 @@
+                            np.identity(n_inputs)],
+                           [np.zeros((n_inputs, n_states + 2 * n_inputs))]])
+             expM = expm(M)
+-            Ad = expM[:n_states, :n_states]
++            Ad = expM[n_inputs:n_states + n_inputs, n_inputs:n_states + n_inputs]
+             Bd1 = expM[:n_states, n_states+n_inputs:]
+             Bd0 = expM[:n_states, n_states:n_states + n_inputs] - Bd1
+ 

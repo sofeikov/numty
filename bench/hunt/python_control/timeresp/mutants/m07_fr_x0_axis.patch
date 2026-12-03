@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: forced response: initial state written to the row xout[0, :]
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -526,7 +527,7 @@
+         U_chk.reshape(1, -1) if U_chk.ndim == 1 else U_chk)  # type: ignore[assignment]
+ 
+     xout = np.zeros((n_states, n_steps))
+-    xout[:, 0] = X0_arr
++    xout[0, :] = X0_arr
+     yout = np.zeros((n_outputs, n_steps))
+ 
+     # Separate out the discrete and continuous-time cases

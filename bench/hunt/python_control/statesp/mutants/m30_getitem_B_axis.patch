@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: __getitem__: B[inpdx, :] selects rows (states) instead of input columns
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -626,7 +627,7 @@
+         inpdx = _process_subsys_index(key[1])
+ 
+         return StateSpace(
+-            self.A, self.B[:, inpdx], self.C[outdx, :],
++            self.A, self.B[inpdx, :], self.C[outdx, :],
+             self.D[outdx, :][:, inpdx], self.dt)
+ 
+     # -- dynamics and output ------------------------------------------------

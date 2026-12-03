@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _solve_sylvester: result reshaped to (m, n) instead of (n, m)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -154,7 +155,7 @@
+     m = B.shape[0]
+     lhs = np.kron(np.eye(m), A) + np.kron(B.T, np.eye(n))
+     x = solve(lhs, Q.reshape(n * m, order="F"))
+-    return x.reshape((n, m), order="F")
++    return x.reshape((m, n), order="F")
+ 
+ 
+ def _solve_discrete_lyapunov(A: F64["n n"], Q: F64["n n"]) -> F64["n n"]:

@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _trajgen_matrices: C_lqr takes the proportional half K[:, :n]
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -556,7 +557,7 @@
+         # Discrete time: summer
+         A_lqr = np.eye(C.shape[0])
+     B_lqr = np.hstack([-C, np.zeros((C.shape[0], sys_ninputs)), C])
+-    C_lqr = -K[:, sys_nstates:]
++    C_lqr = -K[:, :sys_nstates]
+     D_lqr = np.hstack([
+         K[:, 0:sys_nstates], np.eye(sys_ninputs), -K[:, 0:sys_nstates]
+     ])

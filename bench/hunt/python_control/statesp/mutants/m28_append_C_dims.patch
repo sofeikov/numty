@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: append: C = zeros((n, p)) instead of (p, n)
+ """MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
+@@ -603,7 +604,7 @@
+         p = self.noutputs + other.noutputs
+         A = zeros((n, n))
+         B = zeros((n, m))
+-        C = zeros((p, n))
++        C = zeros((n, p))
+         D = zeros((p, m))
+         A[:self.nstates, :self.nstates] = self.A
+         A[self.nstates:, self.nstates:] = other.A

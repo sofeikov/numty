@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _dlsim: yout buffer has C.shape[1] (states) columns instead of outputs
+ """Time responses of MIMO state-space systems, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
+@@ -131,7 +132,7 @@
+ 
+     # Pre-build output arrays
+     xout = np.zeros((out_samples, A.shape[0]))
+-    yout = np.zeros((out_samples, C.shape[0]))
++    yout = np.zeros((out_samples, C.shape[1]))
+     tout = np.linspace(0.0, stoptime, num=out_samples)
+ 
+     # Check initial condition

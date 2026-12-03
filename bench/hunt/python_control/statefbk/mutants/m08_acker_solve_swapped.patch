@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: place_acker: solve(pmat, ct) (arguments swapped, both square)
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -349,7 +350,7 @@
+     pmat = p[n-1] * np.linalg.matrix_power(A, 0)
+     for i in np.arange(1, n):
+         pmat = pmat + p[n-i-1] * np.linalg.matrix_power(A, i)
+-    K = np.linalg.solve(ct, pmat)
++    K = np.linalg.solve(pmat, ct)
+ 
+     K_last = K[-1:, :]               # Extract the last row
+     return K_last

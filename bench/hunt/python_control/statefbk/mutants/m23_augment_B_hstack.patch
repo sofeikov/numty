@@ -1,0 +1,16 @@
+--- a/clean.py
++++ b/clean.py
+@@ -1,3 +1,4 @@
++# MUTANT: _augment: B_aug built with hstack instead of vstack
+ """State feedback design, extracted from python-control.
+ 
+ Upstream: python-control main (commit bfe9380):
+@@ -384,7 +385,7 @@
+             [A, np.zeros((nstates, nintegrators))],
+             [C, np.zeros((nintegrators, nintegrators))]
+         ])
+-    B_aug = np.vstack([B, np.zeros((nintegrators, ninputs))])
++    B_aug = np.hstack([B, np.zeros((nintegrators, ninputs))])
+     return A_aug, B_aug
+ 
+ 
