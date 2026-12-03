@@ -1288,6 +1288,23 @@ def transpose_method_hook(ctx: MethodContext) -> Type:
     return _solve_transpose_unpack(ctx, prefix, unpack, suffix, dtype, pairs)
 
 
+def _list_of_arrays_parts(
+    ctx: FunctionContext | MethodContext, tp: Type
+) -> tuple[list[int | Type], Type] | None:
+    """A `list[...]` of arrays of one shape, as `np.array` reads it (issue 421).
+
+    One axis of unknown length in front of the item's shape.
+    """
+    from numty_plugin import _fresh_unknown
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance) or proper.type.fullname != "builtins.list" or len(proper.args) != 1:
+        return None
+    item = _ndarray_parts(proper.args[0])
+    if item is None:
+        return None
+    return [_fresh_unknown(ctx, "transpose", 0), *item[0]], item[1]
+
+
 def transpose_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals_expanded(ctx)
     if pairs is None:
@@ -1297,7 +1314,7 @@ def transpose_function_hook(ctx: FunctionContext) -> Type:
         if first is None:
             return ctx.default_return_type
         pairs = [first]
-    parts = _movable_parts(pairs[0][0])
+    parts = _movable_parts(pairs[0][0]) or _list_of_arrays_parts(ctx, pairs[0][0])
     if parts is None:
         split = _unpack_shape(pairs[0][0])
         if split is None:
