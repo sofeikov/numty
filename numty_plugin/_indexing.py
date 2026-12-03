@@ -1455,20 +1455,43 @@ def setitem_method_hook(ctx: MethodContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) != 2:
         return ctx.default_return_type
-    index_pair, value_pair = pairs[0], pairs[1]
+    return _check_write(ctx, ctx.type, pairs[0], pairs[1])
+
+
+def ufunc_at_method_hook(ctx: MethodContext) -> Type:
+    """`np.add.at(a, idx, b)` is `a[idx] += b` for shapes (issue 421).
+
+    The one-operand form (`np.negative.at(a, idx)`) only solves the
+    target, so index errors are reported.
+    """
+    pairs = _all_positionals(ctx)
+    if len(pairs) == 2:
+        _getitem_types(ctx, pairs[0][0], pairs[1])
+    elif len(pairs) == 3:
+        _check_write(ctx, pairs[0][0], pairs[1], pairs[2])
+    return ctx.default_return_type
+
+
+def _check_write(
+    ctx: MethodContext,
+    lhs_type: Type,
+    index_pair: tuple[Type, Expression | None],
+    value_pair: tuple[Type, Expression | None],
+) -> Type:
+    """The checks of a write of `value` into `lhs[index]`."""
     value_type = value_pair[0]
-    _report_cast(ctx, ctx.type, value_type)
+    _report_cast(ctx, lhs_type, value_type)
     # Union LHS: emit target errors per member, then bail on the value.
-    if _union_members(ctx.type) is not None:
-        _distribute_solve([ctx.type], lambda t: _getitem_types(ctx, t, index_pair))
+    if _union_members(lhs_type) is not None:
+        _distribute_solve([lhs_type], lambda t: _getitem_types(ctx, t, index_pair))
         return ctx.default_return_type
     # Issue 329: a buffer with an `int` (or `Any`) axis has a known rank,
     # so the axes that are known are still compared; the `int` axis
     # itself is never an error (see `_unchecked_axis`).
-    parts = _ndarray_parts(ctx.type) or _movable_parts(ctx.type)
+    parts = _ndarray_parts(lhs_type) or _movable_parts(lhs_type)
     if parts is None:
         # Unpack or unknown LHS: still solve for target errors, no value check.
-        _getitem_types(ctx, ctx.type, index_pair)
+        _getitem_types(ctx, lhs_type, index_pair)
         return ctx.default_return_type
     lhs_dims, lhs_dtype = parts
     target_type = _solve_getitem(ctx, list(lhs_dims), lhs_dtype, index_pair)
@@ -1478,7 +1501,7 @@ def setitem_method_hook(ctx: MethodContext) -> Type:
         # Only the scalar case needs a value check here.
         if _scalar_key(value_type) is not None:
             return ctx.default_return_type
-        if _is_scalar_target(ctx, ctx.type, index_pair):
+        if _is_scalar_target(ctx, lhs_type, index_pair):
             value_parts = _ndarray_parts(value_type) or _movable_parts(value_type)
             if value_parts is None or not value_parts[0]:
                 return ctx.default_return_type
