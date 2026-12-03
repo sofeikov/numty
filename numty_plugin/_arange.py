@@ -13,7 +13,8 @@ from mypy.types import Type, TypeVarType
 
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._heads import _record_index_on
-from ._types import _builder_dim_add_const, _builder_fold_dim_expr, _dim_value, _ndarray_type
+from ._forms import _LinForm, _form_has_unknown, _lin_add, _lin_scale
+from ._types import _builder_dim_add_const, _builder_fold_dim_expr, _dim_value, _int_expr_dim, _ndarray_type
 from ._reshape import _all_positionals, _formal_pair
 from ._builders import _default_dtype, _explicit_dtype, _fold_single, _named_dtype
 
@@ -60,6 +61,36 @@ def _arange_stop(
     return stop if isinstance(stop, TypeVarType) else None
 
 
+def _arange_int_bounds(
+    ctx: FunctionContext, start: Expression | None, stop: Expression | None
+) -> int | Type | None:
+    """The size of `arange(start, stop)` with a start that is an `int` expression.
+
+    `stop - start`, as the slice `x[start:stop]` is (issue 359):
+    `arange(ws, we)` is `?we-?ws` and `arange(i, len(y))` is `N-?i`. An
+    `int` variable is an unknown, nothing is proved from it, and a
+    formula over it is compared only under the numty-names code. Where
+    the variable cancels, the count is a number for every value of it:
+    `arange(i, i + 3)` is 3 and `arange(i + 3, i)` is 0. Bounds over
+    names alone (`arange(n, m)`) are not answered: a name is never
+    assumed larger than another.
+    """
+    from numty_plugin import _materialize_dim, _resolve_dim
+
+    lo, hi = _int_expr_dim(ctx, start), _int_expr_dim(ctx, stop)
+    if lo is None or hi is None:
+        return None
+    lo_form, hi_form = _resolve_dim(lo), _resolve_dim(hi)
+    if not isinstance(lo_form, _LinForm) or not isinstance(hi_form, _LinForm):
+        return None
+    form = _lin_add(hi_form, _lin_scale(lo_form, -1))
+    if not form.coeffs:
+        return max(form.const, 0)
+    if not _form_has_unknown(form):
+        return None
+    return _materialize_dim(ctx, "arange", 0, form)
+
+
 def _arange_symbolic_kw(
     ctx: FunctionContext,
     ordered: list[tuple[Type, Expression | None] | None],
@@ -69,8 +100,9 @@ def _arange_symbolic_kw(
     `arange(stop=N)`, `arange(0, stop=N)`, `arange(start=0, stop=N,
     step=1)`: N elements. A literal start gives `stop - start` elements
     (`arange(1, m + 1)` is M, `arange(1, m + 2)` is M+1, issue #298), as
-    a slice `x[1:]` gives N-1. Anything else (a start that is not a
-    literal, a non-one step, an unresolvable stop) stays with the stubs.
+    a slice `x[1:]` gives N-1. A start that is an `int` expression is
+    read by `_arange_int_bounds`. Anything else (a non-one step, an
+    unresolvable stop) stays with the stubs.
 
     Returns the dims and the size the values are positions on: the stop
     for a start of 0, None otherwise.
@@ -80,11 +112,17 @@ def _arange_symbolic_kw(
     start_p, stop_p, step_p = ordered
     if stop_p is None:
         return None
-    start = 0 if start_p is None else _fold_single(start_p)
-    if start is None:
-        return None
     if step_p is not None and _fold_single(step_p) != 1:
         return None
+    start = 0 if start_p is None else _fold_single(start_p)
+    if start is None:
+        assert start_p is not None
+        try:
+            count = _arange_int_bounds(ctx, start_p[1], stop_p[1])
+        except Exception:
+            _swallowed(None, "_arange_int_bounds")
+            return None
+        return None if count is None else ([count], None)
     stop = _arange_stop(ctx, stop_p)
     if stop is None:
         return None
