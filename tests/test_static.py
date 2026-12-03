@@ -1046,6 +1046,25 @@ def test_issue141_linalg_guards_ok() -> None:
     ), result.stdout
 
 
+def test_tile_reads_a_named_repeat_count() -> None:
+    # Issue 418: a count that is a size was a fresh unknown, so tiling up
+    # to an annotated shape was refused at the return.
+    result = run_mypy(FIXTURES / "tile_named_reps_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[Literal[4], M], {_F64}]"',
+        14: f'"{_ND}[tuple[K, M], {_F64}]"',
+        15: f'"{_ND}[tuple[K, M, M], {_F64}]"',
+        16: f'"{_ND}[tuple[K, M], {_F64}]"',
+        17: f'"{_ND}[tuple[K, M], {_F64}]"',
+        18: f'"{_ND}[tuple[K, M], {_F64}]"',
+        19: f'"{_ND}[tuple[K, 2*M], {_F64}]"',
+        20: f'"{_ND}[tuple[K, M*M], {_F64}]"',
+        21: f'"{_ND}[tuple[K*M], {_F64}]"',
+        22: f'"{_ND}[tuple[?U@22, M], {_F64}]"',
+    }, result.stdout
+
+
 def test_percentile_axis_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_percentile_axis.py"),
