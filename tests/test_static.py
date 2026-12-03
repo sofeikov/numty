@@ -6007,6 +6007,26 @@ def test_bad_local_name() -> None:
         assert len(errors[line]) == 1 and errors[line][0].endswith("[assignment]"), result.stdout
 
 
+def test_keepdims_with_an_unread_axis_keeps_the_rank_only() -> None:
+    # Issue 420: `a.sum(axis=ax, keepdims=True)` with an `int` axis was the
+    # input shape (N, K), the stubs' answer, which is the runtime shape
+    # only when the reduced axis is 1 already. Each size is now unknown.
+    result = run_mypy(FIXTURES / "keepdims_unread_axis.py")
+    got = {
+        line: note.split("numpy.ndarray[")[1].split(", numpy.dtype")[0]
+        for line, note in reveals_by_line(result).items()
+    }
+    assert got[13] == "tuple[N, Literal[1]]", result.stdout
+    for line in (14, 15, 16, 17, 18, 19, 20, 22):
+        assert got[line] == f"tuple[?U@{line}, ?U@{line}b]", (line, result.stdout)
+    assert got[21] == "tuple[?U@21, Literal[1]]", result.stdout
+    # Without keepdims the rank depends on the axis: unchanged.
+    assert got[23] == got[24] == "tuple[Any, ...]", result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [28, 33], errors
+    assert errors[28][0].endswith("[assignment]") and errors[33][0].endswith("[return-value]"), errors
+
+
 def test_array_any_items() -> None:
     # `np.array` of rows or of a display with `Any` items next to a
     # certain scalar: one value per item, or numpy refuses the ragged

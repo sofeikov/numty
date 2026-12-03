@@ -191,11 +191,21 @@ def _solve_reduction(
     force_dtype: Type | None = None,
     op: str = "sum",
 ) -> Type:
-    if not isinstance(axis, list) or keepdims is None or has_dtype:
+    if keepdims is None or has_dtype:
         return ctx.default_return_type
     if force_dtype is None and not _family_keeps_dtype(dtype):
         return ctx.default_return_type
     out_dtype = force_dtype if force_dtype is not None else dtype
+    if axis is None and keepdims:
+        # An axis that cannot be read (issue 420): the rank is kept and
+        # each size is its own or 1. The stubs answer the input shape,
+        # which is wrong on every axis that is reduced.
+        from numty_plugin import _fresh_unknown
+        return _ndarray_type(
+            ctx, [d if d == 1 else _fresh_unknown(ctx, op, i) for i, d in enumerate(dims)], out_dtype
+        )
+    if not isinstance(axis, list):
+        return ctx.default_return_type
     out = _reduced_dims(ctx, op, dims, axis, keepdims)
     if out is None:
         return ctx.default_return_type
