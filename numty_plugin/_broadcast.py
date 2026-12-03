@@ -21,7 +21,7 @@ from ._types import _rule_dim, _rule_size
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
     _fold_int, _has_unpack, _int_value, _ndarray_parts, _ndarray_type,
-    _parts_or_unpack, _same_own_size, _scalar_union_members, _shape_from_arg,
+    _parts_or_unpack, _report_names, _same_own_size, _scalar_union_members, _shape_from_arg,
     _split_flat, _target_is_union, _union_members,
 )
 from ._reshape import (
@@ -987,8 +987,8 @@ def _broadcast_to_compatible(
     Right-aligns the two shapes: extra leading target dims are fine, a
     source rank larger than the target rank fails, and each aligned pair
     must be equal or have a 1 on the source side. Provable mismatches
-    fail loudly; anything involving a symbolic dim that could be 1 bails
-    (returns False) instead of guessing.
+    fail loudly (False). A symbolic dim that could be 1 passes: the
+    result has the target shape whenever the call runs.
     """
     # A scalar target takes only a 0-d source: numpy refuses even (1,)
     # ("cannot broadcast a non-scalar to a scalar array").
@@ -1027,7 +1027,12 @@ def _broadcast_to_compatible(
             # A runtime size on either side: not provable, and the
             # result has the target shape when the call runs.
             continue
-        return False
+        # A size that could be 1 or equal: the same holds. Two different
+        # names are the report (issue 419).
+        _report_names(
+            ctx, s, t,
+            f"broadcast_to of shape {_dims_str(arr_dims)} to {_dims_str(dims)}",
+        )
     return True
 
 
