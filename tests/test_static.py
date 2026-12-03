@@ -1065,6 +1065,22 @@ def test_tile_reads_a_named_repeat_count() -> None:
     }, result.stdout
 
 
+def test_einsum_literal_one_label_broadcasts_against_a_size() -> None:
+    # Issue 413: a label that is 1 on one operand (`row[np.newaxis, ...]`)
+    # and a name on another broadcasts, as two literals already did. The
+    # call was `Any`, and a conflict on another label was not looked at.
+    result = run_mypy(FIXTURES / "einsum_one_label.py")
+    got = reveals_by_line(result)
+    for line in (16, 17, 18):
+        assert "numpy.ndarray[tuple[B, N, M], " in got[line], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19, 21, 22], errors
+    assert "einsum label 'j' (shapes (B, M, N) vs (1, M, M)): N and M are different names" in errors[19][0], errors
+    assert errors[21][0].endswith("N and M are different names  [numty-names]"), errors
+    # A repeated label within one operand does not broadcast.
+    assert "einsum label 'n' has conflicting sizes: 1 vs 3" in errors[22][0], errors
+
+
 def test_percentile_axis_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_percentile_axis.py"),
