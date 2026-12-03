@@ -6242,6 +6242,22 @@ def test_transpose_of_a_list_of_arrays() -> None:
     assert _run_fixture("transpose_list_of_arrays.py") == ["(3, 2)"]
 
 
+def test_ix_gives_an_open_mesh() -> None:
+    # Issue 412: `np.ix_(s, r)` was `tuple[Any, ...]`, so `a[np.ix_(s, r)]`
+    # had no shape and a rows-only `a[np.ix_(s)]` passed as the block.
+    result = run_mypy(FIXTURES / "ix_mesh.py")
+    got = reveals_by_line(result)
+    assert "tuple[numpy.ndarray[tuple[M, Literal[1]], " in got[14], result.stdout
+    assert "numpy.ndarray[tuple[Literal[1], K], " in got[14], result.stdout
+    assert "numpy.ndarray[tuple[M, K], numpy.dtype[numpy.float64]]" in got[15], result.stdout
+    assert "numpy.ndarray[tuple[M, M], numpy.dtype[numpy.float64]]" in got[16], result.stdout
+    # A boolean array becomes the positions of its True entries: not solved.
+    assert got[17].endswith('"tuple[Any, ...]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [18] and errors[18][0].endswith("[return-value]"), errors
+    assert _run_fixture("ix_mesh.py") == ["[(2, 1), (1, 3)]"]
+
+
 def test_array_any_items() -> None:
     # `np.array` of rows or of a display with `Any` items next to a
     # certain scalar: one value per item, or numpy refuses the ragged

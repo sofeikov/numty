@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from mypy.nodes import Expression, FloatExpr, IntExpr, ListExpr, NameExpr, TupleExpr
 from mypy.plugin import FunctionContext, MethodContext
-from mypy.types import Instance, TupleType, Type, TypeVarType, get_proper_type
+from mypy.types import AnyType, Instance, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._dtypes import _WEAK_DEFAULT
 from ._errors import NUMTY_SHAPE, _swallowed
@@ -228,3 +228,28 @@ def set_op_function_hook(ctx: FunctionContext, op: str) -> Type:
     if dtype is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, [_fresh_unknown(ctx, op, 0)], dtype)
+
+
+def ix_function_hook(ctx: FunctionContext) -> Type:
+    """np.ix_ of 1-D integer arrays: an open mesh, one array an axis (issue 412).
+
+    `np.ix_(rows, cols)` is `((M, 1), (1, K))`, so `a[np.ix_(rows, cols)]`
+    is `(M, K)`. A boolean array is replaced by the positions of its
+    True entries, whose count is not known: the stubs' answer.
+    """
+    pairs = _all_positionals(ctx)
+    items: list[Type] = []
+    for i, (tp, _) in enumerate(pairs):
+        parts = _ndarray_parts(tp)
+        proper = get_proper_type(parts[1]) if parts is not None else None
+        element = get_proper_type(proper.args[0]) if isinstance(proper, Instance) and proper.args else None
+        if parts is None or len(parts[0]) != 1 or not isinstance(element, Instance):
+            return ctx.default_return_type
+        if not element.type.has_base("numpy.integer"):
+            return ctx.default_return_type
+        dims: list[int | Type] = [1] * len(pairs)
+        dims[i] = parts[0][0]
+        items.append(_ndarray_type(ctx, dims, parts[1]))
+    if not items:
+        return ctx.default_return_type
+    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)]))
