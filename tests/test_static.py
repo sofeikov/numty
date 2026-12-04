@@ -4861,6 +4861,25 @@ def test_ffts_that_resize_unreadably_lose_the_stubs_shape() -> None:
     assert _run_fixture("fft_unread_size.py") == ["(3, 7) (7, 3) (3, 5)", "(2, 5) (4, 5)"]
 
 
+def test_view_reads_the_last_axis_as_items_of_the_new_size() -> None:
+    # ndarray.view was not hooked, and the stubs keep the shape: a dtype
+    # of another size now scales the last axis by the ratio of the sizes.
+    result = run_mypy(FIXTURES / "view_itemsize.py")
+    nbit = "numpy._typing._nbit_base"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, 2*K], numpy.dtype[numpy.floating[{nbit}._32Bit]]]"',
+        15: f'"{_ND}[tuple[N, 8*K], numpy.dtype[numpy.unsignedinteger[{nbit}._8Bit]]]"',
+        16: f'"{_ND}[tuple[N, Literal[2]], numpy.dtype[numpy.complex128]]"',
+        17: f'"{_ND}[tuple[N, Literal[16]], numpy.dtype[numpy.floating[{nbit}._16Bit]]]"',
+        18: f'"{_ND}[tuple[N, K//2], {_F64}]"',
+        19: f'"{_ND}[tuple[N, Literal[3]], numpy.dtype[numpy.signedinteger[{nbit}._16Bit]]]"',
+        20: f'"{_ND}[tuple[N, K], {_F64}]"',
+        21: f'"{_ND}[tuple[N, K], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("view_itemsize.py") == ["(3, 8) (3, 32) (3, 2) (3, 16)", "(3, 2) (3, 3)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
