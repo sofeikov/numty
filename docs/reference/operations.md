@@ -34,7 +34,8 @@ product stays `int`, since a free name of the return may stand for it
 (`kp = k * p` declared `F64["kp kp"]`). `x.size` is the product of the
 axes (`S` for `(S,)`, `12` for `(3, 4)`, `S*X` for `(S, X)`), and
 `len()` of a size a call chose is that size, as `.shape[0]` is (issue
-359). Assigned to a local that is bound again in the function (`total =
+359). `np.shape(x)` is the tuple `x.shape` gives, so `np.zeros(np.shape(x))`
+has `x`'s shape. Assigned to a local that is bound again in the function (`total =
 x.size; total += y.size`, `n = len(d); n //= 2`, or a parameter),
 `.size` and `len()` stay `int`, since mypy types the local from its
 first binding.

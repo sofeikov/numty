@@ -4670,6 +4670,24 @@ def test_compress_method_is_np_compress() -> None:
     assert _run_fixture("compress_method_shape.py") == ["(2, 4)"]
 
 
+def test_np_shape_is_the_shape_attribute() -> None:
+    # np.shape(x) was `tuple[Any, ...]` for numty arrays, where x.shape is
+    # exact: it is now the tuple `.shape` gives, unions of arrays too, so
+    # unpacking it and building from it keep the sizes.
+    result = run_mypy(FIXTURES / "np_shape.py")
+    assert reveals_by_line(result) == {
+        14: '"tuple[N, K]"',
+        15: '"tuple[K]"',
+        16: '"tuple[Literal[2]?, Literal[3]?]"',
+        17: '"tuple[N] | tuple[N, N]"',
+        18: '"tuple[int]"',
+        20: '"N"',
+        21: f'"{_ND}[tuple[N, K], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("np_shape.py") == ["(2, 3) (2, 3)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

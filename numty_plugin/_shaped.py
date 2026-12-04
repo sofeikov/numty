@@ -3,18 +3,18 @@ np.unravel_index, np.ravel_multi_index, np.lexsort, np.sort_complex,
 np.diag_indices and np.tril_indices/triu_indices: arrays whose shape is
 read from a shape or size argument, as np.zeros reads one, or from the
 sizes of the inputs; np.unstack, a tuple of one array per entry of an
-axis.
+axis; np.shape, the tuple `.shape` gives.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
 """
 from __future__ import annotations
 
-from mypy.plugin import FunctionContext
+from mypy.plugin import AttributeContext, FunctionContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, get_proper_type
 
 from ._errors import _swallowed
-from ._types import NDARRAY_FULLNAME, _dim_eq, _int_value, _ndarray_parts, _ndarray_type
+from ._types import NDARRAY_FULLNAME, _dim_eq, _int_value, _ndarray_parts, _ndarray_type, shape_attribute_hook
 from ._reshape import (
     _all_positionals_expanded, _construct_dtype, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
     _normalize_axis,
@@ -140,6 +140,22 @@ def meshgrid_function_hook(ctx: FunctionContext) -> Type:
         return TupleType(grids, fallback)
     except Exception:
         _swallowed(ctx, "meshgrid_function_hook")
+        return ctx.default_return_type
+
+
+def shape_function_hook(ctx: FunctionContext) -> Type:
+    """np.shape(a): the tuple `a.shape` gives, for an array or a union of arrays.
+
+    Anything else (a list, a scalar) keeps the stubs' answer.
+    """
+    try:
+        pair = _formal_pair(ctx, "a")
+        if pair is None:
+            return ctx.default_return_type
+        attribute = AttributeContext(get_proper_type(pair[0]), ctx.default_return_type, False, ctx.context, ctx.api)
+        return shape_attribute_hook(attribute)
+    except Exception:
+        _swallowed(ctx, "shape_function_hook")
         return ctx.default_return_type
 
 
