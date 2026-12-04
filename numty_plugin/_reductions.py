@@ -1272,10 +1272,12 @@ def rng_method_hook(ctx: MethodContext, op: str) -> Type:
 
 
 def legacy_rand_hook(ctx: FunctionContext | MethodContext) -> Type:
-    """np.random.rand/randn(*dims): shape is the int dims, float64 (issue #58).
+    """np.random.rand/randn(*dims): shape is the dims, float64 (issue #58).
 
-    No args is a scalar (stubs own it). Each positional must fold to a
-    non-negative int; anything dynamic bails instead of guessing.
+    No args is a scalar (stubs own it). Each positional is a size as
+    np.zeros reads one: a non-negative int, a size TypeVar, a `.shape`
+    entry (hmmlearn's `rand(n_components, n_features)`). A plain `int`
+    stays with the stubs, as for a sampler's size= (_parse_size_arg).
     """
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -1285,9 +1287,15 @@ def legacy_rand_hook(ctx: FunctionContext | MethodContext) -> Type:
         value = _fold_int(expr) if expr is not None else None
         if value is None:
             value = _int_value(tp)
-        if value is None or value < 0:
+        if value is not None:
+            if value < 0:
+                return ctx.default_return_type
+            dims.append(value)
+            continue
+        one = _builder_shape(ctx, tp, expr, ctx.default_return_type, shaped_stub=False)
+        if one is None or len(one) != 1 or _is_plain_int(one[0]):
             return ctx.default_return_type
-        dims.append(value)
+        dims.append(one[0])
     if not _dims_fit_intp(ctx, dims):
         return ctx.default_return_type
     dtype = _construct_dtype(ctx, "numpy.float64")

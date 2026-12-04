@@ -925,6 +925,23 @@ def test_norm_axis_mismatch() -> None:
     )
 
 
+def test_legacy_rand_takes_named_sizes() -> None:
+    # hmmlearn hunt: `random_state.rand(n_components, n_features)` with
+    # size TypeVars was `(Any, ...)`, so drawing it transposed was silent.
+    result = run_mypy(FIXTURES / "legacy_rand_names.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[N, M], {f64}" in got[14], result.stdout
+    assert f"numpy.ndarray[tuple[N, M], {f64}" in got[15], result.stdout
+    assert f"numpy.ndarray[tuple[N, Literal[3]], {f64}" in got[16], result.stdout
+    assert f"numpy.ndarray[tuple[M, N], {f64}" in got[17], result.stdout
+    # A plain `int` size keeps the stubs' answer, as a sampler's size= does.
+    assert f"numpy.ndarray[tuple[Any, ...], {f64}" in got[18], result.stdout
+    errors = _errors_by_line(result)
+    assert "[return-value]" in errors[19][0], result.stdout
+    assert _run_fixture("legacy_rand_names.py") == ["(2, 3) (4, 3)"]
+
+
 def test_issue58_kron_pinv_randn_percentile_ok() -> None:
     # Issue #58 slice: the four repro calls now solve precise shapes.
     result = run_mypy(FIXTURES / "issue58_kron_pinv_randn_percentile_ok.py")

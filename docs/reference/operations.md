@@ -383,7 +383,10 @@ samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
 `negative_binomial`, `zipf`, `logseries`) keep the stubs' dtype. With no `size=`, a sampler
 draws one value per element of its parameters' broadcast shape
 (`rng.normal(mu, 1.0)` with `mu: F64[K]` is `(K,)`); parameters that
-cannot broadcast are an error. Tuple and list displays keep per-item precision. An explicit
+cannot broadcast are an error. The legacy `rand(d0, d1, ...)` and
+`randn(...)` (module and `RandomState`) take each positional as a size,
+as `np.zeros` does: `rs.rand(n, m)` with `n: N`, `m: M` is `(N, M)`; a
+plain `int` size keeps the stubs' answer, as in `size=`. Tuple and list displays keep per-item precision. An explicit
 `dtype=` you name is used as-is when it resolves (a type such as `float`
 or `np.float64`, a scalar constructor such as `np.float32`, a string
 such as `"float64"`, or an `np.dtype`); anything exotic bails out
