@@ -128,14 +128,15 @@ def _union_operand(ctx: FunctionContext | MethodContext | FunctionSigContext | M
 
 
 def _matmul_names_report(
-    ctx: FunctionContext | MethodContext | MethodSigContext,
+    ctx: FunctionContext | MethodContext | MethodSigContext | FunctionSigContext,
     a: list[int | Type],
     b: list[int | Type],
 ) -> bool:
     """Whether `_matmul_result` makes the report for these shapes.
 
-    For the `@` signature hook: the method hook's error must not also
-    fail mypy's overload check (an `[operator]` duplicate).
+    For the `@` signature hook and np.linalg.matmul's: the hook's error
+    must not also fail mypy's overload check (an `[operator]` or
+    `[arg-type]` duplicate).
     """
     pair = _contracted_pair(a, b)
     if pair is None or not _names_enabled(ctx) or _is_same_unknown(*pair) or _union_operand(ctx):
@@ -644,8 +645,24 @@ def _contraction_names_report(op: str, left: Type, right: Type) -> bool:
     return not matched and message is None and _names_contracted(*pair)
 
 
+def _matmul_reports(ctx: FunctionSigContext, left: Type, right: Type) -> bool:
+    """Whether matmul_hook reports for these operands.
+
+    That is a 0-d operand, a provable clash (of a union member, issue
+    352), or two different names contracted.
+    """
+    for tp in (left, right):
+        parts = _ndarray_parts(tp)
+        if (parts is not None and not parts[0]) or _scalar_key(tp) is not None:
+            return True
+    if _union_contraction_verdict(left, right, "matmul") is not None:
+        return True
+    parts_a, parts_b = _operand_parts(left, right)
+    return parts_a is not None and parts_b is not None and _matmul_names_report(ctx, parts_a[0], parts_b[0])
+
+
 def _contraction_signature(ctx: FunctionSigContext, op: str) -> FunctionLike:
-    """np.dot / np.inner: Any formals where the function hook makes a report.
+    """np.dot / np.inner / np.linalg.matmul: Any formals where the function hook makes a report.
 
     The report fails each overload mypy tries, and its fallback then adds
     an `[arg-type]` error against the first one (issues 326, 364): a
@@ -671,6 +688,8 @@ def _contraction_signature(ctx: FunctionSigContext, op: str) -> FunctionLike:
             return widened
         if op == "dot" and _union_contraction_verdict(left, right, op) is not None:
             return widened
+        if op == "matmul":
+            return widened if _matmul_reports(ctx, left, right) else sig
         if not _names_enabled(ctx) or _union_operand(ctx):
             return sig
         if not _contraction_names_report(op, left, right):
@@ -682,8 +701,12 @@ def _contraction_signature(ctx: FunctionSigContext, op: str) -> FunctionLike:
 
 
 def contraction_signature_hook(fullname: str) -> Callable[[FunctionSigContext], FunctionLike] | None:
-    """The signature hook of np.dot and np.inner (issue 326), None for any other name."""
-    op = {"numpy._core.multiarray.dot": "dot", "numpy._core.multiarray.inner": "inner"}.get(fullname)
+    """The signature hook of np.dot, np.inner (issue 326) and np.linalg.matmul, None for any other name."""
+    op = {
+        "numpy._core.multiarray.dot": "dot",
+        "numpy._core.multiarray.inner": "inner",
+        "numpy.linalg._linalg.matmul": "matmul",
+    }.get(fullname)
     return None if op is None else partial(_contraction_signature, op=op)
 
 

@@ -4223,6 +4223,32 @@ def test_sort_complex_keeps_the_shape_as_complex() -> None:
     assert _run_fixture("sort_complex_shape.py") == ["(2, 3) complex64 complex128"]
 
 
+def test_linalg_matmul_and_outer_answer_as_matmul_and_outer() -> None:
+    # np.linalg.matmul and np.linalg.outer were `Any` for numty arrays.
+    # matmul solves as np.matmul and reports the same errors, without
+    # an overload error next to them; outer is np.outer for two vectors.
+    result = run_mypy(FIXTURES / "linalg_matmul_outer.py")
+    i32 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[N, M], {_F64}]"',
+        17: f'"{_ND}[tuple[B, N], {_F64}]"',
+        18: f'"{_ND}[tuple[M], {_F64}]"',
+        19: f'"{_ND}[tuple[Literal[2], Literal[4]], {_F64}]"',
+        20: f'"{_ND}[tuple[K, N], {_F64}]"',
+        21: f'"{_ND}[tuple[M, M], {i32}]"',
+        22: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [23, 24], result.stdout
+    assert len(errors[23]) == 1, result.stdout
+    assert errors[23][0].endswith("matmul inner dimensions disagree: 3 vs 4  [numty-shape]"), result.stdout
+    assert len(errors[24]) == 1, result.stdout
+    assert errors[24][0].endswith(
+        "matmul inner dimensions (shapes (N, K) vs (N, K)): K and N are different names  [numty-names]"
+    ), result.stdout
+    assert _run_fixture("linalg_matmul_outer.py") == ["(2, 4) (2, 3)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

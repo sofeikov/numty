@@ -35,7 +35,8 @@ from ._reductions import (
     reduction_function_hook, rng_method_hook,
 )
 from ._matmul import (
-    dot_function_hook, inner_function_hook, kron_function_hook, tensordot_function_hook, vdot_function_hook,
+    dot_function_hook, inner_function_hook, kron_function_hook, matmul_hook, tensordot_function_hook,
+    vdot_function_hook,
 )
 from ._ops import (
     append_function_hook, argwhere_function_hook, array_split_function_hook, atleast_function_hook,
@@ -48,7 +49,8 @@ from ._ops import (
 )
 from ._matrix import (
     cov_function_hook, diag_function_hook, diagonal_function_hook, eye_function_hook, identity_function_hook,
-    linalg_diagonal_function_hook, linalg_trace_function_hook, outer_function_hook, vander_function_hook,
+    linalg_diagonal_function_hook, linalg_outer_function_hook, linalg_trace_function_hook, outer_function_hook,
+    vander_function_hook,
 )
 from ._broadcast import (
     angle_function_hook, broadcast_arrays_function_hook, broadcast_to_function_hook, clip_function_hook,
@@ -315,8 +317,11 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy.linalg._linalg": {
             # numpy.linalg.tensordot is np.tensordot with keyword-only
-            # axes; numpy.linalg.outer (1-D only) is deliberately absent.
+            # axes; numpy.linalg.outer takes 1-D inputs only (np.outer
+            # ravels), so it has its own hook.
             "tensordot": tensordot_function_hook,
+            "matmul": matmul_hook,
+            "outer": linalg_outer_function_hook,
             "cross": linalg_cross_function_hook,
             "diagonal": linalg_diagonal_function_hook,
             "trace": linalg_trace_function_hook,
