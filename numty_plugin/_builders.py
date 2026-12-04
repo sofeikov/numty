@@ -1613,8 +1613,9 @@ def _concat_merge(
     items: list[tuple[list[int | Type], Type]],
     dtype: Type,
     norm: int,
+    role: str | None = None,
 ) -> Type:
-    """Merge rank-checked items along norm; mismatches fail with op."""
+    """Merge rank-checked items along norm; mismatches fail with op; unknowns are minted under role (op)."""
     from numty_plugin import _fresh_unknown
 
     out = list(items[0][0])
@@ -1655,7 +1656,7 @@ def _concat_merge(
                     _report_names(
                         ctx, out[i], d, f"{op} dimension {i} (shapes {_dims_str(out)} vs {_dims_str(dims)})"
                     )
-                out[i] = _fresh_unknown(ctx, op, i) if kept is None else kept
+                out[i] = _fresh_unknown(ctx, role or op, i) if kept is None else kept
         acc, extra = out[norm], dims[norm]
         if isinstance(acc, int) and isinstance(extra, int):
             out[norm] = acc + extra
@@ -1663,7 +1664,7 @@ def _concat_merge(
             # Symbolic lengths add exactly (issue #32): 1+N -> N+1,
             # N+M -> N+M via linear forms. Unrepresentable (Div/Mono)
             # mints a fresh unknown, never a bail to Any.
-            out[norm] = _dim_add2(ctx, op, norm, acc, extra)
+            out[norm] = _dim_add2(ctx, role or op, norm, acc, extra)
     return _ndarray_type(ctx, out, dtype)
 
 

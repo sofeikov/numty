@@ -212,6 +212,9 @@ def block_function_hook(ctx: FunctionContext) -> Type:
         dtype = _default_dtype(ctx)
     promoted = [[1] * (ndim - len(dims)) + dims for _, (dims, _) in leaves]
     out_dtype: Type = dtype
+    # Each join mints its own unknowns (issue 405): two block rows whose
+    # heights are not known are two sizes, not one counted twice.
+    merges: list[int] = []
 
     def join(node: object, level: int) -> list[int | Type] | None:
         if isinstance(node, int):
@@ -226,8 +229,10 @@ def block_function_hook(ctx: FunctionContext) -> Type:
         if len(parts) == 1:
             return parts[0]
         # The outermost list (level 1) joins along axis -list_depth.
+        merges.append(len(merges))
         merged = _concat_merge(
-            ctx, "block", [(dims, out_dtype) for dims in parts], out_dtype, ndim - (list_depth - level + 1)
+            ctx, "block", [(dims, out_dtype) for dims in parts], out_dtype, ndim - (list_depth - level + 1),
+            role=f"block.{merges[-1]}",
         )
         merged_parts = _ndarray_parts(merged)
         return None if merged_parts is None else list(merged_parts[0])
