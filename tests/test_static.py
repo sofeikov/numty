@@ -4249,6 +4249,31 @@ def test_linalg_matmul_and_outer_answer_as_matmul_and_outer() -> None:
     assert _run_fixture("linalg_matmul_outer.py") == ["(2, 4) (2, 3)"]
 
 
+def test_vecdot_matvec_vecmat_are_matmul_with_a_row_or_a_column() -> None:
+    # np.vecdot, np.matvec and np.vecmat were `Any` for numty arrays. Each
+    # is matmul with the vector made a row or a column; the axes the
+    # vectors gained are dropped, and clashes are matmul's errors under
+    # the gufunc's name.
+    result = run_mypy(FIXTURES / "vecdot_shapes.py")
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[N], {_F64}]"',
+        17: f'"{_ND}[tuple[B, N], {_F64}]"',
+        18: '"numpy.float64"',
+        19: f'"{_ND}[tuple[M], {_F64}]"',
+        20: f'"{_ND}[tuple[N, M], {_F64}]"',
+        21: f'"{_ND}[tuple[K], {_F64}]"',
+        22: f'"{_ND}[tuple[M], {_F64}]"',
+        23: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [24, 25, 26], result.stdout
+    assert [len(errors[line]) for line in (24, 25, 26)] == [1, 1, 1], result.stdout
+    assert errors[24][0].endswith("vecdot inner dimensions disagree: 3 vs 4  [numty-shape]"), result.stdout
+    assert errors[25][0].endswith("matvec inner dimensions disagree: 3 vs 2  [numty-shape]"), result.stdout
+    assert "vecdot batch dimensions disagree: (2,) vs (4,)" in errors[26][0], result.stdout
+    assert _run_fixture("vecdot_shapes.py") == ["(2,) (4, 2) (3,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

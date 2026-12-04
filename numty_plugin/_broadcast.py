@@ -36,7 +36,7 @@ from ._linalg import (
     _linalg_tuple,
 )
 from ._matmul import (
-    _matmul_has_dims, _positional_actuals, _solve_matmul, _two_arrays,
+    _VEC_GUFUNCS, _matmul_has_dims, _positional_actuals, _solve_matmul, _solve_vec_gufunc, _two_arrays,
 )
 from ._ops import (
     _nonzero_like,
@@ -1502,6 +1502,13 @@ def _ufunc_call_solve(ctx: MethodContext) -> Type:
         if not _matmul_has_dims(ctx, [pairs[0][0], pairs[1][0]]):
             return ctx.default_return_type
         return _solve_matmul(ctx, pairs[0][0], pairs[1][0])
+    if name in _VEC_GUFUNCS:
+        # axes=, axis= and keepdims= move or keep the core axes.
+        pairs = _all_positionals_expanded(ctx)
+        names = {arg_name for group in ctx.arg_names for arg_name in group}
+        if pairs is None or len(pairs) != 2 or names & {"axes", "axis", "keepdims"}:
+            return ctx.default_return_type
+        return _solve_vec_gufunc(ctx, name, pairs[0][0], pairs[1][0])
     arity = _ufunc_arity(name)
     if arity is None:
         return ctx.default_return_type

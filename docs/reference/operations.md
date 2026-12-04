@@ -149,6 +149,9 @@ and `(B,)`, the trace in `sum`'s dtype.
 `linalg.matmul` is `matmul`, and its errors are the same; `linalg.outer` is
 `outer` for two vectors (NumPy refuses any other rank, which keeps the
 stubs' answer).
+`vecdot`, `matvec` and `vecmat` are `matmul` with each vector made a row or
+a column: stacks broadcast, the core sizes must agree, and the axes the
+vectors gained are dropped, so `vecdot` of `(N, K)` and `(K,)` is `(N,)`.
 `kron` multiplies the aligned dims, symbolic ones too (`(a, a)` kron
 `(b, b)` is `(a*b, a*b)`; an `int` size gives `?U`).
 A union operand of `dot` or `matmul` solves per member, as `@` does: a
