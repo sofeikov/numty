@@ -44,7 +44,7 @@ from ._reshape import (
     _construct_dtype, _is_plain_int, _unknown_axis_parts,
 )
 from ._linalg import (
-    _dtype_family, _is_inexact_dtype, _kind_of,
+    _dtype_base, _dtype_family, _is_inexact_dtype, _kind_of,
 )
 from ._linalg import (
     _maybe_scalar, _scalar_of_dtype,
@@ -1827,6 +1827,26 @@ def diff_function_hook(ctx: FunctionContext) -> Type:
     # is identical for every overload candidate, which keeps mypy's
     # overload resolution from discarding it as ambiguous.
     return _ndarray_type(ctx, out, dtype)
+
+
+def ediff1d_function_hook(ctx: FunctionContext) -> Type:
+    """np.ediff1d(ary): ary flattened, then differenced: (size-1,) in ary's dtype.
+
+    A literal size is clamped at 0, as for diff. A bool `ary` (numpy
+    refuses to subtract bools) and to_begin=/to_end= (which add their
+    own lengths) keep the stubs' answer.
+    """
+    pair = _formal_pair(ctx, "ary")
+    parts = None if pair is None else _ndarray_parts(pair[0])
+    extra = [_formal_pair(ctx, name) for name in ("to_begin", "to_end")]
+    if parts is None or _dtype_base(parts[1]) == "b" or any(p is not None and not _is_none_type(p[0]) for p in extra):
+        return ctx.default_return_type
+    dims = list(parts[0])
+    total = dims[0] if len(dims) == 1 else _flatten_total_dim(ctx, dims, "ediff1d")
+    if total is None:
+        return ctx.default_return_type
+    size = max(0, total - 1) if isinstance(total, int) else _dim_add_const(ctx, "ediff1d", 0, total, -1)
+    return _ndarray_type(ctx, [size], parts[1])
 
 
 def _promoted_result_type(
