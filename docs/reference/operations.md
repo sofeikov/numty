@@ -109,7 +109,9 @@ answer.
 the averaged axis; `weights: F64[N] | None` is checked on its array
 member, and named sizes that differ are `numty-names`), `diff` (concrete lengths subtract, bad axes and
 negative orders error; `ediff1d` flattens first, so `(N,)` gives `(N-1,)`),
-`cumsum`/`cumprod` (shape-preserving).
+`cumsum`/`cumprod` (shape-preserving), `trapezoid` (drops `axis`, -1 by
+default; integer and bool samples give float64, and an array `x` of
+sample points joins the dtype).
 
 What each reduction refuses is read from
 [shaperules](https://github.com/sofeikov/shaperules) by the reduction's

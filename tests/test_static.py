@@ -3937,6 +3937,33 @@ def test_ediff1d_is_size_minus_one() -> None:
     assert _run_fixture("ediff1d_size.py") == ["(4,) (5,) (0,)"]
 
 
+def test_trapezoid_drops_its_axis() -> None:
+    # np.trapezoid was `Any` for numty arrays: y's shape without `axis`
+    # (a scalar for 1-D y), float64 for integer or bool y, and an array
+    # x joins the dtype. A numpy-scalar dx, an x of another shape and an
+    # axis out of range keep the stubs' answer.
+    result = run_mypy(FIXTURES / "trapezoid_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: '"numpy.float64"',
+        15: f'"{_ND}[tuple[N], {_F64}]"',
+        16: f'"{_ND}[tuple[K], {_F64}]"',
+        17: f'"{_ND}[tuple[N], {f32}]"',
+        18: f'"{_ND}[tuple[N], {f32}]"',
+        19: '"numpy.float64"',
+        20: '"numpy.float64"',
+        21: '"numpy.float64"',
+        22: f'"{_ND}[tuple[N], {_F64}]"',
+        23: f'"{_ND}[tuple[Literal[2], Literal[4]], {_F64}]"',
+        24: '"numpy.complexfloating[numpy._typing._nbit_base._32Bit, numpy._typing._nbit_base._32Bit]"',
+        25: '"Any"',
+        26: '"Any"',
+        27: '"Any"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("trapezoid_shape.py") == ["(3,) (4,) (2, 4)", "float32 float64 float64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
