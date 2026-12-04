@@ -4781,6 +4781,29 @@ def test_inverse_real_ffts_have_2_m_minus_1_points() -> None:
     assert _run_fixture("irfft_size.py") == ["(3, 8) (4, 5) (3, 8) float32"]
 
 
+def test_histogram2d_has_one_axis_per_count_of_bins() -> None:
+    # np.histogram2d was `tuple[Any, ...]` for numty arrays, or every size
+    # `int`: H is float64 with one axis per count of bins, and each edges
+    # array has one entry more, in the promoted float dtype of x and y.
+    result = run_mypy(FIXTURES / "histogram2d_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+
+    def hist(h: str, xe: str, ye: str, edges: str = _F64) -> str:
+        return f'"tuple[{_ND}[tuple[{h}], {_F64}], {_ND}[tuple[{xe}], {edges}], {_ND}[tuple[{ye}], {edges}]]"'
+
+    assert reveals_by_line(result) == {
+        14: hist("Literal[4], Literal[4]", "Literal[5]", "Literal[5]", f32),
+        15: hist("Literal[10], Literal[10]", "Literal[11]", "Literal[11]"),
+        16: hist("Literal[3], Literal[4]", "Literal[4]", "Literal[5]"),
+        17: hist("B, Literal[2]", "B+1", "Literal[3]"),
+        18: '"tuple[Any, ...]"',
+        19: hist("int, int", "int", "int"),
+        21: f'"{_ND}[tuple[B+1], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("histogram2d_shape.py") == ["(3, 4) float64 (4,) (5,) float64 float32"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

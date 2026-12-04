@@ -1,7 +1,7 @@
 """_interp.py — np.interp (issue 406), np.digitize and np.piecewise, answers
 shaped like the query points `x`; np.histogram_bin_edges; np.trapezoid,
 which integrates sampled values along an axis; np.unwrap, which keeps the
-samples' shape.
+samples' shape; np.histogram2d, one axis per count of bins.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from mypy.nodes import Expression
 from mypy.plugin import FunctionContext
-from mypy.types import Instance, LiteralType, TupleType, Type, get_proper_type
+from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._errors import NUMTY_SHAPE
-from ._types import _dim_eq, _dims_provably_ne, _ndarray_parts, _ndarray_type, _report_names
+from ._types import _dim_add_const, _dim_eq, _dims_provably_ne, _int_value, _ndarray_parts, _ndarray_type, _report_names
 from ._reshape import (
     _construct_dtype, _dims_str, _dtype_fullname, _formal_pair, _is_none_type, _normalize_axis, _parse_axis_arg,
     _scalar_key,
@@ -21,6 +21,7 @@ from ._reshape import (
 from ._linalg import _dtype_base, _kind_of, _maybe_scalar, _scalar_of_dtype
 from ._reductions import _promoted_result_type
 from ._ops import histogram_function_hook
+from ._broadcast import _display_types
 
 _NUMERIC = ("b", "i", "u", "f", "c")
 
@@ -201,3 +202,52 @@ def unwrap_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
     f64 = _construct_dtype(ctx, "numpy.float64")
     return ctx.default_return_type if f64 is None else _ndarray_type(ctx, dims, f64)
+
+
+def _bin_count(tp: Type) -> int | Type | None:
+    """A count of bins: a positive literal int or a size, else None."""
+    value = _int_value(tp)
+    if value is not None:
+        return value if value >= 1 else None
+    proper = get_proper_type(tp)
+    return proper if isinstance(proper, TypeVarType) else None
+
+
+def histogram2d_function_hook(ctx: FunctionContext) -> Type:
+    """np.histogram2d(x, y, bins=10): `(H, xedges, yedges)`.
+
+    H is float64, one axis per count of bins, and each edges array has one
+    entry more than its count. numpy computes the edges from x and y
+    stacked, so they have the promoted dtype of x and y when that is a
+    float, and float64 when both are integer or bool. `bins` is one count
+    for both axes or a display of two; a count is a positive literal or a
+    size. Arrays of edges, complex data, and x and y of different lengths
+    (numpy raises) keep the stubs' answer.
+    """
+    x, y = _formal_pair(ctx, "x"), _formal_pair(ctx, "y")
+    x_parts = None if x is None else _ndarray_parts(x[0])
+    y_parts = None if y is None else _ndarray_parts(y[0])
+    if x_parts is None or y_parts is None or len(x_parts[0]) != 1 or len(y_parts[0]) != 1:
+        return ctx.default_return_type
+    if _dims_provably_ne(x_parts[0][0], y_parts[0][0]):
+        return ctx.default_return_type
+    dtype = _promoted_result_type(ctx, x_parts[1], y_parts[1])
+    base = None if dtype is None else _dtype_base(dtype)
+    if base in ("b", "i", "u"):
+        dtype = _construct_dtype(ctx, "numpy.float64")
+    elif base != "f":
+        return ctx.default_return_type
+    counts: list[int | Type | None] = [10, 10]
+    bins = _formal_pair(ctx, "bins")
+    if bins is not None:
+        items = _display_types(ctx, "bins")
+        counts = [_bin_count(tp) for tp in items] if items is not None else [_bin_count(bins[0])] * 2
+    float64 = _construct_dtype(ctx, "numpy.float64")
+    if dtype is None or float64 is None or len(counts) != 2:
+        return ctx.default_return_type
+    sizes = [count for count in counts if count is not None]
+    if len(sizes) != 2:
+        return ctx.default_return_type
+    edges = [_ndarray_type(ctx, [_dim_add_const(ctx, "histogram2d", i + 1, n, 1)], dtype) for i, n in enumerate(sizes)]
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+    return TupleType([_ndarray_type(ctx, sizes, float64), *edges], fallback)
