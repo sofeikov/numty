@@ -10,8 +10,8 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Decorator, Expression, FuncDef, NameExpr, OpExpr, OverloadedFuncDef, TypeInfo,
-    TypeVarLikeExpr,
+    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ListExpr, NameExpr, OpExpr, OverloadedFuncDef, StarExpr,
+    TupleExpr, TypeInfo, TypeVarLikeExpr,
 )
 from mypy.argmap import map_actuals_to_formals
 from mypy.expandtype import expand_type
@@ -46,8 +46,8 @@ from ._types import (
 from ._callbind import (
     _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _union_actual_variants,
 )
-from ._builders import _guard_mixed, _named_dtype
-from ._joins import _JOIN_SIGNATURES, c_getitem_hook, join_signature_hook, r_getitem_hook
+from ._builders import _display_list_dtype, _guard_mixed, _named_dtype
+from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
 from ._matmul import (
     _matmul_names_report, _matmul_result, _matmul_unpack_dims, _operand_parts, matmul_hook,
     contraction_signature_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
@@ -60,9 +60,10 @@ from ._reshape import (
     mt_attribute_hook, squeeze_method_hook,
 )
 from ._reductions import (
-    allany_method_hook, reduction_method_hook, ufunc_method_hook, arg_method_hook, rng_method_hook,
-    legacy_rand_hook, RNG_METHODS, cumsum_method_hook, ravel_method_hook, flatten_method_hook,
+    _display_operand, allany_method_hook, reduction_method_hook, ufunc_method_hook, arg_method_hook,
+    cumsum_method_hook, ravel_method_hook, flatten_method_hook,
 )
+from ._random import RNG_METHODS, legacy_rand_hook, rng_method_hook
 from ._einsum import _einsum_signature_hook
 from ._linalg import _linalg_cross_signature_hook, _norm_signature_hook
 from ._indexing import (
@@ -70,7 +71,8 @@ from ._indexing import (
     ufunc_at_method_hook,
 )
 from ._apply import apply_along_axis_signature_hook
-from ._shaped import view_method_hook
+from ._shaped import inplace_sort_method_hook, item_method_hook, put_method_hook, view_method_hook
+from ._poly import series_val_method_hook
 from ._broadcast import (
     broadcast_method_hook, choose_method_hook, clip_method_hook, compare_method_hook, divmod_function_hook,
     divmod_method_hook, floordiv_mod_pow_method_hook, inplace_method_hook, logical_method_hook,
@@ -102,6 +104,109 @@ from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hoo
 from ._aliases import masked_function_hook, masked_method_hook
 from ._table import _NUMPY_FUNCTION_HOOKS
 
+
+
+# Bare ufunc objects (np.sqrt, np.add, ...) are stub variables, not
+# functions, so get_function_hook never sees them. Their generic type
+# carries the ufunc name as a Literal, which ufunc_call_hook reads.
+_UFUNC_CALLS = frozenset({
+    "numpy.ufunc.__call__",
+    "numpy._typing._ufunc._UFunc_Nin1_Nout1.__call__",
+    "numpy._typing._ufunc._UFunc_Nin2_Nout1.__call__",
+    "numpy._typing._ufunc._UFunc_Nin1_Nout2.__call__",
+    "numpy._typing._ufunc._UFunc_Nin2_Nout2.__call__",
+    "numpy._typing._ufunc._GUFunc_Nin2_Nout1.__call__",
+})
+
+
+def _display_array(ctx: FunctionContext | MethodContext, tp: Type, expr: Expression) -> Type:
+    """The array numpy makes of a list or tuple display operand, else `tp`.
+
+    A flat display of Python numbers is `(len,)` in int64 or float64, and
+    a display of arrays or of such lists is stacked (`_display_operand`).
+    numpy makes the array before the operation, so its dtype counts in
+    full, unlike a Python scalar's: `x32 + [1.0, 2.0]` is float64.
+    """
+    if not isinstance(expr, (ListExpr, TupleExpr)) or not expr.items:
+        return tp
+    if any(isinstance(e, StarExpr) for e in expr.items):
+        return tp
+    flat = _display_list_dtype(ctx, expr.items)
+    if flat is not None:
+        return _ndarray_type(ctx, [len(expr.items)], flat)
+    return _display_operand(ctx, (tp, expr))
+
+
+# Functions whose array operands may be written as displays, read through
+# displays_as_arrays_hook as the ufunc calls are: `np.cross(p, [0, 0, 1])`.
+# The value says whether a report for the array reading is kept. It is
+# not for the functions whose overloads mypy would then try again with
+# the list, which adds an `[arg-type]` or `[type-var]` error of its own.
+# The ndarray methods that read a display argument the same way
+# (`m.dot([1.0, 2.0, 3.0])`), with the same flag: mypy adds nothing of
+# its own to a method's report.
+_DISPLAY_METHODS = {"clip": True, "dot": True}
+
+_DISPLAY_FUNCTIONS = {
+    "numpy._core.multiarray.dot": False,
+    "numpy._core.multiarray.inner": False,
+    "numpy._core.multiarray.vdot": False,
+    "numpy._core.multiarray.where": True,
+    "numpy._core.einsumfunc.einsum": False,
+    "numpy._core.numeric.convolve": False,
+    "numpy._core.numeric.correlate": False,
+    "numpy._core.numeric.cross": True,
+    "numpy._core.numeric.tensordot": True,
+    "numpy.lib._arraysetops_impl.intersect1d": True,
+    "numpy.lib._arraysetops_impl.setdiff1d": True,
+    "numpy.lib._arraysetops_impl.setxor1d": True,
+    "numpy.lib._arraysetops_impl.union1d": True,
+    "numpy.lib._arraysetops_impl.unique": True,
+    "numpy._core.fromnumeric.clip": True,
+    "numpy.lib._function_base_impl.append": True,
+    "numpy.lib._function_base_impl.average": True,
+    "numpy.lib._function_base_impl.meshgrid": True,
+    "numpy.lib._polynomial_impl.polyfit": True,
+    "numpy.lib._function_base_impl.digitize": True,
+    "numpy.lib._function_base_impl.interp": True,
+    "numpy._core.numeric.isclose": False,
+    "numpy._core.numeric.outer": True,
+    "numpy.lib._shape_base_impl.kron": True,
+    "numpy.linalg._linalg.cross": False,
+    "numpy.linalg._linalg.outer": True,
+    "numpy.linalg._linalg.solve": True,
+}
+
+
+def displays_as_arrays_hook(hook: Callable[..., Type], reports: bool) -> Callable[..., Type]:
+    """`hook` with each list or tuple display operand read as its array (`_display_array`).
+
+    For the ndarray operators, ufunc calls and `_DISPLAY_FUNCTIONS`:
+    `a * [1.0, 3.0]` keeps `a`'s `(K, 2)`, and `np.maximum(a, [0, 0])`
+    broadcasts against `(2,)`. Without `reports`, a call whose answer for
+    the array would be a report keeps the answer it had for the list
+    instead, with no report. That is for the operators: mypy then tries
+    the list's own reflected method, and `list.__rmul__` and `list.__eq__`
+    accept an ndarray, so the report would be dropped and the list's type
+    would win (`a * [1.0, 2.0]` would be `list[float]`).
+    """
+    def wrapped(ctx: FunctionContext | MethodContext) -> Type:
+        types = [
+            [_display_array(ctx, tp, expr) for tp, expr in zip(group, exprs)]
+            for group, exprs in zip(ctx.arg_types, ctx.args)
+        ]
+        if not any(a is not b for new, old in zip(types, ctx.arg_types) for a, b in zip(new, old)):
+            return hook(ctx)
+        read = ctx._replace(arg_types=types)
+        msg = getattr(ctx.api, "msg", None)
+        if reports:
+            return hook(read)
+        if msg is None:
+            return hook(ctx)
+        with msg.filter_errors() as watcher:
+            result = hook(read)
+        return hook(ctx) if watcher.has_new_errors() else result
+    return wrapped
 
 class NumtyPlugin(Plugin):
     def __init__(self, options) -> None:
@@ -725,6 +830,8 @@ class NumtyPlugin(Plugin):
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         self._ensure_startup_check(fullname)
         hook = masked_function_hook(fullname, self._function_hook(fullname))
+        if hook is not None and fullname in _DISPLAY_FUNCTIONS:
+            hook = displays_as_arrays_hook(hook, reports=_DISPLAY_FUNCTIONS[fullname])
         return _guard_mixed(fullname, hook) or held_call_hook(fullname, _NUMPY_FUNCTION_HOOKS)
 
     def get_attribute_hook(
@@ -740,6 +847,10 @@ class NumtyPlugin(Plugin):
         self._ensure_startup_check(fullname)
         hook = masked_method_hook(fullname, self._method_hook(fullname), self._method_hook)
         short = fullname[len("numpy.ndarray."):] if fullname.startswith("numpy.ndarray.") else ""
+        if hook is not None and (short in _UNION_PAIR_METHODS or fullname in _UFUNC_CALLS):
+            hook = displays_as_arrays_hook(hook, reports=not short)
+        elif hook is not None and short in _DISPLAY_METHODS:
+            hook = displays_as_arrays_hook(hook, reports=_DISPLAY_METHODS[short])
         if hook is not None and short in _UNION_PAIR_METHODS:
             # Issue #265: one error for an operator on a union of arrays.
             hook = partial(_union_pair_hook, hook=hook, name=short)
@@ -828,11 +939,10 @@ class NumtyPlugin(Plugin):
             "numpy.ndarray.__rrshift__",
         }:
             return broadcast_method_hook
-        if fullname in {
-            "numpy.ndarray.__sub__",
-            "numpy.ndarray.__rsub__",
-        }:
+        if fullname == "numpy.ndarray.__sub__":
             return subtract_method_hook
+        if fullname == "numpy.ndarray.__rsub__":
+            return partial(subtract_method_hook, reflected=True)
         if fullname in {
             "numpy.ndarray.__pow__",
             "numpy.ndarray.__rpow__",
@@ -869,14 +979,7 @@ class NumtyPlugin(Plugin):
         # Bare ufunc objects (np.sqrt, np.add, ...) are stub variables, not
         # functions, so get_function_hook never sees them. Their generic
         # type carries the ufunc name as a Literal, which this hook reads.
-        if fullname in {
-            "numpy.ufunc.__call__",
-            "numpy._typing._ufunc._UFunc_Nin1_Nout1.__call__",
-            "numpy._typing._ufunc._UFunc_Nin2_Nout1.__call__",
-            "numpy._typing._ufunc._UFunc_Nin1_Nout2.__call__",
-            "numpy._typing._ufunc._UFunc_Nin2_Nout2.__call__",
-            "numpy._typing._ufunc._GUFunc_Nin2_Nout1.__call__",
-        }:
+        if fullname in _UFUNC_CALLS:
             return ufunc_call_hook
         if fullname in {
             "numpy.ndarray.__truediv__",
@@ -903,10 +1006,15 @@ class NumtyPlugin(Plugin):
             return getitem_method_hook
         if fullname == "numpy.ndarray.__setitem__":
             return setitem_method_hook
+        if fullname == "numpy.polynomial._polytypes._FuncVal.__call__":
+            return series_val_method_hook
         if fullname == "numpy.lib._index_tricks_impl.RClass.__getitem__":
             return r_getitem_hook
         if fullname == "numpy.lib._index_tricks_impl.CClass.__getitem__":
             return c_getitem_hook
+        if fullname in ("numpy.lib._index_tricks_impl.MGridClass.__getitem__",
+                        "numpy.lib._index_tricks_impl.OGridClass.__getitem__"):
+            return partial(grid_getitem_hook, sparse="OGrid" in fullname)
         short = fullname.rsplit(".", 1)[-1]
         if fullname.startswith("numpy.ndarray.") and short in {
             "__eq__",
@@ -933,6 +1041,13 @@ class NumtyPlugin(Plugin):
             "argpartition",
         }:
             return partial(arg_method_hook, op=short)
+        if fullname.startswith("numpy.ndarray.") and short in {"sort", "partition"}:
+            return partial(inplace_sort_method_hook, op=short)
+        if fullname == "numpy.ndarray.item":
+            return item_method_hook
+        # put lives on the shared _ArrayOrScalarCommon base in the stubs.
+        if fullname in {"numpy.ndarray.put", "numpy._ArrayOrScalarCommon.put"}:
+            return put_method_hook
         if fullname.startswith("numpy.random._generator.Generator.") and short in RNG_METHODS:
             return partial(rng_method_hook, op=short)
         if fullname.startswith("numpy.random.mtrand.RandomState.") and short in RNG_METHODS:

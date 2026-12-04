@@ -11,13 +11,15 @@ from mypy.nodes import ARG_NAMED, ARG_POS, CallExpr, Expression, ListExpr, StarE
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import AnyType, CallableType, FunctionLike, Instance, Type, TypeOfAny, TypeVarType, get_proper_type
 
-from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
-from ._types import _dim_add_const, _dim_eq, _distribute_solve, _int_value, _ndarray_parts, _ndarray_type
+from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
+from ._types import (
+    _dim_add2, _dim_add_const, _dim_eq, _distribute_solve, _has_unpack, _int_value, _ndarray_parts, _ndarray_type,
+)
 from ._reshape import (
     _check_axis,
     _all_positionals, _construct_dtype, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
     _int_or_none,
-    _is_none_type, _picture_complete,
+    _is_none_type, _known_rank_parts, _picture_complete,
 )
 from ._builders import _builder_shape, _explicit_dtype, _fold_single, _named_dtype, _unknown_dtype
 from ._matmul import (
@@ -260,8 +262,11 @@ def diagonal_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    if not _rank_check_hook(ctx, pairs[0][0], "diagonal", min_rank=2):
-        return ctx.default_return_type
+    # Past the trial: the stubs overload np.diagonal by rank, and the
+    # report failed each item, so mypy added an [arg-type] on top.
+    with _past_overload_trial(ctx):
+        if not _rank_check_hook(ctx, pairs[0][0], "diagonal", min_rank=2):
+            return ctx.default_return_type
     try:
         return _diagonal_solve(ctx, pairs[0][0], 1)
     except Exception:
@@ -379,13 +384,53 @@ def _multi_dot_chain(
     return dims, None, named
 
 
+def _multi_dot_refused(ctx: FunctionContext) -> str | None:
+    """What numpy refuses in a display of multi_dot arrays, else None.
+
+    Fewer than two arrays raise ValueError. From three, the first and the
+    last must be 1-D or 2-D and the rest 2-D (LinAlgError); two go to
+    np.dot, which takes any rank.
+    """
+    call = ctx.context
+    if not isinstance(call, CallExpr) or len(call.args) != 1 or call.arg_names[0] not in (None, "arrays"):
+        return None
+    display = call.args[0]
+    if call.arg_kinds[0] not in (ARG_POS, ARG_NAMED) or not isinstance(display, (ListExpr, TupleExpr)):
+        return None
+    if any(isinstance(item, StarExpr) for item in display.items):
+        return None
+    if len(display.items) < 2:
+        return f"multi_dot needs at least two arrays, got {len(display.items)}"
+    if len(display.items) == 2:
+        return None
+    last = len(display.items) - 1
+    for i, item in enumerate(display.items):
+        with ctx.api.msg.filter_errors():
+            parts = _ndarray_parts(ctx.api.get_expression_type(item)) or _known_rank_parts(
+                ctx.api.get_expression_type(item)
+            )
+        if parts is None or _has_unpack(parts[0]):
+            continue
+        ranks = (1, 2) if i in (0, last) else (2,)
+        if len(parts[0]) not in ranks:
+            where = "first and last arrays 1-D or 2-D" if i in (0, last) else "arrays between the ends 2-D"
+            return f"multi_dot needs the {where}, got shape {_dims_str(list(parts[0]))} for array {i}"
+    return None
+
+
 def multi_dot_function_hook(ctx: FunctionContext) -> Type:
     """np.linalg.multi_dot(arrays): the product of the chain, in the promoted dtype.
 
     (n, k) @ (k, m) @ (m, p) is (n, p); a 1-D first array drops the
     row axis, a 1-D last one the column axis, and both give a scalar.
+    A count or a rank numpy refuses is an error, past the trial.
     """
     try:
+        refused = _multi_dot_refused(ctx)
+        if refused is not None:
+            with _past_overload_trial(ctx):
+                ctx.api.fail(refused, ctx.context, code=NUMTY_SHAPE)
+            return ctx.default_return_type
         operands = _multi_dot_operands(ctx)
         if operands is None:
             return ctx.default_return_type
@@ -465,9 +510,14 @@ def vander_function_hook(ctx: FunctionContext) -> Type:
 
     numpy fills an array of promote_types(x.dtype, int), so bool and
     int32 give int64 and float32 gives float64. N is read like eye's N;
-    a negative literal N always raises.
+    a negative literal N always raises, and so does an x that is not 1-D.
     """
     x_pair = _formal_pair(ctx, "x")
+    known = None if x_pair is None else _ndarray_parts(x_pair[0]) or _known_rank_parts(x_pair[0])
+    if known is not None and not _has_unpack(known[0]) and len(known[0]) != 1:
+        with _past_overload_trial(ctx):
+            ctx.api.fail(f"vander needs a 1-D x, got shape {_dims_str(list(known[0]))}", ctx.context, code=NUMTY_SHAPE)
+        return ctx.default_return_type
     parts = None if x_pair is None else _ndarray_parts(x_pair[0])
     if parts is None or len(parts[0]) != 1:
         return ctx.default_return_type
@@ -507,9 +557,11 @@ def _cov_parts(ctx: FunctionContext, first: str, op: str) -> tuple[list[int | Ty
     (d, n) -> (d, d); rowvar=False reads columns, so (n, d) -> (d, d).
 
     A vector is one variable: (), and numpy squeezes the result, so a
-    literal single variable is () as well. y=, a non-literal rowvar and
-    ranks above 2 (which raise) are None, left to the stubs or the rank
-    check.
+    literal single variable is () as well. A `y=` adds its variables,
+    read the same way, after m's: `np.cov(v, w)` of two vectors is
+    (2, 2), in the dtype of both. A non-literal rowvar, a `y` numty does
+    not track, and ranks above 2 (which raise) are None, left to the
+    stubs or the rank check.
     """
     pairs = _all_positionals(ctx)
     if not pairs or not _rank_check_hook(ctx, pairs[0][0], op, max_rank=2):
@@ -517,7 +569,10 @@ def _cov_parts(ctx: FunctionContext, first: str, op: str) -> tuple[list[int | Ty
     if not _picture_complete(ctx, first):
         return None
     y_pair = _hook_pair(ctx, first, "y", 1)
-    if isinstance(y_pair, str) or (y_pair is not None and not _is_none_type(y_pair[0])):
+    if isinstance(y_pair, str):
+        return None
+    y_parts = None if y_pair is None or _is_none_type(y_pair[0]) else _ndarray_parts(y_pair[0])
+    if y_pair is not None and not _is_none_type(y_pair[0]) and (y_parts is None or len(y_parts[0]) > 2):
         return None
     rowvar_pair = _hook_pair(ctx, first, "rowvar", 2)
     if isinstance(rowvar_pair, str):
@@ -527,13 +582,19 @@ def _cov_parts(ctx: FunctionContext, first: str, op: str) -> tuple[list[int | Ty
     if parts is None:
         return None
     dims, dtype = parts
-    out_dtype = _cov_dtype(ctx, dtype)
+    if y_parts is not None:
+        dtype = _promoted_result_type(ctx, dtype, y_parts[1])
+    out_dtype = None if dtype is None else _cov_dtype(ctx, dtype)
     if out_dtype is None or isinstance(get_proper_type(out_dtype), AnyType):
         return None
-    if len(dims) < 2:
-        return [], out_dtype
-    size = dims[0] if rowvar else dims[1]
-    if isinstance(size, int) and size == 1:
+    size = 1 if len(dims) < 2 else dims[0] if rowvar else dims[1]
+    if y_parts is not None and size != 0:
+        # numpy returns (0, 0) for an m of no variables before reading y,
+        # and does not transpose a y of one row: one variable.
+        y_dims = y_parts[0]
+        one = len(y_dims) < 2 or (not rowvar and isinstance(y_dims[0], int) and y_dims[0] == 1)
+        size = _dim_add2(ctx, op, 0, size, 1 if one else y_dims[0] if rowvar else y_dims[1])
+    elif isinstance(size, int) and size == 1:
         return [], out_dtype
     if not isinstance(size, (int, TypeVarType)):
         return None
@@ -564,16 +625,20 @@ def corrcoef_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
 
 
-def _last_two_axes(ctx: FunctionContext) -> tuple[list[int | Type], Type, int] | None:
+def _last_two_axes(ctx: FunctionContext, op: str) -> tuple[list[int | Type], Type, int] | None:
     """The sizes, dtype and literal `offset` of linalg.diagonal/trace's `x`, else None.
 
-    Rank below 2 (numpy raises) and an offset that is not a literal int
-    are None, so the stubs answer without a report: a report would fail
-    every overload candidate.
+    Rank below 2 (numpy raises) is reported past mypy's overload trial,
+    which the report failed (`_past_overload_trial`). An offset that is
+    not a literal int is None.
     """
     pairs = _all_positionals(ctx)
     parts = _ndarray_parts(pairs[0][0]) if pairs else None
     offset = _int_or_none(_formal_pair(ctx, "offset"))
+    if parts is not None and len(parts[0]) < 2:
+        with _past_overload_trial(ctx):
+            _rank_check_hook(ctx, pairs[0][0], f"linalg.{op}", min_rank=2)
+        return None
     if parts is None or len(parts[0]) < 2 or isinstance(offset, (str, bool)):
         return None
     return list(parts[0]), parts[1], offset or 0
@@ -586,7 +651,7 @@ def linalg_diagonal_function_hook(ctx: FunctionContext) -> Type:
     np.diagonal(x, offset, axis1=-2, axis2=-1).
     """
     try:
-        found = _last_two_axes(ctx)
+        found = _last_two_axes(ctx, "diagonal")
         if found is None:
             return ctx.default_return_type
         dims, dtype, k = found
@@ -603,7 +668,7 @@ def linalg_trace_function_hook(ctx: FunctionContext) -> Type:
     `dtype=` keeps the stubs' answer.
     """
     try:
-        found = _last_two_axes(ctx)
+        found = _last_two_axes(ctx, "trace")
         dtype_pair = _formal_pair(ctx, "dtype")
         if found is None or (dtype_pair is not None and not _is_none_type(dtype_pair[0])):
             return ctx.default_return_type

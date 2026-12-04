@@ -426,6 +426,38 @@ def _dim_str(d: int | Type) -> str:
     return str(name) if isinstance(name, str) else "?"
 
 
+def _dims_str(dims: Sequence[int | Type]) -> str:
+    """Shape for messages: tuple-style, symbolic dims by name."""
+    inner = ", ".join(_dim_str(d) for d in dims)
+    if len(dims) == 1:
+        inner += ","
+    return f"({inner})"
+
+
+INTP_MAX = 2**63 - 1
+
+
+def _dims_fit_intp(ctx: FunctionContext | MethodContext, dims: list[int | Type]) -> bool:
+    """numpy stores dims as intp: a larger literal dim always raises, and so does a negative one."""
+    for d in dims:
+        if isinstance(d, int) and d < 0:
+            ctx.api.fail(
+                f"negative dimensions are not allowed (shape {_dims_str(list(dims))})",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+            return False
+        if isinstance(d, int) and d > INTP_MAX:
+            ctx.api.fail(
+                f"dimension {d} exceeds the maximum allowed dimension "
+                f"{INTP_MAX} (shape {_dims_str(list(dims))})",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+            return False
+    return True
+
+
 def _dim_add_const(
     ctx: FunctionContext | MethodContext, op: str, index: int, a: int | Type, b: int
 ) -> int | Type:

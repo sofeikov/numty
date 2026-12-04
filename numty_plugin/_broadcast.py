@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE
+from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
 from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _promote_many, _promote_strong, _promote_weak, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
@@ -67,7 +67,8 @@ from ._linalg import (
     _dtype_base, _dtype_family, _kind_of,
 )
 from ._broadcast_core import (
-    _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name, _merge_unpack_dims,
+    _datetime_scalar_dtype, _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name,
+    _merge_unpack_dims,
     _solve_broadcast, _whole_shape_operands, _whole_shape_type, _whole_shape_var,
     _broadcast_clash, _broadcast_columns, _settle_broadcast,
 )
@@ -188,8 +189,11 @@ def _is_bool_operand(tp: Type) -> bool:
     return _bool_value(tp) is not None or _is_plain_bool(tp)
 
 
-def subtract_method_hook(ctx: MethodContext) -> Type:
-    """`a - b`: bool subtract has no loop, fail instead of bool (issue #61)."""
+def subtract_method_hook(ctx: MethodContext, reflected: bool = False) -> Type:
+    """`a - b`: bool subtract has no loop, fail instead of bool (issue #61).
+
+    `reflected` is `b.__rsub__(a)`: the operand order matters for datetime64.
+    """
     args = _positional_actuals(ctx, 1)
     if args is None:
         return ctx.default_return_type
@@ -204,6 +208,8 @@ def subtract_method_hook(ctx: MethodContext) -> Type:
             code=NUMTY_BROADCAST,
         )
         return ctx.default_return_type
+    if reflected:
+        return _solve_broadcast(ctx, args[0], ctx.type, "subtract")
     return _solve_broadcast(ctx, ctx.type, args[0], "subtract")
 
 
@@ -219,14 +225,11 @@ def floordiv_mod_pow_method_hook(ctx: MethodContext) -> Type:
     if _operator_no_loop(ctx, ctx.type, arg):
         return ctx.default_return_type
     if isinstance(ctx.context, OpExpr) and ctx.context.op == "//":
-        # timedelta64 // timedelta64 is int64, not timedelta64 (issue #267).
+        # timedelta64 // timedelta64 is int64, not timedelta64 (issue #267),
+        # also with a timedelta64 scalar (t // np.timedelta64(1, "s")).
         td_a, td_b = _parts_or_unpack(ctx.type), _parts_or_unpack(arg)
-        if (
-            td_a is not None
-            and td_b is not None
-            and _datetime_kind(td_a[1]) == "m"
-            and _datetime_kind(td_b[1]) == "m"
-        ):
+        dt_b = td_b[1] if td_b is not None else _datetime_scalar_dtype(ctx, arg)
+        if td_a is not None and dt_b is not None and _datetime_kind(td_a[1]) == _datetime_kind(dt_b) == "m":
             dims = _broadcast_dims(ctx, ctx.type, arg)
             int64 = _construct_dtype(ctx, "numpy.int64")
             if dims is None or int64 is None:
@@ -1305,16 +1308,27 @@ def angle_function_hook(ctx: FunctionContext) -> Type:
     """np.angle: the input's shape, in the matching real float dtype.
 
     complex64 gives float32 and complex128 float64; a float keeps its
-    dtype. Integer and bool inputs follow a table of their own (int8
-    is float16, bool is float64), so those stay with the stubs.
+    dtype. A real input is `arctan2(0, z)` with numpy's weak 0: an
+    integer keeps its width and gives np.sin's float (int8 is float16,
+    int16 float32, wider float64), and bool meets the 0 as int64, so it
+    is float64.
     """
     pairs = _all_positionals(ctx)
     if len(pairs) != 1:
         return ctx.default_return_type
     part = _parts_or_unpack(pairs[0][0])
-    if part is None or _dtype_base(part[1]) not in ("f", "c"):
+    if part is None:
         return ctx.default_return_type
-    return _ufunc_types(ctx, "absolute", pairs[0][0])
+    base = _dtype_base(part[1])
+    if base in ("f", "c"):
+        return _ufunc_types(ctx, "absolute", pairs[0][0])
+    if base in ("i", "u"):
+        return _ufunc_types(ctx, "sin", pairs[0][0])
+    if base == "b":
+        f64 = _construct_dtype(ctx, "numpy.float64")
+        if f64 is not None:
+            return _ndarray_type(ctx, list(part[0]), f64)
+    return ctx.default_return_type
 
 
 def where_function_hook(ctx: FunctionContext) -> Type:
@@ -1337,15 +1351,27 @@ def _display_types(ctx: FunctionContext | MethodContext, name: str) -> list[Type
     return list(proper.items) if isinstance(proper, TupleType) else None
 
 
+def _picked_clash(ctx: FunctionContext | MethodContext, op: str, cause: str | None) -> Type:
+    """The stubs' answer, after reporting a broadcast that fails (`cause`) past mypy's overload trial.
+
+    The report failed each of the stubs' overloads, and mypy added an
+    error of its own (`_past_overload_trial`).
+    """
+    if cause is not None:
+        with _past_overload_trial(ctx):
+            ctx.api.fail(f"{op} operands could not be broadcast together: {cause}", ctx.context, code=NUMTY_BROADCAST)
+    return ctx.default_return_type
+
+
 def _picked_result(
-    ctx: FunctionContext | MethodContext, shapes: list[list[int | Type]], operands: list[Type]
+    ctx: FunctionContext | MethodContext, shapes: list[list[int | Type]], operands: list[Type], op: str
 ) -> Type:
     """np.select and np.choose: `shapes` and the operands broadcast together.
 
     The dtype is result_type over the operands, where numpy keeps Python
     scalars as they are, so they promote weakly (`[f32, 1]` stays
-    float32). A broadcast that fails or is not provable keeps the stubs'
-    answer: a report would fail each of the stubs' overloads.
+    float32). A broadcast that fails is an error; one that is not
+    provable keeps the stubs' answer.
     """
     raw_specs = [_operand_spec(tp) for tp in operands]
     specs = [spec for spec in raw_specs if spec is not None]
@@ -1357,7 +1383,7 @@ def _picked_result(
         assert dims is not None
         dims, cause = _broadcast_result(dims, shape, None)
         if dims is None or cause is not None:
-            return ctx.default_return_type
+            return _picked_clash(ctx, op, cause)
     array_dtypes = [parts[1] for parts in map(_ndarray_parts, operands) if parts is not None]
     dtype = _specs_dtype(ctx, [(kind, name) for _, kind, name in specs], array_dtypes)
     if dtype is None or dims is None:
@@ -1370,10 +1396,23 @@ def select_function_hook(ctx: FunctionContext) -> Type:
 
     The dtype is result_type over the choices and the default, Python
     scalars weak (`_picked_result`). condlist and choicelist must be list
-    or tuple displays of one length, the conditions bool arrays.
+    or tuple displays of one length, the conditions bool arrays. Displays
+    of two lengths, or no conditions, are an error, as numpy raises
+    ValueError for them (past the trial).
     """
     conds, choices = _display_types(ctx, "condlist"), _display_types(ctx, "choicelist")
-    if not conds or choices is None or len(conds) != len(choices):
+    if conds is not None and choices is not None and (not conds or len(conds) != len(choices)):
+        counts = f"got {len(conds)} condition(s) and {len(choices)} choice(s)"
+        with _past_overload_trial(ctx):
+            ctx.api.fail(
+                "select with an empty condition list is not possible"
+                if not conds
+                else f"select needs one choice per condition, {counts}",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+        return ctx.default_return_type
+    if not conds or choices is None:
         return ctx.default_return_type
     default = _formal_pair(ctx, "default")
     operands = [*choices, default[0] if default is not None else ctx.api.named_generic_type("builtins.int", [])]
@@ -1383,7 +1422,7 @@ def select_function_hook(ctx: FunctionContext) -> Type:
         if parts is None or _dtype_base(parts[1]) != "b":
             return ctx.default_return_type
         shapes.append(list(parts[0]))
-    return _picked_result(ctx, shapes, operands)
+    return _picked_result(ctx, shapes, operands, "select")
 
 
 def _choose(ctx: FunctionContext | MethodContext, a: Type | None) -> Type:
@@ -1400,14 +1439,14 @@ def _choose(ctx: FunctionContext | MethodContext, a: Type | None) -> Type:
         return ctx.default_return_type
     choices = _display_types(ctx, "choices")
     if choices:
-        return _picked_result(ctx, [list(parts[0])], choices)
+        return _picked_result(ctx, [list(parts[0])], choices, "choose")
     stacked = _formal_pair(ctx, "choices")
     stacked_parts = None if stacked is None or choices is not None else _ndarray_parts(stacked[0])
     if stacked_parts is None or not stacked_parts[0]:
         return ctx.default_return_type
     dims, cause = _broadcast_result(list(parts[0]), list(stacked_parts[0][1:]), None)
     if dims is None or cause is not None:
-        return ctx.default_return_type
+        return _picked_clash(ctx, "choose", cause)
     return _ndarray_type(ctx, dims, stacked_parts[1])
 
 
@@ -1586,13 +1625,19 @@ def clip_method_hook(ctx: MethodContext) -> Type:
     if pairs is None:
         return ctx.default_return_type
     # Method form also accepts named bounds: a.clip(min=w, max=v).
-    # One entry per slot; aliases resolve to the first spelling present.
-    for aliases in (("a_min", "min"), ("a_max", "max")):
+    # One entry per slot not already filled positionally (`a.clip(lo,
+    # hi)` binds the same formals); aliases resolve to the first
+    # spelling present.
+    for position, aliases in ((1, ("a_min", "min")), (2, ("a_max", "max"))):
+        if len(pairs) >= position:
+            continue
         for name in aliases:
             named = _formal_pair(ctx, name)
             if named is not None and not _is_none_type(named[0]):
                 pairs.append(named)
                 break
+    # A None bound means no clipping on that side, as for np.clip.
+    pairs = [(tp, expr) for tp, expr in pairs if not _is_none_type(tp)]
     if not pairs:
         return ctx.default_return_type
     types = [ctx.type] + [tp for tp, _ in pairs]

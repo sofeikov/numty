@@ -7,12 +7,22 @@ NumPy's own stub type: unknown is never an error.
 
 `zeros_like` keeps shape and dtype, `full((2, 3), 5.0)`
 is a known 2x3 float64, plus `eye(3)`, `arange(6)`, and `atleast_2d`
-promoting `(N,)` to `(1, N)`. `np.arange` with a step of 1 has
+promoting `(N,)` to `(1, N)`. A `dtype=` string is read when it is a
+dtype name (`"float32"`), a sized type code with or without a byte-order
+mark (`"f4"`, `"<i8"`, `"?"`), or `"float"`, `"int"`, `"complex"`,
+`"half"`, `"single"`, `"double"`, here and in `astype`; a numpy type
+(`np.float32`, `np.complex64`) is read by its kind and width.
+`np.arange` with a step of 1 has
 `stop - start` entries for a literal start, with the stop folded like a
 builder's size: `np.arange(m + 1)` is `(M+1,)` and `np.arange(1, m + 1)`
 is `(M,)`, as `x[1:]` is `(N-1,)`. A start that is an `int` expression
 is read like the bound of a slice: `np.arange(ws, we)` is `(?we-?ws,)`,
-the size of `x[ws:we]`, and `np.arange(i, i + 3)` is `(3,)`.
+the size of `x[ws:we]`, and `np.arange(i, i + 3)` is `(3,)`. A float
+literal bound makes it float64 (the stubs say `float64 | Any`, since a
+`float` may be an int at runtime), and when every bound is a number
+literal the length is numpy's `ceil((stop - start) / step)`:
+`np.arange(0.0, 1.0, 0.01)` is `(100,)` float64; a zero step is an
+error (`tests/fixtures/arange_float.py`).
 `np.linspace(a, b, n)` is `(n,)`: float64, or complex128 for a complex
 endpoint, and with `retstep=True` the pair `(samples, step)`. An array
 endpoint of shape `S` gives `(n, *S)`, with `n` moved to `axis=` when one
@@ -21,8 +31,10 @@ weakly, an integer one made float64): `np.linspace(w, 1.0, 4)` of a
 float32 `(N,)` array is `(4, N)` float32. Two arrays of different shapes
 keep the stubs' answer.
 `np.logspace` and `np.geomspace` are `(n,)` the same way (a complex
-`base` also gives complex128); an array endpoint or base keeps the
-stubs' answer. The window functions (`np.hamming`, `hanning`,
+`base` also gives complex128), and read array endpoints as `linspace`
+does. `logspace` raises `base` to `linspace`'s samples, so a Python-number
+base keeps a float32 dtype and an array base keeps the stubs' answer;
+`geomspace` promotes its endpoints with float64. The window functions (`np.hamming`, `hanning`,
 `blackman`, `bartlett`, `kaiser`) are `(M,)` float64, `M` read like
 `np.eye`'s size: `x * np.hanning(x.shape[1])` keeps `x`'s shape. A builder
 keeps its shape when the
@@ -31,9 +43,12 @@ dtype=other.dtype)` with a bare `np.ndarray` is `(int, int)` with dtype
 `Any`). `np.eye(n)` and `np.identity(n)` read their size like a
 builder: with `n = X.shape[1]` both are `(D, D)`, `np.eye(k + 1)` is
 `(D+1, D+1)`, and `np.eye(n, m, k=1)` is `(n, m)` (the offset never
-resizes). `np.vander(x, n)` of an `(M,)` vector is `(M, n)`, and
+resizes). `np.tri(n, m)` is `(n, m)` too, and a negative literal size
+there is 0, as numpy gives it (where `eye` and `identity` raise).
+`np.vander(x, n)` of an `(M,)` vector is `(M, n)`, and
 `(M, M)` without `n`, in `promote_types(x.dtype, int)` as NumPy fills
-it (float32 gives float64, bool gives int64). A local bound once to a size formula is read through
+it (float32 gives float64, bool gives int64); an `x` that is not 1-D is
+an error. A local bound once to a size formula is read through
 (`m = x.shape[0] + 1; np.zeros(m)` is `(N+1,)`); a local bound to a
 product stays `int`, since a free name of the return may stand for it
 (`kp = k * p` declared `F64["kp kp"]`). `x.size` is the product of the
@@ -43,20 +58,26 @@ axes (`S` for `(S,)`, `12` for `(3, 4)`, `S*X` for `(S, X)`), and
 has `x`'s shape. Assigned to a local that is bound again in the function (`total =
 x.size; total += y.size`, `n = len(d); n //= 2`, or a parameter),
 `.size` and `len()` stay `int`, since mypy types the local from its
-first binding.
+first binding. A negative literal size (`np.zeros((2, -1))`, `np.full`,
+`np.zeros_like(x, shape=...)`, a sampler's `size=`, a size given to
+`np.random.rand` or `randn`, the shape given to
+`np.resize`, `np.indices`, `np.unravel_index`, `np.ravel_multi_index`
+and `as_strided`) is an error, as numpy refuses it.
 
 ## Joining
 
 `concatenate` (and `concat`, its array-API name) adds dims on the axis, `stack` adds the
 stacked axis, `vstack`/`hstack`/`dstack`/`column_stack` promote then
 concatenate — including enum-driven stacks; mismatches error. `append`
-with an axis is `concatenate` of the two; without one it ravels both, so
+with an axis is `concatenate` of the two, and two ranks are an error as
+there; without one it ravels both, so
 `np.append(v, 0.0)` of `(N,)` is `(N+1,)`, and a Python scalar counts as
 an array of its default dtype (`np.append(w, 0.0)` of float32 is float64,
 as numpy has it). `unstack`
 undoes `stack`: one array per entry of the axis, each without it, as a
 tuple of that many for a literal size up to 32 (so `a, b = ...` is
-checked) and `tuple[A, ...]` otherwise. Lists
+checked) and `tuple[A, ...]` otherwise; a 0-d array and an axis out of
+range are errors. Lists
 built at runtime whose items share one shape (typed lists, list
 comprehensions) leave only the joined axis unknown. Items typed as a
 union of arrays of one rank join too: `np.hstack([l.ravel() for l in
@@ -66,7 +87,10 @@ agree: `np.hstack` of two `(N, N, ?U)` arrays is `(N, 2*N, ?U)`. Two
 unknowns, or two different names (a `[numty-names]` report), make it
 unknown. `np.r_[...]` joins along the first axis (a scalar or a 0-d
 array is `(1,)`) and `np.c_[...]` like `column_stack` (a 1-D item is a
-column, a scalar or a 0-d array `(1, 1)`), along the last. `np.block` of a nested list display promotes every item to the
+column, a scalar or a 0-d array `(1, 1)`), along the last. A slice item
+is the range numpy makes of it, counted as an `np.mgrid` slice is:
+`np.r_[0:3, v]` of an `(N,)` `v` is `(N+3,)`, int64 for int parts and
+float64 with a float part or a complex step (`-1:1:5j` is 5 points). `np.block` of a nested list display promotes every item to the
 nesting depth (or the largest rank) and joins the innermost lists along
 the last axis, the lists around them along the one before:
 `np.block([a, b])` of matrices is `hstack`, `np.block([[a], [b]])` is
@@ -92,12 +116,19 @@ axis left, whatever the form of the kept ones: `np.reshape(a, (a.shape[0],
 `int` sizes it is unknown (`params.reshape(k, -1)` is `(K, Any)`), and
 a target `.shape` of unknown length (an untracked join) gives an unknown
 rank, `ndarray[Any, ...]` (issue 353).
+`np.reshape` of an operand numty does not track, such as a `list[float]`,
+has the spelled sizes with `-1` an `int` next to literal sizes only, else
+unknown: `np.reshape(values, (-1, 3))` is `(int, 3)`, where the stubs give
+the size `Literal[-1]` (`tests/fixtures/reshape_list_minus_one.py`).
 
 ## Rank changes
 
 `transpose`/`.T` (which bail out over `*Ts`: no
 annotation can spell its reversal), `squeeze`, `expand_dims`; bad
-permutations, repeated axes and non-1 squeeze axes error. `squeeze`
+permutations, repeated axes and non-1 squeeze axes error.
+`np.transpose` of a list or tuple display of arrays of one shape
+transposes the array numpy makes of it: `np.transpose([xs, ys])` of two
+`(N,)` arrays is `(N, 2)` (`tests/fixtures/transpose_list_display.py`). `squeeze`
 without `axis=` drops the literal 1s and keeps the names (a size name
 is taken not to be 1, as for `np.cov`): `(n, 1)` is `(n,)`. An `int` or
 unknown axis may be 1, so the rank is open there: `ndarray[tuple[Any,
@@ -124,16 +155,30 @@ member, and named sizes that differ are `numty-names`), `diff` (concrete lengths
 negative orders error; `prepend=` and `append=` are joined on first, so each
 adds its length along the axis, one for a scalar, and the dtype is promoted
 as `concatenate` promotes it, with a Python scalar in its default dtype;
-`ediff1d` flattens first, so `(N,)` gives `(N-1,)`),
+`ediff1d` flattens first, so `(N,)` gives `(N-1,)`, and `to_begin=` and
+`to_end=` add their flattened lengths, one for a scalar; one whose dtype numpy
+will not cast to the input's under `same_kind` (a Python int with an unsigned
+input, a float with an integer one) keeps the stubs' answer, since numpy raises),
 `cumsum`/`cumprod` (shape-preserving; `cumulative_sum` and `cumulative_prod`
-likewise, with one more along the axis for `include_initial=True`), `trapezoid` (drops `axis`, -1 by
+likewise, with one more along the axis for `include_initial=True`, and
+an error without an axis for more than one dimension; a
+`dtype=` is the result's dtype, with the same shape), `trapezoid` (drops `axis`, -1 by
 default; integer and bool samples give float64, and an array `x` of
-sample points joins the dtype), `percentile`/`quantile` and their `nan`
+sample points joins the dtype; an axis out of range, as -1 is for 0-d
+samples, is an error, and so is an `x` whose spacings along the axis do
+not broadcast with the pairs of samples), `percentile`/`quantile` and their `nan`
 twins (the shape of `q`, then the reduced shape; a scalar `q` over every
 axis is a numpy scalar, `np.float64` for float64 data, as `median` gives).
 A `dtype=` the reduction is given sets the result's dtype and leaves the
 shape as it is without one: `i.sum(axis=0, dtype=np.float32)` of a
 `(3, 4)` array is `(4,)` float32, and `keepdims=True` gives `(1, 4)`.
+Over every axis it is a scalar of that dtype, a string `dtype=` too:
+`v.sum(dtype="float32")` is `np.float32`.
+A list or tuple display of arrays of one shape is the array numpy makes
+of it, `(k, *shape)` in their promoted dtype: `np.mean([a, b], axis=0)`
+of two `(N,)` float64 arrays is `(N,)` float64, and `max`, `any`,
+`median`, `argmax`, `cumsum`, `percentile` and `average` read the same
+stacked array (`tests/fixtures/reduction_list_operand.py`).
 
 What each reduction refuses is read from
 [shaperules](https://github.com/sofeikov/shaperules) by the reduction's
@@ -143,8 +188,9 @@ for all of them; `mean`, `std`, `var`, `median` and `average` refuse
 `axis=(0,)` on a 0-d array is an error for every one; `max`, `min`,
 `ptp`, `argmax` and their `nan` forms have no value for an axis with no
 elements (`np.max(x, axis=0)` of a `(0, 3)` array, unless `initial=` is
-given); and `average` of a `(0, 3)` array along axis 1 has no elements
-to divide by.
+given), and `argmax` and `argmin` none for an array with no elements
+when no axis is written; and `average` of a `(0, 3)` array along axis 1
+has no elements to divide by.
 
 ## Matmul family
 
@@ -152,7 +198,8 @@ to divide by.
 through shared `*Ts` (a lone concrete 1-D/2-D operand contributes an
 empty batch). The rest solves through the same inner-dim machinery:
 `dot` (no batch broadcast past rank 2), `tensordot` (int or pair-of-lists
-axes), `inner`/`outer`/`vdot` (scalars included; `outer` ravels each
+axes; a name contracted against two different literals, `(N, 2, 3)` with
+`(N, N)`, is an error), `inner`/`outer`/`vdot` (scalars included; `outer` ravels each
 operand, so `(N,)` by `(T,)` is `(N, T)` and an `(N, D)` operand counts
 `D*N`), and `take` (the axis is
 swapped for the index shape; literal indices past the axis error unless
@@ -162,24 +209,32 @@ swapped for the index shape; literal indices past the axis error unless
 `linalg.norm` with an explicit `ord` needs one or two reduced axes.
 `linalg.matrix_norm` reduces the last two axes and `linalg.vector_norm`
 reduces `axis` (every axis by default), both in the real dtype, with
-`keepdims=True` keeping the reduced axes as 1.
+`keepdims=True` keeping the reduced axes as 1; a 1-D `matrix_norm` and
+a `vector_norm` axis out of range are errors.
 `linalg.det` and `linalg.slogdet` keep an `int` batch axis: `(int, N, N)` gives `(int,)`.
+A linalg report (a non-square `inv`, a 1-D `svd`) names the function and
+comes alone: mypy adds no `[arg-type]` or `[type-var]` error of its own.
 `linalg.diagonal` and `linalg.trace` work on the last two axes, where
 `np.diagonal` and `np.trace` take the first two: `(B, N, N)` gives `(B, N)`
-and `(B,)`, the trace in `sum`'s dtype.
+and `(B,)`, the trace in `sum`'s dtype. A 1-D input is an error for
+both, and for `linalg.svdvals`.
 `linalg.matmul` is `matmul`, and its errors are the same; `linalg.outer` is
 `outer` for two vectors (NumPy refuses any other rank, which keeps the
 stubs' answer).
 `linalg.multi_dot` folds `matmul` over a list or tuple display of arrays,
 a 1-D first array a row and a 1-D last one a column: `(N, K)`, `(K, M)`,
 `(M, P)` give `(N, P)`, two vectors at the ends give a scalar, and a
-mismatch names the two arrays (`arrays[0] and arrays[1]`).
+mismatch names the two arrays (`arrays[0] and arrays[1]`). Fewer than two
+arrays, and from three a first or last array that is not 1-D or 2-D or
+one between them that is not 2-D, are errors, as numpy raises for them.
 `linalg.tensorinv(a, ind)` moves the first `ind` axes to the end
 (`(N, K, N, K)` stays `(N, K, N, K)`, `(6, 2, 3)` with `ind=1` gives
 `(2, 3, 6)`) in `inv`'s dtype, when the two products are shown equal.
 `vecdot`, `matvec` and `vecmat` are `matmul` with each vector made a row or
 a column: stacks broadcast, the core sizes must agree, and the axes the
 vectors gained are dropped, so `vecdot` of `(N, K)` and `(K,)` is `(N,)`.
+An operand below its core rank (a 1-D matrix for `matvec`, a 0-d
+vector) is an error.
 `kron` multiplies the aligned dims, symbolic ones too (`(a, a)` kron
 `(b, b)` is `(a*b, a*b)`; an `int` size gives `?U`).
 A union operand of `dot` or `matmul` solves per member, as `@` does: a
@@ -213,6 +268,10 @@ out of range or the same axis twice is an error. `np.cov(m)` reads rows
 as variables: `(D, N)` gives `(D, D)`, `rowvar=False` reads columns
 (`(N, D)` gives `(D, D)`), a vector is one variable (`()`), and the
 dtype is `result_type(m, float64)` (`float32` input gives `float64`).
+A `y=` adds its variables, read the same way, after `m`'s: `np.cov(v, w)`
+of two vectors is `(2, 2)`, `np.cov(a, v)` of a `(K, N)` array and a
+vector is `(K+1, K+1)`, and the dtype is `result_type(m, y, float64)`
+(`tests/fixtures/cov_y.py`).
 `np.corrcoef(x)` has the same shape and dtype, except that one variable
 is a numpy scalar rather than a 0-d array.
 
@@ -222,24 +281,38 @@ Consumes leading dims without an ellipsis (`v[0]`,
 `v[None, ...]`). Comparisons broadcast and return bool arrays; `argmax`
 drops the axis, `sort` keeps the shape (so does `sort_complex`, in
 complex64 for int8, int16, uint8 and uint16 and in complex128 for the
-other real dtypes), and a literal `partition` kth
-past the axis errors. A list of integers is a 1-D fancy index
+other real dtypes; a 0-d input is an error), and a literal `partition` kth
+past the axis errors. The in-place `a.sort()` and `a.partition(kth)`
+report an axis out of range and such a kth the same way. `a.item()`
+reports what numpy refuses: no index when the size is not 1, a literal
+index out of range (flat, or along its axis), and a count of indices
+other than the rank. `a.put(ind, v)` and `np.put(a, ind, v)` report a
+literal index out of range of the flattened array, unless `mode` is
+`"wrap"` or `"clip"` or there are no values to put. A list of integers is a 1-D fancy index
 (`x[:, [k]]` is `(N, 1)`, a `list[int]` value adds a `?U` axis, or
 leaves the result unknown as before when it is assigned to a local
 bound again, such as `rows = x[train]; rows = x[test]`), and
 `list()`, `iter()`, `enumerate()` and `zip()` give an array's rows as a
 `for` does (issue 361). Slice bounds over `int` variables are in
-[Indexing](../guide/indexing.md).
+[Indexing](../guide/indexing.md). `np.copyto(dst, src)` is checked as the
+write `dst[...] = src`: `src` has to broadcast to `dst`, or numpy raises
+(its `where=` mask and casting rule are not read).
 
 ## Shape math
 
-`tril`/`triu` preserve (a 1-D input becomes `(N, N)`);
+`tril`/`triu` preserve (a 1-D input becomes `(N, N)`, a 0-d input is an
+error, as numpy raises for it);
 `trace` drops `axis1` and `axis2`, the first two axes unless written
 (a scalar for a matrix), and reports equal or out-of-range axes;
 `interp(x, xp, fp)` has the shape of `x` in float64 (a float64 for a
-scalar `x`), and `xp` and `fp` must be one length;
+scalar `x`), and `xp` and `fp` must be 1-D and of one length, each read as an
+array when written as a list or tuple display (`np.interp(t, [0.0, 1.0],
+[0.0, 2.0])`, as `np.digitize(x, [0.0, 0.5, 1.0])`); an empty `xp` is an
+error for a scalar `x` or one of literal sides above 0, as numpy raises
+for it (an empty `x` gives an empty answer);
 `piecewise(x, condlist, funclist)` has the shape and dtype of `x`, since
-NumPy fills `zeros_like(x)`;
+NumPy fills `zeros_like(x)`, and a funclist display whose count is
+neither the conditions' nor one more is an error;
 `apply_along_axis(func1d, axis, a)` puts the shape that `func1d` returns
 for a 1-D slice of `a` where the axis was (a scalar drops it, `np.diag`
 makes it two), with mypy's own type for that call, so a function of
@@ -249,10 +322,13 @@ stubs;
 and axis checks; `flip` rejects a repeated axis, `roll` a shift that does
 not match its axes), `rot90` swaps dims on odd turns (equal axes error),
 `gradient` keeps the shape for one resolved axis and gives a tuple of one
-such array per axis for several (every axis of an N-d array by default),
+such array per axis for several (every axis of an N-d array by default;
+an axis of fewer than 2 elements, or 3 with `edge_order=2`, is an error,
+among several as alone),
 `unwrap` keeps the shape
 (float dtypes stay, integer and bool samples give float64; a `period` that
-is not a Python float keeps the stubs' answer), `i0` keeps the shape (float
+is not a Python float keeps the stubs' answer; a 0-d `p` and an axis
+out of range are errors), `i0` keeps the shape (float
 dtypes stay, integer and bool input gives float64, as for `sinc`),
 `convolve`/`correlate`
 compute full/valid/same lengths (empty operands error). The fft family tracks complex dtypes — `rfft` halves (`N//2+1`),
@@ -260,7 +336,11 @@ compute full/valid/same lengths (empty operands error). The fft family tracks co
 `2*(m-1)` points from `m`, so `2*K-2` from `K`, in the real dtype),
 `fftn`/`rfftn` apply `s` over `axes` with trailing alignment, and the
 2-D ones (`fft2`, `ifft2`, `rfft2`, `irfft2`) over their `axes`, `(-2, -1)`
-by default; bad axes and non-positive sizes error. `irfftn` and `irfft2` are `irfft` on the last
+by default; bad axes and non-positive sizes error, and so does a
+transformed axis of size 0 that no `n` or `s` entry pads (`fft` of a
+`(3, 0)` array), an `s` that is not two long for the 2-D ones, and a
+last axis of one point for `irfftn` and `irfft2`, which leaves
+`2*(1-1) = 0` output points. `irfftn` and `irfft2` are `irfft` on the last
 axis they transform (`(N, 2*K-2)` from `(N, K)`), or its `s` entry; the
 other axes keep their size. numpy's stubs keep the input's shape for every
 transform, so a call that changes the shape where the plugin cannot read
@@ -269,7 +349,10 @@ plain `int`, or an `axis` or `axes` that is not a literal with `n`, `s` or a
 real transform. `fft(z, axis=ax)` and `fftn(z, axes=(ax,))` keep the shape. `fftfreq(n)` is `(n,)` and `rfftfreq(n)` is
 `(n//2+1,)`, the size `rfft` gives an `n`-long axis, so
 `np.fft.rfft(v) * np.fft.rfftfreq(len(v))` lines up; a plain `int` `n` or
-an array `d` keeps the stubs' answer.
+an array `d` keeps the stubs' answer. `n=0` is an error for both (numpy
+divides by `n*d`), and so is a negative `n` for `fftfreq`. `fftshift` and
+`ifftshift` keep the shape; a literal axis out of range is an error, and
+so is a 0-d array with every axis (`axes=None`).
 
 ## Data prep
 
@@ -288,19 +371,26 @@ with its dtype, `np.delete` with one integer index removes one entry
 mask gives `?U`), `np.insert` with one integer index adds the first axis
 of the values padded to the array's rank (`np.insert(X, 0, 1.0, axis=1)`
 of `(N, K)` is `(N, K+1)`, values of shape `(2, 4)` on axis 0 add two
-rows; a list of indices gives `?U`), `split` returns a list of equal parts (`?U` for
+rows, and values whose other axes are neither 1 nor the array's are an
+error; a list of indices gives `?U`; for either, a literal index out of
+range of a literal size is an error, the end itself allowed for
+`insert`), `split` returns a list of equal parts (`?U` for
 uneven index splits), and `vsplit`, `hsplit` and `dsplit` split along
-axis 0, 1 (0 for a vector) and 2; negative counts and uneven divisions
+axis 0, 1 (0 for a vector) and 2, from rank 2, 1 and 3 (a lower rank is
+an error); negative counts and uneven divisions
 error. `np.packbits(b, axis=1)` of `(N, K)` is `(N, (K+7)//8)` uint8, the
 size `b[:, ::8]` has, and `np.unpackbits(u, axis=1)` is `(N, 8*K)`, or
 `count` bits (`count=-3` drops three: `8*K-3`; `count=b.shape[1]` is
 `K`). Without `axis` both flatten first. Other dtypes than numpy takes
 (integer or bool for `packbits`, uint8 for `unpackbits`) and an axis
-that is not a literal keep the stubs' answer. `x.view(dtype)` reads the
+that is not a literal keep the stubs' answer; an axis out of range and a
+negative `count` past every bit are errors. `x.view(dtype)` reads the
 last axis as items of the new size: `(N, K)` float64 viewed as float32 is
 `(N, 2*K)`, as uint8 `(N, 8*K)`, and float32 viewed as float64 is
-`(N, K//2)` (numpy raises unless the bytes divide evenly). A `type=`, a
-dtype of unknown size and a 0-d array keep the stubs' answer.
+`(N, K//2)` (numpy raises unless the bytes divide evenly). The dtype may
+be a string (`x.view("i8")`); one of the same size keeps the shape, a 0-d
+array's too. A `type=`, a dtype of unknown size and a 0-d array viewed as
+another size keep the stubs' answer.
 
 ## Selection
 
@@ -310,43 +400,62 @@ it is numpy's tuple: the index and counts arrays are int64 and share
 the values' `?U`, and the inverse has the input's shape (its axis length
 with `axis=`), and `unique_values(x)` is `unique(x)`.
 `union1d`/`intersect1d`/`setdiff1d`/`setxor1d` of two arrays
-are `(?U,)` in the promoted dtype (`setdiff1d`: the first array's).
+are `(?U,)` in the promoted dtype (`setdiff1d`: the first array's), with
+a list or tuple display read as the array numpy makes of it, as in
+`np.unique([3, 1, 1])`.
 `count_nonzero(a, axis=...)` drops the axes like
 `a.sum(axis=...)` (keeps them as 1 with `keepdims=True`) in int64; a
 full count stays numpy's scalar. `select(condlist, choicelist, default)`
 broadcasts every condition and choice, in the result type of the choices
-and the default, Python scalars weak (`[w, 1]` keeps float32).
+and the default, Python scalars weak (`[w, 1]` keeps float32); displays
+of two lengths, or no conditions, are an error.
 `choose(a, choices)` and `a.choose(choices)` do the same for an
 integer or bool `a` and its choices (a list or tuple display, or an
-array whose first axis lists them).
+array whose first axis lists them). Operands that cannot broadcast
+together are an error for both.
 `nonzero`/`where` with one argument (and `a.nonzero()`) return per-dim `?U` tuples (one
 `?U` shared by every axis when the input has an `int` size, so
 `np.stack(np.nonzero(m))` is `(2, ?U)`)
 (`flatnonzero` flattens, `argwhere` pairs), `extract(condition, arr)` is
-`(?U,)` in arr's dtype, `compress(condition, a, axis)` and
+`(?U,)` in arr's dtype (`putmask(a, mask, values)` and `place(arr, mask, vals)`
+report a mask whose size is not the array's), `compress(condition, a, axis)` and
 `a.compress(condition, axis)` cut `axis` to
-`?U` (1-D without an axis), `trim_zeros` gives each trimmed axis (all of
+`?U` (1-D without an axis; a display of `True`/`False` literals keeps its
+count of `True`, and a `list[bool]` is a `?U` too; a condition that is
+not 1-D, a `True` past the axis and an axis out of range are errors), `trim_zeros` gives each trimmed axis (all of
 them without `axis=`) a `?U` of its own, `isin` keeps the input shape
 with a bool dtype, `searchsorted` follows the values shape (one scalar
-value, or a 0-d array, gives an int64 scalar), and so does
-`digitize(x, bins)` (the shape of `x`, int64); 0-d nonzero
-errors. `histogram` returns `(counts, edges)` with one edge more than
+value, or a 0-d array, gives an int64 scalar; a display of arrays such as
+`[r, r]` adds their axes, for `np.insert`'s values too), and so does
+`digitize(x, bins)` (the shape of `x`, int64; `bins` of a known rank
+other than 1 is an error); 0-d nonzero errors. `histogram` returns `(counts, edges)` with one edge more than
 counts: `bins=16` gives `(16,)` and `(17,)`, an array of `B` edges gives
 `(B-1,)` and `(B,)`; a count that is a size, `bins=k` with `k: K`, gives
 `(K,)` and `(K+1,)`. The counts are int64, and the edges have the dtype
 of the edges array, or of the data for a count of bins (float64 for
-integer data). `histogram_bin_edges` is that edges array alone.
+integer data). An empty edges array gives `(0,)` counts. A count below
+1, edges of a known rank other than 1, a nested display of edges and
+`weights` of another shape than the data (numpy does not broadcast
+them) are errors, as numpy raises for them. `histogram_bin_edges` is
+that edges array alone.
 `histogram2d(x, y, bins)` returns `(H, xedges, yedges)`: H is float64
 with one axis per count (`bins=[3, 4]` gives `(3, 4)`, `bins=k` with
 `k: K` gives `(K, K)`), and each edges array has one entry more, in
-the promoted float dtype of `x` and `y` (float64 for integer data).
+the promoted float dtype of `x` and `y` (float64 for integer data);
+`x` and `y` of provably different lengths are an error, and so is a
+literal count of bins below 1 (for `histogramdd` too).
 `histogramdd(sample, bins)` returns `(H, edges)` the same way, H with one
 axis per dimension of an `(N, D)` sample with a literal `D` (or a display
 of `D` 1-D arrays); the edges are a list, so its item has one length only
-when every count is the same. Arrays of edges keep the stubs' answer. `split` and `array_split` at a 1-D array of positions
+when every count is the same. Arrays of edges keep the stubs' answer.
+An `x` or `y` that is not 1-D, a sample array of 3 or more dimensions,
+and a display holding an array of 2 or more are errors, as numpy raises
+for them (`tests/fixtures/bad_histogram_rank.py`). `split` and `array_split` at a 1-D array of positions
 return a list of pieces with a `?U` size on the axis. `bincount(x,
 weights=w)` needs one weight per entry of `x`: provably different
 lengths are an error, two different names a `[numty-names]` report.
+An `x` or `weights` of a known rank other than 1 and a negative literal
+`minlength` are errors, as numpy raises for them.
 
 ## Arrays from lists built at runtime
 
@@ -389,10 +498,22 @@ whose sizes are all runtime ints keeps the dtype it is given
 (`np.zeros((n, k), dtype=bool)`, `np.full((n, k), np.nan)`), and
 `np.broadcast_to(x, (n, len(x)))` has the shape it is asked for
 (`tests/fixtures/coverage_batch_ok.py`). So does `np.resize(a, new_shape)`,
-in `a`'s dtype (`np.resize(v, x.shape)` is `x`'s shape), and
+in `a`'s dtype (`np.resize(v, x.shape)` is `x`'s shape), and so does
+`as_strided(x, shape=...)`, in `x`'s dtype and with `x`'s shape when no
+`shape` is given (the strides are not checked, as numpy does not check
+them; `tests/fixtures/as_strided_shape.py`), and
 `np.indices(dims)` is `(len(dims), *dims)`: `np.indices((n, 3))` is
-`(2, N, 3)`. `sparse=True` and a negative literal size keep the stubs'
-answer. `np.broadcast_shapes(*shapes)` is the shape its arguments
+`(2, N, 3)`. With `sparse=True` it is one grid per axis, that axis's
+size on it and 1 elsewhere: `(2, 3)` gives `(2, 1)` and `(1, 3)`. A
+negative literal size keeps the stubs' answer. `np.fromiter` and
+`np.frombuffer` with `count=k` are `(k,)`; the default `count=-1` reads
+every item and keeps the stubs' `(int,)`. `np.mgrid[...]` of `k` slices is `(k, *lengths)` and `np.ogrid[...]`
+is `k` arrays with each length on its own axis and 1 elsewhere; one slice
+gives a 1-D array either way. A length is `ceil((stop - start) / step)`,
+a complex step such as `5j` is a count of points, and a stop held in a size
+with no start or step is that size: `yy, xx = np.mgrid[:h, :w]` after
+`h, w = img.shape` are `(H, W)`. A float anywhere makes them float64,
+else int64. `np.broadcast_shapes(*shapes)` is the shape its arguments
 broadcast to: `np.broadcast_shapes(x.shape, v.shape)` of `(N, K)` and
 `(K,)` is `tuple[N, K]`. Shapes that cannot broadcast are an error, and a
 shape with a plain `int` size keeps the stubs' `tuple[Any, ...]`.
@@ -402,15 +523,24 @@ input of higher rank counts its total size, and `sparse=True` keeps
 each size on its own axis. `np.unravel_index(i, shape)` is one
 intp array per entry of `shape`, each of `i`'s shape (intp scalars for a
 scalar `i`), so `r, c = np.unravel_index(np.argmax(x), x.shape)` checks
-the count. `np.ravel_multi_index((i, j), dims)` has the index arrays'
-shape; index arrays of different shapes keep the stubs' answer. `np.lexsort(keys)`
+the count; a literal `i` outside `[0, size)` is an error. `np.ravel_multi_index((i, j), dims)` has the index arrays'
+shape; index arrays of different shapes keep the stubs' answer, and a
+count of indices other than the length of `dims` is an error, as is a
+literal coordinate outside `[0, size)` of its axis with `mode="raise"`, the
+default. `np.lexsort(keys)`
 has the shape of one key, for a tuple of keys of one shape or an array
-whose first axis counts them. `np.diag_indices(n, ndim)` is `ndim` intp
-arrays of `(n,)`, and `np.diag_indices_from(a)` reads both from a square `a`.
+whose first axis counts them; keys whose shapes provably differ are an
+error, as numpy does not broadcast them. `np.diag_indices(n, ndim)` is `ndim` intp
+arrays of `(n,)`, and `np.diag_indices_from(a)` reads both from a square `a`
+(sizes that provably differ are an error). `np.fill_diagonal(a, val)` is
+`None`; an `a` of fewer than 2 dimensions, and one of 3 or more whose
+sides provably differ, are errors, as numpy raises for them (a 2-D `a`
+may be any rectangle).
 `np.tril_indices(n, k, m)` and `np.triu_indices` (and their `_from` forms
-for a 2-D array) are two intp arrays of one length: the count of the
-triangle for literal sizes and a literal `k` (`np.triu_indices(4, 1)` is
-`(6,)` twice), one fresh unknown shared by both otherwise.
+for a 2-D array; another known rank is an error) are two intp arrays of
+one length: the count of the triangle for literal sizes and a literal `k`
+(`np.triu_indices(4, 1)` is `(6,)` twice), one fresh unknown shared by
+both otherwise.
 
 A display whose items are numpy scalars has the display's length:
 `np.array([v[0], v[1], 0.0])` is `(3,)`. numpy promotes the items as
@@ -458,7 +588,13 @@ the index array has (`I64[K]`, `I64[int]`). `maximum`, `minimum`, `fmax`
 and `fmin` keep the operand's dtype; `add` and `multiply` keep a float or
 complex operand and widen a bool or signed integer to int64 and an
 unsigned one to uint64; the `logical_*` ufuncs give bool
-(`tests/fixtures/coverage_batch_2.py`).
+(`tests/fixtures/coverage_batch_2.py`). A list or tuple display of
+arrays of one shape is the array numpy makes of it, so
+`np.logical_and.reduce([m1, m2, m3])` of `(N,)` masks is `(N,)` bool.
+`outer` gives the dtype the
+ufunc gives for its two operands, as a call would, except that a Python
+scalar counts in its default dtype: `outer` makes it an array first, so
+`np.add.outer(w, 1.0)` of a float32 `w` is float64.
 
 ## Symbolic arithmetic
 
@@ -490,10 +626,38 @@ and numpy scalars; a size taken from a shape, `X.shape[0]` or
 is `float16`, `hypot(int8, uint8)` is `float16`, `power` of two bool arrays is `int8`)
 for every ufunc of one or two inputs and one output, a call NumPy has no loop for
 (`floor` of a complex array, `bitwise_and` of a float one) is a `[numty-broadcast]` error, true division of ints is `float64` (`f32 / u8` stays
-`float32`), `rng(..., dtype=np.float32)` is honored, `clip` promotes
+`float32`), `rng(..., dtype=np.float32)` is honored (and an integer or
+bool `dtype=` of `rng.integers`, with the `size=` shape), `clip` promotes
 across all operands, `linalg.solve` maps ints to `float64` and rejects
-`float16`, and reductions keep NumPy dtypes (`sum` of ints is `int64`,
-`mean` is `float64`, complex `std` is real).
+`float16`, `np.angle` is `arctan2(0, z)` (`angle(int8)` is `float16`,
+`angle(bool)` is `float64`, `angle(complex64)` is `float32`), and
+reductions keep NumPy dtypes (`sum` of ints is `int64`, `mean` is
+`float64`, complex `std` is real).
+A list or tuple display as an operand of an operator or a ufunc call is
+the array numpy makes of it: a flat display of Python numbers is `(len,)`
+in int64 or float64, not weak like a scalar (`x32 * [1.0, 2.0]` is
+float64), and a display of arrays or of such lists is stacked
+(`m * [[1.0], [2.0]]` broadcasts against `(2, 1)`). A ufunc call whose
+display does not broadcast is an error. For an operator it keeps the
+stubs' answer instead: mypy would then try the list's own reflected
+method, and `list.__rmul__` and `list.__eq__` accept an ndarray, so the
+report would be dropped and the list's type would win. `np.cross`,
+`np.linalg.solve`, `np.where`, `np.outer`, `np.linalg.outer` and `np.kron`
+read a display the same way and report a mismatch (`np.cross(p, [0.0,
+0.0, 1.0])` of a `(K, 3)` `p` is `(K, 3)`). `np.dot`, `np.inner`, `np.vdot`,
+`np.isclose` and `np.linalg.cross` read it too, but keep the stubs' answer
+for a display that does not fit: mypy would try their other overloads
+with the list and add an `[arg-type]` or `[type-var]` error of its own.
+`np.append`, `np.tensordot`, `np.clip`, `np.average` (its `weights=`
+too), `np.meshgrid`, `np.polyfit` and the `a.dot` and `a.clip` methods
+report the same way
+(`np.append(a, [[1.0, 2.0, 3.0]], axis=0)` of a `(K, 3)` `a` is
+`(K + 1, 3)`); `np.convolve`, `np.correlate` and `np.einsum` read a
+display but keep the stubs' answer for one that does not fit.
+A `datetime64` or `timedelta64` scalar meets an array as a 0-d array of
+its kind, operators and ufuncs alike: `d - d[0]` and `np.subtract(d, d0)`
+are `timedelta64`, `d0 - t` is `datetime64`, `t / np.timedelta64(1, "s")`
+is `float64` and `t // t0` is `int64`.
 `einsum` parses the subscript string (explicit, implicit,
 ellipsis, diagonals); one that contracts every label (`"ii"`, `"i,i->"`)
 is a numpy scalar in the promoted dtype, as numpy returns it. `linalg` checks squareness and inner dims while
@@ -525,16 +689,34 @@ one coefficient more than it has roots: `(k+1,)` for `(k,)` roots and
 float64 for another real one; `np.roots` is
 `(?U,)` (leading and trailing zeros are dropped), complex or float as
 the stubs say. `np.polyfit(x, y, deg)` is `(deg+1,)` float64, and
-`(deg+1, K)` for an `(M, K)` `y`; `np.polyval(p, x)` has the shape of
+`(deg+1, K)` for an `(M, K)` `y`; with `cov=True` (or `"unscaled"`) it
+is those coefficients and their covariance, `(deg+1, deg+1)` and then
+`K` (`tests/fixtures/polyfit_cov.py`). An `x` that is not 1-D or is
+empty, a `y` that is not 1-D or 2-D, a literal `deg` below 0, and an `x`
+and `y` of different lengths are errors, as numpy raises for them, with
+`cov=` and `full=` as without. `np.polyval(p, x)` has the shape of
 `x` in the promoted dtype of `p` and `x`. numpy makes `p` an array, so
 `np.polyval([1.0, 2.0], x)` of a float32 `x` is float64, and a scalar `x`
 gives a numpy scalar. `np.polyder(p, m)` has `m`
 coefficients fewer (`(N-m,)`, `(0,)` once `m` reaches a literal count)
 in `p`'s dtype promoted with int64, and `np.polyint(p, m)` has `m` more
-in float64 (complex128 for complex `p`); `m=0` gives `p` back.
+in float64 (complex128 for complex `p`); `m=0` gives `p` back, and a
+literal `m` below 0 is an error for either. A `p` of another rank is an
+error where numpy raises for it: for `polyint` at any `m` of at least 1
+(without a `k`, for a `p` of 2 or more dimensions), for `polyder` when
+`p` is 0-d, or when the powers it multiplies `p` by do not broadcast
+against `p`'s last axis (`tests/fixtures/bad_poly_rank.py`).
 `np.polyadd(a1, a2)` and `np.polysub` have as many coefficients as the
 longer polynomial (the larger of two literal counts, or the one size on
-both sides) in the promoted dtype.
+both sides) in the promoted dtype; `polysub` of two bool arrays is an
+error, as `-` of two bools is. The `numpy.polynomial` evaluators
+(`polynomial.polyval`, `chebyshev.chebval`, `legendre.legval`,
+`laguerre.lagval`, `hermite.hermval`, `hermite_e.hermeval`) take `x`
+first and the coefficients `c` second, and give `c.shape[1:] + x.shape`
+for an array `x`: a `(3, K)` `c` at an `(N,)` `x` is `(K, N)`. The dtype is
+`c`'s (float64 for integer coefficients) promoted with `x`'s. `tensor=False`
+with a `c` of more than one dimension, and an `x` that is not an array,
+keep the stubs' answer; a `c` with no coefficients is an error.
 `Generator` and `RandomState` random methods, and the
 module functions bound to the global `RandomState` (`np.random.normal`,
 `np.random.choice`, ...), solve from `size=`; the integer
@@ -542,13 +724,25 @@ samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
 `negative_binomial`, `zipf`, `logseries`, and `RandomState.randint`) keep the stubs' dtype. With no `size=`, a sampler
 draws one value per element of its parameters' broadcast shape
 (`rng.normal(mu, 1.0)` with `mu: F64[K]` is `(K,)`); parameters that
-cannot broadcast are an error. The legacy `rand(d0, d1, ...)` and
+cannot broadcast are an error. `dirichlet`, `multinomial` and
+`multivariate_normal` append the length of their vector argument to the
+size; an `alpha` or `mean` that is not 1-D is an error, and so are
+`RandomState` `pvals` that are not 1-D and `Generator` `pvals` that are
+0-d or have an empty last axis, as numpy raises for them. The legacy `rand(d0, d1, ...)` and
 `randn(...)` (module and `RandomState`) take each positional as a size,
-as `np.zeros` does: `rs.rand(n, m)` with `n: N`, `m: M` is `(N, M)`; a
-plain `int` size keeps the stubs' answer, as in `size=`. The
+as `np.zeros` does: `rs.rand(n, m)` with `n: N`, `m: M` is `(N, M)`, and
+a starred shape spreads its sizes (`np.random.randn(*x.shape)` is `x`'s
+shape); a plain `int` size, or a star of a tuple of unknown length, keeps
+the stubs' answer, as in `size=`. The
 `permutation` method (and `np.random.permutation`) reads a scalar count
 the same way: `rng.permutation(n)` is `(N,)` int64, and
-`rng.permutation(x.shape[1])` is the size of that axis. Tuple and list displays keep per-item precision. An explicit
+`rng.permutation(x.shape[1])` is the size of that axis. `rng.permuted(x,
+axis=k)` keeps `x`'s shape and dtype; a 0-d `x` and an axis out of range
+are errors, and so are they for `shuffle` (`Generator.shuffle(x, axis)`,
+`RandomState.shuffle(x)` and `np.random.shuffle`). `choice` with `replace=False` and more samples than its
+population (a literal int `a`, a flat display, or the literal side of an
+array along `axis`), and an int `a` below 1 or an empty `a` with samples
+taken, are errors, as numpy raises for them. Tuple and list displays keep per-item precision. An explicit
 `dtype=` you name is used as-is when it resolves (a type such as `float`
 or `np.float64`, a scalar constructor such as `np.float32`, a string
 such as `"float64"`, or an `np.dtype`, including the `.dtype` of a

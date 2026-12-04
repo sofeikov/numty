@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _swallowed
+from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve, _fold_int,
     _has_unpack, _int_value, _named_sizes_differ, _names_enabled, _ndarray_parts, _ndarray_type,
@@ -23,11 +23,12 @@ import ast
 from ._returns import _module_ast
 from ._casts import _report_cast
 from ._index_sources import (
-    _FromEnd, _is_size_bound, _past_overload_trial, _sliced_size, _strided_count, _symbolic_slice,
+    _FromEnd, _is_size_bound, _sliced_size, _strided_count, _symbolic_slice,
     _tuple_target_value,
 )
 from ._unknowns import _fresh_mask_count
 from ._ops import flatnonzero_function_hook
+from ._shaped import _along_axis_dims
 from ._broadcast_core import _inplace_never_fits
 from ._bindings import (
     _assignment_lines, _bound_in_loop, _count_var_assignments, _enclosing_func, _mask_var_key, _single_rvalue,
@@ -35,11 +36,11 @@ from ._bindings import (
 )
 from ._types import _int_expr_dim
 from ._reshape import (
-    _all_positionals, _dims_str, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts, _movable_parts,
-    _normalize_axis, _normalize_axis_0d, _parse_axis_arg, _scalar_key,
+    _all_positionals, _check_axis, _dims_str, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts,
+    _movable_parts, _normalize_axis, _normalize_axis_0d, _parse_axis_arg, _scalar_key,
 )
 from ._reductions import (
-    _enum_member_value, _final_slice_call, _fold_index_bound,
+    _enum_member_value, _final_slice_call, _flatten_total_dim, _fold_index_bound,
 )
 
 if TYPE_CHECKING:
@@ -406,32 +407,93 @@ def extract_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
 
 
+def _bool_list_count(
+    ctx: FunctionContext | MethodContext, cond: tuple[Type, Expression | None]
+) -> tuple[int | Type, int | None] | None:
+    """(kept count, reach) of a Python list or tuple of bools as a condition, else None.
+
+    A display of True/False literals keeps its count of True, and reaches
+    one past its last True (numpy raises when that is past the axis); a
+    `list[bool]` or `tuple[bool, ...]` keeps a fresh unknown count, of
+    unknown reach.
+    """
+    from numty_plugin import _fresh_unknown
+    tp, expr = cond
+    if isinstance(expr, (ListExpr, TupleExpr)) and expr.items:
+        if not all(isinstance(e, NameExpr) and e.name in ("True", "False") for e in expr.items):
+            return None
+        flags = [isinstance(e, NameExpr) and e.name == "True" for e in expr.items]
+        return sum(1 for f in flags if f), max((i + 1 for i, f in enumerate(flags) if f), default=0)
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance) and proper.type.fullname in ("builtins.list", "builtins.tuple") and proper.args:
+        item = get_proper_type(proper.args[0])
+        if isinstance(item, Instance) and item.type.fullname == "builtins.bool":
+            return _fresh_unknown(ctx, "compress", 0), None
+    return None
+
+
 def _compress(ctx: FunctionContext | MethodContext, a: tuple[Type, Expression | None] | None) -> Type:
     """`np.compress(condition, a, axis=None)` and `a.compress(condition, axis=None)`.
 
     `a` comes back with `axis` cut to the entries condition keeps; the
-    kept count is _condition_count's, as for np.extract. Without an
-    axis numpy works on the raveled `a`, so the answer is 1-D. A condition
-    that is not 1-D (numpy raises), an axis out of range and an `out=`
-    keep the stubs' answer.
+    kept count is _condition_count's, as for np.extract, or for a Python
+    list of bools `_bool_list_count`'s. Without an axis numpy works on the
+    raveled `a`, so the answer is 1-D. A condition that is not 1-D, a
+    literal list with a True past the axis and an axis out of range are
+    errors, as numpy raises for them, reported past the trial (a report
+    fails each of the stubs' overloads); an `out=` keeps the stubs' answer.
     """
     try:
         cond = _formal_pair(ctx, "condition")
         cond_parts = None if cond is None else _ndarray_parts(cond[0])
+        listed = None if cond is None or cond_parts is not None else _bool_list_count(ctx, cond)
         a_parts = None if a is None else _ndarray_parts(a[0])
         out = _formal_pair(ctx, "out")
-        if cond is None or cond_parts is None or len(cond_parts[0]) != 1 or a_parts is None:
+        if cond is None or a_parts is None or _has_unpack(a_parts[0]):
+            return ctx.default_return_type
+        if cond_parts is not None and len(cond_parts[0]) != 1 and not _has_unpack(cond_parts[0]):
+            with _past_overload_trial(ctx):
+                ctx.api.fail(
+                    f"compress condition must be 1-dimensional, got shape {_dims_str(cond_parts[0])}",
+                    ctx.context,
+                    code=NUMTY_SHAPE,
+                )
+            return ctx.default_return_type
+        if listed is None and (cond_parts is None or len(cond_parts[0]) != 1):
             return ctx.default_return_type
         if out is not None and not _is_none_type(out[0]):
             return ctx.default_return_type
         dims = list(a_parts[0])
         axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
         if axis in ("absent", "none"):
-            return _ndarray_type(ctx, [_condition_count(ctx, "compress", cond, cond_parts)], a_parts[1])
-        ax = _normalize_axis(axis[0], len(dims)) if isinstance(axis, list) and len(axis) == 1 else None
-        if ax is None:
+            ax = None
+        else:
+            if not (isinstance(axis, list) and len(axis) == 1 and isinstance(axis[0], int)):
+                return ctx.default_return_type
+            with _past_overload_trial(ctx):
+                ax = _check_axis(ctx, "compress axis", axis[0], dims)
+            if ax is None:
+                return ctx.default_return_type
+        if listed is not None:
+            count, reach = listed
+            size = _flatten_total_dim(ctx, dims, "compress") if ax is None else dims[ax]
+            if reach is not None and isinstance(size, int) and reach > size:
+                where = "the flattened array" if ax is None else f"axis {ax}"
+                with _past_overload_trial(ctx):
+                    ctx.api.fail(
+                        f"compress condition keeps index {reach - 1}, out of range for {where} with size "
+                        f"{size} (shape {_dims_str(dims)})",
+                        ctx.context,
+                        code=NUMTY_AXIS,
+                    )
+                return ctx.default_return_type
+        elif cond_parts is not None:
+            count = _condition_count(ctx, "compress", cond, cond_parts)
+        else:
             return ctx.default_return_type
-        dims[ax] = _condition_count(ctx, "compress", cond, cond_parts)
+        if ax is None:
+            return _ndarray_type(ctx, [count], a_parts[1])
+        dims[ax] = count
         return _ndarray_type(ctx, dims, a_parts[1])
     except Exception:
         _swallowed(ctx, "compress")
@@ -722,7 +784,14 @@ def _parse_index_item(
     if isinstance(expr, (ListExpr, TupleExpr)) and expr.items:
         if all(_fold_int(e) is not None for e in expr.items):
             return ("fancy", [len(expr.items)])
+    # A list of bools is a 1-D mask: a display of literals has its length
+    # (its count of True is read where the mask is used), a `list[bool]`
+    # an `int` one.
+    if isinstance(expr, ListExpr) and _true_count(expr) is not None:
+        return ("mask", [len(expr.items)])
     proper_tp = get_proper_type(tp)
+    if _is_bool_list(proper_tp) and not isinstance(expr, (ListExpr, TupleExpr)):
+        return ("mask", [ctx.api.named_generic_type(INT_FULLNAME, [])])
     if _is_int_list(proper_tp) and not isinstance(expr, TupleExpr):
         # A list of integers is a 1-D fancy index (issue 361): a display
         # (`x[:, [k]]`) has its length, a `list[int]` value an unknown one.
@@ -786,6 +855,23 @@ def _parse_index_item(
             if key is not None and key[0] == "strong" and _kind_of(key[1]) in ("i", "u"):
                 return ("int_any",)
     return None
+
+
+def _true_count(expr: Expression | None) -> int | None:
+    """The count of True in a list display of True/False literals, else None."""
+    if not isinstance(expr, ListExpr) or not expr.items:
+        return None
+    if not all(isinstance(e, NameExpr) and e.name in ("True", "False") for e in expr.items):
+        return None
+    return sum(1 for e in expr.items if isinstance(e, NameExpr) and e.name == "True")
+
+
+def _is_bool_list(proper: object) -> bool:
+    """A `list` of Python bools: numpy reads it as a 1-D mask."""
+    if not (isinstance(proper, Instance) and proper.type.fullname == "builtins.list" and len(proper.args) == 1):
+        return False
+    item = get_proper_type(proper.args[0])
+    return isinstance(item, Instance) and item.type.fullname == "builtins.bool"
 
 
 def _is_int_list(proper: object) -> bool:
@@ -1403,7 +1489,8 @@ def _solve_getitem(
                         return ctx.default_return_type
                     _report_names(ctx, md, pd, f"boolean index on axis {dim + off} (shape {_dims_str(dims)})")
                 mask_expr = pairs[n][1] if n < len(pairs) else None
-                unk = _mask_count_for(ctx, mask_expr, dim)
+                listed = _true_count(mask_expr)
+                unk = listed if listed is not None else _mask_count_for(ctx, mask_expr, dim)
                 if not adv_block:
                     adv_block = [unk]
                 else:
@@ -1650,7 +1737,33 @@ def _check_write(
     return ctx.default_return_type
 
 
-def _value_fits(ctx: MethodContext, value_dims: list[int | Type], target_dims: list[int | Type]) -> bool:
+def copyto_function_hook(ctx: FunctionContext) -> Type:
+    """np.copyto(dst, src): `src` broadcasts to `dst`, as for `dst[...] = src`.
+
+    numpy raises when it does not. Each array member of a union `src` is
+    checked, as for a write. The `where=` mask and the casting rule are
+    not read.
+    """
+    try:
+        dst, src = _formal_pair(ctx, "dst"), _formal_pair(ctx, "src")
+        dst_parts = None if dst is None else _ndarray_parts(dst[0]) or _movable_parts(dst[0])
+        if dst_parts is None or src is None:
+            return ctx.default_return_type
+        for member in _union_members(src[0]) or _scalar_union_members(src[0]) or [src[0]]:
+            if _scalar_key(member) is not None or isinstance(get_proper_type(member), AnyType):
+                continue
+            value_parts = _ndarray_parts(member) or _movable_parts(member)
+            if value_parts is not None and not _value_fits(ctx, list(value_parts[0]), list(dst_parts[0])):
+                break
+        return ctx.default_return_type
+    except Exception:
+        _swallowed(ctx, "copyto_function_hook")
+        return ctx.default_return_type
+
+
+def _value_fits(
+    ctx: FunctionContext | MethodContext, value_dims: list[int | Type], target_dims: list[int | Type]
+) -> bool:
     """Whether a value of this shape fits a write target: False after the error."""
     if len(value_dims) > len(target_dims):
         ctx.api.fail(
@@ -1792,60 +1905,5 @@ def take_along_axis_function_hook(ctx: FunctionContext) -> Type:
             code=NUMTY_AXIS,
         )
         return ctx.default_return_type
-    axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
-    if axis is None:
-        return ctx.default_return_type
-    if axis in ("absent", "none"):
-        # axis=None flattens: indices must be 1-d, result is the indices.
-        if len(dims_i) != 1:
-            ctx.api.fail(
-                "take_along_axis with axis=None needs 1-d `indices`, got "
-                f"shape {_dims_str(dims_i)}",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
-        return _ndarray_type(ctx, dims_i, dtype_a)
-    if not isinstance(axis, list) or len(axis) != 1:
-        return ctx.default_return_type
-    norm = _normalize_axis(axis[0], len(dims_a))
-    if norm is None:
-        ctx.api.fail(
-            f"take_along_axis axis {axis[0]} is out of range for "
-            f"{len(dims_a)} dimensions (shape {_dims_str(dims_a)})",
-            ctx.context,
-            code=NUMTY_AXIS,
-        )
-        return ctx.default_return_type
-    if len(dims_a) != len(dims_i):
-        ctx.api.fail(
-            f"take_along_axis `indices` and `arr` must have the same number "
-            f"of dimensions (shapes {_dims_str(dims_a)} vs {_dims_str(dims_i)})",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    out: list[int | Type] = []
-    for d, (x, y) in enumerate(zip(dims_a, dims_i)):
-        if d == norm:
-            # Along the axis the result is the index's size, even when
-            # that size is 1 (issue #46: the argmax(keepdims=True) ->
-            # take_along_axis idiom); symbolic index dims carry through.
-            out.append(y)
-        elif _dim_eq(x, y):
-            out.append(x)
-        elif isinstance(x, int) and x == 1:
-            out.append(y)
-        elif isinstance(y, int) and y == 1:
-            out.append(x)
-        elif isinstance(x, int) and isinstance(y, int):
-            ctx.api.fail(
-                f"take_along_axis shapes mismatch at axis {d}: {x} vs {y} "
-                f"(shapes {_dims_str(dims_a)} vs {_dims_str(dims_i)})",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
-        else:
-            return ctx.default_return_type
-    return _ndarray_type(ctx, out, dtype_a)
+    out = _along_axis_dims(ctx, "take_along_axis", list(dims_a), list(dims_i), _formal_pair(ctx, "axis"))
+    return ctx.default_return_type if out is None else _ndarray_type(ctx, out, dtype_a)

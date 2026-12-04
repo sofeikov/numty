@@ -567,7 +567,7 @@ def test_index_list_out_of_range() -> None:
     assert reveals_by_line(result) == {
         18: f'"numpy.ndarray[tuple[Literal[2], Literal[5], Literal[2]], {f64}]"',
         19: f'"numpy.ndarray[tuple[Literal[2], Literal[5], Literal[4]], {f64}]"',
-        20: f'"numpy.ndarray[tuple[Any, ...], {f64}]"',
+        20: f'"numpy.ndarray[tuple[Literal[1], Literal[5], Literal[4]], {f64}]"',
         21: f'"numpy.ndarray[tuple[Literal[2], Literal[4]], {f64}]"',
         22: f'"numpy.ndarray[tuple[N, Literal[2]], {f64}]"',
     }, result.stdout
@@ -861,7 +861,7 @@ def test_everyday_ok() -> None:
         65: '"numpy.ndarray[tuple[()], numpy.dtype[numpy.float64]]"',
         85: '"numpy.ndarray[tuple[Literal[2], Literal[3]], numpy.dtype[numpy.float64]]"',
         86: '"numpy.ndarray[tuple[Any], numpy.dtype[numpy.float64]]"',
-        87: '"numpy.ndarray[tuple[int], numpy.dtype[numpy.float64]]"',
+        87: '"numpy.ndarray[tuple[Literal[4]], numpy.dtype[numpy.float64]]"',
     }, result.stdout
     assert _run_fixture("everyday_ok.py") == ["ok"]
 
@@ -910,11 +910,30 @@ def test_solve_inner_mismatch() -> None:
     )
 
 
+def test_linalg_reports_come_alone_under_their_own_name() -> None:
+    # inv, cholesky, eigvals and eigh said "linalg.svd requires a square";
+    # each report failed the stubs' overloads, and mypy added an [arg-type]
+    # or [type-var] error on top.
+    result = run_mypy(FIXTURES / "linalg_reports_alone.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == list(range(12, 20)), result.stdout
+    assert all(len(v) == 1 and v[0].endswith("[numty-shape]") for v in errors.values()), result.stdout
+    for line, op in ((12, "inv"), (13, "cholesky"), (16, "det")):
+        assert f"linalg.{op} requires a square (..., N, N) array, got shape (N,)" in errors[line][0], errors
+    for line, op in ((14, "eigvals"), (15, "eigh")):
+        assert f"linalg.{op} requires a square (..., M, M) array, got shape (N,)" in errors[line][0], errors
+    assert "linalg.svd requires at least 2 dimensions" in errors[17][0], errors
+    assert "linalg.pinv requires at least 2 dimensions" in errors[18][0], errors
+    assert "diagonal requires at least 2 dimensions, got 1 (shape (N,))" in errors[19][0], errors
+    assert _run_fixture("linalg_reports_alone.py") == ["LinAlgError"] * 7 + ["ValueError"]
+
+
 def test_svd_rank_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the linalg hooks report past mypy's overload trial, which
+    # added an [arg-type] or [type-var] error on top.
+    assert_single_error(
         run_mypy(FIXTURES / "bad_svd_rank.py"),
         "linalg.svd requires at least 2 dimensions, got shape (5,)",
-        '"svd"',
     )
 
 
@@ -973,34 +992,38 @@ def test_kron_broadcast_mismatch() -> None:
 
 
 def test_pinv_rank_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the linalg hooks report past mypy's overload trial, which
+    # added an [arg-type] or [type-var] error on top.
+    assert_single_error(
         run_mypy(FIXTURES / "bad_pinv_rank.py"),
         "linalg.pinv requires at least 2 dimensions, got shape (5,)",
-        '"pinv"',
     )
 
 
 def test_det_square_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the linalg hooks report past mypy's overload trial, which
+    # added an [arg-type] or [type-var] error on top.
+    assert_single_error(
         run_mypy(FIXTURES / "bad_det_square.py"),
         "linalg.det requires a square (..., N, N) array, got shape (2, 3)",
-        '"det"',
     )
 
 
 def test_slogdet_square_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the linalg hooks report past mypy's overload trial, which
+    # added an [arg-type] or [type-var] error on top.
+    assert_single_error(
         run_mypy(FIXTURES / "bad_slogdet_square.py"),
         "linalg.slogdet requires a square (..., N, N) array, got shape (2, 3)",
-        '"slogdet"',
     )
 
 
 def test_qr_rank_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the linalg hooks report past mypy's overload trial, which
+    # added an [arg-type] or [type-var] error on top.
+    assert_single_error(
         run_mypy(FIXTURES / "bad_qr_rank.py"),
         "linalg.qr requires at least 2 dimensions, got shape (3,)",
-        '"qr"',
     )
 
 
@@ -1012,10 +1035,10 @@ def test_matrix_power_square_mismatch() -> None:
 
 
 def test_cond_rank_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the linalg hooks report past mypy's overload trial.
+    assert_single_error(
         run_mypy(FIXTURES / "bad_cond_rank.py"),
         "linalg.cond requires at least 2 dimensions, got shape (3,)",
-        '"cond"',
     )
 
 
@@ -1247,6 +1270,24 @@ def test_take_axis_out_of_range() -> None:
     )
 
 
+def test_put_along_axis_reports_what_take_along_axis_reports() -> None:
+    # np.put_along_axis was not hooked: an axis out of range, indices of
+    # another rank, 2-d indices with axis=None and another axis that
+    # neither matches nor is 1 passed, while numpy raises for each, as it
+    # does for take_along_axis, which reported them.
+    result = run_mypy(FIXTURES / "bad_put_along_axis.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11, 12], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "put_along_axis axis 2 is out of range for 2 dimensions (shape (2, 3))" in errors[9][0], result.stdout
+    assert "put_along_axis `indices` and `arr` must have the same number of dimensions" in errors[10][0], (
+        result.stdout
+    )
+    assert "put_along_axis with axis=None needs 1-d `indices`, got shape (2, 3)" in errors[11][0], result.stdout
+    assert "put_along_axis shapes mismatch at axis 0: 2 vs 3" in errors[12][0], result.stdout
+    assert _run_fixture("bad_put_along_axis.py") == ["AxisError", "ValueError", "ValueError", "IndexError"]
+
+
 def test_logical_broadcast_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_logical_broadcast.py"),
@@ -1300,15 +1341,16 @@ def test_dtype_wrong_fails() -> None:
     result = run_mypy(FIXTURES / "bad_dtype.py")
     assert result.returncode == 1, result.stdout
     errors = [line for line in result.stdout.splitlines() if ": error:" in line]
-    assert len(errors) == 9, result.stdout
+    # The float16 solve report comes alone (past mypy's overload trial).
+    assert len(errors) == 8, result.stdout
     assert "floating[_32Bit]" in errors[0] and "float64" in errors[0], result.stdout
     assert "floating[_16Bit]" in errors[1] and "float64" in errors[1], result.stdout
     assert "floating[_32Bit]" in errors[2] and "float64" in errors[2], result.stdout
     assert "float64" in errors[3] and "signedinteger[_64Bit]" in errors[3], result.stdout
     assert "float64" in errors[4] and "signedinteger[_64Bit]" in errors[4], result.stdout
     assert "unsupported in linalg.solve" in errors[5], result.stdout
-    assert "float64" in errors[7] and "complex128" in errors[7], result.stdout
-    assert "signedinteger[_64Bit]" in errors[8] and "signedinteger[_32Bit]" in errors[8], result.stdout
+    assert "float64" in errors[6] and "complex128" in errors[6], result.stdout
+    assert "signedinteger[_64Bit]" in errors[7] and "signedinteger[_32Bit]" in errors[7], result.stdout
 
 
 def test_dtype_144_ok() -> None:
@@ -2935,7 +2977,8 @@ def test_reduce_shapes_mismatch() -> None:
     result = run_mypy(FIXTURES / "bad_reduce_shapes.py")
     assert result.returncode == 1, result.stdout
     errors = [line for line in result.stdout.splitlines() if ": error:" in line]
-    assert len(errors) == 9, result.stdout
+    # The lstsq report comes alone (past mypy's overload trial).
+    assert len(errors) == 7, result.stdout
     assert errors[0].startswith("tests/fixtures/bad_reduce_shapes.py:14: error:"), result.stdout
     assert "tuple[Literal[1], Literal[1]]" in errors[0], result.stdout
     assert "tuple[Literal[3], Literal[4]]" in errors[0], result.stdout
@@ -2949,7 +2992,7 @@ def test_reduce_shapes_mismatch() -> None:
     assert errors[5].startswith("tests/fixtures/bad_reduce_shapes.py:32: error:"), result.stdout
     assert "average weights with shape (20,) need axis=" in errors[5], result.stdout
     assert errors[6].startswith("tests/fixtures/bad_reduce_shapes.py:36: error:"), result.stdout
-    assert "linalg.lstsq requires a 2-dimensional array, got shape (2, 5, 3)" in errors[7], result.stdout
+    assert "linalg.lstsq requires a 2-dimensional array, got shape (2, 5, 3)" in errors[6], result.stdout
 
 
 def test_diff_axis_mismatch() -> None:
@@ -2991,22 +3034,21 @@ def test_ufunc_methods_ok_clean_and_runs() -> None:
     result = run_mypy(FIXTURES / "ufunc_methods_ok.py")
     assert result.returncode == 0, result.stdout
     assert "error:" not in result.stdout
-    any_dt = "numpy.ndarray[tuple[{}], Any]"
     # Issue 304: add and multiply keep a float operand's dtype in reduce,
-    # accumulate and reduceat. outer is still shape only.
+    # accumulate and reduceat; outer reads the ufunc's table too.
     f64 = "numpy.ndarray[tuple[{}], numpy.dtype[numpy.float64]]"
     assert reveals_by_line(result) == {
         20: f'"{f64.format("M")}"',
         21: f'"{f64.format("N")}"',
         22: f'"{f64.format("N, M")}"',
-        23: f'"{any_dt.format("N, M, Literal[2]")}"',
+        23: f'"{f64.format("N, M, Literal[2]")}"',
         28: f'"{f64.format("Literal[3]")}"',
         29: f'"{f64.format("Literal[2]")}"',
         30: f'"{f64.format("Literal[2], Literal[1]")}"',
         31: '"numpy.float64"',
         32: f'"{f64.format("Literal[2], Literal[3]")}"',
-        33: f'"{any_dt.format("Literal[3], Literal[4]")}"',
-        34: f'"{any_dt.format("Literal[3]")}"',
+        33: f'"{f64.format("Literal[3], Literal[4]")}"',
+        34: f'"{f64.format("Literal[3]")}"',
         # Issue 283: minimum picks elements, so the dtype is the operand's.
         35: '"numpy.ndarray[tuple[Literal[2]], numpy.dtype[numpy.float64]]"',
         36: f'"{f64.format("Literal[2]")}"',
@@ -3763,11 +3805,23 @@ def test_vander_is_len_x_by_n() -> None:
     assert _run_fixture("vander_sizes.py") == ["(4, 4) float64 (4, 2) int64"]
 
 
+def test_vander_reports_an_x_that_is_not_1d() -> None:
+    # np.vander of a 2-D or 0-d x kept the stubs' (int, int) answer, while
+    # numpy raises ValueError ("x must be a one-dimensional array").
+    result = run_mypy(FIXTURES / "bad_vander_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "vander needs a 1-D x, got shape (2, 3)" in errors[8][0], result.stdout
+    assert "vander needs a 1-D x, got shape ()" in errors[9][0], result.stdout
+    assert _run_fixture("bad_vander_rank.py") == ["ValueError", "ValueError"]
+
+
 def test_resize_and_indices_read_their_shape() -> None:
     # np.resize was `ndarray[Any, Any]` and np.indices `(int, int, int)`:
     # resize is now new_shape in a's dtype, indices (len(dims), *dims) in
-    # the stubs' (or dtype=) dtype. sparse=True and a negative size (no
-    # report: it would fail each overload) stay with the stubs.
+    # the stubs' (or dtype=) dtype. sparse=True stays with the stubs; a
+    # negative size is an error.
     result = run_mypy(FIXTURES / "resize_indices.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
@@ -3779,10 +3833,12 @@ def test_resize_and_indices_read_their_shape() -> None:
         18: f'"{_ND}[tuple[Literal[2], N, K], {intp}]"',
         19: f'"{_ND}[tuple[Literal[2], N, Literal[3]], {f32}]"',
         20: f'"{_ND}[tuple[Literal[0]], {intp}]"',
-        21: f'"{_ND}[tuple[int, int], {intp}]"',
+        21: f'"{_ND}[tuple[Literal[2], Literal[1]], {intp}]"',
     }, result.stdout
     # Returning np.resize(v, x.shape) as F32[N, K] was Any; it now checks.
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [22] and len(errors[22]) == 1, result.stdout
+    assert "negative dimensions are not allowed (shape (-1, 2))" in errors[22][0], result.stdout
     assert _run_fixture("resize_indices.py") == ["(4, 3) float32 (2, 4, 3) (0,)"]
 
 
@@ -3870,16 +3926,19 @@ def test_fftfreq_and_rfftfreq_read_n() -> None:
 
 def test_digitize_has_the_shape_of_x() -> None:
     # np.digitize of a numty array was `Any`: it is x's shape in int64,
-    # as np.searchsorted's answer. A scalar x and bins of a known rank
-    # other than 1 (numpy raises) keep the stubs' answer.
+    # as np.searchsorted's answer. A scalar x keeps the stubs' answer.
+    # Bins of a known rank other than 1 are an error: numpy raises for
+    # them whatever x is.
     result = run_mypy(FIXTURES / "digitize_shape.py")
     i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
     got = reveals_by_line(result)
     assert got[14] == f'"{_ND}[tuple[N], {i64}]"', result.stdout
     assert got[15] == f'"{_ND}[tuple[N, K], {i64}]"', result.stdout
     assert "ndarray" not in got[16], result.stdout
-    assert got[17] == '"Any"', result.stdout
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [17, 18], errors
+    assert "digitize bins must be 1-dimensional, got shape (N, K)" in errors[17][0], errors
+    assert "digitize bins must be 1-dimensional, got shape ()" in errors[18][0], errors
     assert _run_fixture("digitize_shape.py") == ["(2, 3) int64"]
 
 
@@ -3905,7 +3964,7 @@ def test_meshgrid_gives_a_grid_per_input() -> None:
 def test_polyfit_and_polyval_shapes() -> None:
     # Both were `ndarray[Any, Any]`: polyfit gives deg+1 coefficients
     # (a column per column of a 2-D y), polyval the shape of x in the
-    # promoted dtype. cov=True (a tuple) keeps the stubs' answer.
+    # promoted dtype. cov=True adds the (3, 3) covariance.
     result = run_mypy(FIXTURES / "polyfit_polyval.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     assert reveals_by_line(result) == {
@@ -3913,7 +3972,7 @@ def test_polyfit_and_polyval_shapes() -> None:
         15: f'"{_ND}[tuple[Literal[3], K], {_F64}]"',
         16: f'"{_ND}[tuple[K+1], {_F64}]"',
         17: f'"{_ND}[tuple[int], {_F64}]"',
-        18: '"tuple[Any, ...]"',
+        18: f'"tuple[{_ND}[tuple[Literal[3]], {_F64}], {_ND}[tuple[Literal[3], Literal[3]], {_F64}]]"',
         19: f'"{_ND}[tuple[N], {f32}]"',
         20: f'"{_ND}[tuple[N, K], {_F64}]"',
     }, result.stdout
@@ -3923,8 +3982,9 @@ def test_polyfit_and_polyval_shapes() -> None:
 
 def test_ediff1d_is_size_minus_one() -> None:
     # np.ediff1d was `ndarray[Any, Any]`: it is the flattened size minus
-    # one (clamped at 0) in the input's dtype. to_begin=/to_end= and a
-    # bool input (numpy refuses to subtract bools) keep the stubs' answer.
+    # one (clamped at 0) in the input's dtype; to_begin=0.0 adds one
+    # entry. A bool input (numpy refuses to subtract bools) keeps the
+    # stubs' answer.
     result = run_mypy(FIXTURES / "ediff1d_size.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     assert reveals_by_line(result) == {
@@ -3932,7 +3992,7 @@ def test_ediff1d_is_size_minus_one() -> None:
         14: f'"{_ND}[tuple[N-1], {f32}]"',
         15: f'"{_ND}[tuple[Literal[5]], {_F64}]"',
         16: f'"{_ND}[tuple[Literal[0]], {_F64}]"',
-        17: f'"{_ND}[Any, Any]"',
+        17: f'"{_ND}[tuple[N], {_F64}]"',
         18: f'"{_ND}[Any, Any]"',
     }, result.stdout
     assert result.returncode == 0, result.stdout
@@ -3943,7 +4003,7 @@ def test_trapezoid_drops_its_axis() -> None:
     # np.trapezoid was `Any` for numty arrays: y's shape without `axis`
     # (a scalar for 1-D y), float64 for integer or bool y, and an array
     # x joins the dtype. A numpy-scalar dx, an x of another shape and an
-    # axis out of range keep the stubs' answer.
+    # axis out of range keep the stubs' answer; the last is an error.
     result = run_mypy(FIXTURES / "trapezoid_shape.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     assert reveals_by_line(result) == {
@@ -3962,7 +4022,9 @@ def test_trapezoid_drops_its_axis() -> None:
         26: '"Any"',
         27: '"Any"',
     }, result.stdout
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [27] and len(errors[27]) == 1, result.stdout
+    assert "trapezoid axis 2 is out of range for 2 dimensions (shape (N, K))" in errors[27][0], result.stdout
     assert _run_fixture("trapezoid_shape.py") == ["(3,) (4,) (2, 4)", "float32 float64 float64"]
 
 
@@ -3970,7 +4032,8 @@ def test_unravel_index_and_ravel_multi_index_shapes() -> None:
     # Both were the stubs' unsized answers: unravel_index is one intp
     # array per entry of `shape`, each of the indices' shape (scalars for
     # a scalar index), so a wrong unpacking count is an error;
-    # ravel_multi_index has the index arrays' shape.
+    # ravel_multi_index has the index arrays' shape, and an index count
+    # that does not match `dims` is an error.
     result = run_mypy(FIXTURES / "unravel_index_shapes.py")
     intp = "numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]"
     n = f'{_ND}[tuple[N], numpy.dtype[{intp}]]'
@@ -3988,15 +4051,64 @@ def test_unravel_index_and_ravel_multi_index_shapes() -> None:
         22: f'"{loose}"',
     }, result.stdout
     errors = _errors_by_line(result)
-    assert list(errors) == [25], result.stdout
+    assert list(errors) == [21, 25] and len(errors[21]) == 1, result.stdout
+    assert "ravel_multi_index needs one index per dimension of dims (3, 4), got 3" in errors[21][0], result.stdout
     assert "Need more than 2 values to unpack (3 expected)" in errors[25][0], result.stdout
     assert _run_fixture("unravel_index_shapes.py") == ["[(4,), (4,)] 3", "(4,) (2, 3)"]
+
+
+def test_ravel_multi_index_reports_a_coordinate_out_of_range() -> None:
+    # np.ravel_multi_index of a literal coordinate outside [0, size) of its
+    # axis kept the stubs' answer with mode="raise", the default, while
+    # numpy raises ValueError ("invalid entry in coordinates array").
+    result = run_mypy(FIXTURES / "bad_ravel_multi_bounds.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    axis0 = "is out of range for axis 0 with size 2 of dims (2, 3)"
+    assert f"ravel_multi_index index 2 {axis0}" in errors[8][0], result.stdout
+    assert f"ravel_multi_index index -1 {axis0}" in errors[9][0], result.stdout
+    assert f"ravel_multi_index index 2 {axis0}" in errors[10][0], result.stdout
+    assert "ravel_multi_index index 3 is out of range for axis 1 with size 3 of dims (2, 3)" in errors[11][0], (
+        result.stdout
+    )
+    assert _run_fixture("bad_ravel_multi_bounds.py") == ["ValueError"] * 4
+
+
+def test_unravel_index_reports_an_index_out_of_range() -> None:
+    # np.unravel_index of a literal index outside [0, size) kept the stubs'
+    # answer, while numpy raises ValueError; a negative index is not
+    # counted from the end there.
+    result = run_mypy(FIXTURES / "bad_unravel_bounds.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "unravel_index index 6 is out of range for shape (2, 3) of size 6" in errors[8][0], result.stdout
+    assert "unravel_index index -1 is out of range for shape (2, 3) of size 6" in errors[9][0], result.stdout
+    assert "unravel_index index 7 is out of range for shape (2, 3) of size 6" in errors[10][0], result.stdout
+    assert "unravel_index index 1 is out of range for shape () of size 1" in errors[11][0], result.stdout
+    assert _run_fixture("bad_unravel_bounds.py") == ["ValueError"] * 4
+
+
+def test_linalg_reports_inputs_of_rank_below_2() -> None:
+    # Each kept the stubs' answer without a report, which would have failed
+    # the stubs' overloads; the reports now go past mypy's trial.
+    result = run_mypy(FIXTURES / "bad_linalg_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [12, 13, 14, 15, 16], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    for line, op in ((12, "svdvals"), (13, "matrix_norm")):
+        assert errors[line][0].endswith(f"linalg.{op} requires at least 2 dimensions, got shape (N,)  [numty-shape]")
+    for line, op in ((14, "diagonal"), (15, "trace")):
+        assert f"linalg.{op} requires at least 2 dimensions, got 1 (shape (N,))  [numty-shape]" in errors[line][0]
+    assert "linalg.vector_norm axis 1 is out of range for 1 dimensions (shape (N,))  [numty-axis]" in errors[16][0]
+    assert _run_fixture("bad_linalg_rank.py") == ["LinAlgError", "AxisError", "ValueError", "ValueError", "AxisError"]
 
 
 def test_svdvals_is_svd_without_uv() -> None:
     # np.linalg.svdvals was the stubs' `(Any, ...)`: it is svd's `s`,
     # (..., ?K) for K = min(M, N) in the real dtype, exact for a square
-    # input. A 1-D input keeps the stubs' answer, with no report.
+    # input. A 1-D input is an error (numpy: LinAlgError).
     result = run_mypy(FIXTURES / "svdvals_shape.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     got = {line: re.sub(r"\?U@\d+[a-z]?", "?U", note) for line, note in reveals_by_line(result).items()}
@@ -4008,15 +4120,17 @@ def test_svdvals_is_svd_without_uv() -> None:
         19: f'"{_ND}[tuple[Literal[2]], {f32}]"',
         20: f'"{_ND}[Any, Any]"',
     }, result.stdout
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20] and len(errors[20]) == 1, result.stdout
+    assert "linalg.svdvals requires at least 2 dimensions" in errors[20][0], result.stdout
     assert _run_fixture("svdvals_shape.py") == ["(3,) float32"]
 
 
 def test_matrix_norm_and_vector_norm_reduce_their_axes() -> None:
     # Both were the stubs' Any for numty arrays. matrix_norm reduces the
     # last two axes and vector_norm reduces `axis` (all by default), in
-    # the real dtype. A 1-D matrix_norm and an axis out of range keep the
-    # stubs' answer, with no report.
+    # the real dtype. A 1-D matrix_norm and an axis out of range are errors
+    # (numpy: AxisError).
     result = run_mypy(FIXTURES / "matrix_vector_norm.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     assert reveals_by_line(result) == {
@@ -4033,7 +4147,10 @@ def test_matrix_norm_and_vector_norm_reduce_their_axes() -> None:
         25: '"Any"',
         26: '"Any"',
     }, result.stdout
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [25, 26] and all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "linalg.matrix_norm requires at least 2 dimensions" in errors[25][0], result.stdout
+    assert "linalg.vector_norm axis 2 is out of range for" in errors[26][0], result.stdout
     assert _run_fixture("matrix_vector_norm.py") == ["(2,) (2, 1, 1) float32", "(2, 4) (4,) ()"]
 
 
@@ -4059,7 +4176,8 @@ def test_matrix_rank_is_one_rank_per_matrix() -> None:
 def test_linalg_diagonal_and_trace_use_the_last_two_axes() -> None:
     # Both were the stubs' unsized answers for numty arrays: the batch
     # axes stay, the diagonal's length follows them, and the trace has
-    # sum's dtype. A 1-D input and a trace dtype= keep the stubs' answer.
+    # sum's dtype. A 1-D input is an error (numpy: ValueError); a trace
+    # dtype= keeps the stubs' answer.
     result = run_mypy(FIXTURES / "linalg_diagonal_trace.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
@@ -4075,7 +4193,9 @@ def test_linalg_diagonal_and_trace_use_the_last_two_axes() -> None:
         22: '"numpy.ndarray[tuple[Any, ...], numpy.dtype[Any]]"',
         23: '"Any"',
     }, result.stdout
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [22] and len(errors[22]) == 1, result.stdout
+    assert "linalg.diagonal requires at least 2 dimensions, got 1" in errors[22][0], result.stdout
     assert _run_fixture("linalg_diagonal_trace.py") == ["(2, 3) int64"]
 
 
@@ -4115,6 +4235,36 @@ def test_lexsort_has_the_shape_of_one_key() -> None:
     assert _run_fixture("lexsort_shape.py") == ["(5,) (2, 5) int64"]
 
 
+def test_lexsort_reports_keys_of_different_shapes() -> None:
+    # np.lexsort kept the stubs' answer for keys whose shapes differ, on
+    # the belief that numpy broadcasts them; it does not, and raises
+    # ValueError ("all keys need to be the same shape").
+    result = run_mypy(FIXTURES / "bad_lexsort_keys.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "lexsort keys need the same shape, got (3,) and (4,)" in errors[8][0], result.stdout
+    assert "lexsort keys need the same shape, got (3,) and (1, 3)" in errors[9][0], result.stdout
+    assert "lexsort keys need the same shape, got (2, 3) and (2, 1)" in errors[10][0], result.stdout
+    assert _run_fixture("bad_lexsort_keys.py") == ["ValueError"] * 3
+
+
+def test_fill_diagonal_reports_an_array_without_a_diagonal() -> None:
+    # np.fill_diagonal was not hooked: an array of fewer than 2 dimensions,
+    # and one of 3 or more whose sides provably differ, passed while numpy
+    # raises ValueError for both.
+    result = run_mypy(FIXTURES / "bad_fill_diagonal.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 12], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "fill_diagonal needs at least 2 dimensions, got shape (3,)  [numty-shape]" in errors[8][0], result.stdout
+    assert "fill_diagonal needs at least 2 dimensions, got shape ()" in errors[9][0], result.stdout
+    unequal = "fill_diagonal needs all dimensions of equal length from 3 dimensions, got shape (2, 3, 3)"
+    assert unequal in errors[10][0], result.stdout
+    assert "fill_diagonal needs at least 2 dimensions, got shape (?,)" in errors[12][0], result.stdout
+    assert _run_fixture("bad_fill_diagonal.py") == ["ValueError"] * 4 + ["2.0"]
+
+
 def test_diag_indices_are_ndim_arrays_of_n() -> None:
     # np.diag_indices kept the stubs' `(int,)` arrays and diag_indices_from
     # was `tuple[Any, ...]`: both are ndim intp arrays of (n,). A matrix
@@ -4138,7 +4288,8 @@ def test_diag_indices_are_ndim_arrays_of_n() -> None:
 def test_tril_and_triu_indices_count_the_triangle() -> None:
     # The stubs give two `(int,)` arrays: the length is now counted for
     # literal sizes, and is one fresh unknown shared by both arrays (and
-    # by `x[rows, cols]`) otherwise. A 1-D array keeps the stubs' answer.
+    # by `x[rows, cols]`) otherwise. A 1-D array keeps the stubs' answer
+    # and is an error, as numpy raises for it.
     result = run_mypy(FIXTURES / "tril_indices_shape.py")
     intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
 
@@ -4156,15 +4307,17 @@ def test_tril_and_triu_indices_count_the_triangle() -> None:
     assert got[19] == pair("?U@19") and got[20] == pair("?U@20"), result.stdout
     assert got[21] == pair("int"), result.stdout
     assert got[23] == f'"{_ND}[tuple[?U@22], {_F64}]"', result.stdout
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21] and len(errors[21]) == 1, result.stdout
+    assert "tril_indices_from needs a 2-d array, got shape (N,)" in errors[21][0], result.stdout
     assert _run_fixture("tril_indices_shape.py") == ["[(10,), (10,)] [(6,), (6,)] (6,)", "(12,) (6,)"]
 
 
 def test_cumulative_sum_and_prod_keep_the_shape() -> None:
     # Both were `ndarray[Any, Any]` for numty arrays: cumsum's answer,
     # one more along the axis with include_initial=True. A 2-D input
-    # with no axis (numpy raises) keeps the stubs' answer; an axis out of
-    # range is reported as for cumsum.
+    # with no axis keeps the stubs' answer and is an error, as numpy
+    # raises for it; an axis out of range is reported as for cumsum.
     result = run_mypy(FIXTURES / "cumulative_sum_shape.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
@@ -4178,15 +4331,32 @@ def test_cumulative_sum_and_prod_keep_the_shape() -> None:
         20: f'"{_ND}[Any, Any]"',
     }, result.stdout
     errors = _errors_by_line(result)
-    assert list(errors) == [21], result.stdout
+    assert list(errors) == [20, 21] and len(errors[20]) == 1, result.stdout
+    assert "cumulative_sum needs an axis for shape (N, K)" in errors[20][0], result.stdout
     assert "cumulative_sum axis 2 is out of range for 2 dimensions" in errors[21][0], result.stdout
     assert _run_fixture("cumulative_sum_shape.py") == ["(2, 4) int64"]
+
+
+def test_cumulative_sum_reports_a_missing_axis() -> None:
+    # An input of more than one dimension with no axis (or axis=None)
+    # kept the stubs' answer without a report, since a report failed each
+    # of the stubs' overloads; numpy raises for it. 1-D and 0-d input may
+    # leave the axis out.
+    result = run_mypy(FIXTURES / "bad_cumulative_axis.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "cumulative_sum needs an axis for shape (2, 3)" in errors[8][0], result.stdout
+    assert "cumulative_prod needs an axis for shape (2, 3, 4)" in errors[9][0], result.stdout
+    assert "cumulative_sum needs an axis for shape (2, 3)" in errors[10][0], result.stdout
+    assert _run_fixture("bad_cumulative_axis.py") == ["ValueError"] * 3 + ["(3,) (1,)"]
 
 
 def test_unwrap_keeps_the_shape() -> None:
     # np.unwrap was `Any` for numty arrays: p's shape, float dtypes kept,
     # float64 for integer or bool samples. A period that is not a Python
-    # float and an axis out of range keep the stubs' answer.
+    # float and an axis out of range keep the stubs' answer; the last is
+    # an error, as numpy raises for it.
     result = run_mypy(FIXTURES / "unwrap_shape.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     f16 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._16Bit]]"
@@ -4200,7 +4370,9 @@ def test_unwrap_keeps_the_shape() -> None:
         20: f'"{_ND}[Any, Any]"',
         21: f'"{_ND}[Any, Any]"',
     }, result.stdout
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21] and len(errors[21]) == 1, result.stdout
+    assert "unwrap axis 2 is out of range for 2 dimensions (shape (N, K))" in errors[21][0], result.stdout
     assert _run_fixture("unwrap_shape.py") == ["(2, 3) float64 float32"]
 
 
@@ -4332,7 +4504,7 @@ def test_compress_cuts_its_axis_to_the_count_of_its_mask() -> None:
     # np.compress was `Any` for numty arrays: `axis` becomes the count the
     # condition keeps (a mask variable's, as for x[keep], issue #288), and
     # without an axis the answer is 1-D. An axis out of range keeps the
-    # stubs' answer.
+    # stubs' answer and is an error, as numpy raises for it.
     result = run_mypy(FIXTURES / "compress_shape.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     i16 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._16Bit]]"
@@ -4345,7 +4517,9 @@ def test_compress_cuts_its_axis_to_the_count_of_its_mask() -> None:
         20: f'"{_ND}[tuple[Literal[2], ?U@20], {i16}]"',
         21: f'"{_ND}[Any, Any]"',
     }, result.stdout
-    assert result.returncode == 0, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21] and len(errors[21]) == 1, result.stdout
+    assert "compress axis 2 is out of range for 2 dimensions (shape (N, K))" in errors[21][0], result.stdout
     assert _run_fixture("compress_shape.py") == ["(2, 2) (2,)"]
 
 
@@ -4374,7 +4548,7 @@ def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     # np.unstack was `tuple[Any, ...]` for numty arrays. Each item drops
     # the axis; a literal size gives a tuple of that many, so unpacking
     # it into the wrong count is mypy's own error. An axis out of range
-    # keeps the stubs' answer.
+    # keeps the stubs' answer and is an error, as numpy raises for it.
     result = run_mypy(FIXTURES / "unstack_shape.py")
     f32_0d = f"{_ND}[tuple[()], numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]]"
     row3 = f"{_ND}[tuple[Literal[3]], {_F64}]"
@@ -4388,9 +4562,23 @@ def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
         23: '"tuple[Any, ...]"',
     }, result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [22] and len(errors[22]) == 1, result.stdout
+    assert sorted(errors) == [22, 23] and len(errors[22]) == len(errors[23]) == 1, result.stdout
     assert errors[22][0].endswith("Too many values to unpack (2 expected, 3 provided)  [misc]"), result.stdout
+    assert "unstack axis 2 is out of range for 2 dimensions (shape (N, K))" in errors[23][0], result.stdout
     assert _run_fixture("unstack_shape.py") == ["3 (2,)"]
+
+
+def test_unstack_reports_input_numpy_refuses() -> None:
+    # A 0-d array and an axis out of range kept the stubs' answer without
+    # a report, since a report failed each of the stubs' overloads.
+    result = run_mypy(FIXTURES / "bad_unstack.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "unstack needs at least 1 dimension, got shape ()" in errors[8][0], result.stdout
+    assert "unstack axis 2 is out of range for 2 dimensions (shape (2, 3))" in errors[9][0], result.stdout
+    assert "unstack axis -3 is out of range for 2 dimensions (shape (2, 3))" in errors[10][0], result.stdout
+    assert _run_fixture("bad_unstack.py") == ["ValueError"] * 3
 
 
 def test_select_broadcasts_its_conditions_and_choices() -> None:
@@ -4439,6 +4627,55 @@ def test_multi_dot_is_matmul_folded_over_its_arrays() -> None:
         "multi_dot inner dimensions (arrays[1] and arrays[2]): M and K are different names  [numty-names]"
     ), result.stdout
     assert _run_fixture("multi_dot_shape.py") == ["(2,)"]
+
+
+def test_multi_dot_reports_a_count_or_rank_numpy_refuses() -> None:
+    # np.linalg.multi_dot of one array, or from three of a first or last
+    # array that is not 1-D or 2-D or one between them that is not 2-D,
+    # kept the stubs' answer, while numpy raises ValueError ("Expecting at
+    # least two arrays") and LinAlgError ("Array must be two-dimensional").
+    result = run_mypy(FIXTURES / "bad_multi_dot.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [10, 11, 12, 13], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "multi_dot needs at least two arrays, got 1" in errors[10][0], result.stdout
+    between = "multi_dot needs the arrays between the ends 2-D, got shape"
+    assert f"{between} (2, 2, 2) for array 1" in errors[11][0], result.stdout
+    assert "multi_dot needs the first and last arrays 1-D or 2-D, got shape (2, 2, 2) for array 0" in errors[12][0], (
+        result.stdout
+    )
+    assert f"{between} (2,) for array 1" in errors[13][0], result.stdout
+    assert _run_fixture("bad_multi_dot.py") == ["ValueError", "LinAlgError", "LinAlgError", "LinAlgError"]
+
+
+def test_select_and_choose_report_operands_that_do_not_broadcast() -> None:
+    # Both kept the stubs' answer without a report, which would have failed
+    # the stubs' overloads; numpy raises ValueError ("shape mismatch").
+    result = run_mypy(FIXTURES / "bad_select_choose_broadcast.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [10, 11, 12, 13, 14], result.stdout
+    tail = "4 vs 5 (shapes (3, 4) vs (3, 5))  [numty-broadcast]"
+    assert all(len(v) == 1 and v[0].endswith(tail) for v in errors.values()), errors
+    assert "select operands could not be broadcast together" in errors[10][0], errors
+    assert "choose operands could not be broadcast together" in errors[12][0], errors
+    assert reveals_by_line(result)[15] == f'"{_ND}[tuple[Literal[3], Literal[4]], {_F64}]"', result.stdout
+    assert _run_fixture("bad_select_choose_broadcast.py") == ["ValueError"] * 5
+
+
+def test_select_reports_two_lengths_or_no_conditions() -> None:
+    # np.select of a condlist and a choicelist display of two lengths, or
+    # of no conditions, kept the stubs' answer, while numpy raises
+    # ValueError ("list of cases must be same length as list of
+    # conditions", "select with an empty condition list is not possible").
+    result = run_mypy(FIXTURES / "bad_select_lengths.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    per = "select needs one choice per condition"
+    assert f"{per}, got 1 condition(s) and 2 choice(s)" in errors[9][0], result.stdout
+    assert f"{per}, got 2 condition(s) and 1 choice(s)" in errors[10][0], result.stdout
+    assert "select with an empty condition list is not possible" in errors[11][0], result.stdout
+    assert _run_fixture("bad_select_lengths.py") == ["ValueError"] * 3
 
 
 def test_choose_broadcasts_its_index_array_and_its_choices() -> None:
@@ -4529,7 +4766,7 @@ def test_corrcoef_has_the_shape_of_cov() -> None:
     # np.corrcoef was `Any` for numty arrays: its hook only checked the
     # rank. It is np.cov's (d, d) in np.cov's dtype; one variable is a
     # numpy scalar, which numpy gets by dividing the 0-d covariance by
-    # itself. y= keeps the stubs' answer.
+    # itself. y= adds its variables, as for np.cov.
     result = run_mypy(FIXTURES / "corrcoef_shape.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     assert reveals_by_line(result) == {
@@ -4539,7 +4776,7 @@ def test_corrcoef_has_the_shape_of_cov() -> None:
         17: '"numpy.float64"',
         18: f'"{_ND}[tuple[Literal[2], Literal[2]], {_F64}]"',
         19: f'"{_ND}[tuple[N, N], {f32}]"',
-        20: '"Any"',
+        20: f'"{_ND}[tuple[2*N, 2*N], {_F64}]"',
     }, result.stdout
     assert _errors_by_line(result) == {}, result.stdout
     assert _run_fixture("corrcoef_shape.py") == ["(2, 2) float64"]
@@ -4586,12 +4823,25 @@ def test_vsplit_hsplit_dsplit_are_split_along_a_fixed_axis() -> None:
     assert _run_fixture("vsplit_shape.py") == ["(4, 2) (4, 6, 2)"]
 
 
+def test_vsplit_hsplit_dsplit_report_an_array_below_their_rank() -> None:
+    # np.vsplit of a 1-D array, np.dsplit of a 2-D one and np.hsplit of a
+    # 0-d one kept the stubs' answer, while numpy raises ValueError ("vsplit
+    # only works on arrays of 2 or more dimensions").
+    result = run_mypy(FIXTURES / "bad_split_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "vsplit needs at least 2 dimensions, got shape (4,)" in errors[8][0], result.stdout
+    assert "dsplit needs at least 3 dimensions, got shape (2, 4)" in errors[9][0], result.stdout
+    assert "hsplit needs at least 1 dimension, got shape ()" in errors[10][0], result.stdout
+    assert _run_fixture("bad_split_rank.py") == ["ValueError"] * 3
+
+
 def test_gradient_along_several_axes_is_a_tuple_of_the_shape() -> None:
     # np.gradient of an N-d array, or along a tuple of axes, was `Any`:
     # numpy returns one array of the input's shape per axis, in the
-    # dtype of one axis's gradient. An axis too short among several
-    # keeps the stubs' answer without a report (it would fail each
-    # overload); one axis alone still reports.
+    # dtype of one axis's gradient. An axis too short is an error, among
+    # several as alone.
     result = run_mypy(FIXTURES / "gradient_axes.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     nk = f"{_ND}[tuple[N, K], {_F64}]"
@@ -4606,8 +4856,39 @@ def test_gradient_along_several_axes_is_a_tuple_of_the_shape() -> None:
         20: f'"tuple[{lit}, {lit}]"',
         22: f'"{nk}"',
     }, result.stdout
-    assert _errors_by_line(result) == {}, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [23] and len(errors[23]) == 1, result.stdout
+    assert "gradient needs at least 2 elements along axis 0, got 1 (shape (1, 4))" in errors[23][0], result.stdout
     assert _run_fixture("gradient_axes.py") == ["2 (3, 4)"]
+
+
+def test_gradient_reports_an_axis_too_short_for_edge_order_2() -> None:
+    # numpy needs edge_order + 1 elements along each axis; only the 2 of
+    # edge_order=1 was read, so an axis of 2 with edge_order=2 passed
+    # while numpy raises ValueError.
+    result = run_mypy(FIXTURES / "bad_gradient_edge_order.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    short = "gradient needs at least 3 elements along axis"
+    assert f"{short} 0 for edge_order=2, got 2 (shape (2,))  [numty-shape]" in errors[8][0], result.stdout
+    assert f"{short} 1 for edge_order=2, got 2 (shape (3, 2))" in errors[9][0], result.stdout
+    assert f"{short} 0 for edge_order=2, got 2 (shape (2, 3))" in errors[10][0], result.stdout
+    assert _run_fixture("bad_gradient_edge_order.py") == ["ValueError"] * 3 + ["(2,) (3,)"]
+
+
+def test_gradient_reports_a_short_axis_among_several() -> None:
+    # An axis of one element among several failed each of the stubs'
+    # overloads, so numty kept their answer and said nothing; numpy
+    # raises ValueError there as it does for one axis.
+    result = run_mypy(FIXTURES / "bad_gradient_axes.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(msgs) == 1 for msgs in errors.values()), result.stdout
+    assert "along axis 0, got 1 (shape (1, 4))" in errors[8][0], result.stdout
+    assert "along axis 1, got 1 (shape (3, 1))" in errors[9][0], result.stdout
+    assert "along axis 1, got 1 (shape (3, 1))" in errors[10][0], result.stdout
+    assert _run_fixture("bad_gradient_axes.py") == ["ValueError"] * 3
 
 
 def test_tensorinv_moves_the_first_ind_axes_to_the_end() -> None:
@@ -4652,6 +4933,29 @@ def test_hfft_is_irfft_and_ihfft_is_rfft() -> None:
         "hfft of 1 point along axis 0 has no output points (2*(m-1) = 0); pass n= (shape (1,))  [numty-shape]"
     ), result.stdout
     assert _run_fixture("hfft_shape.py") == ["(8,) (2, 6) float32"]
+
+
+def test_fft_reports_an_axis_with_no_data_points() -> None:
+    # numpy raises "Invalid number of FFT data points (0)" for a transformed
+    # axis of size 0 that no n or s pads; numty answered with the shape.
+    # The fft hooks report past mypy's overload trial: n=0 had a [type-var]
+    # error on top.
+    result = run_mypy(FIXTURES / "bad_fft_empty.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == list(range(8, 15)), result.stdout
+    assert all(len(v) == 1 and v[0].endswith("[numty-shape]") for v in errors.values()), result.stdout
+    assert "fft has no data points along axis 1; pass n= to pad it (shape (3, 0))" in errors[8][0]
+    assert "rfft has no data points along axis 0; pass n= to pad it (shape (0,))" in errors[9][0]
+    assert "fftn has no data points along axis 0; pass s= to pad it (shape (0, 3))" in errors[11][0]
+    assert "fft2 has no data points along axis 1" in errors[12][0]
+    assert "rfftn has no data points along axis 0" in errors[13][0]
+    c128 = "numpy.dtype[numpy.complex128]]"
+    got = reveals_by_line(result)
+    assert got[15] == f'"{_ND}[tuple[Literal[0], Literal[3]], {c128}"', got
+    assert got[16] == f'"{_ND}[tuple[Literal[4]], {c128}"', got
+    assert got[17] == f'"{_ND}[tuple[Literal[0], Literal[3]], {c128}"', got
+    assert got[18] == f'"{_ND}[tuple[Literal[2], Literal[3]], {c128}"', got
+    assert _run_fixture("bad_fft_empty.py") == ["ValueError"] * 7 + ["[(0, 3), (4,), (0, 3)] (2, 3)"]
 
 
 def test_compress_method_is_np_compress() -> None:
@@ -4754,8 +5058,25 @@ def test_packbits_and_unpackbits_count_bytes_and_bits() -> None:
         24: f'"{_ND}[tuple[Literal[46]], {u8}]"',
         25: f'"{_ND}[tuple[Any, ...], {u8}]"',
     }, result.stdout
-    assert _errors_by_line(result) == {}, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19] and len(errors[19]) == 1, result.stdout
+    assert "packbits axis 2 is out of range for 2 dimensions (shape (N, K))" in errors[19][0], result.stdout
     assert _run_fixture("packbits_shape.py") == ["(3, 2) (4,) (46,)"]
+
+
+def test_packbits_and_unpackbits_report_inputs_numpy_refuses() -> None:
+    # An axis out of range and a negative count past every bit kept the
+    # stubs' answer without a report, since a report failed each of the
+    # stubs' overloads; numpy raises for both.
+    result = run_mypy(FIXTURES / "bad_packbits_inputs.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11, 12], result.stdout
+    assert all(len(msgs) == 1 for msgs in errors.values()), result.stdout
+    assert "packbits axis 2 is out of range for 2 dimensions (shape (2, 3))" in errors[9][0], result.stdout
+    assert "packbits axis -3 is out of range for 2 dimensions (shape (2, 3))" in errors[10][0], result.stdout
+    assert "unpackbits axis 2 is out of range for 2 dimensions (shape (2, 3))" in errors[11][0], result.stdout
+    assert "unpackbits count -25 drops more than the 24 bits it unpacks" in errors[12][0], result.stdout
+    assert _run_fixture("bad_packbits_inputs.py") == ["AxisError", "AxisError", "AxisError", "ValueError", "(2, 0)"]
 
 
 def test_inverse_real_ffts_have_2_m_minus_1_points() -> None:
@@ -4779,8 +5100,51 @@ def test_inverse_real_ffts_have_2_m_minus_1_points() -> None:
         25: f'"{_ND}[tuple[Literal[3], Literal[8]], {_F64}]"',
         26: '"numpy.ndarray[Any, Any]"',
     }, result.stdout
-    assert _errors_by_line(result) == {}, result.stdout
+    # One point on the last axis leaves 2*(1-1) = 0: numpy raises.
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [26] and len(errors[26]) == 1, result.stdout
+    assert errors[26][0].endswith(
+        "irfftn of 1 point along axis 1 has no output points (2*(m-1) = 0); pass s= (shape (2, 1))  [numty-shape]"
+    ), result.stdout
     assert _run_fixture("irfft_size.py") == ["(3, 8) (4, 5) (3, 8) float32"]
+
+
+def test_2d_ffts_report_s_of_another_length() -> None:
+    # Both were left unreported, since a report failed each of the stubs'
+    # overloads and mypy added a [type-var]; the hooks now report past the
+    # trial. numpy raises ValueError for each.
+    result = run_mypy(FIXTURES / "bad_fft2_s.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11, 12], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert errors[8][0].endswith("fft2 Shape and axes have different lengths (1 vs 2)  [numty-axis]")
+    assert errors[9][0].endswith("rfft2 Shape and axes have different lengths (3 vs 2)  [numty-axis]")
+    assert errors[10][0].endswith("irfft2 Shape and axes have different lengths (1 vs 2)  [numty-axis]")
+    assert "irfft2 of 1 point along axis 1 has no output points (2*(m-1) = 0); pass s=" in errors[11][0]
+    assert "irfftn of 1 point along axis 1 has no output points" in errors[12][0]
+    got = reveals_by_line(result)
+    assert got[13] == f'"{_ND}[tuple[Literal[5], Literal[2]], numpy.dtype[numpy.complex128]]"', got
+    assert got[14] == f'"{_ND}[tuple[Literal[3], Literal[4]], {_F64}]"', got
+    assert _run_fixture("bad_fft2_s.py") == ["ValueError"] * 5 + ["(5, 2) (3, 4)"]
+
+
+def test_histogram_reports_bins_numpy_refuses() -> None:
+    # A count below 1, 2-D edges or a nested display kept the stubs'
+    # answer; numpy raises ValueError for each. Empty edges gave counts of
+    # length -1. The stubs' twenty overloads must not add an [arg-type].
+    result = run_mypy(FIXTURES / "bad_histogram_bins.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [12, 13, 14, 15], errors
+    assert all(len(v) == 1 for v in errors.values()), errors
+    assert errors[12][0].endswith("histogram bins must be 1-dimensional, got shape (N, 3)  [numty-shape]")
+    assert errors[13][0].endswith("histogram bins must be 1-dimensional, got a nested display  [numty-shape]")
+    assert errors[14][0].endswith("histogram bins must be positive, got 0  [numty-shape]")
+    assert errors[15][0].endswith("histogram_bin_edges bins must be 1-dimensional, got shape (N, 3)  [numty-shape]")
+    got = reveals_by_line(result)
+    assert f"tuple[{_ND}[tuple[Literal[0]], numpy.dtype[numpy.signedinteger" in got[16], result.stdout
+    assert f"{_ND}[tuple[Literal[0]], {_F64}]]" in got[16], result.stdout
+    assert f"{_ND}[tuple[Literal[1]], {_F64}]]" in got[17], result.stdout
+    assert _run_fixture("bad_histogram_bins.py") == ["ValueError"] * 4 + ["(0,) (0,) (0,) (1,)"]
 
 
 def test_histogram2d_has_one_axis_per_count_of_bins() -> None:
@@ -4802,8 +5166,23 @@ def test_histogram2d_has_one_axis_per_count_of_bins() -> None:
         19: hist("int, int", "int", "int"),
         21: f'"{_ND}[tuple[B+1], {_F64}]"',
     }, result.stdout
-    assert _errors_by_line(result) == {}, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19] and len(errors[19]) == 1, result.stdout
+    assert "histogram2d x and y must have the same length, got 5 and 4" in errors[19][0], result.stdout
     assert _run_fixture("histogram2d_shape.py") == ["(3, 4) float64 (4,) (5,) float64 float32"]
+
+
+def test_histogram2d_reports_x_and_y_of_different_lengths() -> None:
+    # x and y of different lengths kept the stubs' answer without a
+    # report, since a report failed each of the stubs' overloads; numpy
+    # raises "x and y must have the same length".
+    result = run_mypy(FIXTURES / "bad_histogram2d_lengths.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [12, 13], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "histogram2d x and y must have the same length, got 3 and 4" in errors[12][0], result.stdout
+    assert "histogram2d x and y must have the same length, got 3 and 5" in errors[13][0], result.stdout
+    assert _run_fixture("bad_histogram2d_lengths.py") == ["ValueError", "ValueError"]
 
 
 def test_2d_ffts_resize_the_axes_s_lines_up_with() -> None:
@@ -4970,6 +5349,24 @@ def test_insert_at_one_index_adds_the_values_first_axis() -> None:
     assert _run_fixture("insert_one_index.py") == ["(5, 3) (3, 5)", "(3, 7) (5, 4)", "(13,) (9,)"]
 
 
+def test_a_display_of_arrays_as_values_adds_their_axes() -> None:
+    # A display such as `[r, r]` was read as if every item were a scalar,
+    # so np.insert inserted one row for two and np.searchsorted gave (2,)
+    # for (2, 3). Each item is now read from its type: an array adds its
+    # axes, as numpy builds one array from the display.
+    result = run_mypy(FIXTURES / "values_display_arrays.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        9: f'"{_ND}[tuple[Literal[4], Literal[3]], {_F64}]"',
+        10: f'"{_ND}[tuple[Literal[2], Literal[3]], {i64}]"',
+        11: f'"{_ND}[tuple[Literal[2], Literal[3]], {i64}]"',
+        12: f'"{_ND}[tuple[Literal[2]], {i64}]"',
+        13: f'"{_ND}[tuple[Literal[2], Literal[1]], {i64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("values_display_arrays.py") == ["(4, 3) (2, 3) (2, 3)", "(2,) (2, 1)"]
+
+
 def test_append_without_an_axis_sums_the_two_sizes() -> None:
     # np.append without an axis gave a fresh unknown for symbolic sizes
     # and left a scalar value to the stubs; numpy ravels both, and a
@@ -4986,6 +5383,19 @@ def test_append_without_an_axis_sums_the_two_sizes() -> None:
     }, result.stdout
     assert _errors_by_line(result) == {}, result.stdout
     assert _run_fixture("append_flat.py") == ["(6,) (7,) (13,)", "float64 float32 int64"]
+
+
+def test_append_with_an_axis_reports_two_ranks() -> None:
+    # np.append with an axis gave the stubs' answer for two arrays of
+    # different rank, while numpy concatenates them and raises ValueError,
+    # as np.concatenate reports.
+    result = run_mypy(FIXTURES / "bad_append_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "append ranks differ: (2, 3), (3,)" in errors[8][0], result.stdout
+    assert "append ranks differ: (2, 3), (1, 2, 3)" in errors[9][0], result.stdout
+    assert _run_fixture("bad_append_rank.py") == ["ValueError", "ValueError"]
 
 
 def test_einsum_of_every_label_is_a_numpy_scalar() -> None:
@@ -5139,6 +5549,592 @@ def test_polyval_reads_a_list_and_a_scalar_point() -> None:
     assert _run_fixture("polyval_list.py") == ["float64 int64 float64 int64"]
 
 
+def test_mgrid_and_ogrid_count_each_slice() -> None:
+    # `np.mgrid[...]` and `np.ogrid[...]` were the stubs' `tuple[Any, ...]`.
+    result = run_mypy(FIXTURES / "mgrid_ogrid.py")
+    got = reveals_by_line(result)
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert got[14].endswith(f'"{_ND}[tuple[Literal[2], Literal[3], Literal[4]], {i64}]"'), result.stdout
+    # A complex step is a count of points, in float64.
+    assert got[15].endswith(f'"{_ND}[tuple[Literal[5]], {_F64}]"'), result.stdout
+    assert got[16].endswith(f'"{_ND}[tuple[Literal[2], Literal[3], Literal[4]], {_F64}]"'), result.stdout
+    assert got[17] == (
+        f'"tuple[{_ND}[tuple[Literal[3], Literal[1]], {i64}], {_ND}[tuple[Literal[1], Literal[4]], {i64}]]"'
+    ), result.stdout
+    assert got[18].endswith(f'"{_ND}[tuple[Literal[5]], {i64}]"'), result.stdout
+    # A stop held in a size is that size.
+    assert got[20].endswith(f'"{_ND}[tuple[N, K], {i64}]"'), result.stdout
+    assert got[21] == f'"tuple[{_ND}[tuple[N, Literal[1]], {i64}], {_ND}[tuple[Literal[1], K], {i64}]]"'
+    assert got[22].endswith(f'"{_ND}[tuple[?U@22], {i64}]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [24] and errors[24][0].endswith("[assignment]"), errors
+    assert _run_fixture("mgrid_ogrid.py") == ["(2, 3, 4) float64 (2, 3, 4) [(3, 1), (1, 4)] (5,)"]
+
+
+def test_logspace_and_geomspace_of_array_endpoints() -> None:
+    # Array or numpy-scalar endpoints were left to the stubs, as for
+    # linspace before.
+    result = run_mypy(FIXTURES / "logspace_geomspace_arrays.py")
+    got = reveals_by_line(result)
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert got[12].endswith(f'"{_ND}[tuple[Literal[4], N], {f32}]"'), result.stdout
+    assert got[13].endswith(f'"{_ND}[tuple[Literal[4], Literal[3]], {_F64}]"'), result.stdout
+    # A complex base is weak: complex64 for float32 samples.
+    assert "tuple[Literal[4], N]" in got[14] and "complexfloating[numpy._typing._nbit_base._32Bit" in got[14]
+    assert got[15].endswith(f'"{_ND}[tuple[Literal[4], N], {_F64}]"'), result.stdout
+    assert got[16].endswith(f'"{_ND}[tuple[Literal[3], Literal[4]], {_F64}]"'), result.stdout
+    assert got[17].endswith('"numpy.ndarray[Any, Any]"'), result.stdout
+    assert got[18].endswith(f'"{_ND}[tuple[Literal[4], N], {_F64}]"'), result.stdout
+    assert got[19].endswith(f'"{_ND}[tuple[Literal[3], Literal[4]], {_F64}]"'), result.stdout
+    assert got[20].endswith(f'"{_ND}[tuple[Literal[3]], {_F64}]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21] and errors[21][0].endswith("[assignment]"), errors
+    assert _run_fixture("logspace_geomspace_arrays.py") == ["float32 complex64 (3, 4) float64 float64"]
+
+
+def test_datetime_scalar_meets_an_array_as_a_0d_array() -> None:
+    # A datetime64/timedelta64 scalar with an array, and np.subtract of
+    # datetime arrays, gave dtype[Any].
+    result = run_mypy(FIXTURES / "datetime_scalar_ops.py")
+    m8 = f'"{_ND}[tuple[N], numpy.dtype[numpy.timedelta64[Any]]]"'
+    big_m8 = f'"{_ND}[tuple[N], numpy.dtype[numpy.datetime64[Any]]]"'
+    i64 = f'"{_ND}[tuple[N], numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]]"'
+    assert reveals_by_line(result) == {
+        13: m8,
+        14: m8,
+        15: m8,
+        16: big_m8,
+        17: big_m8,
+        18: f'"{_ND}[tuple[N], {_F64}]"',
+        19: i64,
+        20: m8,
+        21: m8,
+        22: m8,
+        23: big_m8,
+        24: i64,
+        25: big_m8,
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [26] and errors[26][0].endswith("[assignment]"), errors
+    assert _run_fixture("datetime_scalar_ops.py") == ["ok"]
+
+
+def test_cumsum_with_dtype_keeps_the_accumulated_shape() -> None:
+    # A dtype= sent cumsum and its kin back to the stubs: tuple[int] or
+    # tuple[Any, ...].
+    result = run_mypy(FIXTURES / "cumsum_dtype.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[N], {f32}]"',
+        16: f'"{_ND}[tuple[N, K], {f32}]"',
+        17: f'"{_ND}[tuple[K*N], {f32}]"',
+        18: f'"{_ND}[tuple[K*N], {f32}]"',
+        19: f'"{_ND}[tuple[N, K], {f32}]"',
+        20: f'"{_ND}[tuple[N, K], {f32}]"',
+        21: f'"{_ND}[tuple[N, K], {f32}]"',
+        22: f'"{_ND}[tuple[N], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [23] and errors[23][0].endswith("[assignment]"), errors
+    assert _run_fixture("cumsum_dtype.py") == ["(4,) float32 (2, 3) float32 (6,) float64"]
+
+
+def test_ufunc_outer_reads_the_dtype_from_the_ufunc_table() -> None:
+    # ufunc.outer solved the shape with a bare Any dtype.
+    result = run_mypy(FIXTURES / "ufunc_outer_dtype.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    i16 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._16Bit]]"
+    assert reveals_by_line(result) == {
+        17: f'"{_ND}[tuple[N, K], {_F64}]"',
+        18: f'"{_ND}[tuple[N], {_F64}]"',
+        19: f'"{_ND}[tuple[N], {i64}]"',
+        20: f'"{_ND}[tuple[N, K], numpy.dtype[numpy.bool[bool]]]"',
+        21: f'"{_ND}[tuple[N, N], {i16}]"',
+        22: '"numpy.float64"',
+        23: f'"{_ND}[tuple[N, N], {f32}]"',
+        24: f'"{_ND}[tuple[N, N], {f32}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [25] and errors[25][0].endswith("[assignment]"), errors
+    assert _run_fixture("ufunc_outer_dtype.py") == ["float64 float64 int64 bool int16 float64 float32 float32"]
+
+
+def test_rng_integers_with_dtype_keeps_the_size() -> None:
+    # A dtype= sent Generator.integers back to the stubs: tuple[Any, ...].
+    result = run_mypy(FIXTURES / "rng_integers_dtype.py")
+    nbit = "numpy._typing._nbit_base"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[Literal[3]], numpy.dtype[numpy.signedinteger[{nbit}._32Bit]]]"',
+        15: f'"{_ND}[tuple[Literal[3]], numpy.dtype[numpy.unsignedinteger[{nbit}._8Bit]]]"',
+        16: f'"{_ND}[tuple[N, K], numpy.dtype[numpy.signedinteger[{nbit}._16Bit]]]"',
+        17: f'"{_ND}[tuple[Literal[2], Literal[3]], numpy.dtype[numpy.bool[bool]]]"',
+        18: f'"{_ND}[tuple[Literal[2], Literal[3]], numpy.dtype[numpy.signedinteger[{nbit}._64Bit]]]"',
+        19: f'"{_ND}[tuple[Literal[4]], numpy.dtype[numpy.signedinteger[{nbit}._8Bit]]]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20] and errors[20][0].endswith("[assignment]"), errors
+    assert _run_fixture("rng_integers_dtype.py") == ["(3,) int32 bool int64 (4,) int8"]
+
+
+def test_indices_sparse_gives_one_grid_per_axis() -> None:
+    # sparse=True kept the stubs' answer: tuple[int, int] shapes, or Any
+    # for a shape read from an array.
+    result = run_mypy(FIXTURES / "indices_sparse.py")
+    nbit = "numpy._typing._nbit_base"
+    intp = f"numpy.dtype[numpy.signedinteger[{nbit}._32Bit | {nbit}._64Bit]]"
+    f32 = f"numpy.dtype[numpy.floating[{nbit}._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, Literal[1]], {intp}]"',
+        15: f'"{_ND}[tuple[Literal[1], K], {intp}]"',
+        16: f'"{_ND}[tuple[N, K], {intp}]"',
+        17: f'"{_ND}[tuple[Literal[1], Literal[1], Literal[4]], {intp}]"',
+        18: f'"{_ND}[tuple[Literal[2], Literal[1]], {f32}]"',
+        19: f'"tuple[{_ND}[tuple[Literal[5]], {intp}]]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20] and errors[20][0].endswith("[assignment]"), errors
+    assert _run_fixture("indices_sparse.py") == ["(2, 1) (1, 3) (2, 3) (1, 1, 4) (2, 1) float32 (5,)"]
+
+
+def test_fromiter_and_frombuffer_read_count() -> None:
+    # count= was not read: the stubs' tuple[int] whatever it said.
+    result = run_mypy(FIXTURES / "fromiter_count.py")
+    nbit = "numpy._typing._nbit_base"
+    assert reveals_by_line(result) == {
+        12: f'"{_ND}[tuple[Literal[3]], {_F64}]"',
+        13: f'"{_ND}[tuple[N], numpy.dtype[numpy.floating[{nbit}._32Bit]]]"',
+        14: f'"{_ND}[tuple[int], numpy.dtype[numpy.signedinteger[{nbit}._64Bit]]]"',
+        15: f'"{_ND}[tuple[Literal[4]], numpy.dtype[numpy.unsignedinteger[{nbit}._8Bit]]]"',
+        16: f'"{_ND}[tuple[Literal[2]], numpy.dtype[numpy.unsignedinteger[{nbit}._16Bit]]]"',
+        17: f'"{_ND}[tuple[int], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [18] and errors[18][0].endswith("[assignment]"), errors
+    assert _run_fixture("fromiter_count.py") == ["(3,) (4,) float32 (4,) (2,) uint16"]
+
+
+def test_dtype_strings_read_type_codes() -> None:
+    # Only dtype names were read: "f4", "<i8", "float" gave dtype[Any].
+    result = run_mypy(FIXTURES / "dtype_string_codes.py")
+    nbit = "numpy._typing._nbit_base"
+    assert reveals_by_line(result) == {
+        12: f'"{_ND}[tuple[N], numpy.dtype[numpy.floating[{nbit}._32Bit]]]"',
+        13: f'"{_ND}[tuple[N], numpy.dtype[numpy.signedinteger[{nbit}._64Bit]]]"',
+        14: f'"{_ND}[tuple[N], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[2], Literal[3]], numpy.dtype[numpy.unsignedinteger[{nbit}._8Bit]]]"',
+        16: f'"{_ND}[tuple[Literal[2], Literal[3]], numpy.dtype[numpy.complex128]]"',
+        17: f'"{_ND}[tuple[Literal[2]], numpy.dtype[numpy.bool[bool]]]"',
+        18: f'"{_ND}[tuple[Literal[3]], numpy.dtype[numpy.signedinteger[{nbit}._64Bit]]]"',
+        19: f'"{_ND}[tuple[Literal[4]], numpy.dtype[numpy.signedinteger[{nbit}._32Bit]]]"',
+        20: f'"{_ND}[tuple[N], numpy.dtype[numpy.floating[{nbit}._16Bit]]]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21] and errors[21][0].endswith("[assignment]"), errors
+    assert _run_fixture("dtype_string_codes.py") == [
+        "float32 int64 float64 uint8 complex128 bool int64 int32 float16"
+    ]
+
+
+def test_reduction_over_every_axis_reads_a_dtype_string() -> None:
+    # A string dtype= on a reduction to a scalar gave Any.
+    result = run_mypy(FIXTURES / "reduction_dtype_string.py")
+    nbit = "numpy._typing._nbit_base"
+    assert reveals_by_line(result) == {
+        14: f'"numpy.floating[{nbit}._32Bit]"',
+        15: f'"numpy.floating[{nbit}._32Bit]"',
+        16: '"numpy.float64"',
+        17: f'"numpy.signedinteger[{nbit}._32Bit]"',
+        18: f'"numpy.floating[{nbit}._16Bit]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19] and errors[19][0].endswith("[assignment]"), errors
+    assert _run_fixture("reduction_dtype_string.py") == ["float32 float32 float64 int32 float16"]
+
+
+def test_view_reads_a_dtype_string() -> None:
+    # view took the stubs' dtype, which is dtype[Any] for a string.
+    result = run_mypy(FIXTURES / "view_dtype_string.py")
+    nbit = "numpy._typing._nbit_base"
+    i64 = f"numpy.dtype[numpy.signedinteger[{nbit}._64Bit]]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[N], {i64}]"',
+        16: f'"{_ND}[tuple[N, K//2], {_F64}]"',
+        17: f'"{_ND}[tuple[N, 4*K], numpy.dtype[numpy.unsignedinteger[{nbit}._8Bit]]]"',
+        18: f'"{_ND}[tuple[()], {i64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19] and errors[19][0].endswith("[assignment]"), errors
+    assert _run_fixture("view_dtype_string.py") == ["int64 (2, 2) (2, 16) () int64"]
+
+
+def test_legacy_rand_reads_a_starred_shape() -> None:
+    # rand(*x.shape) kept the stubs' answer, and rand(2, *x.shape) dropped
+    # the starred sizes: (2,).
+    result = run_mypy(FIXTURES / "rand_star_shape.py")
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[N, K], {_F64}]"',
+        14: f'"{_ND}[tuple[Literal[2], N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[K], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+        17: f'"{_ND}[tuple[N, K], {_F64}]"',
+        18: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20] and errors[20][0].endswith("[assignment]"), errors
+    assert "tuple[Literal[2], N, K]" in errors[20][0], errors
+    assert _run_fixture("rand_star_shape.py") == ["(2, 3) (2, 2, 3) (3,)"]
+
+
+def test_ufunc_reduce_of_a_list_of_arrays_stacks_them() -> None:
+    # A list display operand kept the stubs' Any.
+    result = run_mypy(FIXTURES / "ufunc_reduce_list.py")
+    bool_ = "numpy.dtype[numpy.bool[bool]]"
+    assert reveals_by_line(result) == {
+        12: f'"{_ND}[tuple[N], {bool_}]"',
+        13: f'"{_ND}[tuple[N], {bool_}]"',
+        14: f'"{_ND}[tuple[N], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[2], N], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [17] and errors[17][0].endswith("[assignment]"), errors
+    assert _run_fixture("ufunc_reduce_list.py") == ["(4,) bool (4,) (2, 4) (2,)"]
+
+
+def test_reduction_of_a_list_of_arrays_stacks_them() -> None:
+    # np.mean([a, b], axis=0) and the other reductions kept the stubs'
+    # tuple[Any, ...]: a list display operand was not read.
+    result = run_mypy(FIXTURES / "reduction_list_operand.py")
+    bool_ = "numpy.dtype[numpy.bool[bool]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        12: f'"{_ND}[tuple[N], {_F64}]"',
+        13: f'"{_ND}[tuple[N], {_F64}]"',
+        14: f'"{_ND}[tuple[N], {bool_}]"',
+        15: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+        16: f'"{_ND}[tuple[N], {i64}]"',
+        17: f'"{_ND}[tuple[N], {intp}]"',
+        18: f'"{_ND}[tuple[Literal[2], N], {_F64}]"',
+        19: f'"{_ND}[tuple[N], {_F64}]"',
+        20: f'"{_ND}[tuple[N], {_F64}]"',
+        21: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [22] and errors[22][0].endswith("[assignment]"), errors
+    assert _run_fixture("reduction_list_operand.py") == ["(4,) float64 bool (2,) int64 (4,) (2, 4) (4,) float64 (2,)"]
+
+
+def test_reshape_of_an_untracked_operand_has_no_negative_size() -> None:
+    # np.reshape(values, (-1, 3)) of a list kept the stubs' Literal[-1]
+    # size, which a later reshape read as a total of -6 and refused.
+    result = run_mypy(FIXTURES / "reshape_list_minus_one.py")
+    any_ = "numpy.dtype[Any]"
+    assert reveals_by_line(result) == {
+        7: f'"{_ND}[tuple[int, Literal[3]], {any_}]"',
+        8: f'"{_ND}[tuple[Literal[2], int], {any_}]"',
+        9: f'"{_ND}[tuple[int, Any], {any_}]"',
+        10: f'"{_ND}[tuple[Literal[2], Literal[3]], {any_}]"',
+        12: f'"{_ND}[tuple[Literal[2], int], {any_}]"',
+        14: f'"{_ND}[tuple[int, Literal[6]], {any_}]"',
+        15: f'"{_ND}[tuple[int, Literal[4]], {any_}]"',
+        16: f'"{_ND}[tuple[int], {any_}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("reshape_list_minus_one.py") == ["(4, 3) (2, 2) (4, 3) (2, 3) (2, 6) (12, 6) (18, 4) (72,)"]
+
+
+def test_cov_with_y_adds_its_variables() -> None:
+    # np.cov(v, w) kept the stubs' (int, int): y= was not read.
+    result = run_mypy(FIXTURES / "cov_y.py")
+    two = "tuple[Literal[2], Literal[2]]"
+    assert reveals_by_line(result) == {
+        18: f'"{_ND}[{two}, {_F64}]"',
+        19: f'"{_ND}[{two}, {_F64}]"',
+        20: f'"{_ND}[tuple[K+1, K+1], {_F64}]"',
+        21: f'"{_ND}[tuple[2*K, 2*K], {_F64}]"',
+        22: f'"{_ND}[{two}, numpy.dtype[numpy.complex128]]"',
+        23: f'"{_ND}[{two}, {_F64}]"',
+        24: f'"{_ND}[tuple[Literal[4], Literal[4]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [25] and "2 vs 3" in errors[25][0], errors
+    assert _run_fixture("cov_y.py") == ["(2, 2) (2, 2) (4, 4) (6, 6) complex128 (2, 2) (4, 4)"]
+
+
+def test_as_strided_has_the_shape_it_is_given() -> None:
+    # as_strided kept the stubs' tuple[Any, ...] although its shape= is
+    # the view's shape.
+    result = run_mypy(FIXTURES / "as_strided_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N-2, Literal[3]], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[3], Literal[2]], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[4], Literal[2]], {_F64}]"',
+        17: f'"{_ND}[tuple[N, K], {f32}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [18] and "3 vs 2" in errors[18][0], errors
+    assert _run_fixture("as_strided_shape.py") == ["(4, 3) (3, 2) (4, 2) (2, 3) float32"]
+
+
+def test_transpose_of_a_list_display_stacks_it_first() -> None:
+    # np.transpose([xs, ys]) kept the stubs' tuple[Any, ...]; a list
+    # held in a variable was already read (issue 421).
+    result = run_mypy(FIXTURES / "transpose_list_display.py")
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[N, Literal[2]], {_F64}]"',
+        14: f'"{_ND}[tuple[N, Literal[2]], {_F64}]"',
+        15: f'"{_ND}[tuple[N, Literal[2], K], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[2], Literal[2]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [17] and errors[17][0].endswith("[assignment]"), errors
+    assert _run_fixture("transpose_list_display.py") == ["(4, 2) float64 (4, 2, 3) (2, 2)"]
+
+
+def test_polyfit_with_cov_gives_the_coefficients_and_their_covariance() -> None:
+    # np.polyfit(..., cov=True) kept the stubs' pair of tuple[Any, ...].
+    result = run_mypy(FIXTURES / "polyfit_cov.py")
+
+    def pair(p: str, v: str) -> str:
+        return f'"tuple[{_ND}[tuple[{p}], {_F64}], {_ND}[tuple[{v}], {_F64}]]"'
+
+    assert reveals_by_line(result) == {
+        13: pair("Literal[3]", "Literal[3], Literal[3]"),
+        14: pair("Literal[3], K", "Literal[3], Literal[3], K"),
+        15: pair("Literal[2]", "Literal[2], Literal[2]"),
+        17: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [18] and "2 vs 3" in errors[18][0], errors
+    assert _run_fixture("polyfit_cov.py") == ["(3,) (3, 3) (3, 4) (3, 3, 4) (2,) (2, 2)"]
+
+
+def test_arange_with_a_float_literal_is_float64_of_numpys_length() -> None:
+    # The stubs give float64 | Any for a float arange, which np.sin and
+    # np.sum then turn into Any; the length was `int`.
+    result = run_mypy(FIXTURES / "arange_float.py")
+    assert reveals_by_line(result) == {
+        8: f'"{_ND}[tuple[Literal[100]], {_F64}]"',
+        9: f'"{_ND}[tuple[Literal[4]], {_F64}]"',
+        10: f'"{_ND}[tuple[Literal[4]], {_F64}]"',
+        11: f'"{_ND}[tuple[Literal[6]], {_F64}]"',
+        12: f'"{_ND}[tuple[int], {_F64}]"',
+        13: f'"{_ND}[tuple[int], numpy.dtype[numpy.float64 | Any]]"',
+        14: f'"{_ND}[tuple[Literal[100]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 16], errors
+    assert "arange step is zero" in errors[15][0] and "100 vs 99" in errors[16][0], errors
+    assert _run_fixture("arange_float.py") == ["(100,) float64 (4,) (4,) (6,) float64 float64"]
+
+
+def test_ediff1d_pads_add_their_flattened_lengths() -> None:
+    # to_begin= and to_end= kept the stubs' `(int,)`. numpy flattens each
+    # (a scalar is one entry) and raises when its dtype does not cast to
+    # ary's under same_kind, so those calls keep the stubs' answer.
+    result = run_mypy(FIXTURES / "ediff1d_pad.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    u8 = "numpy.dtype[numpy.unsignedinteger[numpy._typing._nbit_base._8Bit]]"
+    assert reveals_by_line(result) == {
+        18: f'"{_ND}[tuple[N], {_F64}]"',
+        19: f'"{_ND}[tuple[N+2], {_F64}]"',
+        20: f'"{_ND}[tuple[K+N-1], {_F64}]"',
+        21: f'"{_ND}[tuple[Literal[10]], {_F64}]"',
+        22: f'"{_ND}[tuple[N], {i64}]"',
+        23: f'"{_ND}[tuple[N], {u8}]"',
+        24: f'"{_ND}[tuple[int], {u8}]"',
+        25: f'"{_ND}[tuple[int], {i64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [26] and "5 vs 4" in errors[26][0], errors
+    assert _run_fixture("ediff1d_pad.py") == ["(5,) (7,) (7,) (10,) int64 uint8", "TypeError", "TypeError"]
+
+
+def test_r_and_c_read_a_slice_as_its_range() -> None:
+    # A slice item made np.r_ and np.c_ `Any`. numpy makes an arange of
+    # it, or a linspace for a complex step; a complex start bails.
+    result = run_mypy(FIXTURES / "r_slice.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        12: f'"{_ND}[tuple[N+3], {_F64}]"',
+        13: f'"{_ND}[tuple[Literal[3]], {i64}]"',
+        14: f'"{_ND}[tuple[Literal[5]], {i64}]"',
+        15: f'"{_ND}[tuple[Literal[5]], {i64}]"',
+        16: f'"{_ND}[tuple[Literal[4]], {_F64}]"',
+        17: f'"{_ND}[tuple[N+5], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[1]], {_F64}]"',
+        19: f'"{_ND}[tuple[N], {i64}]"',
+        20: f'"{_ND}[tuple[?U@20], {i64}]"',
+        21: f'"{_ND}[tuple[Literal[3], Literal[2]], {_F64}]"',
+        22: '"Any"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [23] and "N+3 vs N" in errors[23][0], errors
+    assert _run_fixture("r_slice.py") == ["(7,) int64 (5,) (5,) float64 (9,) (1,) (4,) (3, 2) complex128"]
+
+
+def test_polynomial_series_evaluators_give_coefficient_columns_then_x() -> None:
+    # numpy.polynomial's *val functions kept the stubs' `tuple[Any, ...]`.
+    # numpy evaluates every column of c at every point of x.
+    result = run_mypy(FIXTURES / "series_val.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        20: f'"{_ND}[tuple[N], {_F64}]"',
+        21: f'"{_ND}[tuple[K, N], {_F64}]"',
+        22: f'"{_ND}[tuple[K, N], {_F64}]"',
+        23: f'"{_ND}[tuple[N], {_F64}]"',
+        24: f'"{_ND}[tuple[N], {f32}]"',
+        25: f'"{_ND}[tuple[N], numpy.dtype[numpy.complex128]]"',
+        26: '"numpy.float64"',
+        27: f'"{_ND}[tuple[Any, ...], numpy.dtype[numpy.floating[Any]]]"',
+        28: '"numpy.floating[Any]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [29] and "5 vs 2" in errors[29][0], errors
+    assert _run_fixture("series_val.py") == [
+        "(4,) float64 (2, 4) float64 (2, 4) float64 (4,) float64 (4,) float32 (4,) complex128 float64"
+    ]
+
+
+def test_copyto_source_has_to_broadcast_to_the_destination() -> None:
+    # np.copyto was not checked: a source that numpy cannot broadcast to
+    # the destination raises, and mypy was silent.
+    result = run_mypy(FIXTURES / "copyto_shape.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21, 22, 23, 24], errors
+    assert "(3,) into target of shape (3, 4)" in errors[21][0], errors
+    assert "(K, N) into target of shape (N,)" in errors[22][0], errors
+    assert "(N-1,) into target of shape (K, N)" in errors[23][0], errors
+    assert "(N, 1) into target of shape (N,)" in errors[24][0], errors
+    assert _run_fixture("copyto_shape.py") == ["ValueError ValueError ValueError ValueError"]
+
+
+def test_compress_reads_a_python_list_of_bools() -> None:
+    # A list condition kept the stubs' `tuple[Any, ...]`. A display of
+    # literals keeps its count of True; a True past a literal axis raises
+    # in numpy, so that call keeps the stubs' answer and is an error.
+    result = run_mypy(FIXTURES / "compress_list.py")
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[Literal[2], Literal[4]], {_F64}]"',
+        14: f'"{_ND}[tuple[Literal[3], Literal[3]], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[1], N], {_F64}]"',
+        17: f'"{_ND}[tuple[K, ?U@17], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[2], Literal[4]], {_F64}]"',
+        19: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19, 20] and "4 vs 3" in errors[20][0], errors
+    assert len(errors[19]) == 1 and "keeps index 3, out of range for axis 0 with size 3" in errors[19][0], errors
+    assert _run_fixture("compress_list.py") == ["(2, 4) (3, 3) (2,) (1, 5) (2, 4)"]
+
+
+def test_a_list_of_bools_indexes_as_a_mask() -> None:
+    # A list of bools as an index was `tuple[Any, ...]`. numpy reads it as
+    # a 1-D mask: a literal display keeps its count of True, and one of
+    # the wrong length raises.
+    result = run_mypy(FIXTURES / "bool_list_index.py")
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[Literal[2], Literal[4]], {_F64}]"',
+        14: f'"{_ND}[tuple[Literal[3], Literal[3]], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[0], Literal[4]], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+        17: f'"{_ND}[tuple[Literal[1], N], {_F64}]"',
+        18: f'"{_ND}[tuple[?U@18, N], {_F64}]"',
+        19: f'"{_ND}[tuple[?U@18, N], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20, 21], errors
+    assert "size of axis is 3 but size of corresponding boolean axis is 2" in errors[20][0], errors
+    assert "(3, 4) into target of shape (2, 4)" in errors[21][0], errors
+    assert _run_fixture("bool_list_index.py") == ["(2, 4) (3, 3) (0, 4) (2,) (1, 5)", "IndexError ValueError"]
+
+
+def test_a_display_operand_is_the_array_numpy_makes() -> None:
+    # A list or tuple display operand gave `tuple[Any, ...]` (or `Any`).
+    # A display that does not broadcast is reported for a ufunc call; an
+    # operator keeps the stubs' answer, as mypy's reflected fallback to
+    # the list's own method would drop the report.
+    result = run_mypy(FIXTURES / "list_operands.py")
+    pair = f"tuple[K, Literal[2]], {_F64}"
+    assert reveals_by_line(result) == {
+        18: f'"{_ND}[{pair}]"',
+        19: f'"{_ND}[{pair}]"',
+        20: f'"{_ND}[tuple[K, Literal[2]], numpy.dtype[numpy.bool[bool]]]"',
+        21: f'"{_ND}[{pair}]"',
+        22: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+        23: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+        24: f'"{_ND}[{pair}]"',
+        25: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [26] and "2 vs 3" in errors[26][0], errors
+    assert _run_fixture("list_operands.py") == ["(4, 2) (4, 2) bool (4, 2) (2, 3) (2,) float64"]
+
+
+def test_function_operands_written_as_displays() -> None:
+    # np.cross, np.dot, np.where & co with a display operand kept the
+    # stubs' answer. A mismatch is reported where mypy adds nothing of its
+    # own; np.dot keeps the stubs' answer for one.
+    result = run_mypy(FIXTURES / "display_function_operands.py")
+    assert reveals_by_line(result) == {
+        12: f'"{_ND}[tuple[K, Literal[3]], {_F64}]"',
+        13: f'"{_ND}[tuple[Literal[3]], {_F64}]"',
+        14: f'"{_ND}[tuple[K, Literal[3]], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[6], Literal[6]], {_F64}]"',
+        17: f'"{_ND}[tuple[K], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[3]], {_F64}]"',
+        19: f'"{_ND}[tuple[K, Literal[3]], numpy.dtype[numpy.bool[bool]]]"',
+        20: f'"{_ND}[tuple[Any, ...], numpy.dtype[Any]]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21] and "3 vs 2" in errors[21][0], errors
+    assert _run_fixture("display_function_operands.py") == ["(4, 3) (3,) (4, 3) (2, 3) (6, 6) (4,) (3,) bool"]
+
+
+def test_more_function_operands_written_as_displays() -> None:
+    # np.convolve, np.append, np.einsum and np.tensordot with a display
+    # operand kept the stubs' answer. np.append and np.tensordot report a
+    # mismatch; np.einsum keeps the stubs' answer for one.
+    result = run_mypy(FIXTURES / "display_operands_more.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[N+2], {_F64}]"',
+        14: f'"{_ND}[tuple[Literal[2]], {i64}]"',
+        15: f'"{_ND}[tuple[N+2], {_F64}]"',
+        16: f'"{_ND}[tuple[K+1, Literal[3]], {_F64}]"',
+        17: f'"{_ND}[tuple[K], {_F64}]"',
+        18: f'"{_ND}[tuple[K], {_F64}]"',
+        19: '"Any"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20, 21], errors
+    assert all("3 vs 2" in errors[line][0] for line in (20, 21)), errors
+    assert _run_fixture("display_operands_more.py") == ["(7,) (2,) (7,) (5, 3) (4,) (4,)"]
+
+
+def test_interp_and_digitize_read_list_displays() -> None:
+    # np.interp and np.digitize with a list or tuple display kept the
+    # stubs' unsized answers, and an `xp` and `fp` of different lengths
+    # written as displays went unreported.
+    result = run_mypy(FIXTURES / "interp_display.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        12: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+        13: f'"{_ND}[tuple[N], {_F64}]"',
+        14: f'"{_ND}[tuple[Literal[3]], {i64}]"',
+        15: f'"{_ND}[tuple[Literal[2], Literal[1]], {i64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [16, 17], errors
+    assert all("(shapes (3,) vs (2,))" in errors[line][0] for line in (16, 17)), errors
+    assert _run_fixture("interp_display.py") == ["(2,) (4,) (3,) (2, 1)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
@@ -5153,6 +6149,40 @@ def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     }, result.stdout
     assert result.returncode == 0, result.stdout
     assert _run_fixture("piecewise_shape.py") == ["(2, 3) int32"]
+
+
+def test_piecewise_reports_a_count_of_functions_numpy_refuses() -> None:
+    # np.piecewise with k conditions needs k functions, or k + 1 with the
+    # last for "otherwise"; another count of a funclist display passed,
+    # while numpy raises ValueError. A display of arrays counts its items,
+    # one array of rank 1 is one condition and one of rank 2 counts its
+    # first axis, as numpy reads them.
+    result = run_mypy(FIXTURES / "bad_piecewise_funclist.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11, 12], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    one = "piecewise with 1 condition(s) needs 1 or 2 functions"
+    two = "piecewise with 2 condition(s) needs 2 or 3 functions"
+    assert f"{one}, got 3" in errors[9][0], result.stdout
+    assert f"{two}, got 1" in errors[10][0], result.stdout
+    assert f"{one}, got 3" in errors[11][0], result.stdout
+    assert f"{two}, got 4" in errors[12][0], result.stdout
+    assert _run_fixture("bad_piecewise_funclist.py") == ["ValueError"] * 4
+
+
+def test_putmask_and_place_report_a_mask_of_another_size() -> None:
+    # np.putmask and np.place were not hooked: a mask whose size is not the
+    # array's, a scalar mask included, passed, while numpy raises
+    # ValueError ("mask and data must be the same size"). Any shape of the
+    # same size is accepted.
+    result = run_mypy(FIXTURES / "bad_mask_size.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "putmask mask of shape (3,) has size 3, not the array's 6 (shape (2, 3))" in errors[8][0], result.stdout
+    assert "putmask mask of shape () has size 1, not the array's 6 (shape (2, 3))" in errors[9][0], result.stdout
+    assert "place mask of shape (1, 3) has size 3, not the array's 6 (shape (2, 3))" in errors[10][0], result.stdout
+    assert _run_fixture("bad_mask_size.py") == ["ValueError"] * 3
 
 
 def test_extract_is_one_d_with_the_count_of_its_mask() -> None:
@@ -5246,6 +6276,566 @@ def test_tensordot_later_pair_mismatch() -> None:
         13: '"numpy.ndarray[tuple[Literal[2], Literal[5]], numpy.dtype[numpy.float64]]"',
         14: '"numpy.ndarray[Any, Any]"',
     }, result.stdout
+
+
+def test_angle_of_integer_and_bool_arrays() -> None:
+    # np.angle of an integer or bool array kept the stubs' float64 (or
+    # Any): numpy computes arctan2(0, z), where int8 gives float16, int16
+    # float32 and bool, meeting the weak 0 as int64, float64.
+    result = run_mypy(FIXTURES / "angle_dtypes.py")
+    f16 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._16Bit]]"
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        19: f'"{_ND}[tuple[N], {f16}]"',
+        20: f'"{_ND}[tuple[N], {f16}]"',
+        21: f'"{_ND}[tuple[N], {_F64}]"',
+        22: f'"{_ND}[tuple[N, Literal[3]], {f32}]"',
+        23: f'"{_ND}[tuple[Literal[3]], {_F64}]"',
+        24: f'"{_ND}[tuple[N], {f32}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("angle_dtypes.py") == ["float16 float16 float64 float32 float64 float32"]
+
+
+def test_complex64_dtype_is_read_by_its_width() -> None:
+    # np.complex64 is complexfloating[_32Bit, _32Bit], one width tag per
+    # part, and the dtype reader took one tag only: a builder given
+    # dtype=np.complex64 kept the stubs' `tuple[int]`, np.asarray was
+    # ndarray[Any, Any] and a complex64 scalar operand was dtype[Any].
+    result = run_mypy(FIXTURES / "complex64_dtype.py")
+    c64 = "numpy.dtype[numpy.complexfloating[numpy._typing._nbit_base._32Bit, numpy._typing._nbit_base._32Bit]]"
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        9: f'"{_ND}[tuple[Literal[3]], {c64}]"',
+        10: f'"{_ND}[tuple[Literal[3], Literal[2]], {c64}]"',
+        11: f'"{_ND}[tuple[Literal[4]], {c64}]"',
+        12: f'"{_ND}[tuple[Literal[3]], {c64}]"',
+        13: f'"{_ND}[tuple[Literal[3]], {c64}]"',
+        14: f'"{_ND}[tuple[Literal[3]], {f32}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("complex64_dtype.py") == ["(3,) (3, 2) (4,) complex64 complex64 float32"]
+
+
+def test_choice_reports_a_population_numpy_refuses() -> None:
+    # More samples than the population with replace=False, an int `a`
+    # below 1 and an empty `a` with samples taken kept the answer without
+    # a report; numpy raises ValueError for each, Generator and
+    # RandomState alike.
+    result = run_mypy(FIXTURES / "bad_choice_population.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == list(range(10, 18)), result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    for line, (samples, population) in zip(range(10, 15), [(5, 3), (4, 3), (4, 3), (4, 3), (5, 3)]):
+        expected = f"choice cannot take {samples} samples from a population of {population} without replacement"
+        assert expected in errors[line][0], result.stdout
+    assert "choice needs a positive a unless no samples are taken, got 0  [numty-shape]" in errors[15][0], result.stdout
+    empty = "choice needs a nonempty a unless no samples are taken"
+    assert f"{empty}, got shape (2, 0) along axis 1" in errors[16][0], result.stdout
+    assert f"{empty}, got an empty display" in errors[17][0], result.stdout
+    assert _run_fixture("bad_choice_population.py") == ["ValueError"] * 8 + ["(3,) (0,) (2, 0)"]
+
+
+def test_shuffle_reports_a_0d_array_and_an_axis_out_of_range() -> None:
+    # shuffle was not hooked: numpy calls len(x), so a 0-d array raises
+    # TypeError, and Generator.shuffle raises AxisError for an axis out
+    # of range. Both passed.
+    result = run_mypy(FIXTURES / "bad_shuffle.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [10, 11, 12, 13], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    for line in (10, 11, 12):
+        assert "shuffle requires at least 1 dimension, got shape ()  [numty-shape]" in errors[line][0], result.stdout
+    assert "shuffle axis 2 is out of range for 2 dimensions (shape (2, 3))  [numty-axis]" in errors[13][0], (
+        result.stdout
+    )
+    assert _run_fixture("bad_shuffle.py") == ["TypeError"] * 3 + ["AxisError"]
+
+
+def test_rng_permuted_keeps_the_shape_and_dtype() -> None:
+    # rng.permuted was ndarray[Any, Any] for numty arrays: it shuffles
+    # along an axis (or all of them) and keeps x's shape and dtype. A 0-d
+    # x and an axis out of range raise in numpy.
+    result = run_mypy(FIXTURES / "rng_permuted.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[N, K], {_F64}]"',
+        16: f'"{_ND}[tuple[N, K], {_F64}]"',
+        17: f'"{_ND}[tuple[N], {i64}]"',
+        18: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19, 20], errors
+    assert "permuted axis 2 is out of range" in errors[19][0], errors
+    assert "permuted requires at least 1 dimension, got shape ()" in errors[20][0], errors
+    assert _run_fixture("rng_permuted.py") == ["(4, 5) int64 (2, 3)"]
+
+
+def test_set_operations_read_list_displays() -> None:
+    # np.setdiff1d, np.union1d, np.intersect1d, np.setxor1d and np.unique
+    # with a list or tuple display kept the stubs' `(int,)` in dtype[Any];
+    # the display is the array numpy makes of it.
+    result = run_mypy(FIXTURES / "setops_display.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    got = reveals_by_line(result)
+    expected = {13: _F64, 14: i64, 15: i64, 16: _F64, 17: i64}
+    for line, dtype in expected.items():
+        assert got[line] == f'"{_ND}[tuple[?U@{line}], {dtype}]"', result.stdout
+    assert got[18] == f'"{_ND}[tuple[?U@18, Literal[2]], {_F64}]"', result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("setops_display.py") == ["float64 int64 int64 float64 int64 (2, 2)"]
+
+
+def test_clip_average_meshgrid_polyfit_read_list_displays() -> None:
+    # np.clip, np.average, np.meshgrid and np.polyfit with a list display
+    # kept the stubs' answer (Any for np.clip, ndarray[Any, Any] for a
+    # weighted np.average). The display is the array numpy makes of it,
+    # and a bound or weights that does not fit is reported.
+    result = run_mypy(FIXTURES / "display_function_operands_3.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"',
+        14: f'"{_ND}[tuple[Literal[3]], {i64}]"',
+        15: f'"{_ND}[tuple[N], {_F64}]"',
+        16: '"numpy.float64"',
+        17: f'"{_ND}[tuple[Literal[3], Literal[2]], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19, 20], errors
+    assert "3 vs 2" in errors[19][0] and "weights length 2" in errors[20][0], errors
+    assert _run_fixture("display_function_operands_3.py") == ["(4, 3) int64 (4,) float64 (3, 2) (2,)"]
+
+
+def test_dot_and_clip_methods_read_list_displays() -> None:
+    # m.dot and a.clip with a list display argument kept the stubs'
+    # answer (Any for dot); the display is the array numpy makes of it.
+    result = run_mypy(FIXTURES / "display_method_operands.py")
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[Literal[3]], {_F64}]"',
+        14: f'"{_ND}[tuple[N], {_F64}]"',
+        15: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"',
+        16: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [17, 18], errors
+    assert all("3 vs 2" in errors[line][0] for line in (17, 18)), errors
+    assert _run_fixture("display_method_operands.py") == ["(3,) (4,) (4, 3) (4, 3)"]
+
+
+def test_clip_method_reads_each_bound_once() -> None:
+    # a.clip(lo, hi) read each bound twice, positionally and again by its
+    # formal name, so the message listed it twice; a None bound, no
+    # clipping on that side, made the hook give up.
+    result = run_mypy(FIXTURES / "clip_method_bounds.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [13, 14, 15], errors
+    assert "(shapes (N, 3) vs (2,))" in errors[13][0], errors
+    assert "(shapes (N, 3), (2,), ())" in errors[14][0], errors
+    assert "(shapes (N, 3) vs (2,))" in errors[15][0], errors
+    assert reveals_by_line(result) == {16: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"'}, result.stdout
+    assert _run_fixture("clip_method_bounds.py") == ["3 (4, 3)"]
+
+
+def test_polyfit_reports_the_inputs_numpy_refuses() -> None:
+    # np.polyfit kept the stubs' answer, with no report, for an x that
+    # is not 1-D or is empty, a y above 2-D, and an x and y of different
+    # lengths: numpy raises TypeError for each. Two different names are
+    # the names report, as for np.interp.
+    result = run_mypy(FIXTURES / "bad_polyfit_inputs.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 16, 17, 18, 19], errors
+    assert "polyfit x and y must have the same length (shapes (3,) vs (2,))" in errors[15][0], errors
+    assert "polyfit expects a 1-D x, got shape (N, 3)" in errors[16][0], errors
+    assert "polyfit expects a 1-D or 2-D y, got shape (N, 2, 2)" in errors[17][0], errors
+    assert "polyfit expects a non-empty x, got shape (0,)" in errors[18][0], errors
+    assert "[numty-names]" in errors[19][0], errors
+    assert reveals_by_line(result) == {14: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"'}, result.stdout
+    assert _run_fixture("bad_polyfit_inputs.py") == ["4 (2, 3)"]
+
+
+def test_polyfit_reports_a_negative_deg_and_reports_alone_with_cov_or_full() -> None:
+    # A literal deg below 0 kept the stubs' answer without a report; numpy
+    # raises "expected deg >= 0". With cov= or full=, a report failed each
+    # of the stubs' overloads, so mypy's "No overload variant" came in its
+    # place; the reports now go past mypy's trial.
+    result = run_mypy(FIXTURES / "bad_polyfit_deg.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [14, 15, 16, 17, 18, 19], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "polyfit deg must be at least 0, got -1" in errors[14][0], result.stdout
+    assert "polyfit deg must be at least 0, got -2" in errors[15][0], result.stdout
+    assert "polyfit deg must be at least 0, got -1" in errors[16][0], result.stdout
+    assert "polyfit expects a 1-D x, got shape (2, 2)" in errors[17][0], result.stdout
+    assert "polyfit x and y must have the same length (shapes (5,) vs (4,))" in errors[18][0], result.stdout
+    assert "[numty-names]" in errors[19][0], result.stdout
+    assert _run_fixture("bad_polyfit_deg.py") == ["ValueError"] * 3
+
+
+def test_polyder_and_polyint_report_a_negative_order() -> None:
+    # A literal m below 0 kept the stubs' answer without a report; numpy
+    # raises ValueError for any p (a list and a poly1d too).
+    result = run_mypy(FIXTURES / "bad_poly_order.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11, 12], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "polyder order m must be at least 0, got -1" in errors[8][0], result.stdout
+    assert "polyint order m must be at least 0, got -2" in errors[9][0], result.stdout
+    assert "polyder order m must be at least 0, got -1" in errors[10][0], result.stdout
+    assert "polyint order m must be at least 0, got -1" in errors[11][0], result.stdout
+    assert "polyint order m must be at least 0, got -1" in errors[12][0], result.stdout
+    assert _run_fixture("bad_poly_order.py") == ["ValueError"] * 5
+
+
+def test_polyder_and_polyint_report_a_p_of_another_rank() -> None:
+    # A p of a rank other than 1 kept the stubs' answer without a report.
+    # np.polyint raises for it at any m of at least 1 (TypeError for 0-d,
+    # ValueError otherwise); np.polyder raises for a 0-d p at any m, and
+    # for another rank when the powers do not broadcast on the way to m.
+    result = run_mypy(FIXTURES / "bad_poly_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11, 12, 13], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "polyint needs a 1-D p, got shape (2, 3)  [numty-shape]" in errors[8][0], result.stdout
+    assert "polyint needs a 1-D p, got shape ()" in errors[9][0], result.stdout
+    assert "polyint needs a 1-D p, got shape (?, 3)" in errors[10][0], result.stdout
+    assert "polyder needs a 1-D p, got shape (2, 3)" in errors[11][0], result.stdout
+    assert "polyder needs a 1-D p, got shape ()" in errors[12][0], result.stdout
+    assert "polyder needs a 1-D p, got shape (3, 3)" in errors[13][0], result.stdout
+    assert _run_fixture("bad_poly_rank.py") == [
+        "ValueError", "TypeError", "ValueError", "ValueError", "TypeError", "ValueError",
+        "[(2, 3), (2, 3), (0, 0)]",
+    ]
+
+
+def test_trapezoid_reports_an_axis_out_of_range() -> None:
+    # An axis out of range, the default -1 of a 0-d y included, kept the
+    # stubs' answer without a report; numpy raises IndexError.
+    result = run_mypy(FIXTURES / "bad_trapezoid_axis.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "trapezoid axis -1 is out of range for 0 dimensions (shape ())" in errors[8][0], result.stdout
+    assert "trapezoid axis 2 is out of range for 2 dimensions (shape (2, 3))" in errors[9][0], result.stdout
+    assert "trapezoid axis -3 is out of range for 2 dimensions (shape (2, 3))" in errors[10][0], result.stdout
+    assert "trapezoid axis 5 is out of range for 2 dimensions (shape (2, 3))" in errors[11][0], result.stdout
+    assert _run_fixture("bad_trapezoid_axis.py") == ["IndexError"] * 4
+
+
+def test_trapezoid_reports_an_x_that_does_not_fit_y() -> None:
+    # np.trapezoid multiplies the spacings of x along the axis (one fewer
+    # than x's points) by y's pairs (one fewer than y's); sizes that are
+    # neither equal nor 1 kept the stubs' answer, while numpy raises
+    # ValueError ("operands could not be broadcast together").
+    result = run_mypy(FIXTURES / "bad_trapezoid_x.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert (
+        "trapezoid x of shape (4,) does not fit y of shape (3,) along axis 0: 3 spacing(s) against 2 pair(s)"
+        in errors[8][0]
+    ), result.stdout
+    assert (
+        "trapezoid x of shape (2, 4) does not fit y of shape (2, 3) along axis 1: 3 spacing(s) against 2 pair(s)"
+        in errors[9][0]
+    ), result.stdout
+    assert "trapezoid x of shape (3, 3) does not fit y of shape (2, 3) at axis 0: 3 vs 2" in errors[10][0], (
+        result.stdout
+    )
+    assert _run_fixture("bad_trapezoid_x.py") == ["ValueError"] * 3
+
+
+def test_unwrap_reports_a_0d_p_and_an_axis_out_of_range() -> None:
+    # Both kept the stubs' answer without a report, since a report failed
+    # each of the stubs' overloads; numpy raises for both.
+    result = run_mypy(FIXTURES / "bad_unwrap.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "unwrap needs at least 1 dimension, got shape ()" in errors[8][0], result.stdout
+    assert "unwrap axis 3 is out of range for 2 dimensions (shape (2, 3))" in errors[9][0], result.stdout
+    assert "unwrap axis -3 is out of range for 2 dimensions (shape (2, 3))" in errors[10][0], result.stdout
+    assert "unwrap axis 1 is out of range for 1 dimensions (shape (3,))" in errors[11][0], result.stdout
+    assert _run_fixture("bad_unwrap.py") == ["ValueError"] * 4
+
+
+def test_sort_complex_reports_a_0d_input() -> None:
+    # A 0-d array kept the stubs' answer without a report, since a report
+    # failed each of the stubs' overloads; numpy raises AxisError.
+    result = run_mypy(FIXTURES / "bad_sort_complex_0d.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 and "sort_complex needs at least 1 dimension, got shape ()" in v[0] for v in errors.values())
+    assert _run_fixture("bad_sort_complex_0d.py") == ["AxisError"] * 3
+
+
+def test_ravel_multi_index_reports_an_index_count_that_misses_dims() -> None:
+    # One index per entry of dims: another count kept the stubs' answer
+    # without a report, since a report failed each of the stubs'
+    # overloads; numpy raises ValueError.
+    result = run_mypy(FIXTURES / "bad_ravel_multi_index.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "ravel_multi_index needs one index per dimension of dims (3, 4), got 1" in errors[8][0], result.stdout
+    assert "ravel_multi_index needs one index per dimension of dims (3, 4), got 3" in errors[9][0], result.stdout
+    assert "ravel_multi_index needs one index per dimension of dims (3, 4), got 3" in errors[10][0], result.stdout
+    assert _run_fixture("bad_ravel_multi_index.py") == ["ValueError"] * 3 + ["1"]
+
+
+def test_vec_gufuncs_report_an_operand_below_its_core_rank() -> None:
+    # matvec of a 1-D matrix, vecmat of a 1-D matrix and vecdot of a 0-d
+    # vector kept the stubs' answer without a report; numpy raises
+    # "does not have enough dimensions".
+    result = run_mypy(FIXTURES / "bad_vec_gufunc_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "matvec operand 0 needs at least 2 dimensions, got shape (3,)" in errors[8][0], result.stdout
+    assert "vecmat operand 1 needs at least 2 dimensions, got shape (3,)" in errors[9][0], result.stdout
+    assert "vecdot operand 0 needs at least 1 dimension, got shape ()" in errors[10][0], result.stdout
+    assert "matvec operand 1 needs at least 1 dimension, got shape ()" in errors[11][0], result.stdout
+    assert _run_fixture("bad_vec_gufunc_rank.py") == ["ValueError"] * 4
+
+
+def test_series_evaluators_report_a_c_with_no_coefficients() -> None:
+    # An empty c kept the stubs' answer without a report, since a report
+    # failed each of the stubs' overloads; numpy raises IndexError. An
+    # evaluator bound to another name is named generically.
+    result = run_mypy(FIXTURES / "bad_series_empty_c.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [11, 12, 13, 15], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "polyval needs at least one coefficient, got c of shape (0,)" in errors[11][0], result.stdout
+    assert "chebval needs at least one coefficient, got c of shape (0, 2)" in errors[12][0], result.stdout
+    assert "hermval needs at least one coefficient, got c of shape (0,)" in errors[13][0], result.stdout
+    assert "the series evaluator needs at least one coefficient" in errors[15][0], result.stdout
+    assert _run_fixture("bad_series_empty_c.py") == ["IndexError"] * 4
+
+
+def test_polysub_reports_two_bool_arrays() -> None:
+    # The stubs give NoReturn for polysub of two bool arrays, with no
+    # error; numpy raises TypeError, as for `-` of two bools.
+    result = run_mypy(FIXTURES / "bad_polysub_bool.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [13, 17, 21], result.stdout
+    assert all(len(v) == 1 and "polysub of two bool arrays: numpy boolean subtract" in v[0] for v in errors.values())
+    assert _run_fixture("bad_polysub_bool.py") == ["TypeError", "TypeError", "[ True  True]"]
+
+
+def test_fftshift_reports_an_axis_out_of_range() -> None:
+    # np.fft.fftshift and ifftshift kept the shape for any axes: a literal
+    # axis out of range passed, and so did a 0-d array with every axis
+    # (axes=None), while numpy raises IndexError and ValueError.
+    result = run_mypy(FIXTURES / "bad_fftshift_axes.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "fftshift axis 2 is out of range for 2 dimensions (shape (2, 3))" in errors[8][0], result.stdout
+    assert "ifftshift axis -3 is out of range for 2 dimensions (shape (2, 3))" in errors[9][0], result.stdout
+    assert "fftshift axis 0 is out of range for 0 dimensions (shape ())" in errors[10][0], result.stdout
+    assert "ifftshift of every axis needs at least 1 dimension, got shape ()" in errors[11][0], result.stdout
+    assert _run_fixture("bad_fftshift_axes.py") == ["IndexError", "IndexError", "IndexError", "ValueError"]
+
+
+def test_fftfreq_reports_an_n_numpy_refuses() -> None:
+    # n=0 (numpy divides by n*d) and a negative n for fftfreq kept the
+    # stubs' answer without a report; rfftfreq of a negative n is empty.
+    result = run_mypy(FIXTURES / "bad_fftfreq_n.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "fftfreq n must be at least 1, got 0" in errors[8][0], result.stdout
+    assert "fftfreq n must be at least 1, got -2" in errors[9][0], result.stdout
+    assert "rfftfreq n must be at least 1, got 0" in errors[10][0], result.stdout
+    assert "fftfreq n must be at least 1, got 0" in errors[11][0], result.stdout
+    runtime = ["ZeroDivisionError", "ValueError", "ZeroDivisionError", "ValueError", "(0,)"]
+    assert _run_fixture("bad_fftfreq_n.py") == runtime
+
+
+def test_tri_gives_an_empty_axis_for_a_negative_size() -> None:
+    # np.tri(-1) was reported as an error, but numpy gives an empty
+    # (0, 0) array: its rows are arange(N) and its columns arange(-k, M-k).
+    result = run_mypy(FIXTURES / "tri_negative.py")
+    two = "Literal[2]"
+    zero = "Literal[0]"
+    assert reveals_by_line(result) == {
+        8: f'"{_ND}[tuple[{zero}, {zero}], {_F64}]"',
+        9: f'"{_ND}[tuple[{two}, {zero}], {_F64}]"',
+        10: f'"{_ND}[tuple[{zero}, Literal[3]], {_F64}]"',
+        11: f'"{_ND}[tuple[Literal[3], {zero}], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("tri_negative.py") == ["(0, 0) (2, 0) (0, 3) (3, 0)"]
+
+
+def test_histogram2d_and_histogramdd_report_bins_below_1() -> None:
+    # A literal count of bins below 1, one for every axis or one of a
+    # display, kept the stubs' answer without a report; numpy raises.
+    result = run_mypy(FIXTURES / "bad_histogram2d_bins.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11, 12], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "histogram2d bins must be positive, got 0" in errors[9][0], result.stdout
+    assert "histogram2d bins[1] must be positive, got -1" in errors[10][0], result.stdout
+    assert "histogramdd bins must be positive, got 0" in errors[11][0], result.stdout
+    assert "histogramdd bins[1] must be positive, got 0" in errors[12][0], result.stdout
+    assert _run_fixture("bad_histogram2d_bins.py") == ["ValueError"] * 4
+
+
+def test_histogram_reports_weights_of_another_shape_than_a() -> None:
+    # numpy compares the shapes of `weights` and `a` as they are, without
+    # broadcasting, and raises ValueError when they differ; another rank
+    # or a side that provably differs kept the answer without a report.
+    result = run_mypy(FIXTURES / "bad_histogram_weights.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11, 12], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "histogram weights must have the same shape as a, got (4,) and (3,)  [numty-shape]" in errors[9][0], (
+        result.stdout
+    )
+    assert "histogram weights must have the same shape as a, got (3, 1) and (3,)" in errors[10][0], result.stdout
+    assert "histogram_bin_edges weights must have the same shape as a, got (3, 2) and (2, 3)" in errors[11][0], (
+        result.stdout
+    )
+    assert "histogram weights must have the same shape as a, got (?, 1) and (?,)" in errors[12][0], result.stdout
+    assert _run_fixture("bad_histogram_weights.py") == ["ValueError"] * 4 + ["3.0"]
+
+
+def test_histogram2d_and_histogramdd_report_samples_of_a_rank_numpy_refuses() -> None:
+    # An x or y that is not 1-D, a sample array of 3 or more dimensions,
+    # and a display holding an array of 2 or more kept the stubs' answer
+    # without a report; numpy raises TypeError (0-d) or ValueError.
+    result = run_mypy(FIXTURES / "bad_histogram_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11, 12, 13, 14], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "histogram2d needs a 1-D x, got shape (2, 3)  [numty-shape]" in errors[9][0], result.stdout
+    assert "histogram2d needs a 1-D x, got shape ()" in errors[10][0], result.stdout
+    assert "histogram2d needs a 1-D y, got shape (3, 1)" in errors[11][0], result.stdout
+    assert "histogram2d needs a 1-D x, got shape (?, 3)" in errors[12][0], result.stdout
+    assert "histogramdd needs a sample of at most 2 dimensions, got shape (2, 3, 4)" in errors[13][0], result.stdout
+    assert "histogramdd needs sample arrays of at most 1 dimension, got shape (1, 3) for array 1" in errors[14][0], (
+        result.stdout
+    )
+    assert _run_fixture("bad_histogram_rank.py") == [
+        "ValueError", "TypeError", "ValueError", "ValueError", "ValueError", "ValueError",
+        "[(10, 10), (10,), (10,), (10, 10)]",
+    ]
+
+
+def test_insert_reports_values_that_do_not_fit_the_slot() -> None:
+    # np.insert at one integer index along an axis pads the values to the
+    # array's rank, moves their first axis to the insert axis and assigns
+    # them; values whose other axes are neither 1 nor the array's size
+    # kept the answer without a report, while numpy raises ValueError.
+    result = run_mypy(FIXTURES / "bad_insert_values.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    along0 = "do not fit axis 1 of size 3 (shape (2, 3), inserting along axis 0)"
+    assert f"insert values of shape (2,) {along0}" in errors[8][0], result.stdout
+    assert (
+        "insert values of shape (3,) do not fit axis 0 of size 2 (shape (2, 3), inserting along axis 1)"
+        in errors[9][0]
+    ), result.stdout
+    assert f"insert values of shape (2,) {along0}" in errors[10][0], result.stdout
+    assert _run_fixture("bad_insert_values.py") == ["ValueError"] * 3
+
+
+def test_delete_and_insert_report_an_index_out_of_range() -> None:
+    # A literal index out of range of a literal size kept the stubs'
+    # answer, or one entry fewer for delete, without a report; numpy
+    # raises IndexError. insert may add at the end itself.
+    result = run_mypy(FIXTURES / "bad_delete_insert_index.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11, 12, 13], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    flat = "out of range for the flattened array with size"
+    assert f"delete index 3 is {flat} 3 (shape (3,))" in errors[8][0], result.stdout
+    assert f"delete index -4 is {flat} 3 (shape (3,))" in errors[9][0], result.stdout
+    assert f"insert index 4 is {flat} 3 (shape (3,))" in errors[10][0], result.stdout
+    assert f"insert index -4 is {flat} 3 (shape (3,))" in errors[11][0], result.stdout
+    assert f"delete index 6 is {flat} 6 (shape (2, 3))" in errors[12][0], result.stdout
+    assert "delete index 2 is out of range for axis 0 with size 2 (shape (2, 3))" in errors[13][0], result.stdout
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[Literal[4]], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[2], Literal[4]], {_F64}]"',
+    }, result.stdout
+    assert _run_fixture("bad_delete_insert_index.py") == ["IndexError"] * 6
+
+
+def test_inplace_sort_and_partition_report_an_axis_or_kth() -> None:
+    # a.sort() and a.partition(kth) were not hooked: an axis out of range
+    # (the default -1 of a 0-d array included) and a literal kth past the
+    # axis passed, while np.sort and np.partition reported them.
+    result = run_mypy(FIXTURES / "bad_inplace_sort.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11, 12], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "sort axis 3 is out of range for 2 dimensions (shape (2, 3))" in errors[8][0], result.stdout
+    assert "sort axis -1 is out of range for 0 dimensions (shape ())" in errors[9][0], result.stdout
+    assert "partition kth 5 is out of bounds for axis -1 of size 3 (shape (3,))" in errors[10][0], result.stdout
+    assert "partition axis 3 is out of range for 2 dimensions (shape (2, 3))" in errors[11][0], result.stdout
+    assert "partition kth -4 is out of bounds for axis 0 of size 2 (shape (2, 3))" in errors[12][0], result.stdout
+    runtime = ["AxisError", "AxisError", "ValueError", "AxisError", "ValueError"]
+    assert _run_fixture("bad_inplace_sort.py") == runtime
+
+
+def test_item_reports_a_missing_or_out_of_range_index() -> None:
+    # a.item() was not hooked: no index on an array whose size is not 1,
+    # a literal index out of range and a count of indices other than the
+    # rank passed, while numpy raises for each.
+    result = run_mypy(FIXTURES / "bad_item_index.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11, 12, 13, 14], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "item with no index needs an array of size 1, got shape (2, 3)" in errors[8][0], result.stdout
+    flat = "out of range for the flattened array with size 6 (shape (2, 3))"
+    assert f"item index 7 is {flat}" in errors[9][0], result.stdout
+    assert f"item index -7 is {flat}" in errors[10][0], result.stdout
+    assert "item index 2 is out of range for axis 0 with size 2 (shape (2, 3))" in errors[11][0], result.stdout
+    assert "item needs one index per dimension of shape (2, 3), got 3" in errors[12][0], result.stdout
+    assert "item index 3 is out of range for axis 1 with size 3 (shape (2, 3))" in errors[13][0], result.stdout
+    assert "item index 1 is out of range for the flattened array with size 1 (shape ())" in errors[14][0], result.stdout
+    runtime = ["ValueError", "IndexError", "IndexError", "IndexError", "ValueError", "IndexError", "IndexError"]
+    assert _run_fixture("bad_item_index.py") == runtime
+
+
+def test_put_reports_an_index_out_of_range() -> None:
+    # a.put and np.put were not hooked: a literal index out of range of the
+    # flattened array passed with mode="raise", the default, while numpy
+    # raises IndexError. "wrap" and "clip" take any index, and no values
+    # put nothing.
+    result = run_mypy(FIXTURES / "bad_put_index.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10, 11, 12, 13], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    flat = "out of range for the flattened array with size"
+    assert f"put index 6 is {flat} 6 (shape (2, 3))" in errors[8][0], result.stdout
+    assert f"put index -7 is {flat} 6 (shape (2, 3))" in errors[9][0], result.stdout
+    assert f"put index 7 is {flat} 6 (shape (2, 3))" in errors[10][0], result.stdout
+    assert f"put index 7 is {flat} 6 (shape (2, 3))" in errors[11][0], result.stdout
+    assert f"put index 3 is {flat} 3 (shape (3,))" in errors[12][0], result.stdout
+    assert f"put index 1 is {flat} 1 (shape ())" in errors[13][0], result.stdout
+    assert _run_fixture("bad_put_index.py") == ["IndexError"] * 6
+
+
+def test_tensordot_name_against_two_literals() -> None:
+    # `N` against 2 on one contracted pair and against 3 on another was
+    # left open, though no size of N fits both: tensordot contracts by
+    # equality, with no broadcasting. Found by the differential oracle
+    # (seeds 1 to 30).
+    result = run_mypy(FIXTURES / "bad_tensordot_name_twice.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [14, 15, 16], errors
+    assert all("N would be both 2 and 3" in errors[line][0] for line in (14, 15, 16)), errors
+    assert "(shapes (N, N) vs (2, 3))" in errors[15][0], errors
+    assert reveals_by_line(result) == {
+        17: '"numpy.ndarray[Any, Any]"',
+        18: '"numpy.ndarray[tuple[()], numpy.dtype[numpy.float64]]"',
+    }, result.stdout
+    assert _run_fixture("bad_tensordot_name_twice.py") == ["raises"]
 
 
 def test_tensordot_axis_mismatch() -> None:
@@ -5891,6 +7481,18 @@ def test_flip_axis_mismatch() -> None:
     )
 
 
+def test_triu_and_tril_report_a_0d_input() -> None:
+    # numpy builds the mask with tri(*m.shape[-2:]), so a 0-d input raises
+    # TypeError; it kept the stubs' answer without a report.
+    result = run_mypy(FIXTURES / "bad_triu_0d.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "triu needs at least 1 dimension, got shape ()  [numty-shape]" in errors[8][0], result.stdout
+    assert "tril needs at least 1 dimension, got shape ()  [numty-shape]" in errors[9][0], result.stdout
+    assert _run_fixture("bad_triu_0d.py") == ["TypeError", "TypeError", "(3, 3) (2, 3)"]
+
+
 def test_tril_triu_keep_the_shape() -> None:
     # Issue 412: both were `ndarray[Any, Any]`, shape and dtype lost.
     result = run_mypy(FIXTURES / "tril_triu_ok.py")
@@ -5940,6 +7542,26 @@ def test_vector_samplers_append_the_vector_length() -> None:
     assert _run_fixture("rng_vector_samplers.py") == ["(4, 2, 3)"]
 
 
+def test_vector_samplers_report_a_vector_of_a_rank_numpy_refuses() -> None:
+    # Only multivariate_normal's mean was read for its rank. dirichlet's
+    # alpha and RandomState's multinomial pvals must be 1-D too, and
+    # Generator's multinomial needs pvals of 1 or more dimensions with a
+    # last axis above 0; numpy raises TypeError or ValueError otherwise.
+    result = run_mypy(FIXTURES / "bad_vector_sampler_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [10, 11, 12, 13, 14, 15], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "dirichlet alpha must be 1-D, got shape ()  [numty-shape]" in errors[10][0], result.stdout
+    assert "dirichlet alpha must be 1-D, got shape (2, 3)" in errors[11][0], result.stdout
+    assert "multinomial pvals must have at least 1 dimension, got shape ()" in errors[12][0], result.stdout
+    assert "multinomial pvals must have a last axis above 0, got shape (2, 0)" in errors[13][0], result.stdout
+    assert "multinomial pvals must be 1-D, got shape (2, 3)" in errors[14][0], result.stdout
+    assert "multinomial pvals must be 1-D, got shape ()" in errors[15][0], result.stdout
+    assert _run_fixture("bad_vector_sampler_rank.py") == [
+        "TypeError", "ValueError", "ValueError", "ValueError", "ValueError", "TypeError", "(2, 3) (0,)",
+    ]
+
+
 def test_fliplr_rank_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_fliplr_rank.py"),
@@ -5984,10 +7606,11 @@ def test_convolve_dim_mismatch() -> None:
 
 
 def test_fft_n_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the fft hooks report past mypy's overload trial, which
+    # added a [type-var] error on top (`_past_trial`).
+    assert_single_error(
         run_mypy(FIXTURES / "bad_fft_n.py"),
         "fft n must be a positive number of data points, got 0",
-        '"fft"',
     )
 
 
@@ -6000,26 +7623,29 @@ def test_rfft_axis_mismatch() -> None:
 
 
 def test_fftn_len_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the fft hooks report past mypy's overload trial, which
+    # added a [type-var] error on top (`_past_trial`).
+    assert_single_error(
         run_mypy(FIXTURES / "bad_fftn_len.py"),
         "fftn Shape and axes have different lengths (1 vs 2)",
-        '"fftn"',
     )
 
 
 def test_fftn_size_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the fft hooks report past mypy's overload trial, which
+    # added a [type-var] error on top (`_past_trial`).
+    assert_single_error(
         run_mypy(FIXTURES / "bad_fftn_size.py"),
         "fftn s entries must be positive, got 0",
-        '"fftn"',
     )
 
 
 def test_fftn_long_mismatch() -> None:
-    assert_rank_mismatch(
+    # One error: the fft hooks report past mypy's overload trial, which
+    # added a [type-var] error on top (`_past_trial`).
+    assert_single_error(
         run_mypy(FIXTURES / "bad_fftn_long.py"),
         "fftn s has 3 entries for 2 dimensions",
-        '"fftn"',
     )
 
 
@@ -6409,6 +8035,22 @@ def test_matmul_0d_operand() -> None:
     )
 
 
+def test_argmax_of_an_array_with_no_elements() -> None:
+    # With no axis numty reported nothing, and with keepdims=True mypy put
+    # `No overload variant` in place of the report. numpy raises ValueError.
+    result = run_mypy(FIXTURES / "bad_argmax_empty.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [12, 13, 14, 15, 16], errors
+    assert all(len(v) == 1 and v[0].endswith("[numty-shape]") for v in errors.values()), errors
+    assert "argmax has no value for an axis with no elements (shape (0,))" in errors[12][0]
+    assert "argmin has no value for an axis with no elements (shape (3, 0))" in errors[13][0]
+    assert "nanargmax has no value" in errors[14][0]
+    got = reveals_by_line(result)
+    assert got[17] == '"numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]"', got
+    assert got[18].startswith(f'"{_ND}[tuple[Literal[1]], numpy.dtype[numpy.signedinteger'), got
+    assert _run_fixture("bad_argmax_empty.py") == ["ValueError"] * 5
+
+
 def test_convolve_empty_operand() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_convolve_empty.py"),
@@ -6423,6 +8065,73 @@ def test_correlate_empty_operand() -> None:
         "correlate second array argument cannot be empty",
         "(3,) and (0,)",
     )
+
+
+def test_negative_dims_rejected() -> None:
+    # np.zeros(-1) and the rest gave a shape with a negative size; numpy
+    # raises "negative dimensions are not allowed".
+    result = run_mypy(FIXTURES / "bad_negative_dims.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == list(range(8, 15)), result.stdout
+    assert all(len(v) == 1 and "negative dimensions are not allowed" in v[0] for v in errors.values()), errors
+    assert errors[9][0].endswith("(shape (2, -1))  [numty-shape]"), errors
+    assert reveals_by_line(result)[15] == f'"{_ND}[tuple[Literal[0], Literal[2]], {_F64}]"', result.stdout
+    assert _run_fixture("bad_negative_dims.py") == ["ValueError"] * 7
+
+
+def test_shape_arguments_report_a_negative_size() -> None:
+    # These kept the stubs' answer without a report, which would have
+    # failed the stubs' overloads; the report now goes past mypy's trial.
+    result = run_mypy(FIXTURES / "bad_shape_arg_negative.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11, 12, 13], result.stdout
+    assert all(len(v) == 1 and "negative dimensions are not allowed" in v[0] for v in errors.values()), errors
+    assert errors[12][0].endswith("(shape (-3, 2))  [numty-shape]"), errors
+    assert "tuple[Literal[2], Literal[2], Literal[3]]" in reveals_by_line(result)[14], result.stdout
+    assert _run_fixture("bad_shape_arg_negative.py") == ["ValueError"] * 5
+
+
+def test_rand_and_randn_report_a_negative_size() -> None:
+    # np.random.rand(-1, 3) kept the stubs' answer without a report, while
+    # a sampler's size= and np.zeros already reported a negative size.
+    result = run_mypy(FIXTURES / "bad_rand_negative.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [8, 9, 10], result.stdout
+    assert all(len(v) == 1 and "negative dimensions are not allowed" in v[0] for v in errors.values()), errors
+    assert errors[9][0].endswith("(shape (2, -3))  [numty-shape]"), errors
+    assert reveals_by_line(result)[12] == f'"{_ND}[tuple[Literal[0], Literal[2]], {_F64}]"', result.stdout
+    assert _run_fixture("bad_rand_negative.py") == ["ValueError"] * 3 + ["(0, 2)"]
+
+
+def test_indices_from_report_input_numpy_refuses() -> None:
+    # diag_indices_from of sizes that differ and tril/triu_indices_from of
+    # another rank kept the stubs' answer without a report; numpy raises.
+    result = run_mypy(FIXTURES / "bad_indices_from.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [13, 14, 17, 18], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "diag_indices_from needs all dimensions of equal length, got shape (2, 3)" in errors[13][0], result.stdout
+    assert "got shape (2, 2, 3)" in errors[14][0], result.stdout
+    assert "tril_indices_from needs a 2-d array, got shape (3,)" in errors[17][0], result.stdout
+    assert "triu_indices_from needs a 2-d array, got shape (2, 2, 2)" in errors[18][0], result.stdout
+    assert _run_fixture("bad_indices_from.py") == ["ValueError"] * 4
+
+
+def test_compress_reports_a_condition_or_axis_numpy_refuses() -> None:
+    # A condition that is not 1-D, a literal True past the axis and an axis
+    # out of range kept the stubs' answer without a report, since a report
+    # failed each of the stubs' overloads; numpy raises for each.
+    result = run_mypy(FIXTURES / "bad_compress_inputs.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11, 12, 13], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    assert "compress condition must be 1-dimensional, got shape (2, 2)" in errors[9][0], result.stdout
+    assert "compress condition keeps index 2, out of range for axis 0 with size 2 (shape (2, 3))" in errors[10][0]
+    assert "compress axis 3 is out of range for 2 dimensions (shape (2, 3))" in errors[11][0], result.stdout
+    assert "compress axis -3 is out of range for 2 dimensions (shape (2, 3))" in errors[12][0], result.stdout
+    assert "keeps index 6, out of range for the flattened array with size 6" in errors[13][0], result.stdout
+    runtime = ["ValueError", "IndexError", "AxisError", "AxisError", "IndexError"]
+    assert _run_fixture("bad_compress_inputs.py") == runtime
 
 
 def test_huge_dim_rejected() -> None:
@@ -7014,6 +8723,35 @@ def test_interp_has_the_shape_of_x() -> None:
     assert errors[20][0].endswith("interp xp and fp must have the same length (shapes (3,) vs (4,))  [numty-shape]")
     assert len(errors[23]) == 2 and all(e.endswith("[numty-names]") for e in errors[23]), errors
     assert _run_fixture("interp_shapes.py") == ["(2, 5) float64"]
+
+
+def test_interp_reports_empty_sample_points() -> None:
+    # An empty xp kept the answer without a report; numpy raises
+    # ValueError ("array of sample points is empty") for an x that holds a
+    # value, and returns an empty answer for an empty x.
+    result = run_mypy(FIXTURES / "bad_interp_empty.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [9, 10, 11], result.stdout
+    assert all(len(v) == 1 for v in errors.values()), result.stdout
+    for line in (9, 10, 11):
+        assert "interp needs at least one sample point, got xp of shape (0,)  [numty-shape]" in errors[line][0], (
+            result.stdout
+        )
+    assert _run_fixture("bad_interp_empty.py") == ["ValueError"] * 3 + ["(0,) (2, 0)"]
+
+
+def test_interp_reports_xp_and_fp_that_are_not_1d() -> None:
+    # numpy raises ValueError for an xp or fp of any rank but 1; numty kept
+    # the stubs' answer without a report.
+    result = run_mypy(FIXTURES / "bad_interp_rank.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [12, 13, 14, 15], errors
+    assert errors[12][0].endswith("interp xp must be 1-dimensional, got shape (N, 3)  [numty-shape]")
+    assert errors[13][0].endswith("interp fp must be 1-dimensional, got shape (N, 3)  [numty-shape]")
+    assert errors[14][0].endswith("interp xp must be 1-dimensional, got shape ()  [numty-shape]")
+    assert errors[15][0].endswith("interp xp must be 1-dimensional, got shape (1, 2)  [numty-shape]")
+    assert "numpy.ndarray[tuple[N], numpy.dtype[numpy.float64]]" in reveals_by_line(result)[16]
+    assert _run_fixture("bad_interp_rank.py") == ["ValueError"] * 4
 
 
 def test_samplers_with_a_size_have_that_shape() -> None:
@@ -8035,6 +9773,21 @@ def test_bad_bincount_weights() -> None:
     assert "bincount weights must have the length of x: (N,) vs (N-1,)" in errors[13][0], result.stdout
     assert "(4,) vs (3,)" in errors[19][0] and errors[19][0].endswith("[numty-shape]"), result.stdout
     assert _run_fixture("bad_bincount_weights.py") == ["The weights and list don't have the same length."]
+
+
+def test_bincount_reports_inputs_numpy_refuses() -> None:
+    # numpy raises ValueError for an x or weights of any rank but 1 and for
+    # a negative minlength; numty kept the stubs' answer without a report.
+    result = run_mypy(FIXTURES / "bad_bincount_inputs.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [12, 13, 14, 15], errors
+    assert all(len(v) == 1 for v in errors.values()), errors
+    assert errors[12][0].endswith("bincount x must be 1-dimensional, got shape (N, 3)  [numty-shape]")
+    assert errors[13][0].endswith("bincount x must be 1-dimensional, got shape ()  [numty-shape]")
+    assert errors[14][0].endswith("bincount weights must be 1-dimensional, got shape (N, 1)  [numty-shape]")
+    assert errors[15][0].endswith("bincount minlength must be non-negative, got -1  [numty-shape]")
+    assert reveals_by_line(result)[16] == f'"{_ND}[tuple[int], {_F64}]"', result.stdout
+    assert _run_fixture("bad_bincount_inputs.py") == ["ValueError"] * 4
 
 
 def test_array_unpack() -> None:
@@ -9882,12 +11635,8 @@ def test_coverage_functions_ok() -> None:
 def test_coverage_functions_catch() -> None:
     result = run_mypy(FIXTURES / "bad_coverage_functions.py")
     assert _messages_by_line(result) == {
-        7: [
-            "linalg.eigvals requires a square (..., M, M) array, got shape (3, 4)  [numty-shape]",
-            # The stubs' own refusal, as for eig.
-            'Argument 1 to "eigvals" has incompatible type "ndarray[tuple[Literal[3], Literal[4]], '
-            'dtype[float64]]"; expected "ndarray[tuple[Any, ...], dtype[inexact[Never, Any]]]"  [arg-type]',
-        ],
+        # Alone: the linalg hooks report past mypy's overload trial.
+        7: ["linalg.eigvals requires a square (..., M, M) array, got shape (3, 4)  [numty-shape]"],
         8: ["block dimension 1 differs: 5 vs 4 (shapes (2, 5) vs (3, 4))  [numty-shape]"],
         9: ["c_ dimension 0 differs: 2 vs 4 (shapes (2, 5) vs (4, 1))  [numty-shape]"],
         10: ["poly requires a 1-D or square 2-D array, got shape (3, 4)  [numty-shape]"],

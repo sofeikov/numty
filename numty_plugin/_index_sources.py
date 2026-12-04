@@ -7,8 +7,6 @@ facade import is used only for a monkeypatch seam (_LAZY_SEAMS).
 """
 from __future__ import annotations
 
-from collections.abc import Generator
-from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from mypy.nodes import (
@@ -16,7 +14,6 @@ from mypy.nodes import (
 )
 from mypy.types import Type, TypeVarType
 
-from ._errors import _trial_failed
 from ._forms import _LinForm, _MonoForm, _canon_div, _form_has_unknown, _form_mul, _lin_add, _lin_scale
 from ._rules import AnyDim, Known, Unknown, _names, _sr
 from ._types import _rule_size
@@ -291,28 +288,3 @@ def _tuple_target_value(ctx: object, node: object) -> Expression | None:
                 if isinstance(target, NameExpr) and target.node is node:
                     return value
     return None
-
-
-@contextmanager
-def _past_overload_trial(ctx: object) -> Generator[None]:
-    """Report the errors of an index hook past mypy's overload trial (issue 333).
-
-    A key with a part that is not an array (`range(k)`, a list, a slice)
-    fits several `__getitem__` overloads, so mypy tries them with errors
-    filtered and drops a candidate that raised one: an error the hook
-    reports made every candidate fail, and mypy added `[index] Invalid
-    index type` to it. The hook's errors are about the shapes, not about
-    which overload fits, so while a trial that has not failed is running
-    they go past its watchers (as `_report_unsolved` does). A trial whose
-    arguments already failed is one mypy throws away: nothing changes.
-    """
-    errors = getattr(getattr(getattr(ctx, "api", None), "msg", None), "errors", None)
-    watchers = getattr(errors, "_watchers", None)
-    if not isinstance(watchers, list) or not watchers or _trial_failed(ctx):
-        yield
-        return
-    setattr(errors, "_watchers", [])
-    try:
-        yield
-    finally:
-        setattr(errors, "_watchers", watchers)

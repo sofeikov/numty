@@ -28,7 +28,8 @@ from ._rules import (
 from ._exprs import _expr_str
 
 from ._types import (
-    _int_value, _dim_value, _dim_eq, _dim_str, _is_bare_name_dim, _linear_product, _reshape_total_form, _fold_int,
+    _int_value, _dim_value, _dim_eq, _dim_str, _dims_str, _is_bare_name_dim, _linear_product, _reshape_total_form,
+    _fold_int,
     _ndarray_parts, _ndarray_type, _shape_from_arg, _int_shape_from_arg, NDARRAY_FULLNAME,
     INT_FULLNAME, DTYPE_FULLNAME, STR_FULLNAME, TUPLE_FULLNAME,
 )
@@ -48,14 +49,6 @@ from collections.abc import (
 from mypy.types import (
     TypeAliasType, UnionType,
 )
-
-def _dims_str(dims: Sequence[int | Type]) -> str:
-    """Shape for messages: tuple-style, symbolic dims by name."""
-    inner = ", ".join(_dim_str(d) for d in dims)
-    if len(dims) == 1:
-        inner += ","
-    return f"({inner})"
-
 
 
 def _join_pins_twice(
@@ -302,7 +295,19 @@ def _solve_reshape_dynamic(
         and proper.type.fullname == NDARRAY_FULLNAME
         and len(proper.args) == 2
     ):
-        return ctx.default_return_type
+        # An operand numty does not track (`np.reshape(values, (-1, 3))`
+        # of a list), where the stubs give the size `Literal[-1]`. Its
+        # size is unknown: -1 is a plain `int` next to literal sizes only,
+        # else unknown (Any), as for a tracked operand. The dtype is the stubs'.
+        stubs = get_proper_type(ctx.default_return_type)
+        ints = [d for d in dims if isinstance(d, int)]
+        if not (
+            isinstance(stubs, Instance) and stubs.type.fullname == NDARRAY_FULLNAME and len(stubs.args) == 2
+        ) or any(d < -1 for d in ints) or ints.count(-1) > 1:
+            return ctx.default_return_type
+        literal = all(isinstance(d, int) for d in dims)
+        size = ctx.api.named_generic_type(INT_FULLNAME, []) if literal else AnyType(TypeOfAny.explicit)
+        return _ndarray_type(ctx, [size if d == -1 else d for d in dims], stubs.args[1])
     ints = [d for d in dims if isinstance(d, int)]
     if any(d < -1 for d in ints) or ints.count(-1) > 1:
         return ctx.default_return_type

@@ -19,7 +19,7 @@ from ._reshape import (
 )
 from ._builders import (
     ascontiguousarray_function_hook, column_stack_function_hook, concatenate_function_hook, copy_function_hook,
-    dstack_function_hook, full_function_hook, hstack_function_hook, like_function_hook, linspace_function_hook,
+    dstack_function_hook, full_function_hook, hstack_function_hook, like_function_hook,
     stack_function_hook, tri_function_hook, vstack_function_hook, zeros_like_hook,
 )
 from ._joins import block_function_hook, ix_function_hook, set_op_function_hook
@@ -29,20 +29,21 @@ from ._linalg import (
     cross_function_hook, linalg_cross_function_hook, linalg_function_hook, poly_function_hook, roots_function_hook,
 )
 from ._reductions import (
-    RNG_METHODS, allany_function_hook, arg_function_hook, average_function_hook, cumsum_function_hook,
-    cumulative_function_hook,
-    diff_function_hook, ediff1d_function_hook, legacy_rand_hook, percentile_function_hook, ravel_function_hook,
-    reduction_function_hook, rng_method_hook,
+    allany_function_hook, arg_function_hook, average_function_hook, cumsum_function_hook,
+    cumulative_function_hook, display_first_hook,
+    diff_function_hook, percentile_function_hook, ravel_function_hook,
+    reduction_function_hook,
 )
+from ._random import RNG_METHODS, legacy_rand_hook, rng_method_hook
 from ._matmul import (
     dot_function_hook, inner_function_hook, kron_function_hook, matmul_hook, tensordot_function_hook,
     vdot_function_hook,
 )
 from ._ops import (
-    append_function_hook, argwhere_function_hook, array_split_function_hook, atleast_function_hook,
+    argwhere_function_hook, array_split_function_hook, atleast_function_hook,
     bincount_function_hook, convolve_function_hook, correlate_function_hook,
-    count_nonzero_function_hook, delete_function_hook, flip_function_hook, fliplr_function_hook,
-    flipud_function_hook, gradient_function_hook, histogram_function_hook, insert_function_hook,
+    count_nonzero_function_hook, flip_function_hook, fliplr_function_hook,
+    flipud_function_hook, gradient_function_hook,
     isin_function_hook, nonzero_function_hook, pad_function_hook, repeat_function_hook, roll_function_hook,
     rot90_function_hook, searchsorted_function_hook, sliding_window_view_function_hook, split_function_hook,
     tile_function_hook, trace_function_hook, tril_function_hook, unique_function_hook,
@@ -66,13 +67,18 @@ from ._fft import (
     rfftn_function_hook,
 )
 from ._interp import (
-    digitize_function_hook, histogram2d_function_hook, histogram_bin_edges_function_hook,
+    digitize_function_hook, histogram2d_function_hook, histogram_bin_edges_function_hook, histogram_function_hook,
     histogramdd_function_hook, interp_function_hook, piecewise_function_hook, trapezoid_function_hook,
     unwrap_function_hook,
 )
 from ._shaped import (
-    diag_indices_from_function_hook, diag_indices_function_hook, indices_function_hook, lexsort_function_hook,
-    meshgrid_function_hook, packbits_function_hook, ravel_multi_index_function_hook, resize_function_hook,
+    append_function_hook, delete_function_hook, insert_function_hook,
+    as_strided_function_hook, diag_indices_from_function_hook, diag_indices_function_hook, ediff1d_function_hook,
+    fill_diagonal_function_hook,
+    fromiter_function_hook, indices_function_hook, lexsort_function_hook, mask_size_function_hook,
+    put_along_axis_function_hook,
+    meshgrid_function_hook, packbits_function_hook, put_function_hook, ravel_multi_index_function_hook,
+    resize_function_hook,
     shape_function_hook, sort_complex_function_hook, tril_indices_from_function_hook, tril_indices_function_hook,
     unpackbits_function_hook, unravel_index_function_hook, unstack_function_hook, window_function_hook,
 )
@@ -81,8 +87,8 @@ from ._poly import (
 )
 from ._apply import apply_along_axis_function_hook
 from ._indexing import (
-    compress_function_hook, extract_function_hook, flatnonzero_mask_hook, take_along_axis_function_hook,
-    take_function_hook, trim_zeros_function_hook, unique_values_function_hook,
+    compress_function_hook, copyto_function_hook, extract_function_hook, flatnonzero_mask_hook,
+    take_along_axis_function_hook, take_function_hook, trim_zeros_function_hook, unique_values_function_hook,
 )
 
 
@@ -108,6 +114,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy._core.fromnumeric": {
             "choose": choose_function_hook,
+            "put": put_function_hook,
             "shape": shape_function_hook,
             "compress": compress_function_hook,
             "resize": resize_function_hook,
@@ -138,7 +145,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "sum": partial(reduction_function_hook, op="sum"),
             "take": take_function_hook,
             "trace": trace_function_hook,
-            "transpose": transpose_function_hook,
+            "transpose": display_first_hook(transpose_function_hook),
             "swapaxes": swapaxes_function_hook,
             "matrix_transpose": matrix_transpose_function_hook,
             "var": partial(reduction_function_hook, op="var"),
@@ -155,7 +162,10 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             },
         },
         "numpy._core.multiarray": {
+            "putmask": partial(mask_size_function_hook, op="putmask"),
             "bincount": bincount_function_hook,
+            "frombuffer": fromiter_function_hook,
+            "fromiter": fromiter_function_hook,
             "packbits": packbits_function_hook,
             "unpackbits": unpackbits_function_hook,
             "arange": arange_function_hook,
@@ -165,6 +175,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "ascontiguousarray": ascontiguousarray_function_hook,
             "asfortranarray": ascontiguousarray_function_hook,
             "concatenate": concatenate_function_hook,
+            "copyto": copyto_function_hook,
             "dot": dot_function_hook,
             "empty": zeros_like_hook,
             "empty_like": like_function_hook,
@@ -203,8 +214,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy._core.function_base": {
             "linspace": linspace_hook,
-            "logspace": partial(linspace_function_hook, name="logspace"),
-            "geomspace": partial(linspace_function_hook, name="geomspace"),
+            "logspace": partial(linspace_hook, name="logspace"),
+            "geomspace": partial(linspace_hook, name="geomspace"),
         },
         "numpy._core.shape_base": {
             "atleast_1d": partial(atleast_function_hook, rank=1),
@@ -234,7 +245,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy.fft._helper": {
             "fftshift": fftshift_function_hook,
-            "ifftshift": fftshift_function_hook,
+            "ifftshift": partial(fftshift_function_hook, op="ifftshift"),
             "fftfreq": fftfreq_function_hook,
             "rfftfreq": partial(fftfreq_function_hook, op="rfftfreq"),
         },
@@ -242,6 +253,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.lib._index_tricks_impl": {
             "diag_indices": diag_indices_function_hook,
             "diag_indices_from": diag_indices_from_function_hook,
+            "fill_diagonal": fill_diagonal_function_hook,
             "ix_": ix_function_hook,
         },
         "numpy.lib._arraysetops_impl": {
@@ -252,6 +264,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             **{op: partial(set_op_function_hook, op=op) for op in ("intersect1d", "setdiff1d", "setxor1d", "union1d")},
         },
         "numpy.lib._function_base_impl": {
+            "place": partial(mask_size_function_hook, op="place"),
             # asarray with a finiteness check.
             "asarray_chkfinite": asarray_function_hook,
             "digitize": digitize_function_hook,
@@ -324,6 +337,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "hsplit": partial(split_function_hook, op="hsplit"),
             "dsplit": partial(split_function_hook, op="dsplit"),
             "take_along_axis": take_along_axis_function_hook,
+            "put_along_axis": put_along_axis_function_hook,
             "tile": tile_function_hook,
         },
         "numpy.lib._stride_tricks_impl": {
@@ -331,6 +345,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "broadcast_shapes": broadcast_shapes_function_hook,
             "broadcast_to": broadcast_to_function_hook,
             "sliding_window_view": sliding_window_view_function_hook,
+            "as_strided": as_strided_function_hook,
         },
         "numpy.lib._twodim_base_impl": {
             "diag": diag_function_hook,
@@ -342,7 +357,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "flipud": flipud_function_hook,
             "tri": tri_function_hook,
             "tril": tril_function_hook,
-            "triu": tril_function_hook,
+            "triu": partial(tril_function_hook, op="triu"),
             "tril_indices": tril_indices_function_hook,
             "triu_indices": partial(tril_indices_function_hook, op="triu_indices"),
             "tril_indices_from": tril_indices_from_function_hook,
@@ -402,8 +417,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "rand": legacy_rand_hook,
             "randn": legacy_rand_hook,
             # np.random.normal & co are the global RandomState's methods
-            # (`integers` is Generator's alone).
-            **{op: partial(rng_method_hook, op=op) for op in sorted(RNG_METHODS - {"integers"})},
+            # (`integers` and `permuted` are Generator's alone).
+            **{op: partial(rng_method_hook, op=op) for op in sorted(RNG_METHODS - {"integers", "permuted"})},
         },
         "numpy._core": {
             "moveaxis": moveaxis_function_hook,
@@ -421,7 +436,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "append": append_function_hook,
             "insert": insert_function_hook,
             "delete": delete_function_hook,
-            "transpose": transpose_function_hook,
+            "transpose": display_first_hook(transpose_function_hook),
             # `concat = concatenate` in numpy/__init__.pyi.
             "concat": concatenate_function_hook,
         },
