@@ -400,7 +400,9 @@ one coefficient more than it has roots: `(k+1,)` for `(k,)` roots and
 `(n+1,)` for an `(n, n)` matrix, float32 for a float32 input and
 float64 for another real one; `np.roots` is
 `(?U,)` (leading and trailing zeros are dropped), complex or float as
-the stubs say. `Generator` and `RandomState` random methods, and the
+the stubs say. `np.polyfit(x, y, deg)` is `(deg+1,)` float64, and
+`(deg+1, K)` for an `(M, K)` `y`; `np.polyval(p, x)` has the shape of
+`x` in the promoted dtype of `p` and `x`. `Generator` and `RandomState` random methods, and the
 module functions bound to the global `RandomState` (`np.random.normal`,
 `np.random.choice`, ...), solve from `size=`; the integer
 samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,

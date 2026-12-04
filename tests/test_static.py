@@ -3900,6 +3900,25 @@ def test_meshgrid_gives_a_grid_per_input() -> None:
     assert _run_fixture("meshgrid_shapes.py") == ["(3, 2) float32 (2, 3) (1, 2) (3, 1)"]
 
 
+def test_polyfit_and_polyval_shapes() -> None:
+    # Both were `ndarray[Any, Any]`: polyfit gives deg+1 coefficients
+    # (a column per column of a 2-D y), polyval the shape of x in the
+    # promoted dtype. cov=True (a tuple) keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "polyfit_polyval.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[Literal[4]], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[3], K], {_F64}]"',
+        16: f'"{_ND}[tuple[K+1], {_F64}]"',
+        17: f'"{_ND}[tuple[int], {_F64}]"',
+        18: '"tuple[Any, ...]"',
+        19: f'"{_ND}[tuple[N], {f32}]"',
+        20: f'"{_ND}[tuple[N, K], {_F64}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("polyfit_polyval.py") == ["(3, 2) (6,) float64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
