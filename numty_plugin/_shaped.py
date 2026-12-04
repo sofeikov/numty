@@ -1,7 +1,7 @@
 """_shaped.py — np.resize, np.indices, np.meshgrid, the window functions,
-np.unravel_index, np.ravel_multi_index and np.lexsort: arrays whose shape is
-read from a shape or size argument, as np.zeros reads one, or from the sizes
-of the inputs.
+np.unravel_index, np.ravel_multi_index, np.lexsort and np.diag_indices:
+arrays whose shape is read from a shape or size argument, as np.zeros reads
+one, or from the sizes of the inputs.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -12,7 +12,7 @@ from mypy.plugin import FunctionContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, get_proper_type
 
 from ._errors import _swallowed
-from ._types import NDARRAY_FULLNAME, _dim_eq, _ndarray_parts, _ndarray_type
+from ._types import NDARRAY_FULLNAME, _dim_eq, _int_value, _ndarray_parts, _ndarray_type
 from ._reshape import _all_positionals_expanded, _construct_dtype, _fold_flag, _formal_pair
 from ._builders import _builder_shape
 from ._linalg import _dtype_base, _string_value
@@ -250,4 +250,52 @@ def lexsort_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type if dims is None else _ndarray_type(ctx, dims, default.args[1])
     except Exception:
         _swallowed(ctx, "lexsort_function_hook")
+        return ctx.default_return_type
+
+
+def _index_tuple(ctx: FunctionContext, size: int | Type, count: int) -> Type:
+    """`count` intp arrays of shape (size,), in the stubs' dtype and tuple fallback."""
+    default = get_proper_type(ctx.default_return_type)
+    first = get_proper_type(default.items[0]) if isinstance(default, TupleType) and default.items else None
+    if isinstance(default, Instance) and default.args:
+        first = get_proper_type(default.args[0])
+    if not isinstance(first, Instance) or first.type.fullname != NDARRAY_FULLNAME or count < 1:
+        return ctx.default_return_type
+    fallback = default.partial_fallback if isinstance(default, TupleType) else default
+    assert isinstance(fallback, Instance)
+    return TupleType([_ndarray_type(ctx, [size], first.args[1])] * count, fallback)
+
+
+def diag_indices_function_hook(ctx: FunctionContext) -> Type:
+    """np.diag_indices(n, ndim=2): ndim intp arrays of shape (n,).
+
+    n is read like eye's N. A negative literal n, and an ndim that is
+    not a literal int of 1 or more, keep the stubs' answer.
+    """
+    try:
+        n_pair, ndim_pair = _formal_pair(ctx, "n"), _formal_pair(ctx, "ndim")
+        size = None if n_pair is None else _size_arg(ctx, n_pair)
+        ndim = 2 if ndim_pair is None else _int_value(ndim_pair[0])
+        if size is None or ndim is None or (isinstance(size, int) and size < 0):
+            return ctx.default_return_type
+        return _index_tuple(ctx, size, ndim)
+    except Exception:
+        _swallowed(ctx, "diag_indices_function_hook")
+        return ctx.default_return_type
+
+
+def diag_indices_from_function_hook(ctx: FunctionContext) -> Type:
+    """np.diag_indices_from(arr): arr.ndim intp arrays of shape (n,), arr being (n, ..., n).
+
+    An array of rank below 2 or with sizes that are not all one size
+    (numpy raises) keeps the stubs' answer.
+    """
+    try:
+        pair = _formal_pair(ctx, "arr")
+        parts = None if pair is None else _ndarray_parts(pair[0])
+        if parts is None or len(parts[0]) < 2 or not all(_dim_eq(d, parts[0][0]) for d in parts[0]):
+            return ctx.default_return_type
+        return _index_tuple(ctx, parts[0][0], len(parts[0]))
+    except Exception:
+        _swallowed(ctx, "diag_indices_from_function_hook")
         return ctx.default_return_type
