@@ -4326,6 +4326,27 @@ def test_concat_is_concatenate() -> None:
     assert _run_fixture("concat_shape.py") == ["(6, 3) (2, 4)"]
 
 
+def test_compress_cuts_its_axis_to_the_count_of_its_mask() -> None:
+    # np.compress was `Any` for numty arrays: `axis` becomes the count the
+    # condition keeps (a mask variable's, as for x[keep], issue #288), and
+    # without an axis the answer is 1-D. An axis out of range keeps the
+    # stubs' answer.
+    result = run_mypy(FIXTURES / "compress_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i16 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._16Bit]]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[?U@15, K], {_F64}]"',
+        16: f'"{_ND}[tuple[?U@15, K], {_F64}]"',
+        17: f'"{_ND}[tuple[N, ?U@17], {_F64}]"',
+        18: f'"{_ND}[tuple[N, ?U@17], {_F64}]"',
+        19: f'"{_ND}[tuple[?U@15], {f32}]"',
+        20: f'"{_ND}[tuple[Literal[2], ?U@20], {i16}]"',
+        21: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("compress_shape.py") == ["(2, 2) (2,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

@@ -74,8 +74,8 @@ from ._shaped import (
 from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook
 from ._indexing import (
-    extract_function_hook, flatnonzero_mask_hook, take_along_axis_function_hook, take_function_hook,
-    unique_values_function_hook,
+    compress_function_hook, extract_function_hook, flatnonzero_mask_hook, take_along_axis_function_hook,
+    take_function_hook, unique_values_function_hook,
 )
 
 
@@ -96,6 +96,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
     by_module: dict[str, dict[str, Callable[[FunctionContext], Type]]] = {
         "numpy._core.einsumfunc": {"einsum": einsum_function_hook},
         "numpy._core.fromnumeric": {
+            "compress": compress_function_hook,
             "resize": resize_function_hook,
             "round": round_function_hook,
             "around": round_function_hook,

@@ -42,7 +42,8 @@ share `?U` and their sum stays clean
 (`tests/fixtures/mask_count_ok.py`). `np.flatnonzero(keep)` holds one entry per True
 of `keep`, so it has that count too, and so has what is taken or
 reduced with it (`np.fmax.reduceat(x, np.flatnonzero(keep))`), and
-`np.extract(keep, x)`, which is `x[keep]` raveled. Different
+`np.extract(keep, x)`, which is `x[keep]` raveled, and
+`np.compress(keep, x, axis=0)`, which is `x[keep]`. Different
 variables mint different unknowns; a variable rebound between uses, a mask from a
 different scope, and an inline mask (`x[x > 0]`, `flatnonzero`, chained
 selections) mint fresh each time — best-effort flow-insensitive
