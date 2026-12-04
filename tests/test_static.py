@@ -4411,6 +4411,34 @@ def test_select_broadcasts_its_conditions_and_choices() -> None:
     assert _run_fixture("select_shape.py") == ["float32 (2, 3)"]
 
 
+def test_multi_dot_is_matmul_folded_over_its_arrays() -> None:
+    # np.linalg.multi_dot was `tuple[Any, ...]`-shaped for numty arrays and
+    # an array for two vectors, which numpy multiplies to a scalar. The
+    # chain is matmul folded left to right, a 1-D first array a row and a
+    # 1-D last one a column; a mismatch names the two arrays, without an
+    # overload error next to it.
+    result = run_mypy(FIXTURES / "multi_dot_shape.py")
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[N, P], {_F64}]"',
+        17: f'"{_ND}[tuple[P], {_F64}]"',
+        18: f'"{_ND}[tuple[N], {_F64}]"',
+        19: '"numpy.float64"',
+        20: f'"{_ND}[tuple[N, M], {_F64}]"',
+        21: f'"{_ND}[tuple[N, M], {_F64}]"',
+        22: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [23, 24], result.stdout
+    assert len(errors[23]) == 1 and len(errors[24]) == 1, result.stdout
+    assert errors[23][0].endswith(
+        "multi_dot inner dimensions disagree: 3 vs 4 (arrays[0] and arrays[1])  [numty-shape]"
+    ), result.stdout
+    assert errors[24][0].endswith(
+        "multi_dot inner dimensions (arrays[1] and arrays[2]): M and K are different names  [numty-names]"
+    ), result.stdout
+    assert _run_fixture("multi_dot_shape.py") == ["(2,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

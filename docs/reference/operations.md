@@ -152,6 +152,10 @@ and `(B,)`, the trace in `sum`'s dtype.
 `linalg.matmul` is `matmul`, and its errors are the same; `linalg.outer` is
 `outer` for two vectors (NumPy refuses any other rank, which keeps the
 stubs' answer).
+`linalg.multi_dot` folds `matmul` over a list or tuple display of arrays,
+a 1-D first array a row and a 1-D last one a column: `(N, K)`, `(K, M)`,
+`(M, P)` give `(N, P)`, two vectors at the ends give a scalar, and a
+mismatch names the two arrays (`arrays[0] and arrays[1]`).
 `vecdot`, `matvec` and `vecmat` are `matmul` with each vector made a row or
 a column: stacks broadcast, the core sizes must agree, and the axes the
 vectors gained are dropped, so `vecdot` of `(N, K)` and `(K,)` is `(N,)`.
