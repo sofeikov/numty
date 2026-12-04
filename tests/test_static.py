@@ -4133,6 +4133,31 @@ def test_diag_indices_are_ndim_arrays_of_n() -> None:
     assert _run_fixture("diag_indices_shape.py") == ["[(4,), (4,), (4,)] [(3,), (3,)]"]
 
 
+def test_tril_and_triu_indices_count_the_triangle() -> None:
+    # The stubs give two `(int,)` arrays: the length is now counted for
+    # literal sizes, and is one fresh unknown shared by both arrays (and
+    # by `x[rows, cols]`) otherwise. A 1-D array keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "tril_indices_shape.py")
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+
+    def pair(size: str) -> str:
+        return f'"tuple[{_ND}[tuple[{size}], {intp}], {_ND}[tuple[{size}], {intp}]]"'
+
+    got = reveals_by_line(result)
+    assert {line: got[line] for line in range(14, 19)} == {
+        14: pair("Literal[10]"),
+        15: pair("Literal[6]"),
+        16: pair("Literal[6]"),
+        17: pair("Literal[12]"),
+        18: pair("Literal[6]"),
+    }, result.stdout
+    assert got[19] == pair("?U@19") and got[20] == pair("?U@20"), result.stdout
+    assert got[21] == pair("int"), result.stdout
+    assert got[23] == f'"{_ND}[tuple[?U@22], {_F64}]"', result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("tril_indices_shape.py") == ["[(10,), (10,)] [(6,), (6,)] (6,)", "(12,) (6,)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
