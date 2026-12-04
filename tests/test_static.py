@@ -5048,6 +5048,26 @@ def test_reduction_with_dtype_keeps_the_reduced_shape() -> None:
     assert _run_fixture("reduction_dtype_shape.py") == ["(4,) (1, 4) (1, 1) int32 uint8"]
 
 
+def test_diff_joins_prepend_and_append_first() -> None:
+    # `np.diff` with prepend=/append= was `ndarray[Any, Any]`.
+    result = run_mypy(FIXTURES / "diff_prepend.py")
+    got = reveals_by_line(result)
+    for line in (13, 14):
+        assert got[line].endswith(f'"{_ND}[tuple[N], {_F64}]"'), result.stdout
+    assert got[15].endswith(f'"{_ND}[tuple[Literal[3], Literal[4]], {_F64}]"'), result.stdout
+    assert got[16].endswith(f'"{_ND}[tuple[Literal[5], Literal[4]], {_F64}]"'), result.stdout
+    # A Python float joins as a float64 array, so int64 and float32 become float64.
+    for line in (17, 18):
+        assert got[line].endswith(f'"{_ND}[tuple[Literal[5]], {_F64}]"'), result.stdout
+    assert got[19].endswith('numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]]"'), result.stdout
+    assert got[20].endswith(f'"{_ND}[tuple[M+N-1], {_F64}]"'), result.stdout
+    # A prepend of another rank is numpy's error; the stubs' answer stands.
+    assert got[21].endswith('"numpy.ndarray[Any, Any]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [22] and errors[22][0].endswith("[assignment]"), errors
+    assert _run_fixture("diff_prepend.py") == ["(3, 4) (5, 4) float64 float64 float32 (5,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

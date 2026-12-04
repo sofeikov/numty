@@ -14,14 +14,14 @@ from mypy.types import (
 )
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _swallowed
-from ._dtypes import _NO_LOOP, _SAME, _ufunc_method_result
+from ._dtypes import _NO_LOOP, _SAME, _WEAK_DEFAULT, _ufunc_method_result
 from ._forms import _DivForm, _form_has_unknown, _is_unknown_fullname
 from ._rules import (
     Refusal, Refused, _axis_argument, _carry, _normalized_axis, _reduction_answer, _rule_dims, _sr,
 )
 
 from ._types import (
-    _int_value, _dim_eq, _dim_add_const, _mul_dims, _fold_int, _ndarray_parts, _parts_or_unpack,
+    _int_value, _dim_eq, _dim_add_const, _dim_add2, _mul_dims, _fold_int, _ndarray_parts, _parts_or_unpack,
     _has_unpack, _distribute_solve, _split_flat, _ndarray_type, _int_shape_from_arg,
     _dim_str, _dims_provably_ne, _optional_members, _report_names, _union_results, NDARRAY_FULLNAME,
 )
@@ -1798,6 +1798,26 @@ def _ravel_function_types(ctx: FunctionContext, array: Type) -> Type:
     return _ndarray_type(ctx, [_fresh_unknown(ctx, "ravel", 0)], parts[1])
 
 
+def _diff_edge(ctx: FunctionContext, name: str, ndim: int, ax: int) -> tuple[int | Type, Type] | None | str:
+    """np.diff's prepend=/append=: its length along the axis and its dtype.
+
+    numpy makes it an array, a Python scalar in its default dtype; a 0-d
+    one is broadcast to length 1, else it has the array's rank. "absent"
+    when it is not given, None when numty cannot read it.
+    """
+    pair = _formal_pair(ctx, name)
+    if pair is None or _is_none_type(pair[0]):
+        return "absent"
+    parts = _ndarray_parts(pair[0])
+    if parts is None:
+        spec = _scalar_spec(pair[0])
+        dtype = None if spec is None else _construct_dtype(ctx, _WEAK_DEFAULT.get(spec[1], spec[1]))
+        return None if dtype is None else (1, dtype)
+    if not parts[0]:
+        return 1, parts[1]
+    return (parts[0][ax], parts[1]) if len(parts[0]) == ndim else None
+
+
 def diff_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -1833,10 +1853,19 @@ def diff_function_hook(ctx: FunctionContext) -> Type:
     if n < 0:
         ctx.api.fail(f"np.diff order n={n} must be non-negative", ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
-    for name in ("prepend", "append"):
-        pair = _formal_pair(ctx, name)
-        if pair is not None and not _is_none_type(pair[0]):
+    edges = [_diff_edge(ctx, name, len(dims), ax) for name in ("prepend", "append")]
+    extras = [e for e in edges if isinstance(e, tuple)]
+    if None in edges or (extras and _datetime_kind(dtype) is not None):
+        return ctx.default_return_type
+    if extras:
+        # numpy concatenates them along the axis first, which promotes.
+        promoted = _promote_all(ctx, [dtype, *(e[1] for e in extras)])
+        if promoted is None:
             return ctx.default_return_type
+        dtype, size = promoted, dims[ax]
+        for count, _ in extras:
+            size = _dim_add2(ctx, "diff", ax, size, count)
+        dims = [*dims[:ax], size, *dims[ax + 1:]]
     if _datetime_kind(dtype) == "M":
         # Datetime diffs change dtype (datetime64 -> timedelta64, issue
         # #144): same shape logic, timedelta result.
