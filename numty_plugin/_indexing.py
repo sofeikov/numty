@@ -1491,10 +1491,11 @@ def _solve_getitem(
         out = [*adv_block, *kept_before, *kept_after, *dims[dim:]]
     else:
         out = [*kept_before, *adv_block, *kept_after, *dims[dim:]]
-    if not out:
+    if not out and not any(item[0] == "ellipsis" for item in items):
         # Every axis consumed by integers: a numpy scalar, not an array.
         # The dtype is known even when the bound is not (issue #230:
-        # np.r_[x[0], x] needs the float64 scalar, not Any).
+        # np.r_[x[0], x] needs the float64 scalar, not Any). With an
+        # ellipsis numpy returns a 0-d array instead (`z[...]`, `m[0, 1, ...]`).
         if pos_failed:
             return AnyType(TypeOfAny.from_error)
         scalar = _scalar_of_dtype(dtype)
