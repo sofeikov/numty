@@ -1,6 +1,6 @@
 """_matrix.py — square-matrix builders and readers on symbolic shapes:
 eye/identity, diag/diagflat/diagonal (and linalg.diagonal/trace), outer, cov and
-corrcoef (issue #330), and linalg.multi_dot. Top-level
+corrcoef (issue #330), linalg.multi_dot and linalg.tensorinv. Top-level
 imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS). A function-local facade import is used only for a monkeypatch
 seam (_LAZY_SEAMS).
@@ -12,10 +12,11 @@ from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import AnyType, CallableType, FunctionLike, Instance, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
-from ._types import _dim_add_const, _dim_eq, _distribute_solve, _ndarray_parts, _ndarray_type
+from ._types import _dim_add_const, _dim_eq, _distribute_solve, _int_value, _ndarray_parts, _ndarray_type
 from ._reshape import (
     _check_axis,
-    _all_positionals, _construct_dtype, _dims_str, _dtype_kind_size, _fold_flag, _formal_pair, _int_or_none,
+    _all_positionals, _construct_dtype, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
+    _int_or_none,
     _is_none_type, _picture_complete,
 )
 from ._builders import _builder_shape, _explicit_dtype, _fold_single, _named_dtype, _unknown_dtype
@@ -23,7 +24,7 @@ from ._matmul import (
     _matmul_names_report, _matmul_promoted, _matmul_result, _promoted_scalar, _report_contracted, _two_arrays,
 )
 from ._matmul import outer_function_hook as _outer_literal_hook
-from ._linalg import _maybe_scalar
+from ._linalg import _maybe_scalar, _same_kind_out
 from ._reductions import _flatten_total_dim, _promoted_result_type, _reduction_out_dtype
 from ._ops import _hook_pair, _rank_check_hook
 
@@ -430,6 +431,33 @@ def multi_dot_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
     except Exception:
         _swallowed(ctx, "multi_dot_signature_hook")
         return sig
+
+
+def linalg_tensorinv_function_hook(ctx: FunctionContext) -> Type:
+    """np.linalg.tensorinv(a, ind=2): a.shape[ind:] + a.shape[:ind], in inv's dtype.
+
+    numpy inverts `a` as a (prod(a.shape[:ind]), prod(a.shape[ind:]))
+    matrix, so the two products must be equal: two that are not shown
+    to be, an `ind` that is not a literal int from 1 to a's rank minus 1,
+    and float16 (which linalg refuses) keep the stubs' answer.
+    """
+    try:
+        pairs = _all_positionals(ctx)
+        parts = _ndarray_parts(pairs[0][0]) if pairs else None
+        ind_pair = _formal_pair(ctx, "ind")
+        ind = 2 if ind_pair is None else _int_value(ind_pair[0])
+        if parts is None or ind is None or not 0 < ind < len(parts[0]):
+            return ctx.default_return_type
+        dims, dtype = list(parts[0]), parts[1]
+        rows = _flatten_total_dim(ctx, dims[:ind], "tensorinv")
+        cols = _flatten_total_dim(ctx, dims[ind:], "tensorinv")
+        out = None if _dtype_fullname(dtype) == "numpy.float16" else _same_kind_out(ctx, dtype)
+        if rows is None or cols is None or not _dim_eq(rows, cols) or out is None:
+            return ctx.default_return_type
+        return _ndarray_type(ctx, dims[ind:] + dims[:ind], out)
+    except Exception:
+        _swallowed(ctx, "linalg_tensorinv_function_hook")
+        return ctx.default_return_type
 
 
 def vander_function_hook(ctx: FunctionContext) -> Type:
