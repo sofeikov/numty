@@ -131,6 +131,10 @@ def f(a: F64[N, H], w: F64[K, H]) -> None:
 error: matmul inner dimensions (shapes (N, H) vs (K, H)): H and K are different names  [numty-names]
 ```
 
+A report on `hstack`, `vstack`, `stack`, `column_stack` or `dstack` of a
+list of arrays is the call's only error too: mypy adds no `list[object]`
+`[arg-type]` error for the list (issue 409).
+
 With the code off a contraction over two names is silent and keeps the
 outer dims, `(N, H)` here, which are the result's whenever the call
 runs (`tests/fixtures/bad_matmul_names_optin.py`). It does not cover

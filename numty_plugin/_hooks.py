@@ -53,7 +53,10 @@ from ._builders import (
     vstack_function_hook, hstack_function_hook, dstack_function_hook, column_stack_function_hook,
     stack_function_hook,
 )
-from ._joins import block_function_hook, c_getitem_hook, ix_function_hook, r_getitem_hook, set_op_function_hook
+from ._joins import (
+    _JOIN_SIGNATURES, block_function_hook, c_getitem_hook, ix_function_hook, join_signature_hook, r_getitem_hook,
+    set_op_function_hook,
+)
 from ._arange import arange_function_hook
 from ._matmul import (
     _matmul_names_report, _matmul_result, _matmul_unpack_dims, _operand_parts, matmul_hook,
@@ -221,6 +224,9 @@ class NumtyPlugin(Plugin):
             return apply_along_axis_signature_hook
         if fullname == "numpy.linalg._linalg.cross":
             return _linalg_cross_signature_hook
+        join = _JOIN_SIGNATURES.get(fullname)
+        if join is not None:
+            return partial(join_signature_hook, op=join)
         if fullname.startswith(("numpy.", "numty.")):
             return contraction_signature_hook(fullname)  # np.dot, np.inner (issue 326), else None
         return self.callsite_signature_hook
