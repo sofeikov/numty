@@ -8306,6 +8306,18 @@ def test_dtype_float64_catch() -> None:
     }, result.stdout
 
 
+def test_block_rows_of_unknown_heights_are_two_sizes() -> None:
+    # Issue 405: each join inside one np.block minted the same unknown,
+    # so two rows whose heights are not known had a height of `2*?U`,
+    # which says the rows are as tall as each other. np.vstack of
+    # np.hstacks gives a sum of two unknowns for the same matrix.
+    result = run_mypy(FIXTURES / "block_row_unknowns.py")
+    got = reveals_by_line(result)
+    assert f"{_ND}[tuple[?U@11+?U@11c, ?U@11e], {_F64}]" in got[11], result.stdout
+    assert f"{_ND}[tuple[?U@12+?U@12c, ?U@12e], {_F64}]" in got[12], result.stdout
+    assert f"{_ND}[tuple[?U@13+?U@13b, Literal[6]], {_F64}]" in got[13], result.stdout
+
+
 # Issue 350: functions with a hooked sibling are solved like it: eigvalsh
 # like eigh, np.block like hstack/vstack, np.c_ like column_stack; np.poly
 # has one coefficient more than roots. eigvals is checked like eig and

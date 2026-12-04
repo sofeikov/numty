@@ -50,7 +50,8 @@ column, a scalar or a 0-d array `(1, 1)`), along the last. `np.block` of a neste
 nesting depth (or the largest rank) and joins the innermost lists along
 the last axis, the lists around them along the one before:
 `np.block([a, b])` of matrices is `hstack`, `np.block([[a], [b]])` is
-`vstack`, with the same errors (issue 350).
+`vstack`, with the same errors (issue 350). Each join in it has its own
+unknowns: two block rows of `int` heights are `?U+?U'` tall (issue 405).
 
 ## Reshape
 
