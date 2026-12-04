@@ -109,7 +109,7 @@ from ._indexing import (
 )
 from ._arrays import asarray_function_hook
 from ._interp import digitize_function_hook, interp_function_hook
-from ._shaped import indices_function_hook, resize_function_hook, window_function_hook
+from ._shaped import indices_function_hook, meshgrid_function_hook, resize_function_hook, window_function_hook
 from ._apply import apply_along_axis_function_hook, apply_along_axis_signature_hook
 from ._broadcast import (
     angle_function_hook, broadcast_method_hook, broadcast_to_function_hook, real_if_close_function_hook,
@@ -1853,6 +1853,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy.lib._function_base_impl": {
             "digitize": digitize_function_hook,
+            "meshgrid": meshgrid_function_hook,
             **dict.fromkeys(("bartlett", "blackman", "hamming", "hanning", "kaiser"), window_function_hook),
             "angle": angle_function_hook,
             "average": average_function_hook,

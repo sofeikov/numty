@@ -290,7 +290,10 @@ whose sizes are all runtime ints keeps the dtype it is given
 in `a`'s dtype (`np.resize(v, x.shape)` is `x`'s shape), and
 `np.indices(dims)` is `(len(dims), *dims)`: `np.indices((n, 3))` is
 `(2, N, 3)`. `sparse=True` and a negative literal size keep the stubs'
-answer.
+answer. `np.meshgrid(x, y)` of `(N,)` and `(K,)` is two `(K, N)` grids
+(`(N, K)` with `indexing="ij"`), each in its own input's dtype; an
+input of higher rank counts its total size, and `sparse=True` keeps
+each size on its own axis.
 
 A display whose items are numpy scalars has the display's length:
 `np.array([v[0], v[1], 0.0])` is `(3,)`. numpy promotes the items as
