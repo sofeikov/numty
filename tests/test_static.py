@@ -3075,6 +3075,16 @@ def test_trace_sums_the_first_two_axes() -> None:
     assert _run_fixture("trace_result.py") == ["(3,) int64"]
 
 
+def test_linalg_det_with_an_int_batch_axis() -> None:
+    # `det` of (int, N, N) was any rank, and the unpacked `logabsdet` of
+    # `slogdet` was a float32 array of any rank (the stubs' answer).
+    result = run_mypy(FIXTURES / "linalg_det_int_axis.py")
+    assert result.returncode == 0, result.stdout
+    got = reveals_by_line(result)
+    for line in (13, 15, 16):
+        assert "numpy.ndarray[tuple[int], numpy.dtype[numpy.float64]]" in got[line], result.stdout
+
+
 def test_linalg_norm_with_an_int_axis() -> None:
     # Issue 413: an `int` on one axis of the operand made
     # `linalg.norm(a, axis=...)` any rank, where `np.sum` kept `(B,)`.
