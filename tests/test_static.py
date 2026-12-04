@@ -4054,6 +4054,29 @@ def test_matrix_rank_is_one_rank_per_matrix() -> None:
     assert _run_fixture("matrix_rank_shape.py") == ["int64 (2, 3)"]
 
 
+def test_linalg_diagonal_and_trace_use_the_last_two_axes() -> None:
+    # Both were the stubs' unsized answers for numty arrays: the batch
+    # axes stay, the diagonal's length follows them, and the trace has
+    # sum's dtype. A 1-D input and a trace dtype= keep the stubs' answer.
+    result = run_mypy(FIXTURES / "linalg_diagonal_trace.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    got = {line: re.sub(r"\?U@\d+[a-z]?", "?U", note) for line, note in reveals_by_line(result).items()}
+    assert got == {
+        15: f'"{_ND}[tuple[N], {_F64}]"',
+        16: f'"{_ND}[tuple[B, N], {f32}]"',
+        17: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+        18: f'"{_ND}[tuple[?U], {_F64}]"',
+        19: '"numpy.float64"',
+        20: f'"{_ND}[tuple[B], {f32}]"',
+        21: f'"{_ND}[tuple[B], {i64}]"',
+        22: '"numpy.ndarray[tuple[Any, ...], numpy.dtype[Any]]"',
+        23: '"Any"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("linalg_diagonal_trace.py") == ["(2, 3) int64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
