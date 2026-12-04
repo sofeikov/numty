@@ -252,7 +252,8 @@ are `(?U,)` in the promoted dtype (`setdiff1d`: the first array's).
 full count stays numpy's scalar. `nonzero`/`where` with one argument return per-dim `?U` tuples (one
 `?U` shared by every axis when the input has an `int` size, so
 `np.stack(np.nonzero(m))` is `(2, ?U)`)
-(`flatnonzero` flattens, `argwhere` pairs), `isin` keeps the input shape
+(`flatnonzero` flattens, `argwhere` pairs), `extract(condition, arr)` is
+`(?U,)` in arr's dtype, `isin` keeps the input shape
 with a bool dtype, `searchsorted` follows the values shape, and so does
 `digitize(x, bins)` (the shape of `x`, int64); 0-d nonzero
 errors. `histogram` returns `(counts, edges)` with one edge more than

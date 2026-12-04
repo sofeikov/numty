@@ -4265,6 +4265,24 @@ def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     assert _run_fixture("piecewise_shape.py") == ["(2, 3) int32"]
 
 
+def test_extract_is_one_d_with_the_count_of_its_mask() -> None:
+    # np.extract was `Any` for numty arrays: 1-D in arr's dtype. A boolean
+    # mask variable gives the count `x[keep]` has (issue #288), so the two
+    # subtract cleanly; any other condition gives a fresh unknown.
+    result = run_mypy(FIXTURES / "extract_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i32 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[?U@15], {_F64}]"',
+        16: f'"{_ND}[tuple[?U@15], {_F64}]"',
+        17: f'"{_ND}[tuple[?U@17], {_F64}]"',
+        18: f'"{_ND}[tuple[?U@18], {f32}]"',
+        19: f'"{_ND}[tuple[?U@19], {i32}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("extract_shape.py") == ["(3,) float64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

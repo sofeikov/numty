@@ -73,7 +73,9 @@ from ._shaped import (
 )
 from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook
-from ._indexing import flatnonzero_mask_hook, take_along_axis_function_hook, take_function_hook
+from ._indexing import (
+    extract_function_hook, flatnonzero_mask_hook, take_along_axis_function_hook, take_function_hook,
+)
 
 
 def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
@@ -236,6 +238,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "diag": diag_function_hook,
             "interp": interp_function_hook,
             "piecewise": piecewise_function_hook,
+            "extract": extract_function_hook,
             "diff": diff_function_hook,
             "flip": flip_function_hook,
             "gradient": gradient_function_hook,
