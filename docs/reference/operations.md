@@ -280,7 +280,11 @@ is `(1,)` bool), else the item arrays' dtype; for
 whose sizes are all runtime ints keeps the dtype it is given
 (`np.zeros((n, k), dtype=bool)`, `np.full((n, k), np.nan)`), and
 `np.broadcast_to(x, (n, len(x)))` has the shape it is asked for
-(`tests/fixtures/coverage_batch_ok.py`).
+(`tests/fixtures/coverage_batch_ok.py`). So does `np.resize(a, new_shape)`,
+in `a`'s dtype (`np.resize(v, x.shape)` is `x`'s shape), and
+`np.indices(dims)` is `(len(dims), *dims)`: `np.indices((n, 3))` is
+`(2, N, 3)`. `sparse=True` and a negative literal size keep the stubs'
+answer.
 
 A display whose items are numpy scalars has the display's length:
 `np.array([v[0], v[1], 0.0])` is `(3,)`. numpy promotes the items as

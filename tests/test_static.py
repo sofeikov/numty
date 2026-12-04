@@ -3761,6 +3761,29 @@ def test_vander_is_len_x_by_n() -> None:
     assert _run_fixture("vander_sizes.py") == ["(4, 4) float64 (4, 2) int64"]
 
 
+def test_resize_and_indices_read_their_shape() -> None:
+    # np.resize was `ndarray[Any, Any]` and np.indices `(int, int, int)`:
+    # resize is now new_shape in a's dtype, indices (len(dims), *dims) in
+    # the stubs' (or dtype=) dtype. sparse=True and a negative size (no
+    # report: it would fail each overload) stay with the stubs.
+    result = run_mypy(FIXTURES / "resize_indices.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[Literal[2], Literal[3]], {f32}]"',
+        15: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"',
+        16: f'"{_ND}[tuple[N], {f32}]"',
+        17: f'"{_ND}[tuple[int, Literal[3]], {f32}]"',
+        18: f'"{_ND}[tuple[Literal[2], N, K], {intp}]"',
+        19: f'"{_ND}[tuple[Literal[2], N, Literal[3]], {f32}]"',
+        20: f'"{_ND}[tuple[Literal[0]], {intp}]"',
+        21: f'"{_ND}[tuple[int, int], {intp}]"',
+    }, result.stdout
+    # Returning np.resize(v, x.shape) as F32[N, K] was Any; it now checks.
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("resize_indices.py") == ["(4, 3) float32 (2, 4, 3) (0,)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

@@ -109,6 +109,7 @@ from ._indexing import (
 )
 from ._arrays import asarray_function_hook
 from ._interp import interp_function_hook
+from ._shaped import indices_function_hook, resize_function_hook
 from ._apply import apply_along_axis_function_hook, apply_along_axis_signature_hook
 from ._broadcast import (
     angle_function_hook, broadcast_method_hook, broadcast_to_function_hook, real_if_close_function_hook,
@@ -1727,6 +1728,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
     by_module: dict[str, dict[str, Callable[[FunctionContext], Type]]] = {
         "numpy._core.einsumfunc": {"einsum": einsum_function_hook},
         "numpy._core.fromnumeric": {
+            "resize": resize_function_hook,
             "round": round_function_hook,
             "around": round_function_hook,
             "all": partial(allany_function_hook, op="all"),
@@ -1786,6 +1788,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "zeros": zeros_like_hook,
         },
         "numpy._core.numeric": {
+            "indices": indices_function_hook,
             "argwhere": argwhere_function_hook,
             "convolve": convolve_function_hook,
             "correlate": correlate_function_hook,
