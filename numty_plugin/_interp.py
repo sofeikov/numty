@@ -1,6 +1,7 @@
-"""_interp.py — np.interp (issue 406) and np.digitize, answers shaped like the
-query points `x`; np.histogram_bin_edges; np.trapezoid, which integrates
-sampled values along an axis; np.unwrap, which keeps the samples' shape.
+"""_interp.py — np.interp (issue 406), np.digitize and np.piecewise, answers
+shaped like the query points `x`; np.histogram_bin_edges; np.trapezoid,
+which integrates sampled values along an axis; np.unwrap, which keeps the
+samples' shape.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -83,6 +84,19 @@ def digitize_function_hook(ctx: FunctionContext) -> Type:
     if not dims or dtype is None or (bins_parts is not None and len(bins_parts[0]) != 1):
         return ctx.default_return_type
     return _ndarray_type(ctx, dims, dtype)
+
+
+def piecewise_function_hook(ctx: FunctionContext) -> Type:
+    """np.piecewise(x, condlist, funclist): x's shape and dtype.
+
+    numpy fills zeros_like(x), so what the functions return is cast to
+    x's dtype. An `x` that is not an array keeps the stubs' answer.
+    """
+    pair = _formal_pair(ctx, "x")
+    parts = None if pair is None else _ndarray_parts(pair[0])
+    if parts is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, list(parts[0]), parts[1])
 
 
 def histogram_bin_edges_function_hook(ctx: FunctionContext) -> Type:

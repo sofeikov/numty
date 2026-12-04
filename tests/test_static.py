@@ -4249,6 +4249,22 @@ def test_linalg_matmul_and_outer_answer_as_matmul_and_outer() -> None:
     assert _run_fixture("linalg_matmul_outer.py") == ["(2, 4) (2, 3)"]
 
 
+def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
+    # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
+    # so the answer is x's shape and dtype whatever the functions return.
+    result = run_mypy(FIXTURES / "piecewise_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i32 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[N], {f32}]"',
+        16: f'"{_ND}[tuple[N, K], {i32}]"',
+        17: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("piecewise_shape.py") == ["(2, 3) int32"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

@@ -202,6 +202,8 @@ bound again, such as `rows = x[train]; rows = x[test]`), and
 `trace` drops the first two axes (a scalar for a matrix);
 `interp(x, xp, fp)` has the shape of `x` in float64 (a float64 for a
 scalar `x`), and `xp` and `fp` must be one length;
+`piecewise(x, condlist, funclist)` has the shape and dtype of `x`, since
+NumPy fills `zeros_like(x)`;
 `apply_along_axis(func1d, axis, a)` puts the shape that `func1d` returns
 for a 1-D slice of `a` where the axis was (a scalar drops it, `np.diag`
 makes it two), with mypy's own type for that call, so a function of
