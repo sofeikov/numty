@@ -367,31 +367,70 @@ def flatnonzero_mask_hook(ctx: FunctionContext) -> Type:
     return flatnonzero_function_hook(ctx, count)
 
 
+def _condition_count(
+    ctx: FunctionContext, op: str, cond: tuple[Type, Expression | None], cond_parts: tuple[list[int | Type], Type]
+) -> Type:
+    """How many entries a condition keeps.
+
+    A boolean mask variable gives the count `arr[keep]` and
+    `np.flatnonzero(keep)` have (issue #288); any other condition gives a
+    fresh unknown.
+    """
+    from numty_plugin import _fresh_unknown
+    if isinstance(cond[1], NameExpr) and _dtype_base(cond_parts[1]) == "b":
+        key = _mask_var_key(ctx, cond[1])
+        if key is not None:
+            return _fresh_mask_count(ctx, key, _mask_repeats(ctx, cond[1]))
+    return _fresh_unknown(ctx, op, 0)
+
+
 def extract_function_hook(ctx: FunctionContext) -> Type:
     """`np.extract(condition, arr)`: arr's entries where condition holds, 1-D, in arr's dtype.
 
     numpy takes the raveled arr at the nonzero positions of the raveled
-    condition. A boolean mask variable gives the count `arr[keep]` and
-    `np.flatnonzero(keep)` have (issue #288); any other condition gives a
-    fresh unknown. A condition or arr that is not an array keeps the
-    stubs' answer.
+    condition, so the length is _condition_count's. A condition or arr
+    that is not an array keeps the stubs' answer.
     """
-    from numty_plugin import _fresh_unknown
     try:
         cond, arr = _formal_pair(ctx, "condition"), _formal_pair(ctx, "arr")
         cond_parts = None if cond is None else _ndarray_parts(cond[0])
         arr_parts = None if arr is None else _ndarray_parts(arr[0])
         if cond is None or cond_parts is None or arr_parts is None:
             return ctx.default_return_type
-        count: Type | None = None
-        if isinstance(cond[1], NameExpr) and _dtype_base(cond_parts[1]) == "b":
-            key = _mask_var_key(ctx, cond[1])
-            if key is not None:
-                count = _fresh_mask_count(ctx, key, _mask_repeats(ctx, cond[1]))
-        size = count if count is not None else _fresh_unknown(ctx, "extract", 0)
-        return _ndarray_type(ctx, [size], arr_parts[1])
+        return _ndarray_type(ctx, [_condition_count(ctx, "extract", cond, cond_parts)], arr_parts[1])
     except Exception:
         _swallowed(ctx, "extract_function_hook")
+        return ctx.default_return_type
+
+
+def compress_function_hook(ctx: FunctionContext) -> Type:
+    """`np.compress(condition, a, axis=None)`: `a` with `axis` cut to the entries condition keeps.
+
+    The kept count is _condition_count's, as for np.extract. Without an
+    axis numpy works on the raveled `a`, so the answer is 1-D. A condition
+    that is not 1-D (numpy raises), an axis out of range and an `out=`
+    keep the stubs' answer.
+    """
+    try:
+        cond, a = _formal_pair(ctx, "condition"), _formal_pair(ctx, "a")
+        cond_parts = None if cond is None else _ndarray_parts(cond[0])
+        a_parts = None if a is None else _ndarray_parts(a[0])
+        out = _formal_pair(ctx, "out")
+        if cond is None or cond_parts is None or len(cond_parts[0]) != 1 or a_parts is None:
+            return ctx.default_return_type
+        if out is not None and not _is_none_type(out[0]):
+            return ctx.default_return_type
+        dims = list(a_parts[0])
+        axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
+        if axis in ("absent", "none"):
+            return _ndarray_type(ctx, [_condition_count(ctx, "compress", cond, cond_parts)], a_parts[1])
+        ax = _normalize_axis(axis[0], len(dims)) if isinstance(axis, list) and len(axis) == 1 else None
+        if ax is None:
+            return ctx.default_return_type
+        dims[ax] = _condition_count(ctx, "compress", cond, cond_parts)
+        return _ndarray_type(ctx, dims, a_parts[1])
+    except Exception:
+        _swallowed(ctx, "compress_function_hook")
         return ctx.default_return_type
 
 
