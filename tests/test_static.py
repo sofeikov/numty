@@ -3741,6 +3741,26 @@ def test_logspace_and_geomspace_solve_the_count() -> None:
     assert _run_fixture("logspace_geomspace.py") == ["(3,) complex128 (50,)"]
 
 
+def test_vander_is_len_x_by_n() -> None:
+    # np.vander was not hooked: the stubs gave (int, int) and x's dtype,
+    # where numpy fills promote_types(x.dtype, int) (float32 -> float64,
+    # bool -> int64), so returning vander of float32 as F64 was refused.
+    result = run_mypy(FIXTURES / "vander_sizes.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[N, K], {_F64}]"',
+        16: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"',
+        17: f'"{_ND}[tuple[N, int], {_F64}]"',
+        18: f'"{_ND}[tuple[N, N], {_F64}]"',
+        19: f'"{_ND}[tuple[N, N], {i64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [20], result.stdout
+    assert "vander N must be non-negative, got -1" in errors[20][0], result.stdout
+    assert _run_fixture("vander_sizes.py") == ["(4, 4) float64 (4, 2) int64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

@@ -20,7 +20,7 @@ from ._reshape import (
 from ._builders import _builder_shape, _explicit_dtype, _fold_single, _named_dtype, _unknown_dtype
 from ._matmul import _matmul_promoted, _two_arrays
 from ._matmul import outer_function_hook as _outer_literal_hook
-from ._reductions import _flatten_total_dim
+from ._reductions import _flatten_total_dim, _promoted_result_type
 from ._ops import _hook_pair, _rank_check_hook
 
 
@@ -281,6 +281,33 @@ def outer_function_hook(ctx: FunctionContext) -> Type:
     if size_a is None or size_b is None:
         return ctx.default_return_type
     return _matmul_promoted(ctx, [size_a, size_b], dtype_a, dtype_b)
+
+
+def vander_function_hook(ctx: FunctionContext) -> Type:
+    """np.vander(x, N=None): (len(x), N), N defaulting to len(x).
+
+    numpy fills an array of promote_types(x.dtype, int), so bool and
+    int32 give int64 and float32 gives float64. N is read like eye's N;
+    a negative literal N always raises.
+    """
+    x_pair = _formal_pair(ctx, "x")
+    parts = None if x_pair is None else _ndarray_parts(x_pair[0])
+    if parts is None or len(parts[0]) != 1:
+        return ctx.default_return_type
+    try:
+        n_pair = _formal_pair(ctx, "N")
+        cols = parts[0][0] if n_pair is None or _is_none_type(n_pair[0]) else _size_arg(ctx, n_pair)
+        int64 = _construct_dtype(ctx, "numpy.int64")
+        dtype = None if int64 is None else _promoted_result_type(ctx, parts[1], int64)
+        if cols is None or dtype is None:
+            return ctx.default_return_type
+        if isinstance(cols, int) and cols < 0:
+            ctx.api.fail(f"vander N must be non-negative, got {cols}", ctx.context, code=NUMTY_SHAPE)
+            return ctx.default_return_type
+        return _ndarray_type(ctx, [parts[0][0], cols], dtype)
+    except Exception:
+        _swallowed(ctx, "vander_function_hook")
+        return ctx.default_return_type
 
 
 def _cov_dtype(ctx: FunctionContext, dtype: Type) -> Type | None:
