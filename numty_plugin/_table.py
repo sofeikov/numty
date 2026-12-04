@@ -311,6 +311,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
                     "lstsq",
                     "matrix_norm",
                     "matrix_power",
+                    "matrix_rank",
                     "norm",
                     "pinv",
                     "qr",

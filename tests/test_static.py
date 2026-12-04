@@ -4035,6 +4035,25 @@ def test_matrix_norm_and_vector_norm_reduce_their_axes() -> None:
     assert _run_fixture("matrix_vector_norm.py") == ["(2,) (2, 1, 1) float32", "(2, 4) (4,) ()"]
 
 
+def test_matrix_rank_is_one_rank_per_matrix() -> None:
+    # np.linalg.matrix_rank was the stubs' Any for numty arrays: it is the
+    # batch axes in int64, a scalar for one matrix. Below rank 2 (numpy's
+    # Python 0 or 1) and float16 (which linalg refuses) keep the stubs'
+    # answer, with no report.
+    result = run_mypy(FIXTURES / "matrix_rank_shape.py")
+    i64 = "numpy.signedinteger[numpy._typing._nbit_base._64Bit]"
+    assert reveals_by_line(result) == {
+        15: f'"{i64}"',
+        16: f'"{_ND}[tuple[B], numpy.dtype[{i64}]]"',
+        17: f'"{i64}"',
+        18: f'"{_ND}[tuple[Literal[2], Literal[3]], numpy.dtype[{i64}]]"',
+        19: '"Any"',
+        20: '"Any"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("matrix_rank_shape.py") == ["int64 (2, 3)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

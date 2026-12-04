@@ -802,6 +802,8 @@ def linalg_function_hook(ctx: FunctionContext, op: str) -> Type:
         return _linalg_cond(ctx)
     if op == "tensorsolve":
         return _linalg_tensorsolve(ctx)
+    if op == "matrix_rank":
+        return _linalg_matrix_rank(ctx)
     return ctx.default_return_type
 
 
@@ -1050,6 +1052,27 @@ def _linalg_cond(ctx: FunctionContext) -> Type:
     if out_dtype is None:
         return ctx.default_return_type
     return _maybe_scalar(ctx, dims[:-2], out_dtype)
+
+
+def _linalg_matrix_rank(ctx: FunctionContext) -> Type:
+    """linalg.matrix_rank: one int64 (numpy's intp) rank per matrix of a stack.
+
+    A single matrix gives a scalar. Below rank 2 numpy answers a Python
+    0 or 1, and float16 (which linalg refuses) and other dtypes keep the
+    stubs' answer, without a report.
+    """
+    pairs = _all_positionals(ctx)
+    part = _ndarray_parts(pairs[0][0]) if pairs else None
+    if part is None:
+        return ctx.default_return_type
+    dims, dtype = part
+    numeric = _dtype_base(dtype) in ("b", "i", "u", "f", "c") and _dtype_fullname(dtype) != "numpy.float16"
+    if len(dims) < 2 or _has_unpack(dims) or not numeric:
+        return ctx.default_return_type
+    out = _construct_dtype(ctx, "numpy.int64")
+    if out is None:
+        return ctx.default_return_type
+    return _maybe_scalar(ctx, dims[:-2], out)
 
 
 def _linalg_tensorsolve(ctx: FunctionContext) -> Type:
