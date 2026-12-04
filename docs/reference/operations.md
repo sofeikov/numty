@@ -123,6 +123,9 @@ default; integer and bool samples give float64, and an array `x` of
 sample points joins the dtype), `percentile`/`quantile` and their `nan`
 twins (the shape of `q`, then the reduced shape; a scalar `q` over every
 axis is a numpy scalar, `np.float64` for float64 data, as `median` gives).
+A `dtype=` the reduction is given sets the result's dtype and leaves the
+shape as it is without one: `i.sum(axis=0, dtype=np.float32)` of a
+`(3, 4)` array is `(4,)` float32, and `keepdims=True` gives `(1, 4)`.
 
 What each reduction refuses is read from
 [shaperules](https://github.com/sofeikov/shaperules) by the reduction's

@@ -5025,6 +5025,29 @@ def test_trace_reads_written_axis1_and_axis2() -> None:
     assert _run_fixture("trace_axes.py") == ["(2,) (3,) float32"]
 
 
+def test_reduction_with_dtype_keeps_the_reduced_shape() -> None:
+    # A `dtype=` made the reduced shape `tuple[Any, ...]`, and with
+    # `keepdims=True` the stubs' input shape `(3, 4)` stood.
+    result = run_mypy(FIXTURES / "reduction_dtype_shape.py")
+    got = reveals_by_line(result)
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert got[13].endswith(f'"{_ND}[tuple[Literal[4]], {f32}]"'), result.stdout
+    assert got[14].endswith(f'"{_ND}[tuple[Literal[3]], {f32}]"'), result.stdout
+    assert got[15].endswith(f'"{_ND}[tuple[Literal[1], Literal[4]], {f32}]"'), result.stdout
+    assert got[16].endswith(f'"{_ND}[tuple[Literal[1], Literal[1]], {f32}]"'), result.stdout
+    i32 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit]]"
+    assert got[17].endswith(f'"{_ND}[tuple[Literal[4]], {i32}]"'), result.stdout
+    assert got[18].endswith(f'"{_ND}[tuple[K], {f32}]"'), result.stdout
+    assert got[19].endswith(f'"{_ND}[tuple[N], {f32}]"'), result.stdout
+    assert got[20].endswith(f'"{_ND}[tuple[N], {_F64}]"'), result.stdout
+    assert "unsignedinteger[numpy._typing._nbit_base._8Bit]" in got[21] and "Literal[3]" in got[21], result.stdout
+    # Every axis: the stubs' numpy scalar.
+    assert got[22] == '"numpy.floating[numpy._typing._nbit_base._32Bit]"', result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [23] and errors[23][0].endswith("[assignment]"), errors
+    assert _run_fixture("reduction_dtype_shape.py") == ["(4,) (1, 4) (1, 1) int32 uint8"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
