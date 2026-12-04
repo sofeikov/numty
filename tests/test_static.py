@@ -11257,6 +11257,97 @@ def test_sizes_in_ints_bad() -> None:
     assert _run_fixture("bad_sizes_in_ints.py") == ["(5,)", "ValueError"]
 
 
+def test_block_slices_ok() -> None:
+    # Issue 359: a slice whose bounds hold the loop variable times a size
+    # (`k * m:(k + 1) * m`) is the size, on an axis that is a product too.
+    # A constant width (`k * 32:(k + 1) * 32`) stays unknown, as `X[i:i + 32]`
+    # does, and so does an end before the start.
+    result = run_mypy(FIXTURES / "block_slices_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]"
+    assert reveals_by_line(result) == {
+        22: f'"{_ND}[tuple[N, M], {f64}]"',
+        23: f'"{_ND}[tuple[N, M], {f64}]"',
+        24: f'"{_ND}[tuple[N, M], {f64}]"',
+        31: f'"{_ND}[tuple[?m], {f64}]"',
+        32: f'"{_ND}[tuple[?U@32], {f64}]"',
+        33: f'"{_ND}[tuple[?U@33], {f64}]"',
+    }, result.stdout
+
+
+def test_block_slices_bad() -> None:
+    # Issue 359: python-control's `ctrb` with the product in the wrong order,
+    # and a block written with a value of another shape.
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_block_slices.py"))
+    assert errors == {
+        17: ["matmul inner dimensions (shapes (N, M) vs (N, N)): M and N are different names  [numty-names]"],
+        24: ["assignment of shape (N, N) into target of shape (N, M): N and M are different names  [numty-names]"],
+    }, errors
+    assert _run_fixture("bad_block_slices.py") == ["ValueError", "ValueError"]
+
+
+def test_union_axis_index_ok() -> None:
+    # Issue 408: `1 if c else B.shape[1]` is `int | M` to mypy. An axis of
+    # that size is read as `int`, so indexing and `.T` keep the other axes
+    # instead of the stubs' `tuple[Any, ...]`.
+    result = run_mypy(FIXTURES / "union_axis_index_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[N, T], {f64}]"',
+        17: f'"{_ND}[tuple[int, T], {f64}]"',
+        18: f'"{_ND}[tuple[T, int, N], {f64}]"',
+    }, result.stdout
+
+
+def test_union_axis_index_bad() -> None:
+    # Issue 408: the row block `xout[:, 0, :]` is (N, T), so a (P, T)
+    # written into it or added to it is reported.
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_union_axis_index.py"))
+    assert errors == {
+        17: ["assignment of shape (P, T) into target of shape (N, T): P and N are different names  [numty-names]"],
+        23: ["broadcast at trailing axis 1 (shapes (N, T) vs (P, T)): N and P are different names  [numty-names]"],
+    }, errors
+    assert _run_fixture("bad_union_axis_index.py") == ["ValueError", "ValueError"]
+
+
+def test_name_bounds_ok() -> None:
+    # Issue 407: a slice bound that is another axis's size is assumed inside
+    # the axis, as an `int` variable is: `E[:, :m]` on a `P+S` axis is `M`,
+    # and `B[m:, n:]` of `(N+S, M+P)` is `(N+S-M, M+P-N)`.
+    result = run_mypy(FIXTURES / "name_bounds_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[M, P], {f64}]"',
+        17: f'"{_ND}[tuple[M, S], {f64}]"',
+        18: f'"{_ND}[tuple[M, M], {f64}]"',
+        19: f'"{_ND}[tuple[M-P], {f64}]"',
+        20: f'"{_ND}[tuple[-M+P], {f64}]"',
+        28: f'"{_ND}[tuple[-M+N+S, M-N+P], {f64}]"',
+    }, result.stdout
+
+
+def test_name_bounds_bad() -> None:
+    # Issue 407: python-control's `feedback` split at the wrong size and
+    # `append` with the block offsets swapped.
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_name_bounds.py"))
+    assert errors == {
+        16: ["broadcast at trailing axis 0 (shapes (P, P) vs (P, M)): P and M are different names  [numty-names]"],
+        22: [
+            "assignment of shape (S, P) into target of shape (-M+N+S, M-N+P): S and -M+N+S are different sizes"
+            "  [numty-names]",
+            "assignment of shape (S, P) into target of shape (-M+N+S, M-N+P): P and M-N+P are different sizes"
+            "  [numty-names]",
+        ],
+        28: [
+            "assignment of shape (N, M) into target of shape (M, N): N and M are different names  [numty-names]",
+            "assignment of shape (N, M) into target of shape (M, N): M and N are different names  [numty-names]",
+        ],
+    }, errors
+    assert _run_fixture("bad_name_bounds.py") == ["ValueError", "ValueError", "ValueError"]
+
+
 # Issue 352: np.dot / np.matmul / linalg.solve / lstsq gave Any for a scalar
 # operand, a union operand with a member that fits nothing, rows that are not
 # provably equal, and one unknown shared by both operands.
@@ -11788,4 +11879,74 @@ def test_coverage_review_catch() -> None:
             '"ndarray[tuple[Literal[2], Literal[2]], dtype[float64]]", variable has type '
             '"ndarray[tuple[Literal[3], Literal[3]], dtype[float64]]")  [assignment]'
         ],
+    }, result.stdout
+
+
+# Issue 415: a union formal with a formula member (`F64[K] | F64["K-1"]`)
+# was solved to `Never` and refused a `(K-1,)` argument; the call-site
+# checks skipped a union formal with a scalar member.
+def test_union_formula_formal_ok() -> None:
+    result = run_mypy(FIXTURES / "union_formula_formal_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        43: f'"{_ND}[tuple[N-1], {_F64}]"',
+        44: f'"{_ND}[tuple[N, M], {_F64}]"',
+        45: f'"{_ND}[tuple[Literal[5]], {_F64}]"',
+    }, result.stdout
+
+
+def test_union_formula_formal_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_union_formula_formal.py")
+
+    def arg(got: str, members: tuple[str, str]) -> str:
+        expected = " | ".join(f"ndarray[tuple[{m}], dtype[float64]]" for m in members)
+        return (
+            f'Argument 2 to "fill" has incompatible type "ndarray[tuple[{got}], dtype[float64]]"; '
+            f'expected "{expected}"  [arg-type]'
+        )
+
+    def names(axis: int) -> str:
+        return (
+            f"call-site binding of 'N' (argument 'mean', axis 0, and argument 'rowcov', axis {axis}): "
+            "M and N are different names  [numty-names]"
+        )
+
+    assert _messages_by_line(result) == {
+        21: [arg("K-2", ("K", "K-1"))],
+        22: [arg("Literal[4]", ("Literal[6]", "Literal[5]"))],
+        24: [names(0), names(1)],
+        25: [
+            "call-site shape conflict for 'N': 3 (argument 'mean', axis 0) vs 4 (argument 'rowcov', axis 0)"
+            "  [numty-callsite]"
+        ],
+    }, result.stdout
+
+
+def test_ts_batch_axes_shifted_against_themselves_are_reported() -> None:
+    # Issue 411: `(*Ts,)` against `(*Ts, K)` runs only for some batch
+    # shapes, so it is the names report, as `(B,)` against `(B, K)` is;
+    # one error per line, without mypy's `[operator]` or `[arg-type]`.
+    result = run_mypy(FIXTURES / "bad_ts_batch_axes.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [14, 15, 16, 17, 18, 19, 20], result.stdout
+    for line in errors:
+        assert len(errors[line]) == 1 and "[numty-names]" in errors[line][0], result.stdout
+    assert "the last axis of *Ts and K are different names" in errors[14][0], result.stdout
+    assert "*Ts meets itself 1 axis off" in errors[15][0], result.stdout
+    assert "einsum label 'j'" in errors[20][0], result.stdout
+    off = run_mypy(FIXTURES / "bad_ts_batch_axes.py", flags=("--disable-error-code", "numty-names"))
+    assert off.returncode == 0, off.stdout
+
+
+def test_ts_batch_axes_from_builders_reshape_einsum_and_index_arrays() -> None:
+    # Issue 411: a bare `shape: tuple[*Ts]` fits the builders and reshape
+    # with no `[type-var]` or `[arg-type]`; einsum reads `*Ts` inside
+    # `...`; index arrays after a leading `...` gather in place.
+    result = run_mypy(FIXTURES / "ts_batch_axes_ok.py")
+    assert result.returncode == 0, result.stdout
+    kk = f'"{_ND}[tuple[*Ts, K, K], {_F64}]"'
+    k = f'"{_ND}[tuple[*Ts, K], {_F64}]"'
+    assert reveals_by_line(result) == {
+        13: kk, 14: f'"{_ND}[tuple[*Ts], {_F64}]"', 15: k, 16: k, 17: k, 18: k, 19: kk, 20: k, 21: k, 22: kk,
     }, result.stdout

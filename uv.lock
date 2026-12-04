@@ -770,7 +770,7 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "numpy", specifier = ">=2.5" },
-    { name = "shaperules", specifier = ">=0.5.1" },
+    { name = "shaperules", specifier = ">=0.5.1,<0.6" },
 ]
 
 [package.metadata.requires-dev]

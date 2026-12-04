@@ -85,6 +85,14 @@ quiet, where it is approximate, and what to write instead.
     [valid-type]`. numty still gives the base its formula; silence that
     line with `# type: ignore[valid-type]`. In an annotation the formula
     needs nothing (issue 358).
+- An overload implementation whose parameter is a union with two
+    members of one rank, one of them naming a size the others do not
+    (`x: F64[K] | F64["K-1"] | F64[K, N]`, or `F64[K] | F64[M]`), gets
+    mypy's `Overloaded function implementation does not accept all
+    possible parameters [misc]`. mypy solves that size from the union
+    alone, which gives it nothing, and no plugin hook runs in that check.
+    Calls of the overloads are checked as usual; silence the
+    implementation line with `# type: ignore[misc]` (issue 415).
 - A `Protocol` member that returns a formula over the protocol's names
     does not match a class that returns the same formula over its own:
     mypy compares the two methods without putting the type arguments into
@@ -267,9 +275,10 @@ quiet, where it is approximate, and what to write instead.
 - Rank-polymorphic helpers (`(..., 2)` → `...`) spell the shape
     through `FlexArray` with one `*Ts` signature: each signature carries
     two `type: ignore[type-var]` notes (the `tuple[int, ...]` stub bound
-    cannot see through an unsolved `*Ts`), as does each builder fed a
-    `*Ts` slice (`np.zeros((n, *x.shape[1:]))`), while bodies and call
-    sites check fully. The familiar heads need none of these: they mark
+    cannot see through an unsolved `*Ts`), while bodies and call
+    sites check fully. A builder or `reshape` fed a `*Ts` shape
+    (`np.zeros((n, *x.shape[1:]))`, `np.zeros(shape + (k,))` with
+    `shape: tuple[*Ts]`) needs none. The familiar heads need none of these: they mark
     their `*Ts` int-only. mypy itself rejects `shape[1:]` on a bare
     `(*Ts,)` (ambiguous variadic slice); name the leading axis. A provable `*Ts` error may draw the stubs' own echo next
     to ours (an `[index]` complaint on unpack shapes); ours names the
@@ -395,11 +404,7 @@ quiet, where it is approximate, and what to write instead.
     `X = list[3]` does). Spell the sizes with `Literal`
     (`Mat34: TypeAlias = F64[Literal[3], Literal[4]]`, or the PEP 695
     `type` form); uses then check and infer exactly.
-- `np.arange(ws, we)` over `int` variables stays the stubs' `(int,)`,
-    though the slice `x[ws:we]` is `(?we-?ws,)`: an unknown row count
-    there makes a local that is later bound to its transpose (`values =
-    np.swapaxes(values, 0, -1)`) an `[assignment]` error, where `Any`
-    fits. A builder reads a local bound to a sum (`m = n + 1`) but not one
+- A builder reads a local bound to a sum (`m = n + 1`) but not one
     bound to a product (`kp = k * p`), which a free name of the return
     may stand for (issue 359).
 - Integer bookkeeping on a *symbolic* dim keeps the dim, like plain

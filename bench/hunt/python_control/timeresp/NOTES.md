@@ -61,18 +61,25 @@ inputs, and the raw `y`, `x`, `u`. 94/94 PASS.
 - At the calls in `step_response` the chosen size is `?n_steps@line`,
   not the caller's `n_steps`: the time vector goes in as `ArrayLike`.
   A chosen size against a name is reported under `numty-names`
-  (issues 306/307, by design). clean.py checks clean here only because
-  the buffers have a union dim (below) and are not checked at all.
+  (issues 306/307, by design). Since issue 408 the buffers with a union
+  dim (below) are checked, so the call's `y` and `x` are bound to
+  annotated locals in the caller's `n_steps`, one escape each.
 
 ## NUMTY escapes
 
-One `# type: ignore[assignment]` line:
+Five `# type: ignore[assignment]` lines:
 
 - line 526, `_forced_response_arrays`: `U_chk.reshape(1, -1)` is declared
   `F64["n_inputs n_steps"]`. A 1-D `U` is only legal when `n_inputs == 1`
   (the `legal_shapes` list just above), so the `(1, n_steps)` row is
   `(n_inputs, n_steps)`. numty refuses the literal 1 against the name; a
   test on the value of a size does not narrow it.
+
+- lines 682-683 (`step_response`) and 777-778 (`impulse_response`):
+  `y: F64["n_outputs n_steps"] = y_c` and the same for `x`. The call
+  chooses `?n_steps@line` for the time axis, as `T_arr` goes in as
+  `ArrayLike`; the buffers are `T_arr.size` long. The escape is on these
+  lines alone, so the buffer writes below them are checked on every axis.
 
 ## Imprecision probes (reveal_type on every assignment)
 
@@ -86,10 +93,9 @@ Lost:
 
 - `ninputs = sys.ninputs if input is None else 1` is `n_inputs | int`,
   and `np.empty((noutputs, ninputs, T_arr.size))` is
-  `(n_outputs | int, n_inputs | int, n_steps)`. An index into such an
-  array is `ndarray[tuple[Any, ...], float64]`, so none of the six
-  buffer assignments in `step_response` and `impulse_response` is
-  checked, on any axis.
+  `(n_outputs | int, n_inputs | int, n_steps)`. Since issue 408 such an
+  axis is read as `int`: an index keeps the other axes, so the buffer
+  writes are checked, but the `int` axes fit any size (m21, m23).
 - `np.interp(tout, t, u[:, j])` is `Any`.
 - `u_dt = np.zeros((out_samples, B.shape[1]))` is `(int, n_inputs)`,
   while `xout` and `yout`, built the same way, are `(n_out, ...)` because
@@ -121,7 +127,7 @@ Runtime is the harness outcome. No mutant came out `same`.
 | m01_dlsim_xout_dims | crash | yes | caught |
 | m02_dlsim_yout_cols | crash | yes | caught |
 | m03_dlsim_Bu_swapped | crash | yes | caught |
-| m04_dlsim_u_axis | crash | - | numty_false_negative (`np.interp` is `Any` and does not compare `xp` with `fp`) |
+| m04_dlsim_u_axis | crash | yes | caught (since #432; was: `np.interp` is `Any`) |
 | m05_dlsim_y_D_state | crash | yes | caught |
 | m06_fr_xout_dims | crash | yes | caught |
 | m07_fr_x0_axis | crash | yes | caught |
@@ -138,11 +144,11 @@ Runtime is the harness outcome. No mutant came out `same`.
 | m18_fr_discrete_x_no_transpose | crash | yes | caught |
 | m19_fr_legal_shapes_U | crash | - | uncatchable_data_dependent (the legal shapes are runtime tuples) |
 | m20_fr_legal_shapes_X0 | crash | - | uncatchable_data_dependent (as m19) |
-| m21_step_yout_dims | crash | - | numty_false_negative (a union dim `n_inputs | int` from `m if flag else 1` loses the rank of every index into the array) |
-| m22_step_xout_dims | crash | - | numty_false_negative (as m21: the mismatch is on another axis) |
-| m23_step_trace_axis | crash | - | numty_false_negative (as m21) |
+| m21_step_yout_dims | crash | - | numty_false_negative (the swapped axes are both `n_inputs | int` / `n_outputs | int`, read as `int`, issue 408) |
+| m22_step_xout_dims | crash | yes | caught (since issue 408) |
+| m23_step_trace_axis | crash | - | numty_false_negative (as m21: the index lands on an `int` axis) |
 | m24_step_U_axis | crash | yes | caught |
-| m25_step_x_gets_y | crash | - | numty_false_negative (as m21: the mismatch is on another axis) |
+| m25_step_x_gets_y | crash | yes | caught (since issue 408) |
 | m26_impulse_X0_row | crash | - | annotation_too_weak (`X0` is `ArrayLike`, as upstream accepts scalars and columns) |
 | m27_impulse_pulse_index | silent | - | uncatchable_value_only |
 | m28_initial_output_axis | crash | - | uncatchable_data_dependent (the result goes into a container whose rank depends on the flags) |
@@ -152,9 +158,13 @@ Runtime is the harness outcome. No mutant came out `same`.
 | m32_states_siso_axis | silent | - | uncatchable_data_dependent (as m29) |
 
 
-Totals: 32 real bugs, 17 caught. With `numty-names` turned off: 6.
-5 are silent, and none of those is caught: all five are in the squeeze
-code or change values only. 9 are uncatchable (6 data-dependent, most of
-them in the squeeze rules, 2 value-only, 1 square). 5 are numty false
-negatives (4 behind the union dim, 1 `np.interp`), and 1 has an
+Totals at `c7b427f`: 32 real bugs, 17 caught. With `numty-names` turned
+off: 6. 5 are silent, and none of those is caught: all five are in the
+squeeze code or change values only. 9 are uncatchable (6 data-dependent,
+most of them in the squeeze rules, 2 value-only, 1 square). 5 are numty
+false negatives (4 behind the union dim, 1 `np.interp`), and 1 has an
 `ArrayLike` argument where upstream has it.
+
+Rescored statically after issue 408: 20 caught. `np.interp` (#432)
+added m04, and indexing past the union dim added m22 and m25; m21 and
+m23 stay behind the `int` axes.

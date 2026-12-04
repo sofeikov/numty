@@ -5,9 +5,9 @@
  """Time responses of MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
-@@ -678,7 +679,7 @@
- 
-         _, y, x, _ = _forced_response_arrays(sys, T_arr, U, X0)
+@@ -682,7 +683,7 @@
+         y: F64["n_outputs n_steps"] = y_c  # type: ignore[assignment]
+         x: F64["n_states n_steps"] = x_c  # type: ignore[assignment]
          inpidx = i if input is None else 0
 -        yout[:, inpidx, :] = y if output is None else y[output]
 +        yout[inpidx, :, :] = y if output is None else y[output]

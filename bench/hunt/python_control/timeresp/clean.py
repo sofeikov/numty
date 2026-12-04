@@ -676,7 +676,11 @@ def step_response(
         U = np.zeros((sys.ninputs, T_arr.size))
         U[i, :] = np.ones_like(T_arr)
 
-        _, y, x, _ = _forced_response_arrays(sys, T_arr, U, X0)
+        _, y_c, x_c, _ = _forced_response_arrays(sys, T_arr, U, X0)
+        # NUMTY: the call chooses its own n_steps (T_arr goes in as
+        # ArrayLike); the time axis is T_arr's.
+        y: F64["n_outputs n_steps"] = y_c  # type: ignore[assignment]
+        x: F64["n_states n_steps"] = x_c  # type: ignore[assignment]
         inpidx = i if input is None else 0
         yout[:, inpidx, :] = y if output is None else y[output]
         xout[:, inpidx, :] = x
@@ -767,7 +771,11 @@ def impulse_response(
             U[i, 0] = 1./float(sys.dt or 1.)    # unit area impulse
 
         # Simulate the impulse response fo this input
-        _, y, x, _ = _forced_response_arrays(sys, T_arr, U, X0)
+        _, y_c, x_c, _ = _forced_response_arrays(sys, T_arr, U, X0)
+        # NUMTY: the call chooses its own n_steps (T_arr goes in as
+        # ArrayLike); the time axis is T_arr's.
+        y: F64["n_outputs n_steps"] = y_c  # type: ignore[assignment]
+        x: F64["n_states n_steps"] = x_c  # type: ignore[assignment]
 
         # Store the output and input data
         inpidx = i if input is None else 0

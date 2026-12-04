@@ -31,7 +31,7 @@ from ._dtypes import (
 from collections.abc import Sequence
 
 from ._rules import Doubt, Known, Refusal, Refused, _sr
-from ._types import _rule_size
+from ._types import _rule_size, _tuple_unpack_dims
 from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
@@ -549,6 +549,8 @@ def _zeros_of(
     ctx: FunctionContext, shape_arg: Type, shape_expr: Expression | None, dims: list[int | Type] | None
 ) -> Type:
     """zeros/ones/empty of one shape argument, read as `dims`."""
+    if dims is None:
+        dims = _tuple_unpack_dims(shape_arg, shape_expr)  # `x.shape[:-1] + (k,)` (issue 411)
     if dims is None:
         if _explicit_dtype(ctx):
             return _stub_shape_named_dtype(ctx, _named_dtype(ctx), (shape_arg, shape_expr))

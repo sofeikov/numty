@@ -24,8 +24,8 @@ from ._types import (
     _report_mask_names, _report_names,
 )
 from ._callbind import (
-    ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _shape_tvar_formals, _strip_optional,
-    _where,
+    ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _ranked_member, _shape_tvar_formals,
+    _strip_optional, _where,
 )
 from ._reshape import _is_plain_int, _known_rank_parts, _scalar_key
 from ._reshape import _is_numpy_scalar
@@ -209,14 +209,25 @@ def _report_call_site_names(
             _report_names(ctx, seen[2], adim, where)
             _report_mask_names(ctx, seen[2], adim, where)
 
-        for i, positions in _shape_tvar_formals(sig):
-            if len(ctx.args[i]) != 1:
+        formals = dict(_shape_tvar_formals(sig))
+        for i, (formal, kind) in enumerate(zip(sig.arg_types, sig.arg_kinds)):
+            if kind not in (ARG_POS, ARG_OPT, ARG_NAMED, ARG_NAMED_OPT) or len(ctx.args[i]) != 1:
                 continue
             actual = _parts_or_unpack(_actual_type(ctx, ctx.args[i][0], overrides))
             if actual is None:
                 continue
+            positions = formals.get(i)
+            if positions is None:
+                # A union formal binds through its member of the actual's
+                # rank (`rowcov: F64[N, N] | F64[N] | float`, issue 415).
+                member = _ranked_member(formal, actual[0])
+                mparts = _parts_or_unpack(member) if member is not None else None
+                if member is None or mparts is None:
+                    continue
+                formal = member
+                positions = [(d, t) for d, t in enumerate(mparts[0]) if isinstance(t, TypeVarType)]
             name = _formal_name(sig, i)
-            axes = _actual_axes(sig.arg_types[i], actual[0])
+            axes = _actual_axes(formal, actual[0])
             for dim, tvar in positions:
                 if dim not in axes:
                     continue
@@ -239,6 +250,13 @@ def _sized_positions(formal: Type, actual: Type) -> list[tuple[int, TypeVarType,
     if parts is None:
         stripped = _strip_optional(formal)
         parts = _parts_or_unpack(stripped) if stripped is not formal else None
+    if parts is None:
+        # The member of a union formal of the actual's rank (issue 415).
+        have = _parts_or_unpack(actual)
+        member = _ranked_member(formal, have[0]) if have is not None else None
+        if member is not None:
+            formal = member
+            parts = _parts_or_unpack(member)
     if parts is not None:
         have = _parts_or_unpack(actual)
         if have is None or (len(have[0]) != len(parts[0]) and not _has_unpack(parts[0])):

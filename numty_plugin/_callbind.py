@@ -11,24 +11,27 @@ from collections.abc import Sequence
 
 from mypy.expandtype import expand_type
 from mypy.maptype import map_instance_to_supertype
-from mypy.nodes import ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, Expression, ListExpr, StarExpr, TupleExpr
+from mypy.nodes import (
+    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, CallExpr, Expression, IntExpr, ListExpr, StarExpr,
+    TupleExpr,
+)
 from mypy.plugin import FunctionSigContext, MethodSigContext
 from mypy.typeops import get_all_type_vars
 from mypy.types import (
-    AnyType, CallableType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny,
     TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
 
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._unknowns import _fresh_own_size
-from ._forms import _LinForm, _form_has_unknown
+from ._forms import _LinForm, _form_has_unknown, _is_unknown_fullname
 from ._exprs import (
     _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_of, _iter_tvarlikes,
     _lookup_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
 )
 from ._types import (
-    INT_FULLNAME, NDARRAY_FULLNAME, _dim_value, _has_unknown_shape, _optional_members, _parts_or_unpack,
-    _union_members,
+    INT_FULLNAME, NDARRAY_FULLNAME, TUPLE_FULLNAME, _dim_value, _free_unpack, _has_unknown_shape, _is_int_tuple,
+    _optional_members, _parts_or_unpack, _union_members,
 )
 
 
@@ -298,8 +301,8 @@ def _pairs_for_actual(
     for list displays (and once for stored lists via the joined arg).
     """
     fparts = _parts_or_unpack(_strip_optional(formal_tp))
-    members = _union_members(_strip_optional(formal_tp)) if fparts is None else None
-    if fparts is not None or members is not None:
+    union = fparts is None and isinstance(get_proper_type(formal_tp), UnionType)
+    if fparts is not None or union:
         try:
             actual_tp = _actual_type(ctx, actual_expr, overrides)
         except Exception:
@@ -309,14 +312,12 @@ def _pairs_for_actual(
         if adims is None:
             return []
         if fparts is None:
-            # A union of heads (`x: F64[N] | F64[N, 1]`, issue 355): the one
-            # member of the actual's rank is the formal it binds.
-            ranked = [
-                p[0] for p in map(_parts_or_unpack, members or []) if p is not None and len(p[0]) == len(adims)
-            ]
-            if len(ranked) != 1:
-                return []
-            return _align_pair(fname, ranked[0], adims)
+            # A union of heads (`x: F64[N] | F64[N, 1]`, issue 355, or with
+            # a scalar member, issue 415): the one member of the actual's
+            # rank is the formal it binds.
+            member = _ranked_member(formal_tp, adims)
+            mparts = _parts_or_unpack(member) if member is not None else None
+            return _align_pair(fname, mparts[0], adims) if mparts is not None else []
         return _align_pair(fname, fparts[0], adims)
     elem = _sequence_element(_strip_optional(formal_tp))
     if elem is None:
@@ -359,6 +360,33 @@ def _pairs_for_actual(
         if iparts is not None:
             return _align_pair(fname, edims, iparts[0])
     return []
+
+
+def _ranked_member(formal: Type, adims: Sequence[int | Type]) -> Type | None:
+    """The one array member of a union formal with as many axes as `adims`, else None.
+
+    `rowcov: F64[N, N] | F64[N] | float` given a 2-D array binds through
+    `F64[N, N]` (issues 355, 415). Two members of that rank, or an actual
+    of unknown rank, choose none.
+    """
+    proper = get_proper_type(formal)
+    if not isinstance(proper, UnionType) or any(
+        not isinstance(d, int) and isinstance(get_proper_type(d), UnpackType) for d in adims
+    ):
+        return None
+    ranked: list[Type] = []
+    for item in proper.items:
+        member = get_proper_type(item)
+        if not (isinstance(member, Instance) and member.type.fullname == NDARRAY_FULLNAME and len(member.args) == 2):
+            continue
+        shape = get_proper_type(member.args[0])
+        if not isinstance(shape, TupleType):
+            return None
+        if any(isinstance(get_proper_type(i), UnpackType) for i in shape.items):
+            return None
+        if len(shape.items) == len(adims):
+            ranked.append(item)
+    return ranked[0] if len(ranked) == 1 else None
 
 
 def _where(axis: int) -> str:
@@ -449,6 +477,7 @@ def _callsite_formula_return(
     try:
         formals = _shape_tvar_formals(sig)
         bindings = _callsite_expr_bindings(sig, formals, ctx)
+        sig = _union_formula_formals(sig, bindings, ctx)
         new_ret = _substitute_return_exprs(sig, bindings, ctx)
         if new_ret is not None:
             # Formula variables only the old return mentioned are no longer
@@ -468,6 +497,140 @@ def _callsite_formula_return(
     except Exception:
         _swallowed(ctx, "_callsite_formula_return")
         return sig
+
+
+def _union_formula_formals(
+    sig: CallableType, bindings: dict[str, int | Type | _LinForm], ctx: FunctionSigContext | MethodSigContext
+) -> CallableType:
+    """`sig` with the union formals that hold a formula put in the caller's terms (issue 415).
+
+    `fill(alpha: F64[K], x: F64[K] | F64["K-1"])`: an argument matches
+    either member, so mypy infers nothing from `x`, and the formula, a
+    variable of its own, was solved to `Never`; a `(K-1,)` argument was
+    refused. When the other formals bind every name of the formula, the
+    member is written in the sizes those give (the caller's `K-1`, or
+    `2` for a `3`), and so are the plain names of the union that they
+    bind, so that the union solves nothing and the argument is compared
+    with both members. A name bound to `int` or `Any` makes its size
+    `Any`. A formula that another formal mentions is mypy's to solve.
+    """
+    if not any(
+        isinstance(get_proper_type(formal), UnionType)
+        and any(tv.fullname.startswith(_EXPR_PREFIX) for tv in _iter_tvarlikes(formal))
+        for formal in sig.arg_types
+    ):
+        return sig
+    own_ids = {v.id for v in sig.variables}
+    bindings = {**bindings, **_loose_bindings(sig, bindings, ctx)}
+    new_args = list(sig.arg_types)
+    solved: set[TypeVarId] = set()
+    for i, formal in enumerate(sig.arg_types):
+        proper = get_proper_type(formal)
+        if not isinstance(proper, UnionType):
+            continue
+        elsewhere = {tv.id for j, other in enumerate(sig.arg_types) if j != i for tv in get_all_type_vars(other)}
+
+        def bound_formula(tvar: TypeVarType) -> bool:
+            form = _form_of(tvar)
+            return (
+                isinstance(form, _LinForm)
+                and tvar.id in own_ids
+                and tvar.id not in elsewhere
+                and all(name in bindings for name, _ in form.coeffs)
+            )
+
+        shapes: list[tuple[int, Instance, TupleType]] = []
+        for k, item in enumerate(proper.items):
+            member = get_proper_type(item)
+            if isinstance(member, Instance) and member.type.fullname == NDARRAY_FULLNAME and len(member.args) == 2:
+                shape = get_proper_type(member.args[0])
+                if isinstance(shape, TupleType):
+                    shapes.append((k, member, shape))
+        if not any(
+            isinstance(tv, TypeVarType) and bound_formula(tv)
+            for _, _, shape in shapes
+            for tv in map(get_proper_type, shape.items)
+        ):
+            continue
+        # Each size is solved as a return size would be, from the other formals.
+        rest = sig.copy_modified(
+            arg_types=[AnyType(TypeOfAny.special_form) if j == i else a for j, a in enumerate(sig.arg_types)]
+        )
+        items = list(proper.items)
+        for k, member, shape in shapes:
+            dims = list(shape.items)
+            for d, dim in enumerate(dims):
+                tvar = get_proper_type(dim)
+                if not isinstance(tvar, TypeVarType):
+                    continue
+                form = _form_of(tvar)
+                if form is None:
+                    names = [tvar.fullname] if tvar.id in own_ids and tvar.fullname in bindings else []
+                elif bound_formula(tvar):
+                    names = [name for name, _ in form.coeffs] if isinstance(form, _LinForm) else []
+                else:
+                    names = []
+                if not names:
+                    continue
+                values = [bindings[name] for name in names]
+                if any(
+                    isinstance(v, Type) and (isinstance(get_proper_type(v), AnyType) or _is_plain_int(v))
+                    for v in values
+                ):
+                    sized: Type | None = AnyType(TypeOfAny.special_form)
+                else:
+                    sized = _substitute_size(rest, tvar, bindings, ctx, frozenset())
+                sized_proper = get_proper_type(sized) if sized is not None else None
+                if sized is None or (
+                    isinstance(sized_proper, TypeVarType) and _is_unknown_fullname(sized_proper.fullname)
+                ):
+                    continue
+                dims[d] = sized
+                if form is not None:
+                    solved.add(tvar.id)
+            if any(new is not old for new, old in zip(dims, shape.items)):
+                items[k] = member.copy_modified(args=[shape.copy_modified(items=dims), member.args[1]])
+        new_args[i] = UnionType(items, line=proper.line, column=proper.column)
+    if not solved:
+        return sig
+    # A solved formula is a size of the caller's now, even where it prints
+    # as the callee's own (the caller names `K` too): no longer inferred.
+    return sig.copy_modified(arg_types=new_args, variables=[v for v in sig.variables if v.id not in solved])
+
+
+def _loose_bindings(
+    sig: CallableType, bindings: dict[str, int | Type | _LinForm], ctx: FunctionSigContext | MethodSigContext
+) -> dict[str, Type]:
+    """`Any` for each name of the callee that an array argument gives an `int` or `Any` size.
+
+    `_callsite_expr_bindings` reads only arguments with named or literal
+    sizes, so `fill(d, s)` with `d: F64[int]` bound nothing, and a
+    formula over that name was `Never` (issue 415).
+    """
+    own_ids = {v.id for v in sig.variables}
+    out: dict[str, Type] = {}
+    for j, formal in enumerate(sig.arg_types):
+        if j >= len(ctx.args) or len(ctx.args[j]) != 1:
+            continue
+        fparts = _parts_or_unpack(_strip_optional(formal))
+        actual = get_proper_type(ctx.api.get_expression_type(ctx.args[j][0]))
+        if fparts is None or not (
+            isinstance(actual, Instance) and actual.type.fullname == NDARRAY_FULLNAME and len(actual.args) == 2
+        ):
+            continue
+        shape = get_proper_type(actual.args[0])
+        if not isinstance(shape, TupleType) or len(shape.items) != len(fparts[0]):
+            continue
+        for fdim, item in zip(fparts[0], shape.items):
+            if (
+                isinstance(fdim, TypeVarType)
+                and fdim.id in own_ids
+                and _form_of(fdim) is None
+                and fdim.fullname not in bindings
+                and (_is_plain_int(item) or isinstance(get_proper_type(item), AnyType))
+            ):
+                out[fdim.fullname] = AnyType(TypeOfAny.special_form)
+    return out
 
 
 def _receiver_bindings(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> dict[str, int | Type]:
@@ -1302,14 +1465,17 @@ def _substitute_return_exprs(
     # the return as the callee's own: rebound to whatever that formal
     # received, or `Never`. `_callsite_check` drops the ones no formal
     # mentions; one a formal does mention cannot be told apart, so the
-    # dim is unknown.
+    # dim is unknown. One that is not a variable of the call (a union
+    # formal already in the caller's terms, issue 415) is not rebound.
     formal_ids = {tv.id for formal in sig.arg_types for tv in _iter_tvarlikes(formal)}
+    var_ids = {v.id for v in sig.variables}
     for index, (old_d, new_d) in enumerate(zip(rdims, new_dims)):
         if (
             new_d is not old_d
             and isinstance(new_d, TypeVarType)
             and new_d.fullname.startswith(_EXPR_PREFIX)
             and new_d.id in formal_ids
+            and new_d.id in var_ids
         ):
             new_dims[index] = _fresh_unknown(ctx, "callsite-return", index)
     # Rebuild the ndarray return with the new dims.
@@ -1377,3 +1543,63 @@ def _substitute_return_exprs(
     except Exception:
         _swallowed(ctx, "_substitute_return_exprs")
         return None
+
+
+# Functions whose shape argument is read whole (issue 411), by position.
+TS_SHAPE_FUNCTIONS = {
+    "numpy._core.multiarray.zeros": 0,
+    "numpy._core.multiarray.empty": 0,
+    "numpy._core.numeric.ones": 0,
+    "numpy._core.numeric.full": 0,
+    "numpy._core.fromnumeric.reshape": 1,
+}
+
+
+def _relax_free_unpack(ctx: FunctionSigContext | MethodSigContext, position: int) -> FunctionLike | None:
+    """The signature for a shape that holds a bare `tuple[*Ts]` (issue 411), else None.
+
+    `shape: tuple[*Ts]` keeps the TypeVarTuple's `tuple[object, ...]`
+    bound, so `np.zeros(shape + (k, k))` broke the stubs' `tuple[int,
+    ...]` bound on the shape (`[type-var]`) and `x.reshape(shape + (k,))`
+    their `Sequence[SupportsIndex]` (`[arg-type]`), though every member
+    of a shape is an int. For such a call both are widened to accept
+    it; the function hook gives the result as for any other shape.
+    """
+    sig = ctx.default_signature
+    call = ctx.context
+    if not isinstance(sig, CallableType) or not isinstance(call, CallExpr) or len(call.args) <= position:
+        return None
+    if call.arg_kinds[position] != ARG_POS:
+        return None
+    expr = call.args[position]
+    if isinstance(expr, IntExpr) or (
+        isinstance(expr, TupleExpr) and not any(isinstance(item, StarExpr) for item in expr.items)
+    ):
+        return None
+    if not _free_unpack(ctx.api.get_expression_type(expr)):
+        return None
+    loose = AnyType(TypeOfAny.special_form)
+    any_tuple = ctx.api.named_generic_type(TUPLE_FULLNAME, [loose])
+    variables = [
+        v.copy_modified(upper_bound=any_tuple) if isinstance(v, TypeVarType) and _is_int_tuple(v.upper_bound) else v
+        for v in sig.variables
+    ]
+
+    def index_sequence(tp: Type) -> bool:
+        proper = get_proper_type(tp)
+        if not (isinstance(proper, Instance) and proper.type.fullname == "typing.Sequence" and proper.args):
+            return False
+        item = get_proper_type(proper.args[0])
+        return isinstance(item, Instance) and item.type.fullname == "typing.SupportsIndex"
+
+    arg_types = [loose if index_sequence(tp) else tp for tp in sig.arg_types]
+    return sig.copy_modified(variables=variables, arg_types=arg_types)
+
+
+def ts_shape_signature_hook(ctx: FunctionSigContext, position: int) -> FunctionLike:
+    """`_relax_free_unpack` for the functions of TS_SHAPE_FUNCTIONS."""
+    try:
+        return _relax_free_unpack(ctx, position) or ctx.default_signature
+    except Exception:
+        _swallowed(ctx, "ts_shape_signature_hook")
+        return ctx.default_signature

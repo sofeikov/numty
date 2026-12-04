@@ -44,7 +44,8 @@ against `scipy.special`.
   end in `_squeeze_output`.
 - `_dirichlet_check_input` was first written as four overloads. The implementation was then refused
   (`[misc]` "does not accept all possible arguments of signature 2") and the union call got
-  `Never` errors, so it is one function with a union parameter and one ignore at the call.
+  `Never` errors, so it is one function with a union parameter. The ignore at the call is gone
+  since issue 415: the `k-1` member takes `k` from `alpha`.
 
 ## NUMTY ignores
 
@@ -52,7 +53,6 @@ against `scipy.special`.
 | --- | --- | --- |
 | 151 | `assignment` | the test `x.shape[0] != alpha.shape[0]` does not drop the `k-1` members of the union |
 | 164 | `numty-names` | the 1-D member of `xeq0` is paired with the 2-D `alphalt1` that only the 2-D branch builds (cross pair of two unions) |
-| 197 | `arg-type` | a union parameter with `F64[k]` and `F64["k-1"]` members is solved to `Never` for the `k-1` members, so the same union is refused as an argument |
 
 ## Imprecision probes (reveal_type on clean.py intermediates)
 

@@ -10,15 +10,16 @@ from typing import TYPE_CHECKING, cast
 
 from mypy.errorcodes import ARG_TYPE
 from mypy.nodes import (
-    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, CallExpr, Context, Expression, IntExpr,
-    ListExpr, MemberExpr, NameExpr, OperatorAssignmentStmt, OpExpr, StarExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
+    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, CallExpr, Context, Expression, IndexExpr, IntExpr,
+    ListExpr, MemberExpr, NameExpr, OperatorAssignmentStmt, OpExpr, SliceExpr, StarExpr, TupleExpr, TypeInfo,
+    UnaryExpr, Var,
 )
 from mypy.messages import callable_name
 from mypy.operators import op_methods_to_symbols
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 from mypy.types import (
     AnyType, CallableType, Instance, LiteralType, NoneType, TupleType, Type, TypeOfAny, TypeVarId,
-    TypeVarType, UnionType, UnpackType, get_proper_type,
+    TypeVarTupleType, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
 
 if TYPE_CHECKING:
@@ -69,6 +70,29 @@ def _dim_value(tp: Type) -> int | Type | None:
     if isinstance(proper, TypeVarType):
         return proper
     return None
+
+
+def _union_dim_int(tp: Type) -> Instance | None:
+    """`int` for an axis that is a union of sizes (`int | M`, issue 408), else None.
+
+    `n = 1 if c else B.shape[1]` is `int | M` to mypy. Such an axis is one
+    size of several, read as a plain `int`, so the other axes of the
+    shape are kept as they are for an axis of dynamic size.
+    """
+    proper = get_proper_type(tp)
+    if not isinstance(proper, UnionType):
+        return None
+    found: Instance | None = None
+    for item in proper.items:
+        member = get_proper_type(item)
+        if isinstance(member, LiteralType):
+            member = member.fallback
+        elif isinstance(member, TypeVarType):
+            member = get_proper_type(member.upper_bound)
+        if not (isinstance(member, Instance) and member.type.fullname == INT_FULLNAME):
+            return None
+        found = found or member.copy_modified(last_known_value=None)
+    return found
 
 
 def _dim_eq(a: int | Type, b: int | Type) -> bool:
@@ -1597,6 +1621,86 @@ def _has_unknown_shape(tp: Type) -> bool:
         and shape.type.fullname == "builtins.tuple"
         and isinstance(get_proper_type(shape.args[0]), AnyType)
     )
+
+
+def _free_unpack(tp: Type) -> bool:
+    """Whether a tuple type holds a `*Ts` still bounded at `tuple[object, ...]` (issue 411).
+
+    A TypeVarTuple is bounded at `tuple[object, ...]`. numty's array
+    annotations bound the `*Ts` they hold at `tuple[int, ...]`; a bare
+    `shape: tuple[*Ts]` keeps the declared bound.
+    """
+    proper = get_proper_type(tp)
+    if not isinstance(proper, TupleType):
+        return False
+    for item in proper.items:
+        if isinstance(item, UnpackType):
+            tvt = get_proper_type(item.type)
+            if isinstance(tvt, TypeVarTupleType) and not _is_int_tuple(tvt.upper_bound):
+                return True
+    return False
+
+
+def _is_int_tuple(tp: Type) -> bool:
+    """Whether a type is `tuple[int, ...]`."""
+    proper = get_proper_type(tp)
+    if not (isinstance(proper, Instance) and proper.type.fullname == TUPLE_FULLNAME and len(proper.args) == 1):
+        return False
+    item = get_proper_type(proper.args[0])
+    return isinstance(item, Instance) and item.type.fullname == INT_FULLNAME
+
+
+def _stepped_slice_in(expr: Expression | None) -> bool:
+    """Whether a shape expression slices with a step, or is not there.
+
+    mypy types `x.shape[::-1]` of `(*Ts, 3)` as `(3, *Ts)`, which keeps
+    the order inside `*Ts`; numpy reverses it too.
+    """
+    if expr is None:
+        return True
+    if isinstance(expr, OpExpr):
+        return _stepped_slice_in(expr.left) or _stepped_slice_in(expr.right)
+    if isinstance(expr, TupleExpr):
+        return any(_stepped_slice_in(item.expr if isinstance(item, StarExpr) else item) for item in expr.items)
+    if isinstance(expr, IndexExpr):
+        return (isinstance(expr.index, SliceExpr) and expr.index.stride is not None) or _stepped_slice_in(expr.base)
+    return False
+
+
+def _tuple_unpack_dims(tp: Type, expr: Expression | None) -> list[int | Type] | None:
+    """The sizes of a shape tuple holding one `*Ts` (`shape + (k,)`), else None (issue 411)."""
+    proper = get_proper_type(tp)
+    if not isinstance(proper, TupleType) or _stepped_slice_in(expr):
+        return None
+    dims: list[int | Type] = []
+    for item in proper.items:
+        if isinstance(item, UnpackType) and isinstance(get_proper_type(item.type), TypeVarTupleType):
+            dims.append(item)
+            continue
+        dim = _dim_value(item)
+        if dim is None or (isinstance(dim, int) and dim < 0):
+            return None
+        dims.append(dim)
+    return dims if sum(isinstance(d, UnpackType) for d in dims) == 1 else None
+
+
+def _reshape_to_unpack(
+    ctx: FunctionContext | MethodContext, old: Type, pairs: list[tuple[Type, Expression | None]]
+) -> Type | None:
+    """`x.reshape(shape + (k,))` with `shape: tuple[*Ts]`: the target, `(*Ts, K)` (issue 411), else None.
+
+    numpy reads the target as the shape of the result, so it holds
+    whenever the call runs; the total size is not checked.
+    """
+    if len(pairs) != 1:
+        return None
+    target = _tuple_unpack_dims(*pairs[0])
+    proper = get_proper_type(old)
+    if target is None or not (
+        isinstance(proper, Instance) and proper.type.fullname == NDARRAY_FULLNAME and len(proper.args) == 2
+    ):
+        return None
+    return _ndarray_type(ctx, target, proper.args[1])
 
 
 def _unpack_shape(tp: Type) -> tuple[tuple[list[int | Type], UnpackType, list[int | Type]], Type] | None:

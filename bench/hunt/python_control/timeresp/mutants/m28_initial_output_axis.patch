@@ -5,7 +5,7 @@
  """Time responses of MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
-@@ -711,7 +712,7 @@
+@@ -715,7 +716,7 @@
      issiso = sys.issiso() or output is not None
  
      # Select only the given output, if any

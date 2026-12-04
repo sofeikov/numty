@@ -29,6 +29,10 @@ clips a bound past the end. Indexing every axis
 with integers yields a scalar, which the plugin leaves to the stubs; with
 an ellipsis in the index numpy returns a 0-d array instead, so `z[...]`
 on a 0-d array and `m[0, 1, ...]` on a 2-D one are `tuple[()]` arrays.
+An axis whose size is a union (`n = 1 if c else B.shape[1]` is `int | M`
+to mypy) is read as `int`, so the other axes stay: `xout[:, 0, :]` of
+`(N, int | M, T)` is `(N, T)` (issue 408,
+`tests/fixtures/union_axis_index_ok.py`).
 
 ## Iterating and unpacking
 
@@ -67,7 +71,10 @@ otherwise (`x[i : i + bs]` on the last batch). So it is given when an
 `int` variable is in a bound, and a size with one left in it is an
 unknown: nothing is proved from it with `numty-names` off. Where the
 variable cancels out the size is exact: `x[:, i : i + 1]` is `(c, 1)`
-and `R[s : s + len(z)]` is `(K,)` for `z: F64[K]` (issue 359). A
+and `R[s : s + len(z)]` is `(K,)` for `z: F64[K]` (issue 359). So does
+a loop variable times a size, the block idiom: with `m = B.shape[1]` of
+size `M`, `out[:, k * m : (k + 1) * m]` is `(N, M)`
+(`tests/fixtures/block_slices_ok.py`). A
 constant width other than 1 stays unknown, as `x[:32]` does: the last
 batch of `X[i : i + 32]` in a batching loop is clipped. A
 negated stop counts from the end: `x[:-m]` is `(n-?m,)`, as `x[m:]` is
@@ -76,13 +83,18 @@ negated stop counts from the end: `x[:-m]` is `(n-?m,)`, as `x[m:]` is
 of them a constant apart are reported, `out[k:] = mins` as `-?k+N+1 and
 -?k+N are 1 apart` (`tests/fixtures/symbolic_slice.py`).
 
-A bound over names alone is given when it is inside the axis (issue
-333): with `n = X.shape[1]` of size `M` and `coef: F64["M+1"]`,
-`coef[:n]` is `(M,)` (the intercept split of a linear model), and so is
+A bound over names alone is read the same way (issue 333): with
+`n = X.shape[1]` of size `M` and `coef: F64["M+1"]`, `coef[:n]` is
+`(M,)` (the intercept split of a linear model), and so is
 `coef[: coef.shape[0] - 1]`. As for `x[1:]`, the axis is assumed long
-enough for a constant (`x[: len(x) - 1]` is `(N-1,)`), but one name is
-never assumed larger than another: `x[:n]` with `n` of size `N` on an
-`M` axis is unknown. A step that is a size gives the exact count when it
+enough for a constant (`x[: len(x) - 1]` is `(N-1,)`), and a bound that
+is another name is assumed inside the axis, as an `int` variable is
+(issue 407): `x[:n]` with `n` of size `N` on an `M` axis is `(N,)`, and
+`B[m:, n:]` of `(N+S, M+P)` is `(N+S-M, M+P-N)`. So under `numty-names`
+a block written at swapped offsets (`B[m:, n:] = B2` for `B[n:, m:]`)
+or split at the wrong size is reported
+(`tests/fixtures/bad_name_bounds.py`). A start that may be negative
+(`x[n - m:]`) or a width that is never positive stays unknown. A step that is a size gives the exact count when it
 divides the axis (`r[:, ::f]` of `(c, f*f)` is `(c, f)`), or when the
 axis is the square of the step less one: the flat diagonal
 `m.reshape(c, -1)[:, :: f + 1]` of an `(f, f)` block is `(c, f)`

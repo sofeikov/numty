@@ -44,7 +44,8 @@ from ._types import (
     _OPERATOR_DUNDERS,
 )
 from ._callbind import (
-    _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _union_actual_variants,
+    TS_SHAPE_FUNCTIONS, _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _relax_free_unpack,
+    _union_actual_variants, ts_shape_signature_hook,
 )
 from ._builders import _display_list_dtype, _guard_mixed, _named_dtype
 from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
@@ -86,8 +87,9 @@ from ._heads import (
 from ._exprs import _iter_tvarlikes
 from ._reshape import _known_rank_parts, _movable_parts
 from ._linalg import _dtype_base
+from ._broadcast_core import _shifted_unpack_pair
 from ._types import (
-    _mask_pair_in, _named_pair_in, _names_enabled,
+    _mask_pair_in, _named_pair_in, _names_enabled, _unpack_shape,
 )
 from ._unions import (
     _UNION_PAIR_METHODS, _reflected_name, _union_pair_hook, _union_reflected_hook,
@@ -291,6 +293,8 @@ class NumtyPlugin(Plugin):
             return _linalg_cross_signature_hook
         if fullname == "numpy.linalg._linalg.multi_dot":
             return multi_dot_signature_hook
+        if fullname in TS_SHAPE_FUNCTIONS:
+            return partial(ts_shape_signature_hook, position=TS_SHAPE_FUNCTIONS[fullname])
         join = _JOIN_SIGNATURES.get(fullname)
         if join is not None:
             return partial(join_signature_hook, op=join)
@@ -1122,6 +1126,9 @@ def _reshape_signature_hook(ctx: MethodSigContext) -> FunctionLike:
         sig = ctx.default_signature
         if not isinstance(sig, CallableType):
             return ctx.default_signature
+        relaxed = _relax_free_unpack(ctx, 0)
+        if relaxed is not None:
+            return relaxed
         part = _ndarray_parts(ctx.type)
         if part is None:
             return ctx.default_signature
@@ -1285,6 +1292,14 @@ def _broadcast_signature_hook(ctx: MethodSigContext) -> FunctionLike:
                     return sig.copy_modified(
                         arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types]
                     )
+        if _names_enabled(ctx) and _unpack_shape(ctx.type) is not None:
+            # `(*Ts,)` against `(*Ts, K)` is the method hook's names
+            # report (issue 411): no `[operator]` next to it.
+            sides = [call.left, call.right] if isinstance(call, OpExpr) else []
+            if isinstance(call, CallExpr):
+                sides = call.args[:1]
+            if any(_shifted_unpack_pair(ctx.type, _quiet_type(ctx, side)) for side in sides):
+                return sig.copy_modified(arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types])
         part_a = _ndarray_parts(ctx.type)
         if part_a is None:
             # Issue #227: mixed/plain-int shapes bail in _ndarray_parts but

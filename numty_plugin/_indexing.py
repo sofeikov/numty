@@ -23,7 +23,7 @@ import ast
 from ._returns import _module_ast
 from ._casts import _report_cast
 from ._index_sources import (
-    _FromEnd, _is_size_bound, _sliced_size, _strided_count, _symbolic_slice,
+    _FromEnd, _is_size_bound, _product_slice, _sliced_size, _strided_count, _symbolic_slice,
     _tuple_target_value,
 )
 from ._unknowns import _fresh_mask_count
@@ -1130,6 +1130,51 @@ def _consume_suffix(
     return suffix[: p + 1], out
 
 
+def _gather_after_ellipsis(
+    ctx: MethodContext,
+    items: list[tuple],
+    prefix: list[int | Type],
+    unpack: UnpackType,
+    suffix: list[int | Type],
+    shape_repr: str,
+) -> list[int | Type] | None:
+    """`c[..., ii, ii]` on `(*Ts, K, K)` is `(*Ts, K)` (issue 411), else None.
+
+    Index arrays and integers next to one another after a leading
+    ellipsis are one block of advanced indices, which numpy leaves in
+    place, the arrays broadcast together. Any other spelling with
+    several advanced indices is None.
+    """
+    from numty_plugin import _broadcast_result
+    after = items[1:]
+    run = [n for n, item in enumerate(after) if item[0] in ("fancy", "int", "int_any", "fancy0d")]
+    if (
+        not items or items[0][0] != "ellipsis" or not run or len(after) > len(suffix)
+        or run != list(range(run[0], run[-1] + 1))
+        or any(item[0] in ("mask", "ellipsis", "newaxis") for item in after)
+    ):
+        return None
+    base = len(suffix) - len(after)
+    frags: list[list[int | Type]] = []
+    for n, item in enumerate(after):
+        p = base + n
+        frag = (
+            list(item[1]) if item[0] == "fancy"
+            else _consume_one(ctx, item, suffix[p], f"-{len(suffix) - p}", shape_repr, p, "slicesuf")
+        )
+        if frag is None:
+            return None
+        frags.append(frag)
+    block: list[int | Type] = []
+    for n in run:
+        merged, cause = _broadcast_result(block, frags[n], ctx)
+        if cause is not None or merged is None:
+            return None
+        block = merged
+    kept = [d for frag in frags[: run[0]] for d in frag] + block + [d for frag in frags[run[-1] + 1 :] for d in frag]
+    return prefix + [unpack] + suffix[:base] + kept
+
+
 def _solve_getitem_unpack(
     ctx: MethodContext,
     prefix: list[int | Type],
@@ -1169,8 +1214,10 @@ def _solve_getitem_unpack(
     ):
         # Beside an array index numpy treats integers as advanced indices
         # too, and a block split by a slice or ellipsis moves to the
-        # front: only a lone array index has a place we can name.
-        return ctx.default_return_type
+        # front: only a lone array index, or one block of them right
+        # after a leading ellipsis, has a place we can name.
+        gathered = _gather_after_ellipsis(ctx, items, prefix, unpack, suffix, shape_repr)
+        return ctx.default_return_type if gathered is None else _ndarray_type(ctx, gathered, dtype)
     positions = [n for n, item in enumerate(items) if item[0] == "ellipsis"]
     if not positions:
         exprs = [p[1] for p in pairs]
@@ -1179,6 +1226,9 @@ def _solve_getitem_unpack(
             return ctx.default_return_type
         return _ndarray_type(ctx, leading[0] + leading[1] + [unpack] + suffix, dtype)
     pos = positions[0]
+    if pos == 0 and any(item[0] == "fancy" for item in items):
+        gathered = _gather_after_ellipsis(ctx, items, prefix, unpack, suffix, shape_repr)
+        return ctx.default_return_type if gathered is None else _ndarray_type(ctx, gathered, dtype)
     left = _consume_prefix(ctx, items[:pos], prefix, shape_repr, [p[1] for p in pairs[:pos]])
     if left is None:
         return ctx.default_return_type
@@ -1538,6 +1588,11 @@ def _solve_getitem(
                     step = _int_expr_dim(ctx, slice_expr.stride)
                     if isinstance(step, Type):
                         symbolic = _strided_count(ctx, dim, size, step)
+                except Exception:
+                    _swallowed(ctx, "_solve_getitem")
+            if symbolic is None and isinstance(slice_expr, SliceExpr) and stride in ("missing", 1):
+                try:  # bounds with a product of sizes (`k * m:(k + 1) * m`, issue 359)
+                    symbolic = _product_slice(ctx, dim, slice_expr)
                 except Exception:
                     _swallowed(ctx, "_solve_getitem")
             if symbolic is not None:
