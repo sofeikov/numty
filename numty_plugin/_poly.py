@@ -1,5 +1,6 @@
-"""_poly.py — np.polyval, np.polyfit, np.polyder and np.polyint: evaluating,
-fitting, differentiating and integrating polynomials.
+"""_poly.py — np.polyval, np.polyfit, np.polyder, np.polyint, np.polyadd and
+np.polysub: evaluating, fitting, differentiating, integrating, adding and
+subtracting polynomials.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -10,7 +11,7 @@ from mypy.plugin import FunctionContext
 from mypy.types import Type
 
 from ._errors import _swallowed
-from ._types import _dim_add_const, _int_value, _ndarray_parts, _ndarray_type
+from ._types import _dim_add_const, _dim_eq, _int_value, _ndarray_parts, _ndarray_type
 from ._reshape import _construct_dtype, _fold_flag, _formal_pair, _is_none_type, _is_plain_int
 from ._linalg import _dtype_base
 from ._reductions import _promoted_result_type
@@ -138,4 +139,33 @@ def polyint_function_hook(ctx: FunctionContext) -> Type:
         return _ndarray_type(ctx, [_shifted_count(ctx, "polyint", size, order)], dtype)
     except Exception:
         _swallowed(ctx, "polyint_function_hook")
+        return ctx.default_return_type
+
+
+def polyadd_function_hook(ctx: FunctionContext, op: str) -> Type:
+    """np.polyadd(a1, a2) and np.polysub: as many coefficients as the longer, in the promoted dtype.
+
+    numpy pads the shorter with leading zeros. Two literal counts give
+    the larger and one size on both sides gives itself; two others (N
+    and K, or 1 and N, which may be 0) keep the stubs' answer, as do a
+    list, another rank, and polysub of two bool arrays (numpy raises).
+    """
+    try:
+        pairs = (_formal_pair(ctx, "a1"), _formal_pair(ctx, "a2"))
+        parts = [None if pair is None else _ndarray_parts(pair[0]) for pair in pairs]
+        if parts[0] is None or parts[1] is None or len(parts[0][0]) != 1 or len(parts[1][0]) != 1:
+            return ctx.default_return_type
+        (n,), (m,) = parts[0][0], parts[1][0]
+        if op == "polysub" and _dtype_base(parts[0][1]) == "b" and _dtype_base(parts[1][1]) == "b":
+            return ctx.default_return_type
+        if isinstance(n, int) and isinstance(m, int):
+            size: int | Type = max(n, m)
+        elif _dim_eq(n, m):
+            size = n
+        else:
+            return ctx.default_return_type
+        dtype = _promoted_result_type(ctx, parts[0][1], parts[1][1])
+        return ctx.default_return_type if dtype is None else _ndarray_type(ctx, [size], dtype)
+    except Exception:
+        _swallowed(ctx, "polyadd_function_hook")
         return ctx.default_return_type

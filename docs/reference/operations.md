@@ -462,6 +462,9 @@ the stubs say. `np.polyfit(x, y, deg)` is `(deg+1,)` float64, and
 coefficients fewer (`(N-m,)`, `(0,)` once `m` reaches a literal count)
 in `p`'s dtype promoted with int64, and `np.polyint(p, m)` has `m` more
 in float64 (complex128 for complex `p`); `m=0` gives `p` back.
+`np.polyadd(a1, a2)` and `np.polysub` have as many coefficients as the
+longer polynomial (the larger of two literal counts, or the one size on
+both sides) in the promoted dtype.
 `Generator` and `RandomState` random methods, and the
 module functions bound to the global `RandomState` (`np.random.normal`,
 `np.random.choice`, ...), solve from `size=`; the integer
