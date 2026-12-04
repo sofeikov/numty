@@ -269,7 +269,10 @@ of `(N,)` with `k: K` is `(K+N,)`; an `int` width gives `?U`: with `k: int`
 it is `(?U,)`), `np.ravel` of an input whose total is not spelled is `(?U,)`
 with its dtype, `np.delete` with one integer index removes one entry
 (`np.delete(X, j, axis=1)` of `(n, n)` is `(n, n-1)`; a list, slice or
-mask gives `?U`), `split` returns a list of equal parts (`?U` for
+mask gives `?U`), `np.insert` with one integer index adds the first axis
+of the values padded to the array's rank (`np.insert(X, 0, 1.0, axis=1)`
+of `(N, K)` is `(N, K+1)`, values of shape `(2, 4)` on axis 0 add two
+rows; a list of indices gives `?U`), `split` returns a list of equal parts (`?U` for
 uneven index splits), and `vsplit`, `hsplit` and `dsplit` split along
 axis 0, 1 (0 for a vector) and 2; negative counts and uneven divisions
 error. `np.packbits(b, axis=1)` of `(N, K)` is `(N, (K+7)//8)` uint8, the

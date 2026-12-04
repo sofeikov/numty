@@ -1904,7 +1904,17 @@ def _append_types(
     return _ndarray_type(ctx, out, dtype)
 
 
+def _insert_count(ctx: FunctionContext, ndim: int) -> int | Type | None:
+    """Entries np.insert adds at one integer index: the first axis of the values padded to `ndim`."""
+    values = _formal_pair(ctx, "values")
+    vdims = None if values is None else _search_values_dims(values[0], values[1])
+    if vdims is None or len(vdims) > ndim:
+        return None
+    return 1 if len(vdims) < ndim else vdims[0]
+
+
 def insert_function_hook(ctx: FunctionContext) -> Type:
+    """np.insert: one integer index adds _insert_count entries, others a fresh unknown (flattened without axis)."""
     pairs = _all_positionals(ctx)
     from numty_plugin import _fresh_unknown
     if not pairs:
@@ -1913,25 +1923,27 @@ def insert_function_hook(ctx: FunctionContext) -> Type:
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
+    single = len(pairs) > 1 and _is_single_index(pairs[1][0])
     axis_pair = _formal_pair(ctx, "axis")
-    if axis_pair is None and len(pairs) > 3:
-        # insert(arr, obj, values, axis) -> axis is 4th? Actually signature: arr, obj, values, axis
-        # positionals: arr, obj, values, axis
-        axis_pair = pairs[3] if len(pairs) > 3 else None
-    if axis_pair is None:
-        # axis=None flattens -> 1-D unknown (insertion increases size, but hard to know)
-        return _ndarray_type(ctx, [_fresh_unknown(ctx, "insert", 0)], dtype)
-    axis_val = _int_or_none(axis_pair)
+    axis_val = None if axis_pair is None else _int_or_none(axis_pair)
     if axis_val == "bail":
         return ctx.default_return_type
     if axis_val is None:
-        return _ndarray_type(ctx, [_fresh_unknown(ctx, "insert", 0)], dtype)
+        count = _insert_count(ctx, 1) if single else None
+        if count is None:
+            return _ndarray_type(ctx, [_fresh_unknown(ctx, "insert", 0)], dtype)
+        total = _mul_dims(ctx, "insert", 0, list(dims))
+        return _ndarray_type(ctx, [_dim_add2(ctx, "insert", 0, total, count)], dtype)
     assert isinstance(axis_val, int)
     norm = _check_axis(ctx, "insert axis", axis_val, dims)
     if norm is None:
         return ctx.default_return_type
     out = list(dims)
-    out[norm] = _fresh_unknown(ctx, "insert", norm)
+    count = _insert_count(ctx, len(dims)) if single else None
+    if count is None:
+        out[norm] = _fresh_unknown(ctx, "insert", norm)
+    else:
+        out[norm] = _dim_add2(ctx, "insert", norm, dims[norm], count)
     return _ndarray_type(ctx, out, dtype)
 
 

@@ -4952,6 +4952,24 @@ def test_an_index_with_an_ellipsis_is_a_0d_array() -> None:
     assert _run_fixture("ellipsis_zero_d.py") == ["ndarray ndarray ndarray ndarray", "float64 float64"]
 
 
+def test_insert_at_one_index_adds_the_values_first_axis() -> None:
+    # np.insert gave the axis a fresh unknown for every index; at one
+    # integer index numpy pads the values to the array's rank and inserts
+    # as many entries as their first axis, so a scalar adds one.
+    result = run_mypy(FIXTURES / "insert_one_index.py")
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[N, K+1], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[3], Literal[5]], {_F64}]"',
+        17: f'"{_ND}[tuple[Literal[3], Literal[7]], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[5], Literal[4]], {_F64}]"',
+        19: f'"{_ND}[tuple[Literal[13]], {_F64}]"',
+        20: f'"{_ND}[tuple[L+3], {_F64}]"',
+        21: f'"{_ND}[tuple[Literal[3], ?U@21], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("insert_one_index.py") == ["(5, 3) (3, 5)", "(3, 7) (5, 4)", "(13,) (9,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
