@@ -5068,6 +5068,25 @@ def test_diff_joins_prepend_and_append_first() -> None:
     assert _run_fixture("diff_prepend.py") == ["(3, 4) (5, 4) float64 float64 float32 (5,)"]
 
 
+def test_dtype_object_of_a_sized_scalar_keeps_the_shape() -> None:
+    # `dtype=k.dtype` of an int32 array, or `np.dtype(np.float32)`, is
+    # `dtype[signedinteger[_32Bit]]`: the builders fell back to the
+    # stubs' `tuple[int]`.
+    result = run_mypy(FIXTURES / "dtype_object_arg.py")
+    got = reveals_by_line(result)
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i32 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit]]"
+    assert got[8].endswith(f'"{_ND}[tuple[Literal[5]], {i32}]"'), result.stdout
+    assert got[9].endswith(f'"{_ND}[tuple[Literal[3], Literal[4]], {f32}]"'), result.stdout
+    for line in (10, 11):
+        assert got[line].endswith(f'"{_ND}[tuple[Literal[4]], {f32}]"'), result.stdout
+    assert got[12].endswith(f'"{_ND}[tuple[Literal[3]], {f32}]"'), result.stdout
+    assert got[13].endswith(f'"{_ND}[tuple[Literal[3]], {i32}]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [14] and "tuple[Literal[5]]" in errors[14][0], errors
+    assert _run_fixture("dtype_object_arg.py") == ["int32 float32 (4,) int32"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
