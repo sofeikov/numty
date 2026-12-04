@@ -4560,6 +4560,30 @@ def test_diagflat_is_diag_of_the_flattened_input() -> None:
     assert _run_fixture("diagflat_shape.py") == ["(7, 7) (1, 1)"]
 
 
+def test_vsplit_hsplit_dsplit_are_split_along_a_fixed_axis() -> None:
+    # np.vsplit, np.hsplit and np.dsplit were `list[Any]` for numty arrays
+    # (the stubs give the input's own type, which keeps the axis). They
+    # are np.split along axis 0, 1 (0 for a vector) and 2, with its
+    # errors under their own name.
+    result = run_mypy(FIXTURES / "vsplit_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"list[{_ND}[tuple[N//2, K], {_F64}]]"',
+        15: f'"list[{_ND}[tuple[N, K//2], {_F64}]]"',
+        16: f'"list[{_ND}[tuple[K//2], {_F64}]]"',
+        17: f'"list[{_ND}[tuple[N, K, ?U@17], {f32}]]"',
+        18: f'"list[{_ND}[tuple[Literal[2], Literal[6]], {_F64}]]"',
+        19: f'"list[{_ND}[tuple[Literal[4], Literal[2]], {_F64}]]"',
+        20: f'"list[{_ND}[tuple[Literal[4], Literal[6], Literal[2]], {_F64}]]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21] and len(errors[21]) == 1, result.stdout
+    assert errors[21][0].endswith(
+        "hsplit cannot divide axis 1 of size 6 into 4 equal sections (shape (4, 6))  [numty-shape]"
+    ), result.stdout
+    assert _run_fixture("vsplit_shape.py") == ["(4, 2) (4, 6, 2)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
