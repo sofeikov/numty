@@ -68,7 +68,7 @@ from ._linalg import (
 )
 from ._broadcast_core import (
     _datetime_scalar_dtype, _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name,
-    _merge_unpack_dims,
+    _merge_unpack_dims, _report_shifted_unpack, _unpack_dims,
     _solve_broadcast, _whole_shape_operands, _whole_shape_type, _whole_shape_var,
     _broadcast_clash, _broadcast_columns, _settle_broadcast,
 )
@@ -316,6 +316,9 @@ def inplace_method_hook(ctx: MethodContext) -> Type:
     args = _positional_actuals(ctx, 1)
     if args is None:
         return ctx.default_return_type
+    lhs_ts, rhs_ts = _unpack_dims(ctx.type), _unpack_dims(args[0])
+    if lhs_ts is not None and rhs_ts is not None and _report_shifted_unpack(ctx, lhs_ts, rhs_ts):
+        return _checked_stub_type(ctx)
     # Issue 329: a target with an `int` axis keeps its known axes checked.
     lhs = _ndarray_parts(ctx.type) or _known_rank_parts(ctx.type)
     if lhs is None:
@@ -426,6 +429,8 @@ def _broadcast_dims_unpack(
         if message is not None:
             ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST)
             return None
+        if dims is None:
+            _report_shifted_unpack(ctx, p1 + [u1] + s1, p2 + [u2] + s2)
         return dims
     sel, other = (sa, right) if sa is not None else (sb, left)
     assert sel is not None
@@ -755,6 +760,7 @@ def _broadcast_shapes(
             ctx.api.fail(f"{op} shapes disagree: {message}", ctx.context, code=NUMTY_BROADCAST)
             return None
         if merged is None:
+            _report_shifted_unpack(ctx, dims, other)
             return None
         dims = merged
     return dims

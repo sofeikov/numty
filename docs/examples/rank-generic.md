@@ -41,4 +41,15 @@ front), an index reaching into `*Ts` itself, reducing over `*Ts` itself,
 mixing different `Ts` declarations, explicit transpose axes, a `-1`
 that would absorb `*Ts` — bails out instead of guessing. A lone integer
 array or boolean mask on the known prefix gathers in place
-(`frames[idx]` on `(total, *Ts)` is `(K, *Ts)`).
+(`frames[idx]` on `(total, *Ts)` is `(K, *Ts)`), and so does one block
+of index arrays and integers right after a leading ellipsis
+(`c[..., ii, ii]` on `(*Ts, K, K)` is `(*Ts, K)`). `einsum` reads `*Ts`
+inside `...` when every operand has the same dims there
+(`"...j,...k->...jk"` on `(*Ts, K)` is `(*Ts, K, K)`). Two operands
+over one `*Ts` with different counts of axes after it (`(*Ts,)` against
+`(*Ts, K)`, a forgotten `[..., np.newaxis]`) are the `[numty-names]`
+report: the pair runs only for some batch shapes, as `(B,)` against
+`(B, K)` runs only when `B` and `K` agree. With the code off the result
+has an unknown rank and keeps its dtype. A bare `shape: tuple[*Ts]` fits
+`np.zeros`, `np.ones`, `np.empty`, `np.full` and `reshape`, with or
+without more sizes (`np.zeros(shape + (k, k))` is `(*Ts, K, K)`).

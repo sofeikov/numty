@@ -14,11 +14,11 @@ from mypy.subtypes import is_same_type
 
 from collections.abc import Sequence
 
-from ._errors import NUMTY_BROADCAST, _swallowed
+from ._errors import NUMTY_BROADCAST, NUMTY_NAMES, _swallowed
 from ._rules import Doubt, Known, Refused, _sr
 from ._types import (
-    _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _report_mask_names, _report_names, _rule_dim,
-    _rule_size,
+    _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _names_enabled, _report_mask_names, _report_names,
+    _rule_dim, _rule_size,
 )
 from ._forms import _DivForm, _forms_provably_ne, _LinForm
 from ._dtypes import _NO_LOOP, _promote_many, _promote_strong, _promote_weak, _ufunc_dtype
@@ -27,8 +27,8 @@ from ._types import (
     _named_size, _ndarray_parts, _ndarray_type, _same_own_size, _unpack_shape,
 )
 from ._reshape import (
-    _construct_datetime_dtype, _construct_dtype, _datetime_kind, _dims_str, _dtype_fullname, _known_rank_parts,
-    _promote_dtypes, _scalar_key,
+    _any_rank_type, _construct_datetime_dtype, _construct_dtype, _datetime_kind, _dims_str, _dtype_fullname,
+    _known_rank_parts, _promote_dtypes, _scalar_key,
 )
 from ._builders import _default_dtype, _scalar_ret_name, _scalar_spec
 from ._reshape import _is_numpy_scalar
@@ -557,8 +557,6 @@ def _merge_unpack_dims(
     """
     if not _same_unpack(u1, u2):
         return None, None
-    if len(s1) != len(s2):
-        return None, None
     full = f"{_dims_str(p1 + [u1] + s1)} vs {_dims_str(p2 + [u2] + s2)}"
     suf: list[int | Type] = []
     for k, (x, y) in enumerate(zip(reversed(s1), reversed(s2))):
@@ -566,6 +564,8 @@ def _merge_unpack_dims(
         if message is not None or merged is None:
             return None, message
         suf.append(merged)
+    if len(s1) != len(s2):
+        return None, None
     suf.reverse()
     shared = min(len(p1), len(p2))
     pre: list[int | Type] = []
@@ -578,6 +578,76 @@ def _merge_unpack_dims(
     pre.reverse()
     dims = p1[: len(p1) - shared] + p2[: len(p2) - shared] + pre + [u1] + suf
     return dims, None
+
+
+def _split_at_unpack(dims: Sequence[int | Type]) -> tuple[UnpackType, list[int | Type]] | None:
+    """The one `*Ts` of a shape and the sizes after it, else None."""
+    at = [k for k, d in enumerate(dims) if isinstance(d, UnpackType)]
+    if len(at) != 1:
+        return None
+    unpack = dims[at[0]]
+    assert isinstance(unpack, UnpackType)
+    return unpack, list(dims[at[0] + 1:])
+
+
+def _shifted_unpack(a: Sequence[int | Type], b: Sequence[int | Type]) -> bool:
+    """Whether two shapes hold one TypeVarTuple with different counts of sizes after it (issue 411)."""
+    sa, sb = _split_at_unpack(a), _split_at_unpack(b)
+    return sa is not None and sb is not None and _same_unpack(sa[0], sb[0]) and len(sa[1]) != len(sb[1])
+
+
+def _unpack_dims(tp: Type) -> list[int | Type] | None:
+    """The sizes of an array type holding `*Ts`, else None."""
+    split = _unpack_shape(tp)
+    if split is None:
+        return None
+    (prefix, unpack, suffix), _ = split
+    return prefix + [unpack] + suffix
+
+
+def _shifted_unpack_pair(left: Type, right: Type) -> bool:
+    """`_shifted_unpack` of two array types."""
+    a, b = _unpack_dims(left), _unpack_dims(right)
+    return a is not None and b is not None and _shifted_unpack(a, b)
+
+
+def _report_shifted_unpack(
+    ctx: FunctionContext | MethodContext, a: Sequence[int | Type], b: Sequence[int | Type]
+) -> bool:
+    """The `[numty-names]` report for `(*Ts,)` against `(*Ts, K)` (issue 411); True for such a pair.
+
+    Right-aligned, the extra axes after `*Ts` on one side meet the end
+    of `*Ts` on the other, and `*Ts` meets itself that many axes off.
+    numpy runs it only for some batch shapes (none, or one whose last
+    size is K or 1). A function generic in `*Ts` has to work for every
+    batch shape, as one generic in N and K has to work when they
+    differ, so this is the report for `(B,)` against `(B, K)`. The rank
+    of the result is unknown to the caller either way.
+    """
+    if not _shifted_unpack(a, b):
+        return False
+    if not _names_enabled(ctx):
+        return True
+    sa, sb = _split_at_unpack(a), _split_at_unpack(b)
+    assert sa is not None and sb is not None
+    unpack, short = sa if len(sa[1]) < len(sb[1]) else sb
+    longer = sb[1] if len(sa[1]) < len(sb[1]) else sa[1]
+    off = len(longer) - len(short)
+    extra = longer[off - 1]
+    shapes = f"(shapes {_dims_str(list(a))} vs {_dims_str(list(b))})"
+    if isinstance(extra, int):
+        axes = "axis" if off == 1 else "axes"
+        message = (
+            f"broadcast at trailing axis {len(short) + off} {shapes}: "
+            f"{_dim_str(unpack)} meets itself {off} {axes} off"
+        )
+    else:
+        message = (
+            f"broadcast at trailing axis {len(short)} {shapes}: "
+            f"the last axis of {_dim_str(unpack)} and {_dim_str(extra)} are different names"
+        )
+    ctx.api.fail(message, ctx.context, code=NUMTY_NAMES)
+    return True
 
 
 def _solve_broadcast_scalar(
@@ -641,18 +711,19 @@ def _solve_broadcast_unpack(
         if message is not None:
             ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST)
             return ctx.default_return_type
-        if dims is None:
-            return ctx.default_return_type
         name = _promote_dtypes(dtype_a, dtype_b)
         if name is None:
-            return _ndarray_type(ctx, dims, _default_dtype(ctx))
-        if name == _dtype_fullname(dtype_a):
-            return _ndarray_type(ctx, dims, dtype_a)
-        if name == _dtype_fullname(dtype_b):
-            return _ndarray_type(ctx, dims, dtype_b)
-        dtype = _construct_dtype(ctx, name)
-        if dtype is None:
-            return _ndarray_type(ctx, dims, _default_dtype(ctx))
+            dtype = _default_dtype(ctx)
+        elif name == _dtype_fullname(dtype_a):
+            dtype = dtype_a
+        elif name == _dtype_fullname(dtype_b):
+            dtype = dtype_b
+        else:
+            dtype = _construct_dtype(ctx, name) or _default_dtype(ctx)
+        if dims is None:
+            if _report_shifted_unpack(ctx, p1 + [u1] + s1, p2 + [u2] + s2):
+                return _any_rank_type(ctx, dtype)
+            return ctx.default_return_type
         return _ndarray_type(ctx, dims, dtype)
     sel, other = (sa, right) if sa is not None else (sb, left)
     assert sel is not None

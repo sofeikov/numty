@@ -11920,3 +11920,33 @@ def test_union_formula_formal_catch() -> None:
             "  [numty-callsite]"
         ],
     }, result.stdout
+
+
+def test_ts_batch_axes_shifted_against_themselves_are_reported() -> None:
+    # Issue 411: `(*Ts,)` against `(*Ts, K)` runs only for some batch
+    # shapes, so it is the names report, as `(B,)` against `(B, K)` is;
+    # one error per line, without mypy's `[operator]` or `[arg-type]`.
+    result = run_mypy(FIXTURES / "bad_ts_batch_axes.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [14, 15, 16, 17, 18, 19, 20], result.stdout
+    for line in errors:
+        assert len(errors[line]) == 1 and "[numty-names]" in errors[line][0], result.stdout
+    assert "the last axis of *Ts and K are different names" in errors[14][0], result.stdout
+    assert "*Ts meets itself 1 axis off" in errors[15][0], result.stdout
+    assert "einsum label 'j'" in errors[20][0], result.stdout
+    off = run_mypy(FIXTURES / "bad_ts_batch_axes.py", flags=("--disable-error-code", "numty-names"))
+    assert off.returncode == 0, off.stdout
+
+
+def test_ts_batch_axes_from_builders_reshape_einsum_and_index_arrays() -> None:
+    # Issue 411: a bare `shape: tuple[*Ts]` fits the builders and reshape
+    # with no `[type-var]` or `[arg-type]`; einsum reads `*Ts` inside
+    # `...`; index arrays after a leading `...` gather in place.
+    result = run_mypy(FIXTURES / "ts_batch_axes_ok.py")
+    assert result.returncode == 0, result.stdout
+    kk = f'"{_ND}[tuple[*Ts, K, K], {_F64}]"'
+    k = f'"{_ND}[tuple[*Ts, K], {_F64}]"'
+    assert reveals_by_line(result) == {
+        13: kk, 14: f'"{_ND}[tuple[*Ts], {_F64}]"', 15: k, 16: k, 17: k, 18: k, 19: kk, 20: k, 21: k, 22: kk,
+    }, result.stdout

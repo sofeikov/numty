@@ -12,7 +12,7 @@ from ._errors import (
 )
 from ._types import (
     _dim_eq, _dim_str, _dims_provably_ne, _mask_counts_differ, _named_sizes_differ, _names_enabled,
-    _ndarray_parts, _ndarray_type, _report_mask_names, _report_names,
+    _ndarray_parts, _ndarray_type, _parts_or_unpack, _report_mask_names, _report_names,
 )
 from ._reshape import (
     _all_positionals_expanded, _dims_str, _formal_pair, _is_plain_int, _known_rank_parts, _promote_all,
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 # Runtime-only (bodies check isinstance / read arg kinds).
 from mypy.nodes import ARG_NAMED, ARG_POS, ARG_STAR, CallExpr, StrExpr
-from mypy.types import AnyType, CallableType, Type, TypeOfAny, get_proper_type
+from mypy.types import AnyType, CallableType, Type, TypeOfAny, TypeVarTupleType, UnpackType, get_proper_type
 
 
 def _open_size(d: int | Type) -> bool:
@@ -73,7 +73,7 @@ def einsum_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
     parts: list[tuple[list[int | Type], Type]] = []
     for tp, _ in pairs[1:]:
-        part = _ndarray_parts(tp) or _known_rank_parts(tp)
+        part = _ndarray_parts(tp) or _known_rank_parts(tp) or _parts_or_unpack(tp)
         if part is None:
             return ctx.default_return_type
         parts.append(part)
@@ -92,6 +92,16 @@ def einsum_function_hook(ctx: FunctionContext) -> Type:
         scalar = _scalar_of_dtype(dtype)
         return scalar if scalar is not None else ctx.default_return_type
     return _ndarray_type(ctx, out_dims, dtype)
+
+
+def _same_ts_dims(a: list[int | Type], b: list[int | Type]) -> bool:
+    """Whether two lists of sizes are the same, `*Ts` matched by its TypeVarTuple."""
+    def same(x: int | Type, y: int | Type) -> bool:
+        if isinstance(x, UnpackType) and isinstance(y, UnpackType):
+            tx, ty = get_proper_type(x.type), get_proper_type(y.type)
+            return isinstance(tx, TypeVarTupleType) and isinstance(ty, TypeVarTupleType) and tx.fullname == ty.fullname
+        return not isinstance(x, UnpackType) and not isinstance(y, UnpackType) and _dim_eq(x, y)
+    return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
 
 
 def _einsum_solve(
@@ -130,6 +140,10 @@ def _einsum_solve(
         if parsed is None:
             return None, None
         pre, post, has_ell = parsed
+        ts_at = [k for k, d in enumerate(dims) if isinstance(d, UnpackType)]
+        if ts_at and not (has_ell and len(pre) <= ts_at[0] < len(dims) - len(post)):
+            # `*Ts` is read only inside the ellipsis (issue 411).
+            return None, None
         if has_ell:
             if len(dims) < len(pre) + len(post):
                 return None, (
@@ -214,6 +228,12 @@ def _einsum_solve(
                     undecided = True
             bound_labels_seen.add(label)
     broadcast: list[int | Type] | None = None
+    if any(isinstance(d, UnpackType) for edims in ell_inputs for d in edims):
+        # Ellipsis dims holding `*Ts` (issue 411): the same dims in every
+        # operand, `...` over `(*Ts, K)` and `(*Ts, K, K)`, else no answer.
+        if not all(_same_ts_dims(ell_inputs[0], edims) for edims in ell_inputs[1:]):
+            return None, None
+        ell_inputs = ell_inputs[:1]
     for edims in ell_inputs:
         if broadcast is None:
             broadcast = edims
@@ -268,18 +288,26 @@ def _einsum_names_clash(ctx: FunctionSigContext, operand_exprs: list[Expression]
     """Whether the function hook makes the names report (issue 326).
 
     One label over two different names (`ij,jk` on (M, K) and (M, K)),
-    with `numty-names` on. Ellipsis terms and anything unreadable: no.
+    with `numty-names` on; the labels around an ellipsis too (`...j`
+    on `(*Ts, K)`, issue 411). Anything unreadable: no.
     """
     if not _names_enabled(ctx):
         return False
     label_size: dict[str, int | Type] = {}
     for expr, term in zip(operand_exprs, terms):
         tp = ctx.api.get_expression_type(expr)
-        part = _ndarray_parts(tp) or _known_rank_parts(tp)
+        part = _ndarray_parts(tp) or _known_rank_parts(tp) or _parts_or_unpack(tp)
         parsed = _parse_einsum_term(term)
-        if part is None or parsed is None or parsed[2] or len(parsed[0]) != len(part[0]):
+        if part is None or parsed is None:
             return False
-        for label, size in zip(parsed[0], part[0]):
+        pre, post, has_ell = parsed
+        dims = part[0]
+        if len(dims) < len(pre) + len(post) or (not has_ell and len(pre) != len(dims)):
+            return False
+        bound = list(zip(pre, dims)) + list(zip(post, dims[len(dims) - len(post):]))
+        if any(isinstance(size, UnpackType) for _, size in bound):
+            return False
+        for label, size in bound:
             known = label_size.setdefault(label, size)
             if _named_sizes_differ(known, size) or _mask_counts_differ(known, size):
                 return True
@@ -321,7 +349,7 @@ def _einsum_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
             except Exception:
                 _swallowed(ctx, "_einsum_signature_hook")
                 return ctx.default_signature
-            part = _ndarray_parts(tp) or _known_rank_parts(tp)
+            part = _ndarray_parts(tp) or _known_rank_parts(tp) or _parts_or_unpack(tp)
             if part is None:
                 return ctx.default_signature
             shapes.append(list(part[0]))

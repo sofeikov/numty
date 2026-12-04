@@ -11,11 +11,14 @@ from collections.abc import Sequence
 
 from mypy.expandtype import expand_type
 from mypy.maptype import map_instance_to_supertype
-from mypy.nodes import ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, Expression, ListExpr, StarExpr, TupleExpr
+from mypy.nodes import (
+    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, CallExpr, Expression, IntExpr, ListExpr, StarExpr,
+    TupleExpr,
+)
 from mypy.plugin import FunctionSigContext, MethodSigContext
 from mypy.typeops import get_all_type_vars
 from mypy.types import (
-    AnyType, CallableType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny,
     TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
 
@@ -27,8 +30,8 @@ from ._exprs import (
     _lookup_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
 )
 from ._types import (
-    INT_FULLNAME, NDARRAY_FULLNAME, _dim_value, _has_unknown_shape, _optional_members, _parts_or_unpack,
-    _union_members,
+    INT_FULLNAME, NDARRAY_FULLNAME, TUPLE_FULLNAME, _dim_value, _free_unpack, _has_unknown_shape, _is_int_tuple,
+    _optional_members, _parts_or_unpack, _union_members,
 )
 
 
@@ -1540,3 +1543,63 @@ def _substitute_return_exprs(
     except Exception:
         _swallowed(ctx, "_substitute_return_exprs")
         return None
+
+
+# Functions whose shape argument is read whole (issue 411), by position.
+TS_SHAPE_FUNCTIONS = {
+    "numpy._core.multiarray.zeros": 0,
+    "numpy._core.multiarray.empty": 0,
+    "numpy._core.numeric.ones": 0,
+    "numpy._core.numeric.full": 0,
+    "numpy._core.fromnumeric.reshape": 1,
+}
+
+
+def _relax_free_unpack(ctx: FunctionSigContext | MethodSigContext, position: int) -> FunctionLike | None:
+    """The signature for a shape that holds a bare `tuple[*Ts]` (issue 411), else None.
+
+    `shape: tuple[*Ts]` keeps the TypeVarTuple's `tuple[object, ...]`
+    bound, so `np.zeros(shape + (k, k))` broke the stubs' `tuple[int,
+    ...]` bound on the shape (`[type-var]`) and `x.reshape(shape + (k,))`
+    their `Sequence[SupportsIndex]` (`[arg-type]`), though every member
+    of a shape is an int. For such a call both are widened to accept
+    it; the function hook gives the result as for any other shape.
+    """
+    sig = ctx.default_signature
+    call = ctx.context
+    if not isinstance(sig, CallableType) or not isinstance(call, CallExpr) or len(call.args) <= position:
+        return None
+    if call.arg_kinds[position] != ARG_POS:
+        return None
+    expr = call.args[position]
+    if isinstance(expr, IntExpr) or (
+        isinstance(expr, TupleExpr) and not any(isinstance(item, StarExpr) for item in expr.items)
+    ):
+        return None
+    if not _free_unpack(ctx.api.get_expression_type(expr)):
+        return None
+    loose = AnyType(TypeOfAny.special_form)
+    any_tuple = ctx.api.named_generic_type(TUPLE_FULLNAME, [loose])
+    variables = [
+        v.copy_modified(upper_bound=any_tuple) if isinstance(v, TypeVarType) and _is_int_tuple(v.upper_bound) else v
+        for v in sig.variables
+    ]
+
+    def index_sequence(tp: Type) -> bool:
+        proper = get_proper_type(tp)
+        if not (isinstance(proper, Instance) and proper.type.fullname == "typing.Sequence" and proper.args):
+            return False
+        item = get_proper_type(proper.args[0])
+        return isinstance(item, Instance) and item.type.fullname == "typing.SupportsIndex"
+
+    arg_types = [loose if index_sequence(tp) else tp for tp in sig.arg_types]
+    return sig.copy_modified(variables=variables, arg_types=arg_types)
+
+
+def ts_shape_signature_hook(ctx: FunctionSigContext, position: int) -> FunctionLike:
+    """`_relax_free_unpack` for the functions of TS_SHAPE_FUNCTIONS."""
+    try:
+        return _relax_free_unpack(ctx, position) or ctx.default_signature
+    except Exception:
+        _swallowed(ctx, "ts_shape_signature_hook")
+        return ctx.default_signature

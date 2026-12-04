@@ -275,9 +275,10 @@ quiet, where it is approximate, and what to write instead.
 - Rank-polymorphic helpers (`(..., 2)` → `...`) spell the shape
     through `FlexArray` with one `*Ts` signature: each signature carries
     two `type: ignore[type-var]` notes (the `tuple[int, ...]` stub bound
-    cannot see through an unsolved `*Ts`), as does each builder fed a
-    `*Ts` slice (`np.zeros((n, *x.shape[1:]))`), while bodies and call
-    sites check fully. The familiar heads need none of these: they mark
+    cannot see through an unsolved `*Ts`), while bodies and call
+    sites check fully. A builder or `reshape` fed a `*Ts` shape
+    (`np.zeros((n, *x.shape[1:]))`, `np.zeros(shape + (k,))` with
+    `shape: tuple[*Ts]`) needs none. The familiar heads need none of these: they mark
     their `*Ts` int-only. mypy itself rejects `shape[1:]` on a bare
     `(*Ts,)` (ambiguous variadic slice); name the leading axis. A provable `*Ts` error may draw the stubs' own echo next
     to ours (an `[index]` complaint on unpack shapes); ours names the

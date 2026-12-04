@@ -42,7 +42,9 @@ from ._dtypes import (
 from ._types import (
     _fold_dim_expr, _has_unknown_shape,
 )
-from ._types import _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _union_dim_int
+from ._types import (
+    _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _reshape_to_unpack, _union_dim_int,
+)
 from collections.abc import (
     Iterator,
 )
@@ -348,6 +350,9 @@ def _solve_reshape(
     from numty_plugin import _materialize_dim, _fresh_unknown
 
     pairs = _reshape_list_target(ctx, pairs)
+    to_unpack = _reshape_to_unpack(ctx, old, pairs)
+    if to_unpack is not None:
+        return to_unpack
     if pairs and _is_unsized_tuple(pairs[0][0]):
         # `reshape(b.shape)` with `b.shape` of unknown length (an
         # untracked operand, issue 353): the rank is unknown too. The
