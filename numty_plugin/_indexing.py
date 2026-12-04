@@ -367,6 +367,34 @@ def flatnonzero_mask_hook(ctx: FunctionContext) -> Type:
     return flatnonzero_function_hook(ctx, count)
 
 
+def extract_function_hook(ctx: FunctionContext) -> Type:
+    """`np.extract(condition, arr)`: arr's entries where condition holds, 1-D, in arr's dtype.
+
+    numpy takes the raveled arr at the nonzero positions of the raveled
+    condition. A boolean mask variable gives the count `arr[keep]` and
+    `np.flatnonzero(keep)` have (issue #288); any other condition gives a
+    fresh unknown. A condition or arr that is not an array keeps the
+    stubs' answer.
+    """
+    from numty_plugin import _fresh_unknown
+    try:
+        cond, arr = _formal_pair(ctx, "condition"), _formal_pair(ctx, "arr")
+        cond_parts = None if cond is None else _ndarray_parts(cond[0])
+        arr_parts = None if arr is None else _ndarray_parts(arr[0])
+        if cond is None or cond_parts is None or arr_parts is None:
+            return ctx.default_return_type
+        count: Type | None = None
+        if isinstance(cond[1], NameExpr) and _dtype_base(cond_parts[1]) == "b":
+            key = _mask_var_key(ctx, cond[1])
+            if key is not None:
+                count = _fresh_mask_count(ctx, key, _mask_repeats(ctx, cond[1]))
+        size = count if count is not None else _fresh_unknown(ctx, "extract", 0)
+        return _ndarray_type(ctx, [size], arr_parts[1])
+    except Exception:
+        _swallowed(ctx, "extract_function_hook")
+        return ctx.default_return_type
+
+
 def _take_indices(
     pair: tuple[Type, Expression | None],
 ) -> tuple[list[int | Type] | None, bool]:
