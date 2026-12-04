@@ -1,5 +1,6 @@
 """_interp.py — np.interp (issue 406) and np.digitize, answers shaped like the
-query points `x`; np.trapezoid, which integrates sampled values along an axis.
+query points `x`; np.histogram_bin_edges; np.trapezoid, which integrates
+sampled values along an axis.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -8,7 +9,7 @@ from __future__ import annotations
 
 from mypy.nodes import Expression
 from mypy.plugin import FunctionContext
-from mypy.types import Instance, LiteralType, Type, get_proper_type
+from mypy.types import Instance, LiteralType, TupleType, Type, get_proper_type
 
 from ._errors import NUMTY_SHAPE
 from ._types import _dim_eq, _dims_provably_ne, _ndarray_parts, _ndarray_type, _report_names
@@ -18,6 +19,7 @@ from ._reshape import (
 )
 from ._linalg import _dtype_base, _kind_of, _maybe_scalar, _scalar_of_dtype
 from ._reductions import _promoted_result_type
+from ._ops import histogram_function_hook
 
 _NUMERIC = ("b", "i", "u", "f", "c")
 
@@ -81,6 +83,19 @@ def digitize_function_hook(ctx: FunctionContext) -> Type:
     if not dims or dtype is None or (bins_parts is not None and len(bins_parts[0]) != 1):
         return ctx.default_return_type
     return _ndarray_type(ctx, dims, dtype)
+
+
+def histogram_bin_edges_function_hook(ctx: FunctionContext) -> Type:
+    """np.histogram_bin_edges(a, bins): np.histogram's edges, read the same way.
+
+    A count of bins gives one edge more, in a's float dtype (float64 for
+    integer or bool data); an array of edges keeps its own length and
+    dtype. A string `bins` ("auto", "fd", ...) keeps the stubs' answer.
+    """
+    answer = get_proper_type(histogram_function_hook(ctx))
+    if isinstance(answer, TupleType) and len(answer.items) == 2:
+        return answer.items[1]
+    return ctx.default_return_type
 
 
 def _python_number(pair: tuple[Type, Expression | None]) -> bool:

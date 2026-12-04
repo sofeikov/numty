@@ -4077,6 +4077,23 @@ def test_linalg_diagonal_and_trace_use_the_last_two_axes() -> None:
     assert _run_fixture("linalg_diagonal_trace.py") == ["(2, 3) int64"]
 
 
+def test_histogram_bin_edges_is_histograms_edges() -> None:
+    # np.histogram_bin_edges was `ndarray[Any, Any]`: it is np.histogram's
+    # edges, read the same way. A string `bins` keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "histogram_bin_edges_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[Literal[11]], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[17]], {f32}]"',
+        16: f'"{_ND}[tuple[Literal[6]], {_F64}]"',
+        17: f'"{_ND}[tuple[B], {_F64}]"',
+        18: f'"{_ND}[tuple[B+1], {_F64}]"',
+        19: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("histogram_bin_edges_shape.py") == ["(11,) float64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
