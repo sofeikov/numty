@@ -309,6 +309,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
                     "eigvalsh",
                     "inv",
                     "lstsq",
+                    "matrix_norm",
                     "matrix_power",
                     "norm",
                     "pinv",
@@ -318,6 +319,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
                     "svd",
                     "svdvals",
                     "tensorsolve",
+                    "vector_norm",
                 )
             },
         },

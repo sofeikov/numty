@@ -138,6 +138,9 @@ swapped for the index shape; literal indices past the axis error unless
 `dot` with a scalar or 0-d operand is multiplication (`np.dot(B, 0)` and
 `B.dot(0)` keep `B`'s shape), and
 `linalg.norm` with an explicit `ord` needs one or two reduced axes.
+`linalg.matrix_norm` reduces the last two axes and `linalg.vector_norm`
+reduces `axis` (every axis by default), both in the real dtype, with
+`keepdims=True` keeping the reduced axes as 1.
 `linalg.det` and `linalg.slogdet` keep an `int` batch axis: `(int, N, N)` gives `(int,)`.
 `kron` multiplies the aligned dims, symbolic ones too (`(a, a)` kron
 `(b, b)` is `(a*b, a*b)`; an `int` size gives `?U`).

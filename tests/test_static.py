@@ -4010,6 +4010,31 @@ def test_svdvals_is_svd_without_uv() -> None:
     assert _run_fixture("svdvals_shape.py") == ["(3,) float32"]
 
 
+def test_matrix_norm_and_vector_norm_reduce_their_axes() -> None:
+    # Both were the stubs' Any for numty arrays. matrix_norm reduces the
+    # last two axes and vector_norm reduces `axis` (all by default), in
+    # the real dtype. A 1-D matrix_norm and an axis out of range keep the
+    # stubs' answer, with no report.
+    result = run_mypy(FIXTURES / "matrix_vector_norm.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        15: '"numpy.float64"',
+        16: f'"{_ND}[tuple[B], {f32}]"',
+        17: f'"{_ND}[tuple[B, Literal[1], Literal[1]], {f32}]"',
+        18: '"numpy.float64"',
+        19: '"numpy.floating[numpy._typing._nbit_base._32Bit]"',
+        20: '"numpy.float64"',
+        21: f'"{_ND}[tuple[B, K], {f32}]"',
+        22: f'"{_ND}[tuple[K], {f32}]"',
+        23: f'"{_ND}[tuple[Literal[1], Literal[1]], {_F64}]"',
+        24: f'"{_ND}[tuple[K], {_F64}]"',
+        25: '"Any"',
+        26: '"Any"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("matrix_vector_norm.py") == ["(2,) (2, 1, 1) float32", "(2, 4) (4,) ()"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
