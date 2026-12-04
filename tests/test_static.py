@@ -4274,6 +4274,23 @@ def test_vecdot_matvec_vecmat_are_matmul_with_a_row_or_a_column() -> None:
     assert _run_fixture("vecdot_shapes.py") == ["(2,) (4, 2) (3,)"]
 
 
+def test_i0_keeps_the_shape_typed_as_sinc() -> None:
+    # np.i0 was `Any` for numty arrays: x's shape, float dtypes kept,
+    # float64 for integer and bool input, as np.sinc gives.
+    result = run_mypy(FIXTURES / "i0_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    f16 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._16Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[N], {f32}]"',
+        16: f'"{_ND}[tuple[N, K], {_F64}]"',
+        17: f'"{_ND}[tuple[N], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[2], Literal[3]], {f16}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("i0_shape.py") == ["float64 float32 (2, 3)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
