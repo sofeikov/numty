@@ -65,13 +65,13 @@ def fft_function_hook(ctx: FunctionContext) -> Type:
     return _ndarray_type(ctx, out, _complex_dtype(ctx, dtype))
 
 
-def irfft_function_hook(ctx: FunctionContext) -> Type:
-    """np.fft.irfft: n points on the axis (default 2*(m-1)), real dtype.
+def irfft_function_hook(ctx: FunctionContext, op: str = "irfft") -> Type:
+    """np.fft.irfft and np.fft.hfft: n points on the axis (default 2*(m-1)), real dtype.
 
-    The stubs keep the input's shape and answer float64 whatever comes
-    in. numpy returns float32 for float32/complex64 input and float16
-    for float16; everything else is float64. A symbolic axis without n
-    stays with the stubs.
+    hfft is irfft of the conjugate. The stubs keep the input's shape and
+    answer float64 whatever comes in. numpy returns float32 for
+    float32/complex64 input and float16 for float16; everything else is
+    float64. A symbolic axis without n stays with the stubs.
     """
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -84,7 +84,7 @@ def irfft_function_hook(ctx: FunctionContext) -> Type:
     if parsed is None:
         return ctx.default_return_type
     n, axis = parsed
-    target = _check_axis(ctx, "irfft axis", axis, dims)
+    target = _check_axis(ctx, f"{op} axis", axis, dims)
     if target is None:
         return ctx.default_return_type
     out = list(dims)
@@ -96,7 +96,7 @@ def irfft_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
         if m < 2:
             ctx.api.fail(
-                f"irfft of {m} point{'s' if m != 1 else ''} along axis {target} has no "
+                f"{op} of {m} point{'s' if m != 1 else ''} along axis {target} has no "
                 f"output points (2*(m-1) = 0); pass n= (shape {_dims_str(dims)})",
                 ctx.context,
                 code=NUMTY_SHAPE,
@@ -154,7 +154,8 @@ def _rfft_solve(
     return _ndarray_type(ctx, out, _complex_dtype(ctx, dtype))
 
 
-def rfft_function_hook(ctx: FunctionContext) -> Type:
+def rfft_function_hook(ctx: FunctionContext, op: str = "rfft") -> Type:
+    """np.fft.rfft and np.fft.ihfft (the conjugate of rfft): n//2+1 complex points on the axis."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
@@ -162,7 +163,7 @@ def rfft_function_hook(ctx: FunctionContext) -> Type:
     if parsed is None:
         return ctx.default_return_type
     n, axis = parsed
-    return _rfft_solve(ctx, "rfft", pairs[0][0], axis, n)
+    return _rfft_solve(ctx, op, pairs[0][0], axis, n)
 
 
 def _fft_axis_n(ctx: FunctionContext) -> tuple[int | None, int] | None:

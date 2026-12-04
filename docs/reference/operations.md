@@ -237,6 +237,8 @@ is not a Python float keeps the stubs' answer), `i0` keeps the shape (float
 dtypes stay, integer and bool input gives float64, as for `sinc`),
 `convolve`/`correlate`
 compute full/valid/same lengths (empty operands error). The fft family tracks complex dtypes — `rfft` halves (`N//2+1`),
+`ihfft` has `rfft`'s shape and dtype and `hfft` `irfft`'s (`n`, or
+`2*(m-1)` for a literal `m`, in the real dtype),
 `fftn`/`rfftn` apply `s` over `axes` with trailing alignment; bad axes and
 non-positive sizes error. `fftfreq(n)` is `(n,)` and `rfftfreq(n)` is
 `(n//2+1,)`, the size `rfft` gives an `n`-long axis, so
