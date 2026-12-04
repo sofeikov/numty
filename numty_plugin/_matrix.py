@@ -1,5 +1,6 @@
 """_matrix.py — square-matrix builders and readers on symbolic shapes:
-eye/identity, diag/diagonal, outer and cov (issue #330). Top-level
+eye/identity, diag/diagonal (and linalg.diagonal/trace), outer and cov
+(issue #330). Top-level
 imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS). A function-local facade import is used only for a monkeypatch
 seam (_LAZY_SEAMS).
@@ -20,7 +21,8 @@ from ._reshape import (
 from ._builders import _builder_shape, _explicit_dtype, _fold_single, _named_dtype, _unknown_dtype
 from ._matmul import _matmul_promoted, _two_arrays
 from ._matmul import outer_function_hook as _outer_literal_hook
-from ._reductions import _flatten_total_dim, _promoted_result_type
+from ._linalg import _maybe_scalar
+from ._reductions import _flatten_total_dim, _promoted_result_type, _reduction_out_dtype
 from ._ops import _hook_pair, _rank_check_hook
 
 
@@ -367,4 +369,55 @@ def cov_function_hook(ctx: FunctionContext) -> Type:
         return _ndarray_type(ctx, [size, size], out_dtype)
     except Exception:
         _swallowed(ctx, "cov_function_hook")
+        return ctx.default_return_type
+
+
+def _last_two_axes(ctx: FunctionContext) -> tuple[list[int | Type], Type, int] | None:
+    """The sizes, dtype and literal `offset` of linalg.diagonal/trace's `x`, else None.
+
+    Rank below 2 (numpy raises) and an offset that is not a literal int
+    are None, so the stubs answer without a report: a report would fail
+    every overload candidate.
+    """
+    pairs = _all_positionals(ctx)
+    parts = _ndarray_parts(pairs[0][0]) if pairs else None
+    offset = _int_or_none(_formal_pair(ctx, "offset"))
+    if parts is None or len(parts[0]) < 2 or isinstance(offset, (str, bool)):
+        return None
+    return list(parts[0]), parts[1], offset or 0
+
+
+def linalg_diagonal_function_hook(ctx: FunctionContext) -> Type:
+    """np.linalg.diagonal(x, offset=0): the diagonals of the last two axes.
+
+    The batch axes stay and the diagonal's length follows them, as for
+    np.diagonal(x, offset, axis1=-2, axis2=-1).
+    """
+    try:
+        found = _last_two_axes(ctx)
+        if found is None:
+            return ctx.default_return_type
+        dims, dtype, k = found
+        return _ndarray_type(ctx, [*dims[:-2], _diagonal_length(ctx, "diagonal", dims[-2], dims[-1], k)], dtype)
+    except Exception:
+        _swallowed(ctx, "linalg_diagonal_function_hook")
+        return ctx.default_return_type
+
+
+def linalg_trace_function_hook(ctx: FunctionContext) -> Type:
+    """np.linalg.trace(x, offset=0): one sum per matrix of the last two axes.
+
+    The batch axes stay (a scalar for one matrix), in sum's dtype. A
+    `dtype=` keeps the stubs' answer.
+    """
+    try:
+        found = _last_two_axes(ctx)
+        dtype_pair = _formal_pair(ctx, "dtype")
+        if found is None or (dtype_pair is not None and not _is_none_type(dtype_pair[0])):
+            return ctx.default_return_type
+        dims, dtype, _ = found
+        out = _reduction_out_dtype(ctx, "sum", dtype)
+        return ctx.default_return_type if out is None else _maybe_scalar(ctx, dims[:-2], out)
+    except Exception:
+        _swallowed(ctx, "linalg_trace_function_hook")
         return ctx.default_return_type

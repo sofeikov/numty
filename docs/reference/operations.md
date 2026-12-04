@@ -142,6 +142,9 @@ swapped for the index shape; literal indices past the axis error unless
 reduces `axis` (every axis by default), both in the real dtype, with
 `keepdims=True` keeping the reduced axes as 1.
 `linalg.det` and `linalg.slogdet` keep an `int` batch axis: `(int, N, N)` gives `(int,)`.
+`linalg.diagonal` and `linalg.trace` work on the last two axes, where
+`np.diagonal` and `np.trace` take the first two: `(B, N, N)` gives `(B, N)`
+and `(B,)`, the trace in `sum`'s dtype.
 `kron` multiplies the aligned dims, symbolic ones too (`(a, a)` kron
 `(b, b)` is `(a*b, a*b)`; an `int` size gives `?U`).
 A union operand of `dot` or `matmul` solves per member, as `@` does: a
