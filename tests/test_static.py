@@ -4308,6 +4308,24 @@ def test_unique_values_is_unique() -> None:
     assert _run_fixture("unique_values_shape.py") == ["(3,) int16"]
 
 
+def test_concat_is_concatenate() -> None:
+    # np.concat (`concat = concatenate` in the stubs) is reported under its
+    # own name, numpy.concat, so no hook answered it: numty arrays came
+    # back as `ndarray[tuple[Any, ...], dtype[Any]]`. It is
+    # np.concatenate, errors included.
+    result = run_mypy(FIXTURES / "concat_shape.py")
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[2*N, K], {_F64}]"',
+        16: f'"{_ND}[tuple[N, K+M], {_F64}]"',
+        17: f'"{_ND}[tuple[2*N, K], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[6], Literal[3]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [19] and len(errors[19]) == 1, result.stdout
+    assert errors[19][0].endswith("concatenate dimension 1 differs: 3 vs 4 (shapes (2, 3) vs (2, 4))  [numty-shape]")
+    assert _run_fixture("concat_shape.py") == ["(6, 3) (2, 4)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

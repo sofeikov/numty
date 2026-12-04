@@ -84,12 +84,14 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
 
     mypy reports a re-exported function under its defining module
     (np.sum is numpy._core.fromnumeric.sum), so the keys are those
-    canonical names. Matching on the name tail instead would also catch
-    same-named twins with different semantics: numpy.ma (MaskedArray
-    results), numpy.emath / numpy.lib.scimath (complex results),
-    numpy.matlib (matrix results), numpy.char / numpy.strings,
-    numpy.rec and numpy.linalg.outer (1-D only). Those keep their stub
-    return types.
+    canonical names; a stub alias assignment (`concat = concatenate` in
+    numpy/__init__.pyi) is reported under its own name, numpy.concat.
+    Matching on the name tail instead would also catch same-named twins
+    with different semantics: numpy.ma (MaskedArray results),
+    numpy.emath / numpy.lib.scimath (complex results), numpy.matlib
+    (matrix results), numpy.char / numpy.strings and numpy.rec. Those
+    keep their stub return types. numpy.linalg.outer (1-D only, where
+    np.outer ravels) has a hook of its own.
     """
     by_module: dict[str, dict[str, Callable[[FunctionContext], Type]]] = {
         "numpy._core.einsumfunc": {"einsum": einsum_function_hook},
@@ -383,6 +385,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "insert": insert_function_hook,
             "delete": delete_function_hook,
             "transpose": transpose_function_hook,
+            # `concat = concatenate` in numpy/__init__.pyi.
+            "concat": concatenate_function_hook,
         },
     }
     return {
