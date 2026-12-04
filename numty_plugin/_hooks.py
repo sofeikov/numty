@@ -110,6 +110,7 @@ from ._indexing import (
 from ._arrays import asarray_function_hook
 from ._interp import digitize_function_hook, interp_function_hook
 from ._shaped import indices_function_hook, meshgrid_function_hook, resize_function_hook, window_function_hook
+from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook, apply_along_axis_signature_hook
 from ._broadcast import (
     angle_function_hook, broadcast_method_hook, broadcast_to_function_hook, real_if_close_function_hook,
@@ -1877,6 +1878,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.lib._histograms_impl": {"histogram": histogram_function_hook},
         "numpy.lib._polynomial_impl": {
             "poly": poly_function_hook,
+            "polyfit": polyfit_function_hook,
+            "polyval": polyval_function_hook,
             "roots": roots_function_hook,
         },
         "numpy.lib._nanfunctions_impl": {

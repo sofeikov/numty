@@ -552,6 +552,7 @@ _LAYERS = (
     "_fft",
     "_interp",
     "_shaped",
+    "_poly",
     "_apply",
     "_casts",
     "_index_sources",
