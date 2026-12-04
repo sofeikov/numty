@@ -24,7 +24,9 @@ dtype=other.dtype)` with a bare `np.ndarray` is `(int, int)` with dtype
 `Any`). `np.eye(n)` and `np.identity(n)` read their size like a
 builder: with `n = X.shape[1]` both are `(D, D)`, `np.eye(k + 1)` is
 `(D+1, D+1)`, and `np.eye(n, m, k=1)` is `(n, m)` (the offset never
-resizes). A local bound once to a size formula is read through
+resizes). `np.vander(x, n)` of an `(M,)` vector is `(M, n)`, and
+`(M, M)` without `n`, in `promote_types(x.dtype, int)` as NumPy fills
+it (float32 gives float64, bool gives int64). A local bound once to a size formula is read through
 (`m = x.shape[0] + 1; np.zeros(m)` is `(N+1,)`); a local bound to a
 product stays `int`, since a free name of the return may stand for it
 (`kp = k * p` declared `F64["kp kp"]`). `x.size` is the product of the

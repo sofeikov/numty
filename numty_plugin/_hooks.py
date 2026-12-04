@@ -77,7 +77,7 @@ from ._ops import (
 )
 from ._matrix import (
     cov_function_hook, diag_function_hook, diagonal_function_hook, diagonal_method_hook, eye_function_hook,
-    identity_function_hook, outer_function_hook,
+    identity_function_hook, outer_function_hook, vander_function_hook,
 )
 from ._reshape import (
     _reshape_new_dims, _scalar_key, reshape_method_hook, reshape_function_hook,
@@ -1912,6 +1912,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "tri": tri_function_hook,
             "tril": tril_function_hook,
             "triu": tril_function_hook,
+            "vander": vander_function_hook,
         },
         "numpy.lib._type_check_impl": {
             "imag": partial(ufunc_function_hook, like="absolute"),
