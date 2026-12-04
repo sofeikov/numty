@@ -1,18 +1,25 @@
-"""_interp.py — np.interp (issue 406) and np.digitize: answers shaped like the
-query points `x`.
+"""_interp.py — np.interp (issue 406) and np.digitize, answers shaped like the
+query points `x`; np.trapezoid, which integrates sampled values along an axis.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
 """
 from __future__ import annotations
 
+from mypy.nodes import Expression
 from mypy.plugin import FunctionContext
-from mypy.types import Type
+from mypy.types import Instance, LiteralType, Type, get_proper_type
 
 from ._errors import NUMTY_SHAPE
 from ._types import _dim_eq, _dims_provably_ne, _ndarray_parts, _ndarray_type, _report_names
-from ._reshape import _construct_dtype, _dims_str, _dtype_fullname, _formal_pair, _scalar_key
-from ._linalg import _kind_of, _scalar_of_dtype
+from ._reshape import (
+    _construct_dtype, _dims_str, _dtype_fullname, _formal_pair, _is_none_type, _normalize_axis, _parse_axis_arg,
+    _scalar_key,
+)
+from ._linalg import _dtype_base, _kind_of, _maybe_scalar, _scalar_of_dtype
+from ._reductions import _promoted_result_type
+
+_NUMERIC = ("b", "i", "u", "f", "c")
 
 
 def _real(ctx: FunctionContext, name: str) -> list[int | Type] | None:
@@ -74,3 +81,56 @@ def digitize_function_hook(ctx: FunctionContext) -> Type:
     if not dims or dtype is None or (bins_parts is not None and len(bins_parts[0]) != 1):
         return ctx.default_return_type
     return _ndarray_type(ctx, dims, dtype)
+
+
+def _python_number(pair: tuple[Type, Expression | None]) -> bool:
+    """Whether an argument is a Python int or float, which numpy promotes weakly."""
+    proper = get_proper_type(pair[0])
+    if isinstance(proper, LiteralType):
+        proper = proper.fallback
+    return isinstance(proper, Instance) and proper.type.fullname in ("builtins.int", "builtins.float")
+
+
+def trapezoid_function_hook(ctx: FunctionContext) -> Type:
+    """np.trapezoid(y, x=None, dx=1.0, axis=-1): y's shape without `axis`.
+
+    A float or complex `y` keeps its dtype. An integer or bool one gives
+    float64, since numpy halves each pair's sum. An array `x` joins the
+    promotion, when it is 1-D with y's length along `axis` or has y's
+    shape. A 1-D `y` gives a scalar. These keep the stubs' answer: a 0-d
+    `y`, any other `x`, a `dx` that is not a Python int or float (a numpy
+    scalar promotes strongly), and an axis out of range (numpy raises).
+    """
+    y = _formal_pair(ctx, "y")
+    parts = None if y is None else _ndarray_parts(y[0])
+    if parts is None or not parts[0] or _dtype_base(parts[1]) not in _NUMERIC:
+        return ctx.default_return_type
+    dims, dtype = list(parts[0]), parts[1]
+    axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
+    if axis == "absent":
+        ax: int | None = len(dims) - 1
+    elif isinstance(axis, list) and len(axis) == 1:
+        ax = _normalize_axis(axis[0], len(dims))
+    else:
+        ax = None
+    dx = _formal_pair(ctx, "dx")
+    if ax is None or (dx is not None and not _python_number(dx)):
+        return ctx.default_return_type
+    x = _formal_pair(ctx, "x")
+    if x is not None and not _is_none_type(x[0]):
+        x_parts = _ndarray_parts(x[0])
+        if x_parts is None or _dtype_base(x_parts[1]) not in _NUMERIC:
+            return ctx.default_return_type
+        x_dims = list(x_parts[0])
+        along = len(x_dims) == 1 and _dim_eq(x_dims[0], dims[ax])
+        same = len(x_dims) == len(dims) and all(_dim_eq(a, b) for a, b in zip(x_dims, dims))
+        promoted = _promoted_result_type(ctx, x_parts[1], dtype) if along or same else None
+        if promoted is None:
+            return ctx.default_return_type
+        dtype = promoted
+    if _dtype_base(dtype) in ("b", "i", "u"):
+        f64 = _construct_dtype(ctx, "numpy.float64")
+        if f64 is None:
+            return ctx.default_return_type
+        dtype = f64
+    return _maybe_scalar(ctx, dims[:ax] + dims[ax + 1 :], dtype)

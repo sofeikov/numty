@@ -59,7 +59,7 @@ from ._fft import (
     fft2_function_hook, fft_function_hook, fftfreq_function_hook, fftn_function_hook, fftshift_function_hook,
     irfft_function_hook, rfft2_function_hook, rfft_function_hook, rfftn_function_hook,
 )
-from ._interp import digitize_function_hook, interp_function_hook
+from ._interp import digitize_function_hook, interp_function_hook, trapezoid_function_hook
 from ._shaped import indices_function_hook, meshgrid_function_hook, resize_function_hook, window_function_hook
 from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook
@@ -227,6 +227,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "insert": insert_function_hook,
             "delete": delete_function_hook,
             "sinc": partial(ufunc_function_hook, like="sin", integers="numpy.float64"),
+            "trapezoid": trapezoid_function_hook,
         },
         "numpy.lib._histograms_impl": {"histogram": histogram_function_hook},
         "numpy.lib._polynomial_impl": {
