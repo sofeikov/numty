@@ -24,7 +24,7 @@ import numty_plugin
 from numty_convert import numpy_alias
 from numty_plugin._builders import _scalar_ret_name, _scalar_spec
 from numty_plugin._dtypes import (
-    _NO_LOOP, _SAME, _kind_bits_name, _nbit_tag_bits, _ufunc_arity, _ufunc_dtype, _ufunc_family_refused,
+    _NO_LOOP, _SAME, _kind_bits_name, _nbit_tag_bits, _ufunc_arity, _ufunc_cell, _ufunc_dtype, _ufunc_family_refused,
     _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
 from numty_plugin._errors import NUMTY_AXIS
@@ -431,6 +431,19 @@ def test_ufunc_dtype_reads_numpys_table() -> None:
     # Not covered: a type outside the fourteen, a ufunc with no table.
     assert _ufunc_dtype("sqrt", [("strong", "numpy.timedelta64")]) is None
     assert _ufunc_dtype("matmul", [("strong", "numpy.int8"), ("strong", "numpy.int8")]) is None
+
+
+def test_ufunc_cell_reads_likely(monkeypatch: pytest.MonkeyPatch) -> None:
+    # From shaperules 0.6, a Python int given by its type is Unknown: its
+    # value may not fit (uint8 + 300 raises). The plugin has only the type,
+    # so it reads the likely answer, the one for an int that fits.
+    import numty_plugin._dtypes as dtypes
+    from shaperules import Known, Unknown
+
+    answers = {"add": Unknown("depends on the value", Known("uint8")), "sqrt": Unknown("not covered")}
+    monkeypatch.setattr(dtypes._rules, "ufunc_dtype", lambda name, *operands: answers[name])
+    assert _ufunc_cell("add", ("uint8", int)) == "numpy.uint8"
+    assert _ufunc_cell("sqrt", ("uint8",)) is None
 
 
 def test_ufunc_family_readings() -> None:

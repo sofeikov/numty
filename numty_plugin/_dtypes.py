@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from functools import cache
 
-from shaperules import Known, Refused
+from shaperules import Known, Refused, Unknown
 from shaperules import dtypes as _rules
 
 _NUMPY = "numpy."
@@ -187,6 +187,9 @@ def _ufunc_cell(name: str, operands: tuple[str | type, ...]) -> str | None:
     except ValueError:
         # The ufunc takes another number of operands.
         return None
+    if isinstance(answer, Unknown) and answer.likely is not None:
+        # A Python int given by its type: the answer for one that fits.
+        answer = answer.likely
     if isinstance(answer, Known):
         return _NUMPY + answer.value
     if isinstance(answer, Refused):
