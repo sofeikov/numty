@@ -319,7 +319,7 @@ and the default, Python scalars weak (`[w, 1]` keeps float32).
 `choose(a, choices)` and `a.choose(choices)` do the same for an
 integer or bool `a` and its choices (a list or tuple display, or an
 array whose first axis lists them).
-`nonzero`/`where` with one argument return per-dim `?U` tuples (one
+`nonzero`/`where` with one argument (and `a.nonzero()`) return per-dim `?U` tuples (one
 `?U` shared by every axis when the input has an `int` size, so
 `np.stack(np.nonzero(m))` is `(2, ?U)`)
 (`flatnonzero` flattens, `argwhere` pairs), `extract(condition, arr)` is

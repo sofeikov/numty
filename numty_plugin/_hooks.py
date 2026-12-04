@@ -53,7 +53,7 @@ from ._matmul import (
     contraction_signature_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
     imatmul_method_hook,
 )
-from ._ops import trace_method_hook, repeat_method_hook, searchsorted_method_hook
+from ._ops import nonzero_method_hook, trace_method_hook, repeat_method_hook, searchsorted_method_hook
 from ._matrix import diagonal_method_hook, multi_dot_signature_hook
 from ._reshape import (
     _reshape_new_dims, _scalar_key, reshape_method_hook, transpose_method_hook, swapaxes_method_hook,
@@ -986,6 +986,8 @@ class NumtyPlugin(Plugin):
             return repeat_method_hook
         if fullname.startswith("numpy.ndarray.") and short == "trace":
             return trace_method_hook
+        if fullname == "numpy.ndarray.nonzero":
+            return nonzero_method_hook
         if fullname.startswith("numpy.ndarray.") and short == "diagonal":
             return diagonal_method_hook
         return None
