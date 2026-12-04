@@ -3964,6 +3964,33 @@ def test_trapezoid_drops_its_axis() -> None:
     assert _run_fixture("trapezoid_shape.py") == ["(3,) (4,) (2, 4)", "float32 float64 float64"]
 
 
+def test_unravel_index_and_ravel_multi_index_shapes() -> None:
+    # Both were the stubs' unsized answers: unravel_index is one intp
+    # array per entry of `shape`, each of the indices' shape (scalars for
+    # a scalar index), so a wrong unpacking count is an error;
+    # ravel_multi_index has the index arrays' shape.
+    result = run_mypy(FIXTURES / "unravel_index_shapes.py")
+    intp = "numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]"
+    n = f'{_ND}[tuple[N], numpy.dtype[{intp}]]'
+    nk = f'{_ND}[tuple[N, K], numpy.dtype[{intp}]]'
+    loose = f'{_ND}[tuple[Any, ...], numpy.dtype[{intp}]]'
+    assert reveals_by_line(result) == {
+        14: f'"tuple[{n}, {n}]"',
+        15: f'"tuple[{nk}, {nk}, {nk}]"',
+        16: f'"tuple[{intp}, {intp}]"',
+        17: f'"tuple[{n}]"',
+        18: f'"tuple[{loose}, ...]"',
+        19: f'"{n}"',
+        20: f'"{nk}"',
+        21: f'"{loose}"',
+        22: f'"{loose}"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [25], result.stdout
+    assert "Need more than 2 values to unpack (3 expected)" in errors[25][0], result.stdout
+    assert _run_fixture("unravel_index_shapes.py") == ["[(4,), (4,)] 3", "(4,) (2, 3)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

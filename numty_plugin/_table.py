@@ -60,7 +60,10 @@ from ._fft import (
     irfft_function_hook, rfft2_function_hook, rfft_function_hook, rfftn_function_hook,
 )
 from ._interp import digitize_function_hook, interp_function_hook, trapezoid_function_hook
-from ._shaped import indices_function_hook, meshgrid_function_hook, resize_function_hook, window_function_hook
+from ._shaped import (
+    indices_function_hook, meshgrid_function_hook, ravel_multi_index_function_hook, resize_function_hook,
+    unravel_index_function_hook, window_function_hook,
+)
 from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook
 from ._indexing import flatnonzero_mask_hook, take_along_axis_function_hook, take_function_hook
@@ -136,6 +139,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "empty": zeros_like_hook,
             "empty_like": like_function_hook,
             "inner": inner_function_hook,
+            "ravel_multi_index": ravel_multi_index_function_hook,
+            "unravel_index": unravel_index_function_hook,
             "vdot": vdot_function_hook,
             "where": where_function_hook,
             "zeros": zeros_like_hook,

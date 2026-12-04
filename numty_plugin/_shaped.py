@@ -1,6 +1,6 @@
-"""_shaped.py — np.resize, np.indices, np.meshgrid and the window functions:
-arrays whose shape is read from a shape or size argument, as np.zeros reads
-one, or from the sizes of the inputs.
+"""_shaped.py — np.resize, np.indices, np.meshgrid, the window functions,
+np.unravel_index and np.ravel_multi_index: arrays whose shape is read from a
+shape or size argument, as np.zeros reads one, or from the sizes of the inputs.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -8,13 +8,13 @@ _LAYERS).
 from __future__ import annotations
 
 from mypy.plugin import FunctionContext
-from mypy.types import AnyType, Instance, TupleType, Type, TypeOfAny, get_proper_type
+from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, get_proper_type
 
 from ._errors import _swallowed
-from ._types import _ndarray_parts, _ndarray_type
+from ._types import NDARRAY_FULLNAME, _dim_eq, _ndarray_parts, _ndarray_type
 from ._reshape import _all_positionals_expanded, _construct_dtype, _fold_flag, _formal_pair
 from ._builders import _builder_shape
-from ._linalg import _string_value
+from ._linalg import _dtype_base, _string_value
 from ._reductions import _flatten_total_dim
 from ._matrix import _size_arg
 
@@ -134,4 +134,76 @@ def meshgrid_function_hook(ctx: FunctionContext) -> Type:
         return TupleType(grids, fallback)
     except Exception:
         _swallowed(ctx, "meshgrid_function_hook")
+        return ctx.default_return_type
+
+
+def _int_index_dims(tp: Type) -> list[int | Type] | None:
+    """The sizes of an integer or bool index array, [] for an integer scalar, else None."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, LiteralType):
+        proper = proper.fallback
+    if isinstance(proper, Instance) and proper.type.fullname == "builtins.int":
+        return []
+    if isinstance(proper, Instance) and proper.type.has_base("numpy.integer"):
+        return []
+    parts = _ndarray_parts(tp)
+    if parts is None or not parts[0] or _dtype_base(parts[1]) not in ("b", "i", "u"):
+        return None
+    return list(parts[0])
+
+
+def unravel_index_function_hook(ctx: FunctionContext) -> Type:
+    """np.unravel_index(indices, shape): len(shape) arrays of indices' shape.
+
+    One intp array per axis of `shape`, each with the shape of `indices`;
+    a scalar index gives that many intp scalars. A `shape` of unknown
+    length, a 0-d array and non-integer indices keep the stubs' answer.
+    """
+    try:
+        default = get_proper_type(ctx.default_return_type)
+        sizes = _shape_arg(ctx, "shape")
+        pair = _formal_pair(ctx, "indices")
+        dims = None if pair is None else _int_index_dims(pair[0])
+        if not isinstance(default, Instance) or len(default.args) != 1 or not sizes or dims is None:
+            return ctx.default_return_type
+        element = get_proper_type(default.args[0])
+        if not dims:
+            item: Type = element
+        elif isinstance(element, Instance) and element.type.fullname == NDARRAY_FULLNAME:
+            item = _ndarray_type(ctx, dims, element.args[1])
+        else:
+            return ctx.default_return_type
+        return TupleType([item] * len(sizes), default)
+    except Exception:
+        _swallowed(ctx, "unravel_index_function_hook")
+        return ctx.default_return_type
+
+
+def ravel_multi_index_function_hook(ctx: FunctionContext) -> Type:
+    """np.ravel_multi_index(multi_index, dims): the index arrays' shape, in intp.
+
+    `multi_index` is a tuple with one integer array or scalar per entry
+    of `dims`. Arrays of different shapes (numpy broadcasts them), a
+    count that does not match `dims` (numpy raises) and a list keep the
+    stubs' answer.
+    """
+    try:
+        default = get_proper_type(ctx.default_return_type)
+        sizes = _shape_arg(ctx, "dims")
+        pair = _formal_pair(ctx, "multi_index")
+        multi = None if pair is None else get_proper_type(pair[0])
+        if not isinstance(default, Instance) or default.type.fullname != NDARRAY_FULLNAME:
+            return ctx.default_return_type
+        if sizes is None or not isinstance(multi, TupleType) or len(multi.items) != len(sizes):
+            return ctx.default_return_type
+        shapes = [_int_index_dims(item) for item in multi.items]
+        arrays = [s for s in shapes if s is not None and s]
+        if any(s is None for s in shapes) or not arrays:
+            return ctx.default_return_type
+        first = arrays[0]
+        if any(len(s) != len(first) or not all(_dim_eq(a, b) for a, b in zip(s, first)) for s in arrays):
+            return ctx.default_return_type
+        return _ndarray_type(ctx, first, default.args[1])
+    except Exception:
+        _swallowed(ctx, "ravel_multi_index_function_hook")
         return ctx.default_return_type
