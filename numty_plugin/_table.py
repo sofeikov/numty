@@ -62,6 +62,7 @@ from ._fft import (
 )
 from ._interp import (
     digitize_function_hook, histogram_bin_edges_function_hook, interp_function_hook, trapezoid_function_hook,
+    unwrap_function_hook,
 )
 from ._shaped import (
     diag_indices_from_function_hook, diag_indices_function_hook, indices_function_hook, lexsort_function_hook,
@@ -244,6 +245,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "delete": delete_function_hook,
             "sinc": partial(ufunc_function_hook, like="sin", integers="numpy.float64"),
             "trapezoid": trapezoid_function_hook,
+            "unwrap": unwrap_function_hook,
         },
         "numpy.lib._histograms_impl": {
             "histogram": histogram_function_hook,
