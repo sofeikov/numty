@@ -54,7 +54,7 @@ from ._matmul import (
     imatmul_method_hook,
 )
 from ._ops import trace_method_hook, repeat_method_hook, searchsorted_method_hook
-from ._matrix import diagonal_method_hook
+from ._matrix import diagonal_method_hook, multi_dot_signature_hook
 from ._reshape import (
     _reshape_new_dims, _scalar_key, reshape_method_hook, transpose_method_hook, swapaxes_method_hook,
     mt_attribute_hook, squeeze_method_hook,
@@ -182,6 +182,8 @@ class NumtyPlugin(Plugin):
             return apply_along_axis_signature_hook
         if fullname == "numpy.linalg._linalg.cross":
             return _linalg_cross_signature_hook
+        if fullname == "numpy.linalg._linalg.multi_dot":
+            return multi_dot_signature_hook
         join = _JOIN_SIGNATURES.get(fullname)
         if join is not None:
             return partial(join_signature_hook, op=join)

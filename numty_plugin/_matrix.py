@@ -7,9 +7,9 @@ seam (_LAZY_SEAMS).
 """
 from __future__ import annotations
 
-from mypy.nodes import Expression, ListExpr, StarExpr, TupleExpr
-from mypy.plugin import FunctionContext, MethodContext
-from mypy.types import AnyType, Instance, Type, TypeVarType, get_proper_type
+from mypy.nodes import ARG_NAMED, ARG_POS, CallExpr, Expression, ListExpr, StarExpr, TupleExpr
+from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
+from mypy.types import AnyType, CallableType, FunctionLike, Instance, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._types import _dim_add_const, _dim_eq, _distribute_solve, _ndarray_parts, _ndarray_type
@@ -19,7 +19,9 @@ from ._reshape import (
     _is_none_type, _picture_complete,
 )
 from ._builders import _builder_shape, _explicit_dtype, _fold_single, _named_dtype, _unknown_dtype
-from ._matmul import _matmul_promoted, _two_arrays
+from ._matmul import (
+    _matmul_names_report, _matmul_promoted, _matmul_result, _promoted_scalar, _report_contracted, _two_arrays,
+)
 from ._matmul import outer_function_hook as _outer_literal_hook
 from ._linalg import _maybe_scalar
 from ._reductions import _flatten_total_dim, _promoted_result_type, _reduction_out_dtype
@@ -296,6 +298,118 @@ def linalg_outer_function_hook(ctx: FunctionContext) -> Type:
     if parts is None or parts[0] is None or parts[1] is None or len(parts[0][0]) != 1 or len(parts[1][0]) != 1:
         return ctx.default_return_type
     return outer_function_hook(ctx)
+
+
+Operand = tuple[list[int | Type], Type]
+
+
+def _multi_dot_operands(ctx: FunctionContext | FunctionSigContext) -> list[Operand] | None:
+    """The (dims, dtype) of each array of np.linalg.multi_dot([...]), None to leave the call to the stubs.
+
+    `arrays` must be a list or tuple display of two arrays or more,
+    the first and the last 1-D or 2-D and the rest 2-D, as numpy asks
+    (with two arrays it calls np.dot, which takes any rank: those keep
+    the stubs' answer). `out=` keeps the stubs' answer too.
+    """
+    call = ctx.context
+    if not isinstance(call, CallExpr) or len(call.args) != 1 or call.arg_names[0] not in (None, "arrays"):
+        return None
+    display = call.args[0]
+    if call.arg_kinds[0] not in (ARG_POS, ARG_NAMED) or not isinstance(display, (ListExpr, TupleExpr)):
+        return None
+    if len(display.items) < 2 or any(isinstance(item, StarExpr) for item in display.items):
+        return None
+    operands: list[Operand] = []
+    for item in display.items:
+        with ctx.api.msg.filter_errors():
+            parts = _ndarray_parts(ctx.api.get_expression_type(item))
+        if parts is None:
+            return None
+        operands.append((list(parts[0]), parts[1]))
+    ends = (len(operands[0][0]), len(operands[-1][0]))
+    if any(rank not in (1, 2) for rank in ends) or any(len(dims) != 2 for dims, _ in operands[1:-1]):
+        return None
+    return operands
+
+
+def _multi_dot_chain(
+    ctx: FunctionContext | FunctionSigContext, operands: list[Operand]
+) -> tuple[list[int | Type] | None, str | None, list[tuple[int | Type, int | Type, str]]]:
+    """matmul folded over the arrays, a 1-D first array a row and a 1-D last one a column.
+
+    Returns the product's dims (None to bail), the message of a provable
+    mismatch, and the contracted pairs of different names, each the
+    `[numty-names]` report that `@` makes. The order numpy multiplies
+    in changes neither.
+    """
+    dims = operands[0][0]
+    named: list[tuple[int | Type, int | Type, str]] = []
+    for index in range(1, len(operands)):
+        right = operands[index][0]
+        where = f"(arrays[{index - 1}] and arrays[{index}])"
+        if _matmul_names_report(ctx, dims, right):
+            named.append((dims[-1], right[0], f"multi_dot inner dimensions {where}"))
+        product, message = _matmul_result(dims, right, None)
+        if message is not None:
+            return None, f"multi_dot{message.removeprefix('matmul')} {where}", named
+        if product is None:
+            return None, None, named
+        dims = product
+    return dims, None, named
+
+
+def multi_dot_function_hook(ctx: FunctionContext) -> Type:
+    """np.linalg.multi_dot(arrays): the product of the chain, in the promoted dtype.
+
+    (n, k) @ (k, m) @ (m, p) is (n, p); a 1-D first array drops the
+    row axis, a 1-D last one the column axis, and both give a scalar.
+    """
+    try:
+        operands = _multi_dot_operands(ctx)
+        if operands is None:
+            return ctx.default_return_type
+        dims, message, named = _multi_dot_chain(ctx, operands)
+        for x, y, where in named:
+            _report_contracted(ctx, x, y, where)
+        if message is not None:
+            ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
+            return ctx.default_return_type
+        if dims is None:
+            return ctx.default_return_type
+        dtype = operands[0][1]
+        for _, other in operands[1:]:
+            parts = _ndarray_parts(_matmul_promoted(ctx, [], dtype, other))
+            if parts is None:
+                return ctx.default_return_type
+            dtype = parts[1]
+        return _ndarray_type(ctx, dims, dtype) if dims else _promoted_scalar(ctx, dtype, dtype)
+    except Exception:
+        _swallowed(ctx, "multi_dot_function_hook")
+        return ctx.default_return_type
+
+
+def multi_dot_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
+    """np.linalg.multi_dot: `arrays` widened to Any where the function hook makes a report.
+
+    The report fails each overload mypy tries, and its fallback would
+    add an `[arg-type]` error against the first one, as for np.dot
+    (issue 364). Every other call keeps the stubs' signature.
+    """
+    sig = ctx.default_signature
+    try:
+        operands = None if not isinstance(sig, CallableType) else _multi_dot_operands(ctx)
+        if not isinstance(sig, CallableType) or operands is None:
+            return sig
+        _, message, named = _multi_dot_chain(ctx, operands)
+        if message is None and not named:
+            return sig
+        arg_types = zip(sig.arg_names, sig.arg_types)
+        return sig.copy_modified(
+            arg_types=[AnyType(TypeOfAny.explicit) if name == "arrays" else tp for name, tp in arg_types]
+        )
+    except Exception:
+        _swallowed(ctx, "multi_dot_signature_hook")
+        return sig
 
 
 def vander_function_hook(ctx: FunctionContext) -> Type:

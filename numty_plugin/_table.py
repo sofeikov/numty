@@ -49,8 +49,8 @@ from ._ops import (
 )
 from ._matrix import (
     cov_function_hook, diag_function_hook, diagonal_function_hook, eye_function_hook, identity_function_hook,
-    linalg_diagonal_function_hook, linalg_outer_function_hook, linalg_trace_function_hook, outer_function_hook,
-    vander_function_hook,
+    linalg_diagonal_function_hook, linalg_outer_function_hook, linalg_trace_function_hook, multi_dot_function_hook,
+    outer_function_hook, vander_function_hook,
 )
 from ._broadcast import (
     angle_function_hook, broadcast_arrays_function_hook, broadcast_to_function_hook, clip_function_hook,
@@ -336,6 +336,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "tensordot": tensordot_function_hook,
             "matmul": matmul_hook,
             "outer": linalg_outer_function_hook,
+            "multi_dot": multi_dot_function_hook,
             "cross": linalg_cross_function_hook,
             "diagonal": linalg_diagonal_function_hook,
             "trace": linalg_trace_function_hook,
