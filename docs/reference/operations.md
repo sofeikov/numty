@@ -140,7 +140,11 @@ every member, as `@` does, and a scalar member's product stays `Any` (`np.dot(B,
 rows like a matmul's inner pair: `N` against `N-1` is an error, two
 different names are the `[numty-names]` report, and the result keeps its
 shape; a union `b` is solved per member (`F64[N, 1] | F64[N, P]` gives
-`(N, 1) | (N, P)`). One unknown on both sides of a contraction (`q @ r` of one
+`(N, 1) | (N, P)`). A matrix whose sizes mention unknowns (`(?U+?U', ?U'')`
+of an `np.block`, `(?U, M)` for R of a reduced `qr`) cannot be proven square
+or not square; whenever `solve` runs, its two sizes and b's rows are one
+number, so the result takes the first of them free of unknowns (`M` for R)
+or else b's rows. One unknown on both sides of a contraction (`q @ r` of one
 `np.linalg.qr`, `u @ vt` of one `svd`) is one size when the call that
 made it is not in a loop or a comprehension, so `q @ r` is `(M, N)`.
 

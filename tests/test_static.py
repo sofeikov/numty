@@ -3228,6 +3228,22 @@ def test_solve_with_a_union_right_side_answers_per_member() -> None:
     assert "[return-value]" in errors[19][0], errors
 
 
+def test_solve_of_an_unknown_square_keeps_b() -> None:
+    # Issue 405: `F` of `(?U+?U', ?U'')` cannot be proven square, so
+    # `np.linalg.solve(F, rhs)` was `ndarray[Any, Any]`; it returns b's
+    # shape whenever it runs. Two different names keep the old answer.
+    result = run_mypy(FIXTURES / "solve_unknown_square.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[?U@15, n], {f64}" in got[16], result.stdout
+    assert f"numpy.ndarray[tuple[?U@15], {f64}" in got[17], result.stdout
+    assert got[18].endswith('"numpy.ndarray[Any, Any]"'), result.stdout
+    # R of a reduced qr is `(?U, M)`: M is the size whenever solve runs.
+    assert f"numpy.ndarray[tuple[M], {f64}" in got[23], result.stdout
+    # The issue's own form: np.block for both sides.
+    assert f"numpy.ndarray[tuple[?U@28, n], {f64}" in got[30], result.stdout
+
+
 def test_solve_0d_mismatch() -> None:
     # Issue #41: 0-d b in linalg.solve is a normal error, not a crash.
     result = run_mypy(FIXTURES / "bad_solve_0d.py")
