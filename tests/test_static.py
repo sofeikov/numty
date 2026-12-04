@@ -4880,6 +4880,24 @@ def test_view_reads_the_last_axis_as_items_of_the_new_size() -> None:
     assert _run_fixture("view_itemsize.py") == ["(3, 8) (3, 32) (3, 2) (3, 16)", "(3, 2) (3, 3)"]
 
 
+def test_quantile_of_every_axis_is_a_numpy_scalar() -> None:
+    # percentile and quantile at a scalar q over every axis were a 0-d
+    # array, so `total: float = np.quantile(x, 0.5)` was an [assignment]
+    # error; numpy returns a scalar there, as numty's np.median does.
+    result = run_mypy(FIXTURES / "quantile_scalar.py")
+    assert reveals_by_line(result) == {
+        14: '"numpy.float64"',
+        15: '"numpy.floating[numpy._typing._nbit_base._32Bit]"',
+        16: '"numpy.float64"',
+        17: '"numpy.float64"',
+        18: f'"{_ND}[tuple[Literal[1], Literal[1]], {_F64}]"',
+        19: f'"{_ND}[tuple[Literal[1]], {_F64}]"',
+        20: f'"{_ND}[tuple[K], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("quantile_scalar.py") == ["float64 float32", "float64 (1, 1)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

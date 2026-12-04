@@ -116,7 +116,9 @@ negative orders error; `ediff1d` flattens first, so `(N,)` gives `(N-1,)`),
 `cumsum`/`cumprod` (shape-preserving; `cumulative_sum` and `cumulative_prod`
 likewise, with one more along the axis for `include_initial=True`), `trapezoid` (drops `axis`, -1 by
 default; integer and bool samples give float64, and an array `x` of
-sample points joins the dtype).
+sample points joins the dtype), `percentile`/`quantile` and their `nan`
+twins (the shape of `q`, then the reduced shape; a scalar `q` over every
+axis is a numpy scalar, `np.float64` for float64 data, as `median` gives).
 
 What each reduction refuses is read from
 [shaperules](https://github.com/sofeikov/shaperules) by the reduction's

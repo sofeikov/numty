@@ -1356,7 +1356,8 @@ def percentile_function_hook(ctx: FunctionContext) -> Type:
     """np.percentile/quantile (+nan twins): q-shape + reduced shape (issue #58).
 
     result is shape(q) followed by shape(a) with axis removed (or 1s
-    with keepdims). Float inputs keep dtype, ints become float64;
+    with keepdims); a scalar q over every axis is a numpy scalar, as
+    numpy returns it. Float inputs keep dtype, ints become float64;
     anything unprovable bails to the stubs instead of guessing.
     """
     pairs = _all_positionals(ctx)
@@ -1439,7 +1440,7 @@ def percentile_function_hook(ctx: FunctionContext) -> Type:
         out_dtype = _construct_dtype(ctx, "numpy.float64")
         if out_dtype is None:
             return ctx.default_return_type
-    return _ndarray_type(ctx, [*q_dims, *remaining], out_dtype)
+    return _maybe_scalar(ctx, [*q_dims, *remaining], out_dtype)
 
 
 def reduction_function_hook(ctx: FunctionContext, op: str = "sum") -> Type:
