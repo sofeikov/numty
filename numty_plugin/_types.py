@@ -71,6 +71,29 @@ def _dim_value(tp: Type) -> int | Type | None:
     return None
 
 
+def _union_dim_int(tp: Type) -> Instance | None:
+    """`int` for an axis that is a union of sizes (`int | M`, issue 408), else None.
+
+    `n = 1 if c else B.shape[1]` is `int | M` to mypy. Such an axis is one
+    size of several, read as a plain `int`, so the other axes of the
+    shape are kept as they are for an axis of dynamic size.
+    """
+    proper = get_proper_type(tp)
+    if not isinstance(proper, UnionType):
+        return None
+    found: Instance | None = None
+    for item in proper.items:
+        member = get_proper_type(item)
+        if isinstance(member, LiteralType):
+            member = member.fallback
+        elif isinstance(member, TypeVarType):
+            member = get_proper_type(member.upper_bound)
+        if not (isinstance(member, Instance) and member.type.fullname == INT_FULLNAME):
+            return None
+        found = found or member.copy_modified(last_known_value=None)
+    return found
+
+
 def _dim_eq(a: int | Type, b: int | Type) -> bool:
     """Provably-equal dims: same ints, same TypeVar, or same canonical form.
 

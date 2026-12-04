@@ -11286,6 +11286,31 @@ def test_block_slices_bad() -> None:
     assert _run_fixture("bad_block_slices.py") == ["ValueError", "ValueError"]
 
 
+def test_union_axis_index_ok() -> None:
+    # Issue 408: `1 if c else B.shape[1]` is `int | M` to mypy. An axis of
+    # that size is read as `int`, so indexing and `.T` keep the other axes
+    # instead of the stubs' `tuple[Any, ...]`.
+    result = run_mypy(FIXTURES / "union_axis_index_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[N, T], {f64}]"',
+        17: f'"{_ND}[tuple[int, T], {f64}]"',
+        18: f'"{_ND}[tuple[T, int, N], {f64}]"',
+    }, result.stdout
+
+
+def test_union_axis_index_bad() -> None:
+    # Issue 408: the row block `xout[:, 0, :]` is (N, T), so a (P, T)
+    # written into it or added to it is reported.
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_union_axis_index.py"))
+    assert errors == {
+        17: ["assignment of shape (P, T) into target of shape (N, T): P and N are different names  [numty-names]"],
+        23: ["broadcast at trailing axis 1 (shapes (N, T) vs (P, T)): N and P are different names  [numty-names]"],
+    }, errors
+    assert _run_fixture("bad_union_axis_index.py") == ["ValueError", "ValueError"]
+
+
 # Issue 352: np.dot / np.matmul / linalg.solve / lstsq gave Any for a scalar
 # operand, a union operand with a member that fits nothing, rows that are not
 # provably equal, and one unknown shared by both operands.

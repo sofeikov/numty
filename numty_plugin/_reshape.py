@@ -42,7 +42,7 @@ from ._dtypes import (
 from ._types import (
     _fold_dim_expr, _has_unknown_shape,
 )
-from ._types import _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target
+from ._types import _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _union_dim_int
 from collections.abc import (
     Iterator,
 )
@@ -1768,6 +1768,8 @@ def _movable_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
             dims.append(plain.copy_modified(last_known_value=None))
         elif isinstance(plain, AnyType):
             dims.append(plain)
+        elif (whole := _union_dim_int(plain)) is not None:
+            dims.append(whole)
         else:
             return None
     return dims, proper.args[1]

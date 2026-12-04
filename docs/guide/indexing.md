@@ -29,6 +29,10 @@ clips a bound past the end. Indexing every axis
 with integers yields a scalar, which the plugin leaves to the stubs; with
 an ellipsis in the index numpy returns a 0-d array instead, so `z[...]`
 on a 0-d array and `m[0, 1, ...]` on a 2-D one are `tuple[()]` arrays.
+An axis whose size is a union (`n = 1 if c else B.shape[1]` is `int | M`
+to mypy) is read as `int`, so the other axes stay: `xout[:, 0, :]` of
+`(N, int | M, T)` is `(N, T)` (issue 408,
+`tests/fixtures/union_axis_index_ok.py`).
 
 ## Iterating and unpacking
 
