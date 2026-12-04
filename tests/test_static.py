@@ -4459,6 +4459,30 @@ def test_choose_broadcasts_its_index_array_and_its_choices() -> None:
     assert _run_fixture("choose_shape.py") == ["(2, 3) float32"]
 
 
+def test_polyder_and_polyint_change_the_coefficient_count_by_m() -> None:
+    # np.polyder and np.polyint were `Any` for numty arrays. polyder drops
+    # m coefficients (none are left once m reaches their count) in
+    # p.dtype promoted with int64; polyint adds m in float64, complex128
+    # for complex p; m=0 gives p back. A given k keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "polyder_polyint_shape.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    c64 = "numpy.dtype[numpy.complexfloating[numpy._typing._nbit_base._32Bit, numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[N-1], {_F64}]"',
+        14: f'"{_ND}[tuple[N-2], {_F64}]"',
+        15: f'"{_ND}[tuple[N-1], {i64}]"',
+        16: f'"{_ND}[tuple[N], {c64}]"',
+        17: f'"{_ND}[tuple[Literal[0]], {_F64}]"',
+        18: f'"{_ND}[tuple[N+1], {_F64}]"',
+        19: f'"{_ND}[tuple[N+2], {_F64}]"',
+        20: f'"{_ND}[tuple[N+1], numpy.dtype[numpy.complex128]]"',
+        21: f'"{_ND}[tuple[Literal[5]], {_F64}]"',
+        22: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("polyder_polyint_shape.py") == ["(0,) (5,) int64"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

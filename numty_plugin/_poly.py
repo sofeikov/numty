@@ -1,4 +1,5 @@
-"""_poly.py — np.polyval and np.polyfit: evaluating and fitting polynomials.
+"""_poly.py — np.polyval, np.polyfit, np.polyder and np.polyint: evaluating,
+fitting, differentiating and integrating polynomials.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -9,8 +10,8 @@ from mypy.plugin import FunctionContext
 from mypy.types import Type
 
 from ._errors import _swallowed
-from ._types import _dim_add_const, _ndarray_parts, _ndarray_type
-from ._reshape import _construct_dtype, _fold_flag, _formal_pair, _is_plain_int
+from ._types import _dim_add_const, _int_value, _ndarray_parts, _ndarray_type
+from ._reshape import _construct_dtype, _fold_flag, _formal_pair, _is_none_type, _is_plain_int
 from ._linalg import _dtype_base
 from ._reductions import _promoted_result_type
 from ._matrix import _size_arg
@@ -70,4 +71,71 @@ def polyfit_function_hook(ctx: FunctionContext) -> Type:
         return _ndarray_type(ctx, [rows, *y_parts[0][1:]], dtype)
     except Exception:
         _swallowed(ctx, "polyfit_function_hook")
+        return ctx.default_return_type
+
+
+def _polynomial_order(ctx: FunctionContext, scalar: str) -> tuple[int | Type, Type, int] | None:
+    """np.polyder / np.polyint: the coefficient count, the result dtype and m.
+
+    The dtype is promote_types(p.dtype, `scalar`), what numpy multiplies
+    or divides the coefficients by; m=0 gives p back. None unless p is a
+    1-D numeric array and m a literal int of at least 0 (numpy raises
+    below 0).
+    """
+    p, m = _formal_pair(ctx, "p"), _formal_pair(ctx, "m")
+    parts = None if p is None else _ndarray_parts(p[0])
+    order = 1 if m is None else _int_value(m[0])
+    if parts is None or len(parts[0]) != 1 or order is None or order < 0:
+        return None
+    if _dtype_base(parts[1]) not in ("b", "i", "u", "f", "c"):
+        return None
+    if order == 0:
+        return parts[0][0], parts[1], 0
+    by = _construct_dtype(ctx, scalar)
+    dtype = None if by is None else _promoted_result_type(ctx, parts[1], by)
+    return None if dtype is None else (parts[0][0], dtype, order)
+
+
+def _shifted_count(ctx: FunctionContext, op: str, size: int | Type, by: int) -> int | Type:
+    """size + by coefficients, never fewer than none; a plain `int` size stays `int`."""
+    if isinstance(size, int):
+        return max(0, size + by)
+    return size if _is_plain_int(size) else _dim_add_const(ctx, op, 0, size, by)
+
+
+def polyder_function_hook(ctx: FunctionContext) -> Type:
+    """np.polyder(p, m=1): m coefficients fewer, (0,) once m reaches their count.
+
+    The coefficients are multiplied by int64 powers: bool and int give
+    int64, float32 gives float64. A list p, another rank, and an m that
+    is not a literal int of at least 0 keep the stubs' answer.
+    """
+    try:
+        read = _polynomial_order(ctx, "numpy.int64")
+        if read is None:
+            return ctx.default_return_type
+        size, dtype, order = read
+        return _ndarray_type(ctx, [_shifted_count(ctx, "polyder", size, -order)], dtype)
+    except Exception:
+        _swallowed(ctx, "polyder_function_hook")
+        return ctx.default_return_type
+
+
+def polyint_function_hook(ctx: FunctionContext) -> Type:
+    """np.polyint(p, m=1, k=None): m coefficients more, the integration constants.
+
+    The coefficients are divided by int64 powers and the constants are
+    float64: real input gives float64, complex complex128. A given `k`,
+    a list p, another rank, and an m that is not a literal int of at
+    least 0 keep the stubs' answer.
+    """
+    try:
+        k = _formal_pair(ctx, "k")
+        read = None if k is not None and not _is_none_type(k[0]) else _polynomial_order(ctx, "numpy.float64")
+        if read is None:
+            return ctx.default_return_type
+        size, dtype, order = read
+        return _ndarray_type(ctx, [_shifted_count(ctx, "polyint", size, order)], dtype)
+    except Exception:
+        _swallowed(ctx, "polyint_function_hook")
         return ctx.default_return_type
