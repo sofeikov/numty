@@ -47,7 +47,7 @@ from ._callbind import (
     _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _union_actual_variants,
 )
 from ._builders import _guard_mixed, _named_dtype
-from ._joins import _JOIN_SIGNATURES, c_getitem_hook, join_signature_hook, r_getitem_hook
+from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
 from ._matmul import (
     _matmul_names_report, _matmul_result, _matmul_unpack_dims, _operand_parts, matmul_hook,
     contraction_signature_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
@@ -907,6 +907,9 @@ class NumtyPlugin(Plugin):
             return r_getitem_hook
         if fullname == "numpy.lib._index_tricks_impl.CClass.__getitem__":
             return c_getitem_hook
+        if fullname in ("numpy.lib._index_tricks_impl.MGridClass.__getitem__",
+                        "numpy.lib._index_tricks_impl.OGridClass.__getitem__"):
+            return partial(grid_getitem_hook, sparse="OGrid" in fullname)
         short = fullname.rsplit(".", 1)[-1]
         if fullname.startswith("numpy.ndarray.") and short in {
             "__eq__",

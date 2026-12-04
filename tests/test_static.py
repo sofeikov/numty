@@ -5139,6 +5139,28 @@ def test_polyval_reads_a_list_and_a_scalar_point() -> None:
     assert _run_fixture("polyval_list.py") == ["float64 int64 float64 int64"]
 
 
+def test_mgrid_and_ogrid_count_each_slice() -> None:
+    # `np.mgrid[...]` and `np.ogrid[...]` were the stubs' `tuple[Any, ...]`.
+    result = run_mypy(FIXTURES / "mgrid_ogrid.py")
+    got = reveals_by_line(result)
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert got[14].endswith(f'"{_ND}[tuple[Literal[2], Literal[3], Literal[4]], {i64}]"'), result.stdout
+    # A complex step is a count of points, in float64.
+    assert got[15].endswith(f'"{_ND}[tuple[Literal[5]], {_F64}]"'), result.stdout
+    assert got[16].endswith(f'"{_ND}[tuple[Literal[2], Literal[3], Literal[4]], {_F64}]"'), result.stdout
+    assert got[17] == (
+        f'"tuple[{_ND}[tuple[Literal[3], Literal[1]], {i64}], {_ND}[tuple[Literal[1], Literal[4]], {i64}]]"'
+    ), result.stdout
+    assert got[18].endswith(f'"{_ND}[tuple[Literal[5]], {i64}]"'), result.stdout
+    # A stop held in a size is that size.
+    assert got[20].endswith(f'"{_ND}[tuple[N, K], {i64}]"'), result.stdout
+    assert got[21] == f'"tuple[{_ND}[tuple[N, Literal[1]], {i64}], {_ND}[tuple[Literal[1], K], {i64}]]"'
+    assert got[22].endswith(f'"{_ND}[tuple[?U@22], {i64}]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [24] and errors[24][0].endswith("[assignment]"), errors
+    assert _run_fixture("mgrid_ogrid.py") == ["(2, 3, 4) float64 (2, 3, 4) [(3, 1), (1, 4)] (5,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

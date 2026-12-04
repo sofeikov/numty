@@ -392,7 +392,13 @@ whose sizes are all runtime ints keeps the dtype it is given
 in `a`'s dtype (`np.resize(v, x.shape)` is `x`'s shape), and
 `np.indices(dims)` is `(len(dims), *dims)`: `np.indices((n, 3))` is
 `(2, N, 3)`. `sparse=True` and a negative literal size keep the stubs'
-answer. `np.broadcast_shapes(*shapes)` is the shape its arguments
+answer. `np.mgrid[...]` of `k` slices is `(k, *lengths)` and `np.ogrid[...]`
+is `k` arrays with each length on its own axis and 1 elsewhere; one slice
+gives a 1-D array either way. A length is `ceil((stop - start) / step)`,
+a complex step such as `5j` is a count of points, and a stop held in a size
+with no start or step is that size: `yy, xx = np.mgrid[:h, :w]` after
+`h, w = img.shape` are `(H, W)`. A float anywhere makes them float64,
+else int64. `np.broadcast_shapes(*shapes)` is the shape its arguments
 broadcast to: `np.broadcast_shapes(x.shape, v.shape)` of `(N, K)` and
 `(K,)` is `tuple[N, K]`. Shapes that cannot broadcast are an error, and a
 shape with a plain `int` size keeps the stubs' `tuple[Any, ...]`.
