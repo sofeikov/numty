@@ -182,7 +182,9 @@ dtype is `result_type(m, float64)` (`float32` input gives `float64`).
 
 Consumes leading dims without an ellipsis (`v[0]`,
 `v[None, ...]`). Comparisons broadcast and return bool arrays; `argmax`
-drops the axis, `sort` keeps the shape, and a literal `partition` kth
+drops the axis, `sort` keeps the shape (so does `sort_complex`, in
+complex64 for int8, int16, uint8 and uint16 and in complex128 for the
+other real dtypes), and a literal `partition` kth
 past the axis errors. A list of integers is a 1-D fancy index
 (`x[:, [k]]` is `(N, 1)`, a `list[int]` value adds a `?U` axis, or
 leaves the result unknown as before when it is assigned to a local
