@@ -7,33 +7,57 @@ _LAYERS).
 """
 from __future__ import annotations
 
+from mypy.nodes import Expression, ListExpr, TupleExpr
 from mypy.plugin import FunctionContext
 from mypy.types import Type
 
 from ._errors import _swallowed
+from ._dtypes import _WEAK_DEFAULT
 from ._types import _dim_add_const, _dim_eq, _int_value, _ndarray_parts, _ndarray_type
 from ._reshape import _construct_dtype, _fold_flag, _formal_pair, _is_none_type, _is_plain_int
-from ._linalg import _dtype_base
+from ._builders import _display_list_dtype, _scalar_spec
+from ._linalg import _dtype_base, _maybe_scalar
 from ._reductions import _promoted_result_type
 from ._matrix import _size_arg
+
+
+def _polyval_operand(
+    ctx: FunctionContext, pair: tuple[Type, Expression | None] | None, display: bool
+) -> tuple[list[int | Type], Type] | None:
+    """(dims, dtype) of polyval's `p` or `x` as numpy's asarray makes it.
+
+    A Python scalar has its default dtype; with `display`, a flat list or
+    tuple of Python numbers is `(len,)` in int64 or float64.
+    """
+    if pair is None:
+        return None
+    parts = _ndarray_parts(pair[0])
+    if parts is not None:
+        return list(parts[0]), parts[1]
+    if display and isinstance(pair[1], (ListExpr, TupleExpr)) and pair[1].items:
+        dtype = _display_list_dtype(ctx, pair[1].items)
+        return None if dtype is None else ([len(pair[1].items)], dtype)
+    spec = None if display else _scalar_spec(pair[0])
+    dtype = None if spec is None else _construct_dtype(ctx, _WEAK_DEFAULT.get(spec[1], spec[1]))
+    return None if dtype is None else ([], dtype)
 
 
 def polyval_function_hook(ctx: FunctionContext) -> Type:
     """np.polyval(p, x): the shape of `x` in promote_types(p.dtype, x.dtype).
 
-    A 1-D coefficient array is evaluated at every point of `x`. A list
-    or other-rank `p`, and a scalar or 0-d `x`, keep the stubs' answer.
+    numpy makes `p` an array, so a list of numbers counts at full
+    strength, and evaluates it at every point of `x`. A scalar or 0-d `x`
+    gives a numpy scalar. A `p` of another rank keeps the stubs' answer.
     """
     try:
-        p, x = _formal_pair(ctx, "p"), _formal_pair(ctx, "x")
-        p_parts = None if p is None else _ndarray_parts(p[0])
-        x_parts = None if x is None else _ndarray_parts(x[0])
-        if p_parts is None or x_parts is None or len(p_parts[0]) != 1 or not x_parts[0]:
+        p_parts = _polyval_operand(ctx, _formal_pair(ctx, "p"), True)
+        x_parts = _polyval_operand(ctx, _formal_pair(ctx, "x"), False)
+        if p_parts is None or x_parts is None or len(p_parts[0]) != 1:
             return ctx.default_return_type
         dtype = _promoted_result_type(ctx, p_parts[1], x_parts[1])
         if dtype is None:
             return ctx.default_return_type
-        return _ndarray_type(ctx, list(x_parts[0]), dtype)
+        return _maybe_scalar(ctx, x_parts[0], dtype)
     except Exception:
         _swallowed(ctx, "polyval_function_hook")
         return ctx.default_return_type

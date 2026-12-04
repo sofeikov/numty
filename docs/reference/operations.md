@@ -526,7 +526,9 @@ float64 for another real one; `np.roots` is
 `(?U,)` (leading and trailing zeros are dropped), complex or float as
 the stubs say. `np.polyfit(x, y, deg)` is `(deg+1,)` float64, and
 `(deg+1, K)` for an `(M, K)` `y`; `np.polyval(p, x)` has the shape of
-`x` in the promoted dtype of `p` and `x`. `np.polyder(p, m)` has `m`
+`x` in the promoted dtype of `p` and `x`. numpy makes `p` an array, so
+`np.polyval([1.0, 2.0], x)` of a float32 `x` is float64, and a scalar `x`
+gives a numpy scalar. `np.polyder(p, m)` has `m`
 coefficients fewer (`(N-m,)`, `(0,)` once `m` reaches a literal count)
 in `p`'s dtype promoted with int64, and `np.polyint(p, m)` has `m` more
 in float64 (complex128 for complex `p`); `m=0` gives `p` back.

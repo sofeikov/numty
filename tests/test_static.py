@@ -5124,6 +5124,21 @@ def test_nonzero_method_is_np_nonzero() -> None:
     assert _run_fixture("nonzero_method.py") == ["(2,) int64"]
 
 
+def test_polyval_reads_a_list_and_a_scalar_point() -> None:
+    # A list of coefficients was `ndarray[Any, Any]`, and a scalar `x`
+    # an array where numpy returns a numpy scalar.
+    result = run_mypy(FIXTURES / "polyval_list.py")
+    got = reveals_by_line(result)
+    for line in (12, 13):
+        assert got[line].endswith(f'"{_ND}[tuple[N], {_F64}]"'), result.stdout
+    assert "tuple[N]" in got[14] and "signedinteger[numpy._typing._nbit_base._64Bit]" in got[14], result.stdout
+    assert got[15] == '"numpy.float64"', result.stdout
+    assert got[16] == '"numpy.signedinteger[numpy._typing._nbit_base._64Bit]"', result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [17] and errors[17][0].endswith("[assignment]"), errors
+    assert _run_fixture("polyval_list.py") == ["float64 int64 float64 int64"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
