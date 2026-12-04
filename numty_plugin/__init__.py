@@ -63,8 +63,8 @@ from ._linalg import (  # noqa: F401
     _linalg_pinv, _linalg_qr, _linalg_real_name, _linalg_same_shape, _linalg_slogdet, _linalg_solve,
     _linalg_solve_dtype, _linalg_svd, _linalg_tensorsolve, _linalg_tuple, _norm_ord_fits,
     _norm_signature_hook, _reject_float16_linalg, cross_function_hook, linalg_cross_function_hook,
-    linalg_function_hook, _dtype_base, _dtype_family, _is_numpy_scalar, _kind_of, _maybe_scalar,
-    _scalar_family, _scalar_of_dtype, _string_value,
+    linalg_function_hook, _dtype_base, _dtype_family, _kind_of, _maybe_scalar,
+    _scalar_family, _string_value,
 )
 from ._indexing import (  # noqa: F401
     flatnonzero_mask_hook, iter_method_hook,
@@ -161,6 +161,7 @@ from ._matrix import (  # noqa: F401
     diagonal_method_hook, outer_function_hook, cov_function_hook, corrcoef_function_hook,
 )
 from ._reshape import (  # noqa: F401
+    _is_numpy_scalar, _scalar_of_dtype,
     _dims_str, _reshape_new_dims, _solve_reshape_unpack, _reshape_fold_arithmetic,
     _reshape_dynamic_dims, _solve_reshape_dynamic, _solve_reshape, _all_positionals,
     _all_positionals_expanded, _formal_pair, _fold_bool, _bool_value, _fold_flag, _is_none_type,

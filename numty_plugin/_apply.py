@@ -14,7 +14,7 @@ from ._errors import _quiet_type, _swallowed
 from ._dtypes import _WEAK_DEFAULT
 from ._types import _ndarray_parts, _ndarray_type
 from ._reshape import _construct_dtype, _fail_axis, _formal_pair, _normalize_axis, _parse_axis_arg, _weak_name
-from ._linalg import _is_numpy_scalar
+from ._reshape import _is_numpy_scalar
 
 
 def _result_parts(ctx: FunctionContext, ret: Type) -> tuple[list[int | Type], Type] | None:

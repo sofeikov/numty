@@ -31,7 +31,8 @@ from ._reshape import (
     _scalar_key,
 )
 from ._builders import _default_dtype, _scalar_ret_name, _scalar_spec
-from ._linalg import _is_numpy_scalar, _scalar_family
+from ._reshape import _is_numpy_scalar
+from ._linalg import _scalar_family
 
 
 _KIND_RANK = {"b": 0, "i": 1, "u": 1, "f": 2, "c": 3}
