@@ -1251,12 +1251,22 @@ def rng_method_hook(ctx: MethodContext, op: str) -> Type:
         value = _fold_int(first_expr) if first_expr is not None else None
         if value is None:
             value = _int_value(first_tp)
-        if value is not None:
+        parts = _ndarray_parts(first_tp)
+        # A scalar count that is a size (`n: N`, `x.shape[0]`) is read the way
+        # np.zeros reads one; a plain `int` stays with the stubs. A list or
+        # tuple is permuted, not read as a count.
+        scalar = get_proper_type(first_tp)
+        scalar_count = isinstance(scalar, TypeVarType) or (
+            isinstance(scalar, Instance) and scalar.type.fullname == "builtins.int"
+        )
+        count = [value] if value is not None else None if not scalar_count else _builder_shape(
+            ctx, first_tp, first_expr, ctx.default_return_type, shaped_stub=False
+        )
+        if count is not None and len(count) == 1 and not _is_plain_int(count[0]):
             dtype = _construct_dtype(ctx, "numpy.int64")
             if dtype is None:
                 return ctx.default_return_type
-            return _ndarray_type(ctx, [value], dtype)
-        parts = _ndarray_parts(first_tp)
+            return _ndarray_type(ctx, count, dtype)
         if parts is None:
             return ctx.default_return_type
         dims, dtype = parts

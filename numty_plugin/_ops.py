@@ -1568,6 +1568,8 @@ def histogram_function_hook(ctx: FunctionContext) -> Type:
         parts = _ndarray_parts(pair[0])
         if isinstance(proper, Instance) and proper.type.fullname == "builtins.int":
             edges = None
+        elif isinstance(proper, TypeVarType):
+            edges = _dim_add_const(ctx, "histogram", 1, proper, 1)  # a count that is a size
         elif isinstance(pair[1], (ListExpr, TupleExpr)) and pair[1].items:
             if any(isinstance(item, (ListExpr, TupleExpr, StarExpr)) for item in pair[1].items):
                 return ctx.default_return_type
