@@ -1074,11 +1074,30 @@ def test_einsum_literal_one_label_broadcasts_against_a_size() -> None:
     for line in (16, 17, 18):
         assert "numpy.ndarray[tuple[B, N, M], " in got[line], result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [19, 21, 22], errors
+    # Line 20 is the same conflict next to an `int` batch axis.
+    assert sorted(errors) == [19, 20, 21, 22], errors
     assert "einsum label 'j' (shapes (B, M, N) vs (1, M, M)): N and M are different names" in errors[19][0], errors
     assert errors[21][0].endswith("N and M are different names  [numty-names]"), errors
     # A repeated label within one operand does not broadcast.
     assert "einsum label 'n' has conflicting sizes: 1 vs 3" in errors[22][0], errors
+
+
+def test_einsum_reads_an_operand_with_an_int_axis() -> None:
+    # Issue 413: an operand with an `int` axis made the call `Any`, and a
+    # conflict on another label was silent.
+    result = run_mypy(FIXTURES / "einsum_int_axis.py")
+    got = reveals_by_line(result)
+    assert "numpy.ndarray[tuple[int, M, N], " in got[15], result.stdout
+    assert "numpy.ndarray[tuple[int, M, N], " in got[16], result.stdout
+    # `n` is an `int` on one operand and B on the other: either may be the 1.
+    assert "numpy.ndarray[tuple[int], " in got[17], result.stdout
+    assert "numpy.ndarray[tuple[int], " in got[18], result.stdout
+    assert "numpy.ndarray[tuple[int, Literal[3]], " in got[19], result.stdout
+    # Against a literal the label is the literal.
+    assert "numpy.ndarray[tuple[Literal[3]], " in got[20], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21], errors
+    assert "einsum label 'j' (shapes (?, M, N) vs (1, M, M)): N and M are different names" in errors[21][0], errors
 
 
 def test_real_if_close_keeps_the_shape() -> None:

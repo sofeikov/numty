@@ -15,7 +15,7 @@ from ._types import (
     _ndarray_parts, _ndarray_type, _report_mask_names, _report_names,
 )
 from ._reshape import (
-    _all_positionals_expanded, _dims_str, _formal_pair, _promote_all,
+    _all_positionals_expanded, _dims_str, _formal_pair, _is_plain_int, _known_rank_parts, _promote_all,
 )
 
 if TYPE_CHECKING:
@@ -26,7 +26,13 @@ if TYPE_CHECKING:
 
 # Runtime-only (bodies check isinstance / read arg kinds).
 from mypy.nodes import ARG_NAMED, ARG_POS, ARG_STAR, CallExpr, StrExpr
-from mypy.types import AnyType, CallableType, Type, TypeOfAny
+from mypy.types import AnyType, CallableType, Type, TypeOfAny, get_proper_type
+
+
+def _open_size(d: int | Type) -> bool:
+    """A plain `int` or `Any` size: its value is not known (issue 413)."""
+    return not isinstance(d, int) and (_is_plain_int(d) or isinstance(get_proper_type(d), AnyType))
+
 
 def _parse_einsum_term(term: str) -> tuple[list[str], list[str], bool] | None:
     """(leading labels, trailing labels, has_ellipsis) for one operand.
@@ -66,7 +72,7 @@ def einsum_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
     parts: list[tuple[list[int | Type], Type]] = []
     for tp, _ in pairs[1:]:
-        part = _ndarray_parts(tp)
+        part = _ndarray_parts(tp) or _known_rank_parts(tp)
         if part is None:
             return ctx.default_return_type
         parts.append(part)
@@ -148,6 +154,18 @@ def _einsum_solve(
                 label_size[label] = size
                 label_first_operand[label] = oi
                 label_first_dims[label] = list(dims)
+            elif _open_size(known) or _open_size(size):
+                # An `int` axis (issue 413): never a conflict, and the
+                # other labels are still compared. The label is the
+                # literal it meets (the `int` is that or 1); against a
+                # name either may be the 1, so the size is not known.
+                keep = (
+                    size == 1
+                    or (isinstance(known, int) and known != 1)
+                    or (_open_size(known) and not isinstance(size, int))
+                )
+                if not keep:
+                    label_size[label] = size
             elif not _dim_eq(known, size):
                 if (
                     isinstance(known, int)
@@ -252,7 +270,8 @@ def _einsum_names_clash(ctx: FunctionSigContext, operand_exprs: list[Expression]
         return False
     label_size: dict[str, int | Type] = {}
     for expr, term in zip(operand_exprs, terms):
-        part = _ndarray_parts(ctx.api.get_expression_type(expr))
+        tp = ctx.api.get_expression_type(expr)
+        part = _ndarray_parts(tp) or _known_rank_parts(tp)
         parsed = _parse_einsum_term(term)
         if part is None or parsed is None or parsed[2] or len(parsed[0]) != len(part[0]):
             return False
@@ -298,7 +317,7 @@ def _einsum_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
             except Exception:
                 _swallowed(ctx, "_einsum_signature_hook")
                 return ctx.default_signature
-            part = _ndarray_parts(tp)
+            part = _ndarray_parts(tp) or _known_rank_parts(tp)
             if part is None:
                 return ctx.default_signature
             shapes.append(list(part[0]))
