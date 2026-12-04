@@ -41,7 +41,7 @@ first binding.
 
 ## Joining
 
-`concatenate` adds dims on the axis, `stack` adds the
+`concatenate` (and `concat`, its array-API name) adds dims on the axis, `stack` adds the
 stacked axis, `vstack`/`hstack`/`dstack`/`column_stack` promote then
 concatenate — including enum-driven stacks; mismatches error. Lists
 built at runtime whose items share one shape (typed lists, list
