@@ -5087,6 +5087,28 @@ def test_dtype_object_of_a_sized_scalar_keeps_the_shape() -> None:
     assert _run_fixture("dtype_object_arg.py") == ["int32 float32 (4,) int32"]
 
 
+def test_linspace_of_array_endpoints_puts_num_first() -> None:
+    # Array or numpy-scalar endpoints were left to the stubs:
+    # `ndarray[Any, Any]`, or `float64 | Any` where numpy keeps float32.
+    result = run_mypy(FIXTURES / "linspace_arrays.py")
+    got = reveals_by_line(result)
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    for line in (13, 15):
+        assert got[line].endswith(f'"{_ND}[tuple[Literal[5], Literal[3]], {_F64}]"'), result.stdout
+    assert got[14].endswith(f'"{_ND}[tuple[Literal[3], Literal[5]], {_F64}]"'), result.stdout
+    assert got[16].endswith(f'"{_ND}[tuple[Literal[4], N], {f32}]"'), result.stdout
+    # An integer array is float64; `axis=2` puts num last.
+    assert got[17].endswith(f'"{_ND}[tuple[Literal[2], K, Literal[3]], {_F64}]"'), result.stdout
+    assert got[18].endswith(f'"{_ND}[tuple[Literal[5]], {f32}]"'), result.stdout
+    assert "tuple[Literal[4], N]" in got[19] and "complexfloating[numpy._typing._nbit_base._32Bit" in got[19]
+    assert got[20].endswith(f'"{_ND}[tuple[Literal[5], Literal[3]], {f32}]"'), result.stdout
+    assert got[21].endswith(f'"{_ND}[tuple[Literal[50], Literal[3]], {_F64}]"'), result.stdout
+    assert got[22].endswith('"numpy.ndarray[Any, Any]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [23] and errors[23][0].endswith("[assignment]"), errors
+    assert _run_fixture("linspace_arrays.py") == ["(5, 3) (3, 5) float32 (2, 5, 3) float64 float32 complex64"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
