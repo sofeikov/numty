@@ -3881,6 +3881,25 @@ def test_digitize_has_the_shape_of_x() -> None:
     assert _run_fixture("digitize_shape.py") == ["(2, 3) int64"]
 
 
+def test_meshgrid_gives_a_grid_per_input() -> None:
+    # np.meshgrid of numty arrays was `Any` per grid: each grid now has
+    # every input's (flattened) size, the first two swapped for the
+    # default indexing="xy", and its own input's dtype.
+    result = run_mypy(FIXTURES / "meshgrid_shapes.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    got = reveals_by_line(result)
+    assert got[15] == f'"{_ND}[tuple[K, N], {_F64}]"', result.stdout
+    assert got[16] == f'"{_ND}[tuple[K, N], {f32}]"', result.stdout
+    assert got[17] == f'"{_ND}[tuple[N, K], {_F64}]"', result.stdout
+    assert got[18] == (
+        f'"tuple[{_ND}[tuple[Literal[1], N], {_F64}], {_ND}[tuple[K, Literal[1]], {f32}]]"'
+    ), result.stdout
+    assert got[19] == f'"{_ND}[tuple[K, K*N], {_F64}]"', result.stdout
+    assert got[20] == '"tuple[Any, ...]"', result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("meshgrid_shapes.py") == ["(3, 2) float32 (2, 3) (1, 2) (3, 1)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

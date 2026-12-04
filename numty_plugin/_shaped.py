@@ -1,5 +1,6 @@
-"""_shaped.py — np.resize, np.indices and the window functions: arrays whose
-shape is read from a shape or size argument, as np.zeros reads one.
+"""_shaped.py — np.resize, np.indices, np.meshgrid and the window functions:
+arrays whose shape is read from a shape or size argument, as np.zeros reads
+one, or from the sizes of the inputs.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -7,12 +8,14 @@ _LAYERS).
 from __future__ import annotations
 
 from mypy.plugin import FunctionContext
-from mypy.types import Instance, Type, get_proper_type
+from mypy.types import AnyType, Instance, TupleType, Type, TypeOfAny, get_proper_type
 
 from ._errors import _swallowed
 from ._types import _ndarray_parts, _ndarray_type
-from ._reshape import _construct_dtype, _fold_flag, _formal_pair
+from ._reshape import _all_positionals_expanded, _construct_dtype, _fold_flag, _formal_pair
 from ._builders import _builder_shape
+from ._linalg import _string_value
+from ._reductions import _flatten_total_dim
 from ._matrix import _size_arg
 
 
@@ -85,4 +88,50 @@ def window_function_hook(ctx: FunctionContext) -> Type:
         return _ndarray_type(ctx, [max(size, 0) if isinstance(size, int) else size], dtype)
     except Exception:
         _swallowed(ctx, "window_function_hook")
+        return ctx.default_return_type
+
+
+def meshgrid_function_hook(ctx: FunctionContext) -> Type:
+    """np.meshgrid(*xs): one grid per input, all of the inputs' sizes.
+
+    Each input is flattened, so an (n, m) input counts n*m. With the
+    default indexing="xy" the first two sizes swap: meshgrid(x, y) of
+    (N,) and (K,) is two (K, N) grids. sparse=True keeps each size on its
+    own axis and 1 on the others. Each grid has its input's dtype. A
+    list input, a `*` of unknown length, or an indexing or sparse that is
+    not a literal keeps the stubs' answer.
+    """
+    try:
+        pairs = _all_positionals_expanded(ctx)
+        indexing_pair = _formal_pair(ctx, "indexing")
+        indexing = "xy" if indexing_pair is None else _string_value(indexing_pair[0])
+        sparse_pair = _formal_pair(ctx, "sparse")
+        sparse = False if sparse_pair is None else _fold_flag(sparse_pair)
+        if not pairs or indexing not in ("xy", "ij") or sparse is None:
+            return ctx.default_return_type
+        sizes: list[int | Type] = []
+        dtypes: list[Type] = []
+        for tp, _ in pairs:
+            parts = _ndarray_parts(tp)
+            dims = None if parts is None else list(parts[0])
+            size = None if dims is None else dims[0] if len(dims) == 1 else _flatten_total_dim(ctx, dims, "meshgrid")
+            if parts is None or size is None:
+                return ctx.default_return_type
+            sizes.append(size)
+            dtypes.append(parts[1])
+        order = list(range(len(sizes)))
+        if indexing == "xy" and len(order) > 1:
+            order[0], order[1] = 1, 0
+        grids: list[Type] = [
+            _ndarray_type(ctx, [sizes[j] if not sparse or j == i else 1 for j in order], dtype)
+            for i, dtype in enumerate(dtypes)
+        ]
+        default = get_proper_type(ctx.default_return_type)
+        if isinstance(default, TupleType):
+            fallback = default.partial_fallback
+        else:
+            fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+        return TupleType(grids, fallback)
+    except Exception:
+        _swallowed(ctx, "meshgrid_function_hook")
         return ctx.default_return_type
