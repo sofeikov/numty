@@ -560,6 +560,7 @@ _LAYERS = (
     "_unions",
     "_callsite",
     "_frames",
+    "_table",
     "_hooks",
 )
 
