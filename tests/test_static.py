@@ -3198,6 +3198,23 @@ def test_no_crash_ok_clean() -> None:
     }, result.stdout
 
 
+def test_solve_with_a_union_right_side_answers_per_member() -> None:
+    # Issue 414: `np.linalg.solve(a, b)` with `b: F64[N, 1] | F64[N, P]` was
+    # `ndarray[Any, Any]`, and a member that cannot fit was silent.
+    result = run_mypy(FIXTURES / "union_solve.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert got[14].endswith(
+        f'"numpy.ndarray[tuple[N, Literal[1]], {f64} | numpy.ndarray[tuple[N, P], {f64}"'
+    ), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 19], errors
+    assert errors[15] == [errors[15][0]] and errors[15][0].endswith(
+        "linalg.solve inner dimensions disagree: 3 vs 4 (shapes (3, 3) vs (4,))  [numty-shape]"
+    ), errors
+    assert "[return-value]" in errors[19][0], errors
+
+
 def test_solve_0d_mismatch() -> None:
     # Issue #41: 0-d b in linalg.solve is a normal error, not a crash.
     result = run_mypy(FIXTURES / "bad_solve_0d.py")

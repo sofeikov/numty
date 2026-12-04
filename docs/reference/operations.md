@@ -138,7 +138,8 @@ every member, as `@` does, and a scalar member's product stays `Any` (`np.dot(B,
 `u: F64[N, 1] | float` is `(X, 1) | Any`). `linalg.solve` and `linalg.lstsq` check b's
 rows like a matmul's inner pair: `N` against `N-1` is an error, two
 different names are the `[numty-names]` report, and the result keeps its
-shape. One unknown on both sides of a contraction (`q @ r` of one
+shape; a union `b` is solved per member (`F64[N, 1] | F64[N, P]` gives
+`(N, 1) | (N, P)`). One unknown on both sides of a contraction (`q @ r` of one
 `np.linalg.qr`, `u @ vt` of one `svd`) is one size when the call that
 made it is not in a loop or a comprehension, so `q @ r` is `(M, N)`.
 
