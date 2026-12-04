@@ -400,13 +400,20 @@ def _reduction_types(
         return _reduction_dtype_only(ctx, array, has_dtype, op)
     dims, dtype = parts
     named = rule or op
+    # A dtype= is put on the solved shape by the caller (_apply_out_dtype),
+    # or the stubs' answer stands; the shape is the same either way.
+    # The input dtype stands in when it has no rule of its own (object),
+    # except for mean(datetime), which always raises (issue #144).
+    datetime_mean = _datetime_kind(dtype) == "M" and op.removeprefix("nan") == "mean"
+    stand_in = dtype if has_dtype and not datetime_mean else None
+    has_dtype = False
     if _has_unpack(dims):
         split = _split_flat(dims)
         if split is None:
             return ctx.default_return_type
-        out_dtype = _reduction_out_dtype(ctx, op, dtype)
+        out_dtype = _reduction_out_dtype(ctx, op, dtype) or stand_in
         if out_dtype is None:
-            if _datetime_kind(dtype) == "M" and op.removeprefix("nan") == "mean":
+            if datetime_mean:
                 return AnyType(TypeOfAny.explicit)
             return AnyType(TypeOfAny.from_omitted_generics)
         return _solve_reduction_unpack(
@@ -417,12 +424,12 @@ def _reduction_types(
     # (median before its dtype table, datetime mean, ...).
     if isinstance(axis, list) and _axis_out_of_range(ctx, named, dims, axis):
         return ctx.default_return_type
-    out_dtype = _reduction_out_dtype(ctx, op, dtype)
+    out_dtype = _reduction_out_dtype(ctx, op, dtype) or stand_in
     if out_dtype is None:
         # mean(datetime) always raises (UFuncTypeError, issue #144):
         # bail to Any so no float64 (or other) dtype is claimed. The
         # stubs already emit the arg-type error.
-        if _datetime_kind(dtype) == "M" and op.removeprefix("nan") == "mean":
+        if datetime_mean:
             return AnyType(TypeOfAny.explicit)
         return ctx.default_return_type
     if axis == "absent":
