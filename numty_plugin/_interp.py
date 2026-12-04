@@ -1,7 +1,7 @@
 """_interp.py — np.interp (issue 406), np.digitize and np.piecewise, answers
 shaped like the query points `x`; np.histogram_bin_edges; np.trapezoid,
 which integrates sampled values along an axis; np.unwrap, which keeps the
-samples' shape; np.histogram2d, one axis per count of bins.
+samples' shape; np.histogram2d and np.histogramdd, one axis per count of bins.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -251,3 +251,69 @@ def histogram2d_function_hook(ctx: FunctionContext) -> Type:
     edges = [_ndarray_type(ctx, [_dim_add_const(ctx, "histogram2d", i + 1, n, 1)], dtype) for i, n in enumerate(sizes)]
     fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
     return TupleType([_ndarray_type(ctx, sizes, float64), *edges], fallback)
+
+
+# A literal sample dimension above this keeps the stubs' answer for
+# np.histogramdd rather than a type with that many axes.
+_HISTOGRAMDD_AXES = 32
+
+
+def _edges_dtype(ctx: FunctionContext, dtypes: list[Type]) -> Type | None:
+    """The histogram edges' dtype: the samples' promoted float dtype, float64 for integer or bool."""
+    dtype: Type | None = dtypes[0]
+    for other in dtypes[1:]:
+        dtype = None if dtype is None else _promoted_result_type(ctx, dtype, other)
+    base = None if dtype is None else _dtype_base(dtype)
+    if base in ("b", "i", "u"):
+        return _construct_dtype(ctx, "numpy.float64")
+    return dtype if base == "f" else None
+
+
+def histogramdd_function_hook(ctx: FunctionContext) -> Type:
+    """np.histogramdd(sample, bins=10): `(H, edges)`, H with one axis per sample dimension.
+
+    The samples are an (N, D) array with a literal D, a 1-D array (D is
+    1) or a display of D 1-D arrays. H is float64 with one axis per count
+    of bins, and `bins` is one count for every axis or a display of D (a
+    count is a positive literal or a size). The edges are a list, so its
+    item has one length only when every count is the same (`int`
+    otherwise), in the samples' float dtype as for histogram2d. Arrays of
+    edges, complex data and a D that is not a literal keep the stubs'
+    answer.
+    """
+    pair = _formal_pair(ctx, "sample")
+    if pair is None:
+        return ctx.default_return_type
+    items = _display_types(ctx, "sample")
+    if items is not None:
+        columns = [_ndarray_parts(tp) for tp in items]
+        ranks = {None if parts is None else len(parts[0]) for parts in columns}
+        if not items or ranks != {1}:
+            return ctx.default_return_type
+        rank = len(items)
+        dtypes = [parts[1] for parts in columns if parts is not None]
+    else:
+        parts = _ndarray_parts(pair[0])
+        if parts is None or len(parts[0]) not in (1, 2):
+            return ctx.default_return_type
+        width = 1 if len(parts[0]) == 1 else parts[0][1]
+        if not isinstance(width, int) or not 1 <= width <= _HISTOGRAMDD_AXES:
+            return ctx.default_return_type
+        rank, dtypes = width, [parts[1]]
+    dtype = _edges_dtype(ctx, dtypes)
+    counts: list[int | Type | None] = [10] * rank
+    bins = _formal_pair(ctx, "bins")
+    if bins is not None:
+        bin_items = _display_types(ctx, "bins")
+        counts = [_bin_count(tp) for tp in bin_items] if bin_items is not None else [_bin_count(bins[0])] * rank
+    float64 = _construct_dtype(ctx, "numpy.float64")
+    sizes = [count for count in counts if count is not None]
+    if dtype is None or float64 is None or len(sizes) != rank or len(counts) != rank:
+        return ctx.default_return_type
+    if all(_dim_eq(size, sizes[0]) for size in sizes):
+        edge: int | Type = _dim_add_const(ctx, "histogramdd", 1, sizes[0], 1)
+    else:
+        edge = ctx.api.named_generic_type("builtins.int", [])
+    edges = ctx.api.named_generic_type("builtins.list", [_ndarray_type(ctx, [edge], dtype)])
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+    return TupleType([_ndarray_type(ctx, sizes, float64), edges], fallback)

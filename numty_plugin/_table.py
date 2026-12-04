@@ -66,8 +66,9 @@ from ._fft import (
     rfftn_function_hook,
 )
 from ._interp import (
-    digitize_function_hook, histogram2d_function_hook, histogram_bin_edges_function_hook, interp_function_hook,
-    piecewise_function_hook, trapezoid_function_hook, unwrap_function_hook,
+    digitize_function_hook, histogram2d_function_hook, histogram_bin_edges_function_hook,
+    histogramdd_function_hook, interp_function_hook, piecewise_function_hook, trapezoid_function_hook,
+    unwrap_function_hook,
 )
 from ._shaped import (
     diag_indices_from_function_hook, diag_indices_function_hook, indices_function_hook, lexsort_function_hook,
@@ -286,6 +287,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.lib._histograms_impl": {
             "histogram": histogram_function_hook,
             "histogram_bin_edges": histogram_bin_edges_function_hook,
+            "histogramdd": histogramdd_function_hook,
         },
         "numpy.lib._polynomial_impl": {
             "poly": poly_function_hook, "polyfit": polyfit_function_hook, "polyval": polyval_function_hook,
