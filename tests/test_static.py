@@ -3717,6 +3717,30 @@ def test_linspace_retstep_complex() -> None:
     ]
 
 
+def test_logspace_and_geomspace_solve_the_count() -> None:
+    # They took the stubs' `(int,)`; they now solve num as linspace does,
+    # with complex128 for a complex endpoint or logspace base. An array
+    # base stays with the stubs, as does a plain `int` num.
+    result = run_mypy(FIXTURES / "logspace_geomspace.py")
+    f64, c128 = "numpy.dtype[numpy.float64]", "numpy.dtype[numpy.complex128]"
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N], {f64}]"',
+        15: f'"{_ND}[tuple[K], {f64}]"',
+        16: f'"{_ND}[tuple[Literal[4]], {c128}]"',
+        17: f'"{_ND}[tuple[Literal[50]], {f64}]"',
+        18: f'"{_ND}[Any, Any]"',
+        19: f'"{_ND}[tuple[int], {f64}]"',
+        20: f'"{_ND}[tuple[N], {f64}]"',
+        21: f'"{_ND}[tuple[Literal[3]], {c128}]"',
+        22: f'"{_ND}[tuple[Literal[3]], {f32}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [23], result.stdout
+    assert "geomspace num must be non-negative, got -1" in errors[23][0], result.stdout
+    assert _run_fixture("logspace_geomspace.py") == ["(3,) complex128 (50,)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
