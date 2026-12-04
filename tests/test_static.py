@@ -4368,6 +4368,29 @@ def test_trim_zeros_gives_each_trimmed_axis_an_unknown() -> None:
     assert _run_fixture("trim_zeros_shape.py") == ["(1, 2) (3, 2) int16"]
 
 
+def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
+    # np.unstack was `tuple[Any, ...]` for numty arrays. Each item drops
+    # the axis; a literal size gives a tuple of that many, so unpacking
+    # it into the wrong count is mypy's own error. An axis out of range
+    # keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "unstack_shape.py")
+    f32_0d = f"{_ND}[tuple[()], numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]]"
+    row3 = f"{_ND}[tuple[Literal[3]], {_F64}]"
+    assert reveals_by_line(result) == {
+        14: f'"tuple[{_ND}[tuple[K], {_F64}], ...]"',
+        15: f'"tuple[{_ND}[tuple[N], {_F64}], ...]"',
+        16: f'"tuple[{f32_0d}, ...]"',
+        17: f'"tuple[{row3}, {row3}]"',
+        19: f'"{row3}"',
+        21: f'"{_ND}[tuple[K], {_F64}]"',
+        23: '"tuple[Any, ...]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [22] and len(errors[22]) == 1, result.stdout
+    assert errors[22][0].endswith("Too many values to unpack (2 expected, 3 provided)  [misc]"), result.stdout
+    assert _run_fixture("unstack_shape.py") == ["3 (2,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
