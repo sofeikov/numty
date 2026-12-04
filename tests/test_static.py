@@ -4347,6 +4347,27 @@ def test_compress_cuts_its_axis_to_the_count_of_its_mask() -> None:
     assert _run_fixture("compress_shape.py") == ["(2, 2) (2,)"]
 
 
+def test_trim_zeros_gives_each_trimmed_axis_an_unknown() -> None:
+    # np.trim_zeros was `tuple[Any, ...]` for numty arrays (the stubs
+    # return the input's type, which would claim the old sizes). Each
+    # trimmed axis is a fresh unknown, all of them for axis=None; the
+    # dtype stays. An axis out of range keeps the old answer.
+    result = run_mypy(FIXTURES / "trim_zeros_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i32 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[?U@14], {_F64}]"',
+        15: f'"{_ND}[tuple[?U@15], {f32}]"',
+        16: f'"{_ND}[tuple[?U@16, ?U@16b], {i32}]"',
+        17: f'"{_ND}[tuple[?U@17, K], {i32}]"',
+        18: f'"{_ND}[tuple[N, ?U@18], {i32}]"',
+        19: f'"{_ND}[tuple[?U@19, ?U@19b], {_F64}]"',
+        20: f'"{_ND}[tuple[Any, ...], {i32}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("trim_zeros_shape.py") == ["(1, 2) (3, 2) int16"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

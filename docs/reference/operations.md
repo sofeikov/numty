@@ -260,7 +260,8 @@ full count stays numpy's scalar. `nonzero`/`where` with one argument return per-
 `np.stack(np.nonzero(m))` is `(2, ?U)`)
 (`flatnonzero` flattens, `argwhere` pairs), `extract(condition, arr)` is
 `(?U,)` in arr's dtype, `compress(condition, a, axis)` cuts `axis` to
-`?U` (1-D without an axis), `isin` keeps the input shape
+`?U` (1-D without an axis), `trim_zeros` gives each trimmed axis (all of
+them without `axis=`) a `?U` of its own, `isin` keeps the input shape
 with a bool dtype, `searchsorted` follows the values shape, and so does
 `digitize(x, bins)` (the shape of `x`, int64); 0-d nonzero
 errors. `histogram` returns `(counts, edges)` with one edge more than
