@@ -4688,6 +4688,26 @@ def test_np_shape_is_the_shape_attribute() -> None:
     assert _run_fixture("np_shape.py") == ["(2, 3) (2, 3)"]
 
 
+def test_choose_method_is_np_choose() -> None:
+    # a.choose(choices) was `ndarray[tuple[Any, ...], dtype[Any]]` for numty
+    # arrays: it now runs np.choose's hook with the array as `a`. A float
+    # array keeps the stubs' answer, as np.choose does.
+    result = run_mypy(FIXTURES / "choose_method_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[N, K], {_F64}]"',
+        16: f'"{_ND}[tuple[N, K], {f32}]"',
+        17: f'"{_ND}[tuple[N, K], {i64}]"',
+        18: f'"{_ND}[tuple[N, K], {_F64}]"',
+        19: f'"{_ND}[tuple[Literal[2], Literal[3]], {f32}]"',
+        20: f'"{_ND}[tuple[Any, ...], numpy.dtype[Any]]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("choose_method_shape.py") == ["(2, 3) float64"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

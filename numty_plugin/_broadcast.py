@@ -1324,7 +1324,7 @@ def clip_function_hook(ctx: FunctionContext) -> Type:
     return _solve_clip(ctx)
 
 
-def _display_types(ctx: FunctionContext, name: str) -> list[Type] | None:
+def _display_types(ctx: FunctionContext | MethodContext, name: str) -> list[Type] | None:
     """The item types of a list or tuple display passed as `name`, else None."""
     pair = _formal_pair(ctx, name)
     if pair is None:
@@ -1336,7 +1336,9 @@ def _display_types(ctx: FunctionContext, name: str) -> list[Type] | None:
     return list(proper.items) if isinstance(proper, TupleType) else None
 
 
-def _picked_result(ctx: FunctionContext, shapes: list[list[int | Type]], operands: list[Type]) -> Type:
+def _picked_result(
+    ctx: FunctionContext | MethodContext, shapes: list[list[int | Type]], operands: list[Type]
+) -> Type:
     """np.select and np.choose: `shapes` and the operands broadcast together.
 
     The dtype is result_type over the operands, where numpy keeps Python
@@ -1383,8 +1385,8 @@ def select_function_hook(ctx: FunctionContext) -> Type:
     return _picked_result(ctx, shapes, operands)
 
 
-def choose_function_hook(ctx: FunctionContext) -> Type:
-    """np.choose(a, choices): `a` and every choice broadcast together.
+def _choose(ctx: FunctionContext | MethodContext, a: Type | None) -> Type:
+    """np.choose(a, choices) and a.choose(choices): `a` and every choice broadcast together.
 
     The dtype is result_type over the choices, Python scalars weak
     (`_picked_result`). `a` must be an integer or bool array and
@@ -1392,8 +1394,7 @@ def choose_function_hook(ctx: FunctionContext) -> Type:
     lists the choices (`(n, *s)` gives the broadcast of `a` and `s`, in
     its dtype). `out=` keeps the stubs' answer.
     """
-    a = _formal_pair(ctx, "a")
-    parts = None if a is None else _ndarray_parts(a[0])
+    parts = None if a is None else _ndarray_parts(a)
     if parts is None or _dtype_base(parts[1]) not in ("b", "i", "u") or _formal_pair(ctx, "out") is not None:
         return ctx.default_return_type
     choices = _display_types(ctx, "choices")
@@ -1407,6 +1408,15 @@ def choose_function_hook(ctx: FunctionContext) -> Type:
     if dims is None or cause is not None:
         return ctx.default_return_type
     return _ndarray_type(ctx, dims, stacked_parts[1])
+
+
+def choose_function_hook(ctx: FunctionContext) -> Type:
+    a = _formal_pair(ctx, "a")
+    return _choose(ctx, None if a is None else a[0])
+
+
+def choose_method_hook(ctx: MethodContext) -> Type:
+    return _choose(ctx, ctx.type)
 
 
 def broadcast_arrays_function_hook(ctx: FunctionContext) -> Type:
