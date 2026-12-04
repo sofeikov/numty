@@ -108,7 +108,7 @@ from ._indexing import (
     take_method_hook,
 )
 from ._arrays import asarray_function_hook
-from ._interp import interp_function_hook
+from ._interp import digitize_function_hook, interp_function_hook
 from ._shaped import indices_function_hook, resize_function_hook, window_function_hook
 from ._apply import apply_along_axis_function_hook, apply_along_axis_signature_hook
 from ._broadcast import (
@@ -1852,6 +1852,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             **{op: partial(set_op_function_hook, op=op) for op in ("intersect1d", "setdiff1d", "setxor1d", "union1d")},
         },
         "numpy.lib._function_base_impl": {
+            "digitize": digitize_function_hook,
             **dict.fromkeys(("bartlett", "blackman", "hamming", "hanning", "kaiser"), window_function_hook),
             "angle": angle_function_hook,
             "average": average_function_hook,

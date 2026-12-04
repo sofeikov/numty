@@ -1,4 +1,5 @@
-"""_interp.py — np.interp (issue 406).
+"""_interp.py — np.interp (issue 406) and np.digitize: answers shaped like the
+query points `x`.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -58,3 +59,18 @@ def interp_function_hook(ctx: FunctionContext) -> Type:
     if x is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, x, f64)
+
+
+def digitize_function_hook(ctx: FunctionContext) -> Type:
+    """np.digitize(x, bins): the shape of a real array `x`, in int64 (numpy's intp).
+
+    A scalar, list or 0-d `x`, a complex `x` and `bins` of a known rank
+    other than 1 (numpy raises for both) keep the stubs' answer.
+    """
+    dims = _real(ctx, "x")
+    bins = _formal_pair(ctx, "bins")
+    bins_parts = None if bins is None else _ndarray_parts(bins[0])
+    dtype = _construct_dtype(ctx, "numpy.int64")
+    if not dims or dtype is None or (bins_parts is not None and len(bins_parts[0]) != 1):
+        return ctx.default_return_type
+    return _ndarray_type(ctx, dims, dtype)

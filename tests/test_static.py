@@ -3866,6 +3866,21 @@ def test_fftfreq_and_rfftfreq_read_n() -> None:
     assert _run_fixture("fftfreq_sizes.py") == ["(5,) (9,)"]
 
 
+def test_digitize_has_the_shape_of_x() -> None:
+    # np.digitize of a numty array was `Any`: it is x's shape in int64,
+    # as np.searchsorted's answer. A scalar x and bins of a known rank
+    # other than 1 (numpy raises) keep the stubs' answer.
+    result = run_mypy(FIXTURES / "digitize_shape.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    got = reveals_by_line(result)
+    assert got[14] == f'"{_ND}[tuple[N], {i64}]"', result.stdout
+    assert got[15] == f'"{_ND}[tuple[N, K], {i64}]"', result.stdout
+    assert "ndarray" not in got[16], result.stdout
+    assert got[17] == '"Any"', result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("digitize_shape.py") == ["(2, 3) int64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
