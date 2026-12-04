@@ -44,7 +44,11 @@ first binding.
 
 `concatenate` (and `concat`, its array-API name) adds dims on the axis, `stack` adds the
 stacked axis, `vstack`/`hstack`/`dstack`/`column_stack` promote then
-concatenate — including enum-driven stacks; mismatches error. `unstack`
+concatenate — including enum-driven stacks; mismatches error. `append`
+with an axis is `concatenate` of the two; without one it ravels both, so
+`np.append(v, 0.0)` of `(N,)` is `(N+1,)`, and a Python scalar counts as
+an array of its default dtype (`np.append(w, 0.0)` of float32 is float64,
+as numpy has it). `unstack`
 undoes `stack`: one array per entry of the axis, each without it, as a
 tuple of that many for a literal size up to 32 (so `a, b = ...` is
 checked) and `tuple[A, ...]` otherwise. Lists
