@@ -71,9 +71,9 @@ from ._indexing import (
 )
 from ._apply import apply_along_axis_signature_hook
 from ._broadcast import (
-    broadcast_method_hook, clip_method_hook, compare_method_hook, divmod_function_hook, divmod_method_hook,
-    floordiv_mod_pow_method_hook, inplace_method_hook, logical_method_hook, round_method_hook,
-    subtract_method_hook, truediv_method_hook, ufunc_call_hook,
+    broadcast_method_hook, choose_method_hook, clip_method_hook, compare_method_hook, divmod_function_hook,
+    divmod_method_hook, floordiv_mod_pow_method_hook, inplace_method_hook, logical_method_hook,
+    round_method_hook, subtract_method_hook, truediv_method_hook, ufunc_call_hook,
 )
 from ._heads import (
     _FAM_HEAD_DTYPES, _arr_head, _class_type_arg, _fam_applied, _fam_arg, _fam_bare, _fam_bind_words,
@@ -971,6 +971,8 @@ class NumtyPlugin(Plugin):
             return take_method_hook
         if fullname == "numpy.ndarray.compress":
             return compress_method_hook
+        if fullname == "numpy.ndarray.choose":
+            return choose_method_hook
         if fullname == "numpy.ndarray.searchsorted":
             return searchsorted_method_hook
         if fullname.startswith("numpy.ndarray.") and short == "swapaxes":
