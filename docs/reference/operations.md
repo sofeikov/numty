@@ -223,7 +223,8 @@ bound again, such as `rows = x[train]; rows = x[test]`), and
 ## Shape math
 
 `tril`/`triu` preserve (a 1-D input becomes `(N, N)`);
-`trace` drops the first two axes (a scalar for a matrix);
+`trace` drops `axis1` and `axis2`, the first two axes unless written
+(a scalar for a matrix), and reports equal or out-of-range axes;
 `interp(x, xp, fp)` has the shape of `x` in float64 (a float64 for a
 scalar `x`), and `xp` and `fp` must be one length;
 `piecewise(x, condlist, funclist)` has the shape and dtype of `x`, since
