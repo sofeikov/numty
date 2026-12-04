@@ -63,8 +63,9 @@ from ._interp import (
     digitize_function_hook, histogram_bin_edges_function_hook, interp_function_hook, trapezoid_function_hook,
 )
 from ._shaped import (
-    indices_function_hook, lexsort_function_hook, meshgrid_function_hook, ravel_multi_index_function_hook,
-    resize_function_hook, unravel_index_function_hook, window_function_hook,
+    diag_indices_from_function_hook, diag_indices_function_hook, indices_function_hook, lexsort_function_hook,
+    meshgrid_function_hook, ravel_multi_index_function_hook, resize_function_hook, unravel_index_function_hook,
+    window_function_hook,
 )
 from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook
@@ -206,7 +207,11 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "rfftfreq": partial(fftfreq_function_hook, op="rfftfreq"),
         },
         "numpy.lib._arraypad_impl": {"pad": pad_function_hook},
-        "numpy.lib._index_tricks_impl": {"ix_": ix_function_hook},
+        "numpy.lib._index_tricks_impl": {
+            "diag_indices": diag_indices_function_hook,
+            "diag_indices_from": diag_indices_from_function_hook,
+            "ix_": ix_function_hook,
+        },
         "numpy.lib._arraysetops_impl": {
             "ediff1d": ediff1d_function_hook,
             "isin": isin_function_hook,

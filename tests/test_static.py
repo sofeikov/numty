@@ -4113,6 +4113,26 @@ def test_lexsort_has_the_shape_of_one_key() -> None:
     assert _run_fixture("lexsort_shape.py") == ["(5,) (2, 5) int64"]
 
 
+def test_diag_indices_are_ndim_arrays_of_n() -> None:
+    # np.diag_indices kept the stubs' `(int,)` arrays and diag_indices_from
+    # was `tuple[Any, ...]`: both are ndim intp arrays of (n,). A matrix
+    # that is not square keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "diag_indices_shape.py")
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    four = f"{_ND}[tuple[Literal[4]], {intp}]"
+    n = f"{_ND}[tuple[N], {intp}]"
+    assert reveals_by_line(result) == {
+        14: f'"tuple[{four}, {four}]"',
+        15: f'"tuple[{n}, {n}, {n}]"',
+        16: f'"tuple[{n}, {n}]"',
+        17: f'"tuple[{n}, {n}]"',
+        18: f'"tuple[{n}, {n}, {n}]"',
+        19: '"tuple[Any, ...]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("diag_indices_shape.py") == ["[(4,), (4,), (4,)] [(3,), (3,)]"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
