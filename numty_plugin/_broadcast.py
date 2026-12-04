@@ -1336,32 +1336,19 @@ def _display_types(ctx: FunctionContext, name: str) -> list[Type] | None:
     return list(proper.items) if isinstance(proper, TupleType) else None
 
 
-def select_function_hook(ctx: FunctionContext) -> Type:
-    """np.select(condlist, choicelist, default=0): every condition and choice broadcast together.
+def _picked_result(ctx: FunctionContext, shapes: list[list[int | Type]], operands: list[Type]) -> Type:
+    """np.select and np.choose: `shapes` and the operands broadcast together.
 
-    The dtype is result_type over the choices and the default, where
-    numpy keeps Python scalars as they are, so they promote weakly
-    (`[f32, 1]` stays float32). condlist and choicelist must be list or
-    tuple displays of one length, the conditions bool arrays. A broadcast
-    that fails or is not provable keeps the stubs' answer: a report
-    would fail each of the stubs' overloads.
+    The dtype is result_type over the operands, where numpy keeps Python
+    scalars as they are, so they promote weakly (`[f32, 1]` stays
+    float32). A broadcast that fails or is not provable keeps the stubs'
+    answer: a report would fail each of the stubs' overloads.
     """
-    conds, choices = _display_types(ctx, "condlist"), _display_types(ctx, "choicelist")
-    if not conds or choices is None or len(conds) != len(choices):
-        return ctx.default_return_type
-    default = _formal_pair(ctx, "default")
-    operands = [*choices, default[0] if default is not None else ctx.api.named_generic_type("builtins.int", [])]
     raw_specs = [_operand_spec(tp) for tp in operands]
     specs = [spec for spec in raw_specs if spec is not None]
     if len(specs) != len(raw_specs):
         return ctx.default_return_type
-    shapes: list[list[int | Type]] = []
-    for tp in conds:
-        parts = _ndarray_parts(tp)
-        if parts is None or _dtype_base(parts[1]) != "b":
-            return ctx.default_return_type
-        shapes.append(list(parts[0]))
-    shapes += [list(spec[0]) for spec in specs if spec[0] is not None]
+    shapes = [*shapes, *(list(spec[0]) for spec in specs if spec[0] is not None)]
     dims: list[int | Type] | None = shapes[0]
     for shape in shapes[1:]:
         assert dims is not None
@@ -1373,6 +1360,53 @@ def select_function_hook(ctx: FunctionContext) -> Type:
     if dtype is None or dims is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, dims, dtype)
+
+
+def select_function_hook(ctx: FunctionContext) -> Type:
+    """np.select(condlist, choicelist, default=0): every condition and choice broadcast together.
+
+    The dtype is result_type over the choices and the default, Python
+    scalars weak (`_picked_result`). condlist and choicelist must be list
+    or tuple displays of one length, the conditions bool arrays.
+    """
+    conds, choices = _display_types(ctx, "condlist"), _display_types(ctx, "choicelist")
+    if not conds or choices is None or len(conds) != len(choices):
+        return ctx.default_return_type
+    default = _formal_pair(ctx, "default")
+    operands = [*choices, default[0] if default is not None else ctx.api.named_generic_type("builtins.int", [])]
+    shapes: list[list[int | Type]] = []
+    for tp in conds:
+        parts = _ndarray_parts(tp)
+        if parts is None or _dtype_base(parts[1]) != "b":
+            return ctx.default_return_type
+        shapes.append(list(parts[0]))
+    return _picked_result(ctx, shapes, operands)
+
+
+def choose_function_hook(ctx: FunctionContext) -> Type:
+    """np.choose(a, choices): `a` and every choice broadcast together.
+
+    The dtype is result_type over the choices, Python scalars weak
+    (`_picked_result`). `a` must be an integer or bool array and
+    `choices` a list or tuple display, or an array whose first axis
+    lists the choices (`(n, *s)` gives the broadcast of `a` and `s`, in
+    its dtype). `out=` keeps the stubs' answer.
+    """
+    a = _formal_pair(ctx, "a")
+    parts = None if a is None else _ndarray_parts(a[0])
+    if parts is None or _dtype_base(parts[1]) not in ("b", "i", "u") or _formal_pair(ctx, "out") is not None:
+        return ctx.default_return_type
+    choices = _display_types(ctx, "choices")
+    if choices:
+        return _picked_result(ctx, [list(parts[0])], choices)
+    stacked = _formal_pair(ctx, "choices")
+    stacked_parts = None if stacked is None or choices is not None else _ndarray_parts(stacked[0])
+    if stacked_parts is None or not stacked_parts[0]:
+        return ctx.default_return_type
+    dims, cause = _broadcast_result(list(parts[0]), list(stacked_parts[0][1:]), None)
+    if dims is None or cause is not None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, dims, stacked_parts[1])
 
 
 def broadcast_arrays_function_hook(ctx: FunctionContext) -> Type:
