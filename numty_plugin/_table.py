@@ -219,6 +219,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "ifftn": fftn_function_hook,
             "rfft": rfft_function_hook,
             "irfft": irfft_function_hook,
+            "ihfft": partial(rfft_function_hook, op="ihfft"),
+            "hfft": partial(irfft_function_hook, op="hfft"),
             "rfft2": rfft2_function_hook,
             "rfftn": rfftn_function_hook,
         },

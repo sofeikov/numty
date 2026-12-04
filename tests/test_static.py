@@ -4626,6 +4626,32 @@ def test_tensorinv_moves_the_first_ind_axes_to_the_end() -> None:
     assert _run_fixture("tensorinv_shape.py") == ["(8, 3, 4, 6) (2, 3, 6)"]
 
 
+def test_hfft_is_irfft_and_ihfft_is_rfft() -> None:
+    # np.fft.hfft and np.fft.ihfft were `Any` for numty arrays, and the
+    # stubs gave hfft(c, n=8) c's own length. hfft is irfft of the
+    # conjugate (n points, 2*(m-1) by default, in the real dtype) and
+    # ihfft the conjugate of rfft (n//2+1 complex points), with their
+    # errors under their own names.
+    result = run_mypy(FIXTURES / "hfft_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    c64 = "numpy.dtype[numpy.complexfloating[numpy._typing._nbit_base._32Bit, numpy._typing._nbit_base._32Bit]]"
+    c128 = "numpy.dtype[numpy.complex128]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[Literal[8]], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[8]], {f32}]"',
+        16: f'"{_ND}[tuple[Literal[6], K], {_F64}]"',
+        17: f'"{_ND}[tuple[K//2+1], {c64}]"',
+        18: f'"{_ND}[tuple[N//2+1, K], {c128}]"',
+        19: f'"{_ND}[tuple[Literal[2], Literal[6]], {c128}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20] and len(errors[20]) == 1, result.stdout
+    assert errors[20][0].endswith(
+        "hfft of 1 point along axis 0 has no output points (2*(m-1) = 0); pass n= (shape (1,))  [numty-shape]"
+    ), result.stdout
+    assert _run_fixture("hfft_shape.py") == ["(8,) (2, 6) float32"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
