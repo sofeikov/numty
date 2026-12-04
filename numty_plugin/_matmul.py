@@ -362,6 +362,48 @@ def _solve_matmul(ctx: FunctionContext | MethodContext, left: Type, right: Type)
     return _matmul_promoted(ctx, dims, dtype_a, dtype_b)
 
 
+# The core ranks of each operand: a vector is (n), a matrix (m, n).
+_VEC_GUFUNCS = {"vecdot": (1, 1), "matvec": (2, 1), "vecmat": (1, 2)}
+
+
+def _solve_vec_gufunc(ctx: FunctionContext | MethodContext, op: str, left: Type, right: Type) -> Type:
+    """np.vecdot, np.matvec and np.vecmat: matmul with each vector made a row or a column.
+
+    vecdot `(n),(n)->()` is a row times a column, matvec `(m,n),(n)->(m)`
+    a matrix times a column and vecmat `(n),(n,m)->(m)` a row times a
+    matrix. The stacks before the core axes broadcast as matmul's do,
+    the axes the vectors gained are dropped, and the dtype is matmul's.
+    A core size that differs, or stacks that do not broadcast, is
+    matmul's error under the gufunc's name. These keep the stubs' answer:
+    an operand below its core rank (numpy raises), a union operand and
+    a TypeVarTuple shape.
+    """
+    parts_a, parts_b = _ndarray_parts(left), _ndarray_parts(right)
+    if parts_a is None or parts_b is None:
+        return ctx.default_return_type
+    (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
+    rank_a, rank_b = _VEC_GUFUNCS[op]
+    if len(dims_a) < rank_a or len(dims_b) < rank_b:
+        return ctx.default_return_type
+    row = list(dims_a) if rank_a == 2 else [*dims_a[:-1], 1, dims_a[-1]]
+    column = list(dims_b) if rank_b == 2 else [*dims_b[:-1], dims_b[-1], 1]
+    dims, message = _matmul_result(row, column, None)
+    if message is not None:
+        ctx.api.fail(message.replace("matmul", op, 1), ctx.context, code=NUMTY_SHAPE)
+        return ctx.default_return_type
+    if dims is None:
+        return ctx.default_return_type
+    if op == "vecdot":
+        dims = dims[:-2]
+    elif op == "matvec":
+        dims = dims[:-1]
+    else:
+        dims = [*dims[:-2], dims[-1]]
+    if not dims:
+        return _promoted_scalar(ctx, dtype_a, dtype_b)
+    return _matmul_promoted(ctx, dims, dtype_a, dtype_b)
+
+
 def _positional_actuals(ctx: FunctionContext | MethodContext, n: int) -> list[Type] | None:
     """The last n positional actuals (method self excluded), else None."""
     actual = [kind for group in ctx.arg_kinds for kind in group]
