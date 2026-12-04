@@ -55,7 +55,7 @@ from ._matrix import (
 from ._broadcast import (
     angle_function_hook, broadcast_arrays_function_hook, broadcast_to_function_hook, clip_function_hook,
     i0_function_hook, isclose_function_hook, real_if_close_function_hook, round_function_hook,
-    ufunc_function_hook, where_function_hook,
+    select_function_hook, ufunc_function_hook, where_function_hook,
 )
 from ._arrays import asarray_function_hook
 from ._fft import (
@@ -245,6 +245,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "diag": diag_function_hook,
             "interp": interp_function_hook,
             "piecewise": piecewise_function_hook,
+            "select": select_function_hook,
             "extract": extract_function_hook,
             "trim_zeros": trim_zeros_function_hook,
             "diff": diff_function_hook,
