@@ -12,5 +12,5 @@
 -        U[i, :] = np.ones_like(T_arr)
 +        U[:, i] = np.ones_like(T_arr)
  
-         _, y, x, _ = _forced_response_arrays(sys, T_arr, U, X0)
-         inpidx = i if input is None else 0
+         _, y_c, x_c, _ = _forced_response_arrays(sys, T_arr, U, X0)
+         # NUMTY: the call chooses its own n_steps (T_arr goes in as

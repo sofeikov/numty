@@ -5,7 +5,7 @@
  """Time responses of MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/timeresp.py``:
-@@ -764,7 +765,7 @@
+@@ -768,7 +769,7 @@
              X0: ArrayLike = sys.B[:, i]
          else:
              X0 = 0
@@ -13,4 +13,4 @@
 +            U[0, i] = 1./float(sys.dt or 1.)    # unit area impulse
  
          # Simulate the impulse response fo this input
-         _, y, x, _ = _forced_response_arrays(sys, T_arr, U, X0)
+         _, y_c, x_c, _ = _forced_response_arrays(sys, T_arr, U, X0)
