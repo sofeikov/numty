@@ -1439,6 +1439,34 @@ def broadcast_arrays_function_hook(ctx: FunctionContext) -> Type:
     return TupleType([_ndarray_type(ctx, list(shape), part[1]) for part in parts if part is not None], fallback)
 
 
+def broadcast_shapes_function_hook(ctx: FunctionContext) -> Type:
+    """np.broadcast_shapes(*shapes): the one shape every shape broadcasts to.
+
+    Each shape is a tuple (a display, or `x.shape`) or an int, as np.zeros
+    takes them. A shape that is not proven keeps the stubs'
+    `tuple[Any, ...]`; two that cannot broadcast are numpy's ValueError.
+    """
+    shape: list[int | Type] | None = None
+    for tp, expr in _all_positionals_expanded(ctx) or []:
+        dims = _shape_from_arg(tp, expr)
+        if dims is None:
+            return ctx.default_return_type
+        out, cause = (dims, None) if shape is None else _broadcast_result(shape, dims, ctx)
+        if cause is not None:
+            ctx.api.fail(f"broadcast_shapes: {cause}", ctx.context, code=NUMTY_BROADCAST)
+        if out is None:
+            return ctx.default_return_type
+        shape = out
+    if shape is None:
+        return ctx.default_return_type
+    int_type = ctx.api.named_generic_type("builtins.int", [])
+    items = [
+        int_type.copy_modified(last_known_value=LiteralType(d, fallback=int_type)) if isinstance(d, int) else d
+        for d in shape
+    ]
+    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)]))
+
+
 def broadcast_to_function_hook(ctx: FunctionContext) -> Type:
     return _solve_broadcast_to(ctx)
 

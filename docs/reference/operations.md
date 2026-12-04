@@ -346,7 +346,11 @@ whose sizes are all runtime ints keeps the dtype it is given
 in `a`'s dtype (`np.resize(v, x.shape)` is `x`'s shape), and
 `np.indices(dims)` is `(len(dims), *dims)`: `np.indices((n, 3))` is
 `(2, N, 3)`. `sparse=True` and a negative literal size keep the stubs'
-answer. `np.meshgrid(x, y)` of `(N,)` and `(K,)` is two `(K, N)` grids
+answer. `np.broadcast_shapes(*shapes)` is the shape its arguments
+broadcast to: `np.broadcast_shapes(x.shape, v.shape)` of `(N, K)` and
+`(K,)` is `tuple[N, K]`. Shapes that cannot broadcast are an error, and a
+shape with a plain `int` size keeps the stubs' `tuple[Any, ...]`.
+`np.meshgrid(x, y)` of `(N,)` and `(K,)` is two `(K, N)` grids
 (`(N, K)` with `indexing="ij"`), each in its own input's dtype; an
 input of higher rank counts its total size, and `sparse=True` keeps
 each size on its own axis. `np.unravel_index(i, shape)` is one
