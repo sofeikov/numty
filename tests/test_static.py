@@ -3168,8 +3168,8 @@ def test_trace_sums_the_first_two_axes() -> None:
         assert "numpy.ndarray[tuple[N], numpy.dtype[numpy.float64]]" in got[line], result.stdout
     # Integers sum to int64, as np.sum does.
     assert "numpy.signedinteger[" in got[18] and "ndarray" not in got[18], result.stdout
-    # Written axes are left to the stubs.
-    assert got[19].endswith('"Any"'), result.stdout
+    # Written axes are read (see trace_axes.py).
+    assert "numpy.ndarray[tuple[B], numpy.dtype[numpy.float64]]" in got[19], result.stdout
     errors = _errors_by_line(result)
     assert sorted(errors) == [20] and errors[20][0].endswith("[assignment]"), errors
     assert _run_fixture("trace_result.py") == ["(3,) int64"]
@@ -5002,6 +5002,27 @@ def test_einsum_of_every_label_is_a_numpy_scalar() -> None:
     }, result.stdout
     assert _errors_by_line(result) == {}, result.stdout
     assert _run_fixture("einsum_scalar.py") == ["float64 float64 float32"]
+
+
+def test_trace_reads_written_axis1_and_axis2() -> None:
+    # `np.trace` and `a.trace` with axis1/axis2 were `Any`: the result
+    # drops the two axes, a scalar when nothing is left.
+    result = run_mypy(FIXTURES / "trace_axes.py")
+    got = reveals_by_line(result)
+    for line in (13, 14):
+        assert got[line].endswith(f'"{_ND}[tuple[B], {_F64}]"'), result.stdout
+    assert got[15].endswith(f'"{_ND}[tuple[Literal[2]], {_F64}]"'), result.stdout
+    for line in (16, 17, 18):
+        assert got[line].endswith(f'"{_ND}[tuple[Literal[3]], {_F64}]"'), result.stdout
+    assert "numpy.signedinteger[" in got[19] and "ndarray" not in got[19], result.stdout
+    assert got[20].endswith('numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]]"'), result.stdout
+    # A dtype is still left to the stubs.
+    assert got[23].endswith('"Any"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21, 22], errors
+    assert "cannot be the same (both 1)" in errors[21][0] and errors[21][0].endswith("[numty-axis]"), errors
+    assert "out of range" in errors[22][0] and errors[22][0].endswith("[numty-axis]"), errors
+    assert _run_fixture("trace_axes.py") == ["(2,) (3,) float32"]
 
 
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:

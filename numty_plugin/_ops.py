@@ -201,22 +201,28 @@ def tril_function_hook(ctx: FunctionContext) -> Type:
 
 
 def _trace_result(ctx: FunctionContext | MethodContext, array: Type) -> Type:
-    """trace: the sum along the first two axes, with sum's dtype (issue 412).
+    """trace: the sum over axis1 and axis2 (0 and 1), in sum's dtype (issue 412).
 
-    The first two axes go: a matrix gives a scalar and `(A, B, N)`
-    gives `(N,)`. Written axes, a dtype or an out leave the answer to
-    the stubs.
+    A matrix gives a scalar, `(A, B, N)` gives `(N,)`. A dtype or an out
+    leaves the answer to the stubs.
     """
     if not _rank_check_hook(ctx, array, "trace", min_rank=2):
         return ctx.default_return_type
     parts = _ndarray_parts(array)
-    if parts is None or any(_formal_pair(ctx, name) is not None for name in ("axis1", "axis2", "dtype", "out")):
+    if parts is None or any(_formal_pair(ctx, name) is not None for name in ("dtype", "out")):
         return ctx.default_return_type
     dims, dtype = parts
+    axes: list[int | None] = []
+    for name, default in (("axis1", 0), ("axis2", 1)):
+        value = _int_or_none(_formal_pair(ctx, name))
+        value = default if value is None else value
+        axes.append(None if isinstance(value, str) else _check_axis(ctx, f"trace {name}", value, dims))
     out_dtype = _reduction_out_dtype(ctx, "sum", dtype)
-    if out_dtype is None:
+    if axes[0] is not None and axes[0] == axes[1]:
+        ctx.api.fail(f"trace axis1 and axis2 cannot be the same (both {axes[0]})", ctx.context, code=NUMTY_AXIS)
+    if None in axes or axes[0] == axes[1] or out_dtype is None:
         return ctx.default_return_type
-    return _maybe_scalar(ctx, list(dims[2:]), out_dtype)
+    return _maybe_scalar(ctx, [d for i, d in enumerate(dims) if i not in axes], out_dtype)
 
 
 def trace_function_hook(ctx: FunctionContext) -> Type:
@@ -490,10 +496,7 @@ def correlate_function_hook(ctx: FunctionContext) -> Type:
 def _hook_pair(
     ctx: FunctionContext, first: str, name: str, index: int
 ) -> tuple[Type, Expression | None] | None | str:
-    """An optional actual: formal, else the positional slot when complete.
-
-    Returns "incomplete" when keywords may hide behind erased formals.
-    """
+    """An optional actual by formal or positional slot; "incomplete" if keywords may hide."""
     found = _bound_args(ctx, first, (name,), (index,))
     return "incomplete" if found is None else found[0]
 
@@ -1243,13 +1246,10 @@ def nonzero_function_hook(ctx: FunctionContext) -> Type:
 
 
 def count_nonzero_function_hook(ctx: FunctionContext) -> Type:
-    """count_nonzero: axis must be in range for a known rank (issue #183).
+    """count_nonzero with a literal axis in range for a known rank (issues #183, #330).
 
-    The count itself stays with the stubs (int vs array-of-ints depends
-    on axis=None); only a literal axis out of range for a known rank
-    always raises, so it fails. Anything else bails, preserving current
-    silence on working code. Like reductions, axis 0/-1 on a 0-d array
-    is allowed.
+    Axis 0/-1 on a 0-d array is allowed, as in reductions. Without an
+    axis, the count stays with the stubs.
     """
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -1259,11 +1259,7 @@ def count_nonzero_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
     dims, _ = parts
     axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
-    if axis is None:
-        return ctx.default_return_type
-    if axis in ("absent", "none"):
-        return ctx.default_return_type
-    if not isinstance(axis, list):
+    if not isinstance(axis, list):  # unreadable, absent or None
         return ctx.default_return_type
     for ax in axis:
         if _check_axis(ctx, "count_nonzero axis", ax, dims, zero_d=True) is None:
