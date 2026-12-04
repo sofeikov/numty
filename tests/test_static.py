@@ -1115,6 +1115,24 @@ def test_repeat_multiplies_by_a_named_count() -> None:
     assert _run_fixture("repeat_named_count.py") == ["(6, 3) (2, 6) (6,)"]
 
 
+def test_permutation_and_histogram_take_a_named_count() -> None:
+    # A scalar count that is a size gives that size, as np.zeros reads one;
+    # it was `(Any, ...)` (permutation) or `Any` (histogram). An `int`
+    # count and a one-item list (permuted, shape (1,)) are unchanged.
+    result = run_mypy(FIXTURES / "permutation_histogram_named.py")
+    got = reveals_by_line(result)
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert got[15] == f'"{_ND}[tuple[N], {i64}]"', result.stdout
+    assert got[16] == got[21] == f'"{_ND}[tuple[K], {i64}]"', result.stdout
+    assert got[17] == f'"{_ND}[tuple[N+1], {i64}]"', result.stdout
+    assert got[18] == f'"{_ND}[tuple[Any, ...], {i64}]"', result.stdout
+    assert got[19].startswith(f'"{_ND}[tuple[Any, ...]'), result.stdout
+    assert got[22] == got[23] == f'"{_ND}[tuple[K+1], {_F64}]"', result.stdout
+    assert got[24].startswith(f'"{_ND}[tuple[?U@24'), result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("permutation_histogram_named.py") == ["(4,) (4,) (1,)"]
+
+
 def test_pad_adds_a_named_width() -> None:
     # A width that is a size (`k: K`, `x.shape[1]`) made the call
     # `ndarray[Any, Any]`, worse than an `int` width (`?U`). It adds now.

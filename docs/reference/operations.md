@@ -227,7 +227,8 @@ full count stays numpy's scalar. `nonzero`/`where` with one argument return per-
 with a bool dtype, `searchsorted` follows the values shape; 0-d nonzero
 errors. `histogram` returns `(counts, edges)` with one edge more than
 counts: `bins=16` gives `(16,)` and `(17,)`, an array of `B` edges gives
-`(B-1,)` and `(B,)`. The counts are int64, and the edges have the dtype
+`(B-1,)` and `(B,)`; a count that is a size, `bins=k` with `k: K`, gives
+`(K,)` and `(K+1,)`. The counts are int64, and the edges have the dtype
 of the edges array, or of the data for a count of bins (float64 for
 integer data). `split` and `array_split` at a 1-D array of positions
 return a list of pieces with a `?U` size on the axis. `bincount(x,
@@ -389,7 +390,10 @@ draws one value per element of its parameters' broadcast shape
 cannot broadcast are an error. The legacy `rand(d0, d1, ...)` and
 `randn(...)` (module and `RandomState`) take each positional as a size,
 as `np.zeros` does: `rs.rand(n, m)` with `n: N`, `m: M` is `(N, M)`; a
-plain `int` size keeps the stubs' answer, as in `size=`. Tuple and list displays keep per-item precision. An explicit
+plain `int` size keeps the stubs' answer, as in `size=`. The
+`permutation` method (`Generator` and `RandomState`) reads a scalar count
+the same way: `rng.permutation(n)` is `(N,)` int64, and
+`rng.permutation(x.shape[1])` is the size of that axis. Tuple and list displays keep per-item precision. An explicit
 `dtype=` you name is used as-is when it resolves (a type such as `float`
 or `np.float64`, a scalar constructor such as `np.float32`, a string
 such as `"float64"`, or an `np.dtype`); anything exotic bails out
