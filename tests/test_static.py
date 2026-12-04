@@ -4503,6 +4503,26 @@ def test_polyadd_and_polysub_have_the_longer_coefficient_count() -> None:
     assert _run_fixture("polyadd_shape.py") == ["(4,) (5,)"]
 
 
+def test_asarray_chkfinite_and_require_are_asarray() -> None:
+    # np.asarray_chkfinite and np.require were `Any` for numty arrays, an
+    # array of literal shape included (the stubs alone keep it). They are
+    # np.asarray with a check or flags: the shape, and an explicit dtype.
+    result = run_mypy(FIXTURES / "chkfinite_require_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[1], Literal[2]], {_F64}]"',
+        17: f'"{_ND}[tuple[N, K], {_F64}]"',
+        18: f'"{_ND}[tuple[N, K], {_F64}]"',
+        19: f'"{_ND}[tuple[N, K], {f32}]"',
+        20: f'"{_ND}[tuple[Literal[3]], {i64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("chkfinite_require_shape.py") == ["(1, 2) float32 (3,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

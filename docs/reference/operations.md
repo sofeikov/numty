@@ -485,3 +485,5 @@ such as `"float64"`, or an `np.dtype`); anything exotic bails out
 instead of guessing. Builders, `arange` and conversions keep their shape
 under every spelling: `np.zeros(n + 1, np.float64)` is `(N+1,)` and
 `np.asarray(c, np.float64)` keeps `c`'s shape (issue 349).
+`np.asarray_chkfinite` and `np.require` are `np.asarray` with a check or
+flags: the same shape and dtype, `np.require(x, np.float32)` included.
