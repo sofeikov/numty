@@ -4824,6 +4824,28 @@ def test_2d_ffts_resize_the_axes_s_lines_up_with() -> None:
     assert _run_fixture("fft2_s_shape.py") == ["(4, 6) (2, 4, 6) (6, 4)", "(4, 4) (4, 6)"]
 
 
+def test_histogramdd_has_one_axis_per_sample_dimension() -> None:
+    # np.histogramdd was `tuple[Any, ...]` for numty arrays: H is float64
+    # with one axis per dimension of the samples, and the edges list has
+    # one length when every count is the same, in the samples' float dtype.
+    result = run_mypy(FIXTURES / "histogramdd_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+
+    def hist(h: str, edge: str, edges: str = _F64) -> str:
+        return f'"tuple[{_ND}[tuple[{h}], {_F64}], list[{_ND}[tuple[{edge}], {edges}]]]"'
+
+    assert reveals_by_line(result) == {
+        15: hist("Literal[10], Literal[10], Literal[10]", "Literal[11]"),
+        16: hist("Literal[2], Literal[3], Literal[4]", "int"),
+        17: hist("Literal[10]", "Literal[11]", f32),
+        18: hist("Literal[10], Literal[10]", "Literal[11]"),
+        19: '"tuple[Any, ...]"',
+        21: f'"{_ND}[tuple[Literal[6]], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("histogramdd_shape.py") == ["(2, 3, 4) float64 [(3,), (4,), (5,)] float32 (10,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

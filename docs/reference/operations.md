@@ -312,7 +312,10 @@ integer data). `histogram_bin_edges` is that edges array alone.
 with one axis per count (`bins=[3, 4]` gives `(3, 4)`, `bins=k` with
 `k: K` gives `(K, K)`), and each edges array has one entry more, in
 the promoted float dtype of `x` and `y` (float64 for integer data).
-Arrays of edges keep the stubs' answer. `split` and `array_split` at a 1-D array of positions
+`histogramdd(sample, bins)` returns `(H, edges)` the same way, H with one
+axis per dimension of an `(N, D)` sample with a literal `D` (or a display
+of `D` 1-D arrays); the edges are a list, so its item has one length only
+when every count is the same. Arrays of edges keep the stubs' answer. `split` and `array_split` at a 1-D array of positions
 return a list of pieces with a `?U` size on the axis. `bincount(x,
 weights=w)` needs one weight per entry of `x`: provably different
 lengths are an error, two different names a `[numty-names]` report.
