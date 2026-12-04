@@ -447,6 +447,39 @@ def unique_values_function_hook(ctx: FunctionContext) -> Type:
     return _ndarray_type(ctx, [_fresh_unknown(ctx, "unique_values", 0)], parts[1])
 
 
+def trim_zeros_function_hook(ctx: FunctionContext) -> Type:
+    """`np.trim_zeros(filt, trim="fb", axis=None)`: each trimmed axis a fresh unknown, the dtype kept.
+
+    numpy trims every axis for `axis=None`, else the axes named. The
+    stubs return `filt`'s own type, which would claim the old sizes. A
+    0-d `filt`, an axis out of range or named twice keep the stubs'
+    answer.
+    """
+    from numty_plugin import _fresh_unknown
+    try:
+        pair = _formal_pair(ctx, "filt")
+        parts = None if pair is None else _ndarray_parts(pair[0])
+        if parts is None or not parts[0]:
+            return ctx.default_return_type
+        dims = list(parts[0])
+        axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
+        if axis in ("absent", "none"):
+            trimmed = list(range(len(dims)))
+        elif isinstance(axis, list):
+            normal = [_normalize_axis(ax, len(dims)) for ax in axis]
+            if any(ax is None for ax in normal) or len(set(normal)) != len(normal):
+                return ctx.default_return_type
+            trimmed = [ax for ax in normal if ax is not None]
+        else:
+            return ctx.default_return_type
+        for ax in trimmed:
+            dims[ax] = _fresh_unknown(ctx, "trim_zeros", ax)
+        return _ndarray_type(ctx, dims, parts[1])
+    except Exception:
+        _swallowed(ctx, "trim_zeros_function_hook")
+        return ctx.default_return_type
+
+
 def _take_indices(
     pair: tuple[Type, Expression | None],
 ) -> tuple[list[int | Type] | None, bool]:
