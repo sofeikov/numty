@@ -825,28 +825,19 @@ def repeat_method_hook(ctx: MethodContext) -> Type:
     return _ndarray_type(ctx, out, dtype)
 
 
-def _pad_side(expr: Expression, tp: Type | None) -> int | None | str:
-    """A pad width side: int, None when unknown, 'bad' when garbage."""
+def _pad_side(expr: Expression, tp: Type | None) -> int | Type | None | str:
+    """A pad width side: int, a size (`k: K`, `x.shape[1]`), None when unknown, 'bad' when garbage."""
     value = _fold_int(expr)
     if value is not None:
         return value
-    if tp is not None:
-        if _is_none_type(tp):
-            return "bad"
-        dim = _dim_value(tp)
-        if dim is None:
-            proper = get_proper_type(tp)
-            if (
-                isinstance(proper, Instance)
-                and proper.type.fullname == "builtins.int"
-            ) or isinstance(proper, TypeVarType):
-                return None
-    return "bad"
+    if tp is None or _is_none_type(tp):
+        return "bad"
+    return _pad_side_fallback_single(tp)
 
 
 def _pad_widths(
     pair: tuple[Type, Expression | None] | None, ndim: int
-) -> list[tuple[int | None, int | None]] | str | None:
+) -> list[tuple[int | Type | None, int | Type | None]] | str | None:
     """Per-axis (before, after) pad widths (None = unknown side).
 
     Returns "mismatch" when the entry count fits neither one axis nor all
@@ -858,7 +849,7 @@ def _pad_widths(
     if _is_none_type(tp):
         return None
 
-    def entry(e: Expression, t: Type | None) -> tuple[int | None, int | None] | str:
+    def entry(e: Expression, t: Type | None) -> tuple[int | Type | None, int | Type | None] | str:
         if isinstance(e, (TupleExpr, ListExpr)) and len(e.items) == 2:
             proper = get_proper_type(t) if t is not None else None
             subs: list[Type | None]
@@ -877,9 +868,9 @@ def _pad_widths(
         return (single, single)
 
     def collect(
-        raw: list[tuple[int | None, int | None] | str],
-    ) -> list[tuple[int | None, int | None]] | str | None:
-        good: list[tuple[int | None, int | None]] = []
+        raw: list[tuple[int | Type | None, int | Type | None] | str],
+    ) -> list[tuple[int | Type | None, int | Type | None]] | str | None:
+        good: list[tuple[int | Type | None, int | Type | None]] = []
         for item in raw:
             if item == "bad":
                 return None
@@ -917,10 +908,11 @@ def _pad_widths(
         value = _fold_int(expr)
     if isinstance(value, int) and not isinstance(value, bool):
         return [(value, value)] * ndim
-    return None
+    dim = _dim_value(tp)
+    return None if dim is None else [(dim, dim)] * ndim
 
 
-def _pad_side_fallback(tp: Type) -> tuple[int | None, int | None] | str:
+def _pad_side_fallback(tp: Type) -> tuple[int | Type | None, int | Type | None] | str:
     """A pad width entry from its type only."""
     proper = get_proper_type(tp)
     if isinstance(proper, TupleType) and len(proper.items) == 2:
@@ -935,14 +927,13 @@ def _pad_side_fallback(tp: Type) -> tuple[int | None, int | None] | str:
     return (single, single)
 
 
-def _pad_side_fallback_single(tp: Type) -> int | None | str:
+def _pad_side_fallback_single(tp: Type) -> int | Type | None | str:
+    """A side from its type: an int, a size TypeVar, None for a plain `int`, else 'bad'."""
     if _is_none_type(tp):
         return "bad"
     dim = _dim_value(tp)
-    if isinstance(dim, int) and not isinstance(dim, bool):
-        return dim
     if dim is not None:
-        return None
+        return dim
     proper = get_proper_type(tp)
     if (
         isinstance(proper, Instance) and proper.type.fullname == "builtins.int"
@@ -978,7 +969,7 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
     assert isinstance(widths, list)
     out: list[int | Type] = []
     for i, (d, (before, after)) in enumerate(zip(dims, widths)):
-        if before is not None and before < 0 or after is not None and after < 0:
+        if isinstance(before, int) and before < 0 or isinstance(after, int) and after < 0:
             ctx.api.fail(
                 "pad pad_width entries must be non-negative, "
                 f"got ({before}, {after})",
@@ -988,6 +979,9 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
         if isinstance(before, int) and isinstance(after, int):
             out.append(_dim_add_const(ctx, "pad", i, d, before + after))
+        elif before is not None and after is not None:
+            # A width that is a size adds, as a concatenation does.
+            out.append(_dim_add2(ctx, "pad", i, _dim_add2(ctx, "pad", i, d, before), after))
         else:
             out.append(_fresh_unknown(ctx, "pad", i))
     return _ndarray_type(ctx, out, dtype)

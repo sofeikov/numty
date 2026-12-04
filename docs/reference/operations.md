@@ -202,8 +202,9 @@ array of counts gives a plain `int`, a size that is not followed; a
 scalar count that is a size multiplies, as a `tile` rep does, so
 `np.repeat(c, k)` of `(N,)` with `k: K` is `(K*N,)`, and any other
 scalar count that is not a literal gives `?U`), `pad`
-adds widths per axis (an `int` width gives `?U`: `np.pad(v, (0, k))` is
-`(?U,)`), `np.ravel` of an input whose total is not spelled is `(?U,)`
+adds widths per axis (a width that is a size adds: `np.pad(v, (0, k))`
+of `(N,)` with `k: K` is `(K+N,)`; an `int` width gives `?U`: with `k: int`
+it is `(?U,)`), `np.ravel` of an input whose total is not spelled is `(?U,)`
 with its dtype, `np.delete` with one integer index removes one entry
 (`np.delete(X, j, axis=1)` of `(n, n)` is `(n, n-1)`; a list, slice or
 mask gives `?U`), `split` returns a list of equal parts (`?U` for

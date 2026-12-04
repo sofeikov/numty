@@ -1115,6 +1115,21 @@ def test_repeat_multiplies_by_a_named_count() -> None:
     assert _run_fixture("repeat_named_count.py") == ["(6, 3) (2, 6) (6,)"]
 
 
+def test_pad_adds_a_named_width() -> None:
+    # A width that is a size (`k: K`, `x.shape[1]`) made the call
+    # `ndarray[Any, Any]`, worse than an `int` width (`?U`). It adds now.
+    result = run_mypy(FIXTURES / "pad_named_width.py")
+    got = reveals_by_line(result)
+    assert got[14] == f'"{_ND}[tuple[K+N], {_F64}]"', result.stdout
+    assert got[15] == f'"{_ND}[tuple[2*K+N], {_F64}]"', result.stdout
+    assert got[16] == f'"{_ND}[tuple[N, 2*K+1], {_F64}]"', result.stdout
+    assert got[17] == f'"{_ND}[tuple[K+N+2], {_F64}]"', result.stdout
+    assert got[18].startswith(f'"{_ND}[tuple[?U@18]'), result.stdout
+    errors = _errors_by_line(result)
+    assert "[return-value]" in errors[19][0], result.stdout
+    assert _run_fixture("pad_named_width.py") == ["(5,) (2, 7)"]
+
+
 def test_einsum_reads_an_operand_with_an_int_axis() -> None:
     # Issue 413: an operand with an `int` axis made the call `Any`, and a
     # conflict on another label was silent.
