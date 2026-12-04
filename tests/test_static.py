@@ -4483,6 +4483,26 @@ def test_polyder_and_polyint_change_the_coefficient_count_by_m() -> None:
     assert _run_fixture("polyder_polyint_shape.py") == ["(0,) (5,) int64"]
 
 
+def test_polyadd_and_polysub_have_the_longer_coefficient_count() -> None:
+    # np.polyadd and np.polysub were `Any` for numty arrays. numpy pads
+    # the shorter with leading zeros: the larger of two literal counts,
+    # or the one size on both sides, in the promoted dtype. N against K
+    # keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "polyadd_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N], {_F64}]"',
+        15: f'"{_ND}[tuple[N], {f32}]"',
+        16: f'"{_ND}[tuple[N], {_F64}]"',
+        17: f'"{_ND}[tuple[Literal[4]], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[5]], {_F64}]"',
+        19: f'"{_ND}[tuple[N], numpy.dtype[numpy.bool[bool]]]"',
+        20: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("polyadd_shape.py") == ["(4,) (5,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

@@ -72,7 +72,9 @@ from ._shaped import (
     tril_indices_from_function_hook, tril_indices_function_hook, unravel_index_function_hook, unstack_function_hook,
     window_function_hook,
 )
-from ._poly import polyder_function_hook, polyfit_function_hook, polyint_function_hook, polyval_function_hook
+from ._poly import (
+    polyadd_function_hook, polyder_function_hook, polyfit_function_hook, polyint_function_hook, polyval_function_hook,
+)
 from ._apply import apply_along_axis_function_hook
 from ._indexing import (
     compress_function_hook, extract_function_hook, flatnonzero_mask_hook, take_along_axis_function_hook,
@@ -272,6 +274,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.lib._polynomial_impl": {
             "poly": poly_function_hook, "polyfit": polyfit_function_hook, "polyval": polyval_function_hook,
             "polyder": polyder_function_hook, "polyint": polyint_function_hook,
+            "polyadd": partial(polyadd_function_hook, op="polyadd"),
+            "polysub": partial(polyadd_function_hook, op="polysub"),
             "roots": roots_function_hook,
         },
         "numpy.lib._nanfunctions_impl": {
