@@ -2,7 +2,8 @@
 np.unravel_index, np.ravel_multi_index, np.lexsort, np.sort_complex,
 np.diag_indices and np.tril_indices/triu_indices: arrays whose shape is
 read from a shape or size argument, as np.zeros reads one, or from the
-sizes of the inputs.
+sizes of the inputs; np.unstack, a tuple of one array per entry of an
+axis.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -16,6 +17,7 @@ from ._errors import _swallowed
 from ._types import NDARRAY_FULLNAME, _dim_eq, _int_value, _ndarray_parts, _ndarray_type
 from ._reshape import (
     _all_positionals_expanded, _construct_dtype, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
+    _normalize_axis,
 )
 from ._builders import _builder_shape
 from ._linalg import _dtype_base, _string_value
@@ -395,4 +397,38 @@ def tril_indices_from_function_hook(ctx: FunctionContext, op: str = "tril_indice
         return _triangle_indices(ctx, op, parts[0][0], parts[0][1])
     except Exception:
         _swallowed(ctx, "tril_indices_from_function_hook")
+        return ctx.default_return_type
+
+
+# A literal axis longer than this unstacks to tuple[A, ...] rather than
+# a tuple type of that many items.
+_UNSTACK_ITEMS = 32
+
+
+def unstack_function_hook(ctx: FunctionContext) -> Type:
+    """np.unstack(x, /, *, axis=0): one array per entry of `axis`, each without that axis.
+
+    A literal size up to 32 gives a tuple of that many items, so
+    unpacking it is checked; any other size gives `tuple[A, ...]`. A 0-d
+    `x` (numpy raises) and an axis out of range keep the stubs' answer.
+    """
+    try:
+        pairs = _all_positionals_expanded(ctx)
+        parts = None if not pairs else _ndarray_parts(pairs[0][0])
+        if parts is None or not parts[0]:
+            return ctx.default_return_type
+        dims, dtype = list(parts[0]), parts[1]
+        axis_pair = _formal_pair(ctx, "axis")
+        axis = 0 if axis_pair is None else _int_value(axis_pair[0])
+        ax = None if axis is None else _normalize_axis(axis, len(dims))
+        if ax is None:
+            return ctx.default_return_type
+        item = _ndarray_type(ctx, dims[:ax] + dims[ax + 1 :], dtype)
+        fallback = ctx.api.named_generic_type("builtins.tuple", [item])
+        size = dims[ax]
+        if isinstance(size, int) and size <= _UNSTACK_ITEMS:
+            return TupleType([item] * size, fallback)
+        return fallback
+    except Exception:
+        _swallowed(ctx, "unstack_function_hook")
         return ctx.default_return_type

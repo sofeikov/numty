@@ -43,7 +43,10 @@ first binding.
 
 `concatenate` (and `concat`, its array-API name) adds dims on the axis, `stack` adds the
 stacked axis, `vstack`/`hstack`/`dstack`/`column_stack` promote then
-concatenate — including enum-driven stacks; mismatches error. Lists
+concatenate — including enum-driven stacks; mismatches error. `unstack`
+undoes `stack`: one array per entry of the axis, each without it, as a
+tuple of that many for a literal size up to 32 (so `a, b = ...` is
+checked) and `tuple[A, ...]` otherwise. Lists
 built at runtime whose items share one shape (typed lists, list
 comprehensions) leave only the joined axis unknown. Items typed as a
 union of arrays of one rank join too: `np.hstack([l.ravel() for l in
