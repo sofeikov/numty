@@ -240,8 +240,9 @@ dtypes stay, integer and bool input gives float64, as for `sinc`),
 compute full/valid/same lengths (empty operands error). The fft family tracks complex dtypes — `rfft` halves (`N//2+1`),
 `ihfft` has `rfft`'s shape and dtype and `hfft` `irfft`'s (`n`, or
 `2*(m-1)` points from `m`, so `2*K-2` from `K`, in the real dtype),
-`fftn`/`rfftn` apply `s` over `axes` with trailing alignment; bad axes and
-non-positive sizes error. `irfftn` and `irfft2` are `irfft` on the last
+`fftn`/`rfftn` apply `s` over `axes` with trailing alignment, and the
+2-D ones (`fft2`, `ifft2`, `rfft2`, `irfft2`) over their `axes`, `(-2, -1)`
+by default; bad axes and non-positive sizes error. `irfftn` and `irfft2` are `irfft` on the last
 axis they transform (`(N, 2*K-2)` from `(N, K)`), or its `s` entry; the
 other axes keep their size. numpy's stubs keep the input's shape for all
 four, so a call the plugin cannot read (an `n` that is a plain `int`)

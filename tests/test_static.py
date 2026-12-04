@@ -4804,6 +4804,26 @@ def test_histogram2d_has_one_axis_per_count_of_bins() -> None:
     assert _run_fixture("histogram2d_shape.py") == ["(3, 4) float64 (4,) (5,) float64 float32"]
 
 
+def test_2d_ffts_resize_the_axes_s_lines_up_with() -> None:
+    # fft2, ifft2 and rfft2 left a call with `s` to the stubs, which keep
+    # the input's shape (complex input) or answer `Any`: `s` now resizes
+    # the axes it lines up with, (-2, -1) by default, as fftn does.
+    result = run_mypy(FIXTURES / "fft2_s_shape.py")
+    c128 = "numpy.dtype[numpy.complex128]"
+    c64 = "numpy.dtype[numpy.complexfloating[numpy._typing._nbit_base._32Bit, numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[Literal[4], Literal[6]], {c128}]"',
+        16: f'"{_ND}[tuple[Literal[4], Literal[6]], {c128}]"',
+        17: f'"{_ND}[tuple[N, Literal[4], Literal[6]], {c128}]"',
+        18: f'"{_ND}[tuple[Literal[6], Literal[4]], {c128}]"',
+        19: f'"{_ND}[tuple[Literal[4], Literal[4]], {c64}]"',
+        20: f'"{_ND}[tuple[Literal[4], Literal[6]], {_F64}]"',
+        21: f'"{_ND}[tuple[N, K], {c128}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("fft2_s_shape.py") == ["(4, 6) (2, 4, 6) (6, 4)", "(4, 4) (4, 6)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

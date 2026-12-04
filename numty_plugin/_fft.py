@@ -368,12 +368,31 @@ def fftn_function_hook(ctx: FunctionContext) -> Type:
     return _fftn_solve(ctx, "fftn", pairs[0][0], axes, s, False)
 
 
-def fft2_function_hook(ctx: FunctionContext) -> Type:
-    """np.fft.fft2/ifft2: 2-D fft, same shape when s is absent (issue #58).
+def _axes_2d(
+    s: list[int | None] | None, axes: list[int | None] | None
+) -> list[int | None] | None:
+    """The axes a 2-D fft transforms: its `axes`, else (-2, -1) when `s` resizes them.
 
-    s given resizes (and its default axes differ from fftn), so bail
-    there instead of guessing; the common no-s call keeps the shape
-    with the fft complex dtype, and bad axes still fail.
+    Without `s` the default stays None, which _fftn_solve reads as the
+    last two axes for the 2-D ops.
+    """
+    return [-2, -1] if axes is None and s is not None else axes
+
+
+def _s_misses_2d(s: list[int | None] | None, axes: list[int | None] | None) -> bool:
+    """An `s` that is not two long against the default axes: numpy's ValueError.
+
+    It goes unreported, since a report there fails each of the stubs'
+    overloads and mypy adds a `[type-var]` error.
+    """
+    return axes is None and s is not None and len(s) != 2
+
+
+def fft2_function_hook(ctx: FunctionContext) -> Type:
+    """np.fft.fft2/ifft2: 2-D fft over the last two axes (issue #58).
+
+    No s keeps the shape with the fft complex dtype; s resizes the axes
+    it lines up with, (-2, -1) by default, as fftn does.
     """
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -384,13 +403,13 @@ def fft2_function_hook(ctx: FunctionContext) -> Type:
     s, axes = parsed
     if isinstance(s, str) or isinstance(axes, str):
         return ctx.default_return_type
-    if s is not None:
-        return ctx.default_return_type
-    return _fftn_solve(ctx, "fft2", pairs[0][0], axes, s, False)
+    if _s_misses_2d(s, axes):
+        return _unshaped(ctx)
+    return _fftn_solve(ctx, "fft2", pairs[0][0], _axes_2d(s, axes), s, False)
 
 
 def rfft2_function_hook(ctx: FunctionContext) -> Type:
-    """np.fft.rfft2: real 2-D fft over the last two axes, no s.
+    """np.fft.rfft2: real 2-D fft over the last two axes.
 
     Same contract as fft2_function_hook; the last axis halves.
     """
@@ -401,9 +420,11 @@ def rfft2_function_hook(ctx: FunctionContext) -> Type:
     if parsed is None:
         return ctx.default_return_type
     s, axes = parsed
-    if isinstance(s, str) or isinstance(axes, str) or s is not None:
+    if isinstance(s, str) or isinstance(axes, str):
         return ctx.default_return_type
-    return _fftn_solve(ctx, "rfft2", pairs[0][0], axes, s, True)
+    if _s_misses_2d(s, axes):
+        return _unshaped(ctx)
+    return _fftn_solve(ctx, "rfft2", pairs[0][0], _axes_2d(s, axes), s, True)
 
 
 def fftshift_function_hook(ctx: FunctionContext) -> Type:
@@ -452,7 +473,7 @@ def irfftn_function_hook(ctx: FunctionContext) -> Type:
 
 
 def irfft2_function_hook(ctx: FunctionContext) -> Type:
-    """np.fft.irfft2: irfftn over the last two axes, no s (as rfft2)."""
+    """np.fft.irfft2: irfftn over the last two axes (as rfft2)."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
@@ -460,9 +481,9 @@ def irfft2_function_hook(ctx: FunctionContext) -> Type:
     if parsed is None:
         return _unshaped(ctx)
     s, axes = parsed
-    if isinstance(s, str) or isinstance(axes, str) or s is not None:
+    if isinstance(s, str) or isinstance(axes, str) or _s_misses_2d(s, axes):
         return _unshaped(ctx)
-    return _fftn_solve(ctx, "irfft2", pairs[0][0], axes, s, True, inverse=True)
+    return _fftn_solve(ctx, "irfft2", pairs[0][0], _axes_2d(s, axes), s, True, inverse=True)
 
 
 def fftfreq_function_hook(ctx: FunctionContext, op: str = "fftfreq") -> Type:
