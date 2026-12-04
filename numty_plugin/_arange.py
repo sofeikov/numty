@@ -14,9 +14,16 @@ from mypy.types import Type, TypeVarType
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._heads import _record_index_on
 from ._forms import _LinForm, _form_has_unknown, _lin_add, _lin_scale
-from ._types import _builder_dim_add_const, _builder_fold_dim_expr, _dim_value, _int_expr_dim, _ndarray_type
-from ._reshape import _all_positionals, _formal_pair
-from ._builders import _default_dtype, _explicit_dtype, _fold_single, _named_dtype
+from ._dtypes import _DTYPE_INFO, _promote_many, _promote_weak
+from ._types import (
+    _builder_dim_add_const, _builder_fold_dim_expr, _dim_eq, _dim_value, _int_expr_dim, _int_value, _ndarray_parts,
+    _ndarray_type,
+)
+from ._reshape import _all_positionals, _construct_dtype, _dtype_fullname, _fold_flag, _formal_pair, _normalize_axis
+from ._builders import (
+    _builder_single_dim, _default_dtype, _explicit_dtype, _fold_single, _named_dtype, _scalar_spec,
+    linspace_function_hook,
+)
 
 
 def _arange_symbolic(
@@ -212,3 +219,64 @@ def arange_function_hook(ctx: FunctionContext) -> Type:
     if explicit_dtype is not None:
         return _ndarray_type(ctx, dims, explicit_dtype)
     return _ndarray_type(ctx, dims, _default_dtype(ctx))
+
+
+def _linspace_ends(ctx: FunctionContext) -> list[tuple[list[int | Type], str, str]] | None:
+    """(dims, "weak"/"strong", dtype name) of linspace's start and stop, else None."""
+    pairs = _all_positionals(ctx)
+    ends: list[tuple[list[int | Type], str, str]] = []
+    for formal, index in (("start", 0), ("stop", 1)):
+        pair = _formal_pair(ctx, formal) or (pairs[index] if len(pairs) > index else None)
+        if pair is None:
+            return None
+        parts = _ndarray_parts(pair[0])
+        spec = _scalar_spec(pair[0]) if parts is None else None
+        name = _dtype_fullname(parts[1]) if parts is not None else None if spec is None else spec[1]
+        if name is None:
+            return None
+        ends.append(([] if parts is None else list(parts[0]), "weak" if spec and spec[0] == "weak" else "strong", name))
+    return ends
+
+
+def linspace_hook(ctx: FunctionContext) -> Type:
+    """np.linspace with an array or numpy-scalar endpoint: (num, *shape), num at `axis`.
+
+    numpy takes the dtype of start and stop together, a Python scalar
+    weakly, and an integer or bool one becomes float64. Two arrays of
+    shapes that are not one shape, and retstep=True, keep the stubs'
+    answer. Python-scalar endpoints are linspace_function_hook's.
+    """
+    try:
+        ends = _linspace_ends(ctx)
+        if ends is not None and all(strength == "weak" for _, strength, _ in ends):
+            return linspace_function_hook(ctx)
+        retstep = _formal_pair(ctx, "retstep")
+        if ends is None or (retstep is not None and _fold_flag(retstep) is not False):
+            return ctx.default_return_type
+        shapes = [dims for dims, _, _ in ends if dims]
+        if len(shapes) == 2 and (len(shapes[0]) != len(shapes[1]) or not all(map(_dim_eq, *shapes))):
+            return ctx.default_return_type
+        shape = shapes[0] if shapes else []
+        name = _promote_many([n for _, strength, n in ends if strength == "strong"])
+        for _, strength, weak in ends:
+            if strength == "weak" and name is not None:
+                name = _promote_weak(weak, name)
+        if name is None or _DTYPE_INFO.get(name, ("", 0))[0] not in ("f", "c", "b", "i", "u"):
+            return ctx.default_return_type
+        dtype = _named_dtype(ctx) if _explicit_dtype(ctx) else _construct_dtype(
+            ctx, "numpy.float64" if _DTYPE_INFO[name][0] in ("b", "i", "u") else name
+        )
+        pairs = _all_positionals(ctx)
+        num_pair = _formal_pair(ctx, "num") or (pairs[2] if len(pairs) > 2 else None)
+        num = 50 if num_pair is None else _builder_single_dim(num_pair)
+        axis_pair = _formal_pair(ctx, "axis")
+        axis = 0 if axis_pair is None else _int_value(axis_pair[0])
+        if dtype is None or num is None or (isinstance(num, int) and num < 0) or axis is None:
+            return ctx.default_return_type
+        position = _normalize_axis(axis, len(shape) + 1)
+        if position is None:
+            return ctx.default_return_type
+        return _ndarray_type(ctx, [*shape[:position], num, *shape[position:]], dtype)
+    except Exception:
+        _swallowed(ctx, "linspace_hook")
+        return ctx.default_return_type

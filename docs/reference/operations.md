@@ -14,7 +14,12 @@ is `(M,)`, as `x[1:]` is `(N-1,)`. A start that is an `int` expression
 is read like the bound of a slice: `np.arange(ws, we)` is `(?we-?ws,)`,
 the size of `x[ws:we]`, and `np.arange(i, i + 3)` is `(3,)`.
 `np.linspace(a, b, n)` is `(n,)`: float64, or complex128 for a complex
-endpoint, and with `retstep=True` the pair `(samples, step)`.
+endpoint, and with `retstep=True` the pair `(samples, step)`. An array
+endpoint of shape `S` gives `(n, *S)`, with `n` moved to `axis=` when one
+is given, in the dtype of `a` and `b` together (a Python scalar taken
+weakly, an integer one made float64): `np.linspace(w, 1.0, 4)` of a
+float32 `(N,)` array is `(4, N)` float32. Two arrays of different shapes
+keep the stubs' answer.
 `np.logspace` and `np.geomspace` are `(n,)` the same way (a complex
 `base` also gives complex128); an array endpoint or base keeps the
 stubs' answer. The window functions (`np.hamming`, `hanning`,

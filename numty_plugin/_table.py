@@ -23,7 +23,7 @@ from ._builders import (
     stack_function_hook, tri_function_hook, vstack_function_hook, zeros_like_hook,
 )
 from ._joins import block_function_hook, ix_function_hook, set_op_function_hook
-from ._arange import arange_function_hook
+from ._arange import arange_function_hook, linspace_hook
 from ._einsum import einsum_function_hook
 from ._linalg import (
     cross_function_hook, linalg_cross_function_hook, linalg_function_hook, poly_function_hook, roots_function_hook,
@@ -202,7 +202,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "zeros_like": like_function_hook,
         },
         "numpy._core.function_base": {
-            "linspace": linspace_function_hook,
+            "linspace": linspace_hook,
             "logspace": partial(linspace_function_hook, name="logspace"),
             "geomspace": partial(linspace_function_hook, name="geomspace"),
         },
