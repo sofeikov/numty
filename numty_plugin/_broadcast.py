@@ -1187,6 +1187,21 @@ def ufunc_function_hook(ctx: FunctionContext, like: str, integers: str | None = 
     return _solve_ufunc(ctx, like, integers)
 
 
+def i0_function_hook(ctx: FunctionContext) -> Type:
+    """np.i0(x): x's shape, typed as np.sinc is.
+
+    Float dtypes stay and integer or bool `x` gives float64, since numpy
+    casts it to float first. numpy refuses a complex `x`, and a 0-d `x`
+    comes back as a 0-d array where a ufunc gives a scalar: both keep
+    the stubs' answer.
+    """
+    pair = _formal_pair(ctx, "x")
+    parts = None if pair is None else _ndarray_parts(pair[0])
+    if parts is None or not parts[0] or _dtype_base(parts[1]) not in ("b", "i", "u", "f"):
+        return ctx.default_return_type
+    return _solve_ufunc(ctx, "sin", "numpy.float64")
+
+
 def _solve_round(
     ctx: FunctionContext | MethodContext, array: Type, function: bool
 ) -> Type:

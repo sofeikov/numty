@@ -54,8 +54,8 @@ from ._matrix import (
 )
 from ._broadcast import (
     angle_function_hook, broadcast_arrays_function_hook, broadcast_to_function_hook, clip_function_hook,
-    isclose_function_hook, real_if_close_function_hook, round_function_hook, ufunc_function_hook,
-    where_function_hook,
+    i0_function_hook, isclose_function_hook, real_if_close_function_hook, round_function_hook,
+    ufunc_function_hook, where_function_hook,
 )
 from ._arrays import asarray_function_hook
 from ._fft import (
@@ -250,6 +250,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "insert": insert_function_hook,
             "delete": delete_function_hook,
             "sinc": partial(ufunc_function_hook, like="sin", integers="numpy.float64"),
+            "i0": i0_function_hook,
             "trapezoid": trapezoid_function_hook,
             "unwrap": unwrap_function_hook,
             "sort_complex": sort_complex_function_hook,
