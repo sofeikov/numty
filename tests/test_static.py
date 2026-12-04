@@ -5407,6 +5407,29 @@ def test_squeeze_of_a_named_axis_drops_it() -> None:
     assert errors[24][0].endswith("[return-value]"), errors
 
 
+def test_apply_along_axis_puts_the_result_where_the_axis_was() -> None:
+    # Issue 412: `np.apply_along_axis` was `ndarray[Any, Any]`.
+    result = run_mypy(FIXTURES / "apply_along_axis_shapes.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[B, N, N], {f64}" in got[18], result.stdout
+    assert f"numpy.ndarray[tuple[B, B, N], {f64}" in got[19], result.stdout
+    assert "numpy.ndarray[tuple[B], numpy.dtype[numpy.signedinteger[" in got[20], result.stdout
+    assert f"numpy.ndarray[tuple[B, Literal[2], N], {f64}" in got[21], result.stdout
+    # Extra arguments for func1d: left to the stubs.
+    assert "numpy.ndarray[Any, Any]" in got[22], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [23, 24, 25], errors
+    # One error each: no `No overload variant` with it.
+    assert errors[23] == [errors[23][0]] and errors[23][0].endswith(
+        "apply_along_axis axis 2 is out of range for 2 dimensions (shape (B, N))  [numty-axis]"
+    ), errors
+    assert errors[24] == [errors[24][0]] and "axis -3 is out of range" in errors[24][0], errors
+    assert '"ndarray[tuple[B, B, N], dtype[float64]]"' in errors[25][0], errors
+    # numpy's rule: the axis is replaced by the shape of each result.
+    assert _run_fixture("apply_along_axis_shapes.py") == ["(2, 3, 3)", "(2, 2, 3)", "(2,)", "(2, 2, 3)"]
+
+
 def test_interp_has_the_shape_of_x() -> None:
     # Issue 406: `np.interp` was `Any`, and xp against fp was not compared.
     result = run_mypy(FIXTURES / "interp_shapes.py")
