@@ -205,7 +205,9 @@ stubs;
 `flip`/`fliplr`/`flipud`/`roll` preserve (with rank floors
 and axis checks; `flip` rejects a repeated axis, `roll` a shift that does
 not match its axes), `rot90` swaps dims on odd turns (equal axes error),
-`gradient` keeps the shape for one resolved axis, `convolve`/`correlate`
+`gradient` keeps the shape for one resolved axis, `unwrap` keeps the shape
+(float dtypes stay, integer and bool samples give float64; a `period` that
+is not a Python float keeps the stubs' answer), `convolve`/`correlate`
 compute full/valid/same lengths (empty operands error). The fft family tracks complex dtypes — `rfft` halves (`N//2+1`),
 `fftn`/`rfftn` apply `s` over `axes` with trailing alignment; bad axes and
 non-positive sizes error. `fftfreq(n)` is `(n,)` and `rfftfreq(n)` is

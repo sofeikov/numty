@@ -1,6 +1,6 @@
 """_interp.py — np.interp (issue 406) and np.digitize, answers shaped like the
 query points `x`; np.histogram_bin_edges; np.trapezoid, which integrates
-sampled values along an axis.
+sampled values along an axis; np.unwrap, which keeps the samples' shape.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -149,3 +149,41 @@ def trapezoid_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
         dtype = f64
     return _maybe_scalar(ctx, dims[:ax] + dims[ax + 1 :], dtype)
+
+
+def _python_float(pair: tuple[Type, Expression | None]) -> bool:
+    """Whether an argument is a Python float, such as np.pi."""
+    proper = get_proper_type(pair[0])
+    if isinstance(proper, LiteralType):
+        proper = proper.fallback
+    return isinstance(proper, Instance) and proper.type.fullname == "builtins.float"
+
+
+def unwrap_function_hook(ctx: FunctionContext) -> Type:
+    """np.unwrap(p, discont=None, axis=-1, period=2*pi): p's shape.
+
+    numpy computes in result_type(diff(p), period). With a Python float
+    period, the default included, float16, float32 and float64 keep their
+    dtype and integer or bool `p` gives float64. These keep the stubs'
+    answer: any other period (an int one keeps integer dtypes, a numpy
+    scalar promotes strongly), a complex or long double `p`, a 0-d `p`
+    and an axis out of range (numpy raises for the last three).
+    """
+    pair = _formal_pair(ctx, "p")
+    parts = None if pair is None else _ndarray_parts(pair[0])
+    period = _formal_pair(ctx, "period")
+    if parts is None or not parts[0] or (period is not None and not _python_float(period)):
+        return ctx.default_return_type
+    dims, dtype = list(parts[0]), parts[1]
+    axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
+    if axis != "absent" and not (
+        isinstance(axis, list) and len(axis) == 1 and _normalize_axis(axis[0], len(dims)) is not None
+    ):
+        return ctx.default_return_type
+    name = _dtype_fullname(dtype)
+    if name in ("numpy.float16", "numpy.float32", "numpy.float64"):
+        return _ndarray_type(ctx, dims, dtype)
+    if name is None or _kind_of(name) not in ("b", "i", "u"):
+        return ctx.default_return_type
+    f64 = _construct_dtype(ctx, "numpy.float64")
+    return ctx.default_return_type if f64 is None else _ndarray_type(ctx, dims, f64)

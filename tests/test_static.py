@@ -4181,6 +4181,27 @@ def test_cumulative_sum_and_prod_keep_the_shape() -> None:
     assert _run_fixture("cumulative_sum_shape.py") == ["(2, 4) int64"]
 
 
+def test_unwrap_keeps_the_shape() -> None:
+    # np.unwrap was `Any` for numty arrays: p's shape, float dtypes kept,
+    # float64 for integer or bool samples. A period that is not a Python
+    # float and an axis out of range keep the stubs' answer.
+    result = run_mypy(FIXTURES / "unwrap_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    f16 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._16Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[N], {f32}]"',
+        16: f'"{_ND}[tuple[N, K], {_F64}]"',
+        17: f'"{_ND}[tuple[N, K], {_F64}]"',
+        18: f'"{_ND}[tuple[N], {_F64}]"',
+        19: f'"{_ND}[tuple[Literal[2], Literal[3]], {f16}]"',
+        20: f'"{_ND}[Any, Any]"',
+        21: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("unwrap_shape.py") == ["(2, 3) float64 float32"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
