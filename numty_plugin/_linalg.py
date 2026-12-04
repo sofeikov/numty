@@ -14,7 +14,7 @@ from ._dtypes import (
 )
 from ._types import (
     TUPLE_FULLNAME, _check_dim_eq, _dim_add2, _dim_eq, _dim_str, _dims_provably_ne, _has_unpack, _int_value,
-    _ndarray_parts, _ndarray_type, _report_mask_names, _report_names,
+    _distribute_solve, _ndarray_parts, _ndarray_type, _report_mask_names, _report_names, _union_members,
 )
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
@@ -155,12 +155,24 @@ def _check_rows(
 
 
 def _linalg_solve(ctx: FunctionContext) -> Type:
-    from numty_plugin import _broadcast_result
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    part_a = _ndarray_parts(pairs[0][0])
-    part_b = _ndarray_parts(pairs[1][0])
+    a, b = pairs[0][0], pairs[1][0]
+    # A union right side (`F64[N, 1] | F64[N, P]`) is solved per member
+    # against one `a` (issue 414).
+    if _union_members(a) is None:
+        dist = _distribute_solve([b], lambda member: _linalg_solve_types(ctx, a, member))
+        if dist is not None:
+            return dist
+    return _linalg_solve_types(ctx, a, b)
+
+
+def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
+    """linalg.solve(a, b) for one type of each."""
+    from numty_plugin import _broadcast_result
+    part_a = _ndarray_parts(a)
+    part_b = _ndarray_parts(b)
     if part_a is None or part_b is None:
         return ctx.default_return_type
     dims_a, dtype_a = part_a
