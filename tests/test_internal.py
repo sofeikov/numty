@@ -527,7 +527,7 @@ def test_rules_size_for_a_comparing_rule() -> None:
     # A form is itself, a constant form is its integer, and a size the
     # plugin draws no proof from is a name no other size has.
     form = numty_plugin._LinForm((("mod.N", 1),), 1)
-    assert _compared(form) == form
+    assert _compared(form) == numty_plugin._poly(form)
     assert _compared(numty_plugin._LinForm((), 4)) == 4
     first, second = _compared(None), _compared(None)
     assert first != second and not isinstance(first, int)

@@ -42,7 +42,9 @@ and reshape proves `N*2` vs `2*N` (dividing `-1` exactly); mismatches
 error with readable formulas. Products of distinct symbolic dims track
 as monomials (`H*D`, `C*H*W`): flattening `(B, C, H, W)` with `-1`
 infers `(B, C*H*W)`, `(N, K)` reshaped to `(N, -1)` infers `(N, K)`,
-and the round-trip back proves clean by commutativity. A reshape
+and the round-trip back proves clean by commutativity. A product of
+sums multiplies out: `(m + 1) * (n + 1)` on sizes `M` and `N` is
+`M*N+M+N+1`, and flattening `(N+1, 2)` is `(2*N+2,)`. A reshape
 target may spell its sizes as arithmetic over known ones:
 `x.reshape(x.shape[0] * x.shape[1], -1)` on `(N, M, K)` is `(M*N, K)`,
 and `2 * n`, `n + 1` and `n // 2` are read the same way.

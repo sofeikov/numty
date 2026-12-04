@@ -38,9 +38,10 @@ from hypothesis import strategies as st
 
 import numty_plugin as p
 from numty_plugin import _DivForm, _LinForm, _MonoForm
+from shaperules.forms import PolyForm, evaluate
 from tests import differential as d
 
-Form = _LinForm | _DivForm | _MonoForm
+Form = _LinForm | _DivForm | _MonoForm | PolyForm
 
 # Fullnames, as the plugin stores them; messages show the last segment.
 VARS = ("t.K", "t.M", "t.N")
@@ -71,6 +72,8 @@ def value(form: Form | int, env: dict[str, int]) -> int:
         return sum(c * env[v] for v, c in form.coeffs) + form.const
     if isinstance(form, _MonoForm):
         return form.coeff * prod(env[v] for v in form.vars)
+    if isinstance(form, PolyForm):
+        return evaluate(form, env)
     return value(form.inner, env) // form.div + form.plus
 
 
@@ -87,7 +90,10 @@ def is_canonical(form: Form | int) -> bool:
         return names == sorted(set(names)) and all(c != 0 for _, c in form.coeffs)
     if isinstance(form, _MonoForm):
         return form.coeff != 0 and len(form.vars) >= 2 and list(form.vars) == sorted(form.vars)
-    return is_canonical(form.inner) and form.div > 0
+    if isinstance(form, PolyForm):
+        # A sum of products: no view spells it.
+        return isinstance(p._view(form), PolyForm)
+    return is_canonical(form.inner) and form.div > 0 and p._as_view(form) == form
 
 
 small = st.integers(-6, 6)
@@ -200,12 +206,13 @@ def test_form_mul_is_associative(a: Any, b: Any, c: Any) -> None:
 
 
 @given(lins, lins)
-def test_form_mul_refuses_sums(a: _LinForm, b: _LinForm) -> None:
-    # A sum times anything is a polynomial the forms cannot spell.
-    is_sum = len(a.coeffs) > 1 or bool(a.coeffs and a.const)
-    assume(is_sum)
-    assert p._form_mul(a, b) is None
-    assert p._form_mul(b, a) is None
+def test_form_mul_multiplies_sums(a: _LinForm, b: _LinForm) -> None:
+    # Since shaperules 0.6 a sum times anything is a polynomial, in its
+    # one spelling: a view where one fits, else a `PolyForm`.
+    ab = p._form_mul(a, b)
+    assert is_canonical(ab)
+    assert ab == p._form_mul(b, a)
+    assert all(value(ab, env) == value(a, env) * value(b, env) for env in SIZES)
 
 
 @given(products)
@@ -314,11 +321,14 @@ def test_never_a_size_means_negative_everywhere(form: Form) -> None:
 @given(forms)
 def test_form_survives_the_cache_round_trip(form: Form) -> None:
     # An expr dim loaded from mypy's cache has only its fullname, which
-    # embeds `repr(form)` (issue #42).
-    assert p._eval_form(ast.parse(repr(form), mode="eval").body) == form
+    # embeds `repr(form)` (issue #42). It reads back as the same size in
+    # its one spelling (a hand-built `DivForm` may not be in it).
+    canonical = p._as_view(form)
+    assert same_function(canonical, form)
+    assert p._eval_form(ast.parse(repr(form), mode="eval").body) == canonical
     fullname = p._EXPR_PREFIX + repr(form)
     try:
-        assert p._form_from_fullname(fullname) == form
+        assert p._form_from_fullname(fullname) == canonical
     finally:
         p._expr_forms.pop(fullname, None)
 
@@ -366,9 +376,11 @@ def without_typevars(test: Any) -> Any:
     def resolve(dim: object) -> Form | None:
         if isinstance(dim, int):
             return _LinForm((), dim)
-        return dim if isinstance(dim, (_LinForm, _DivForm, _MonoForm)) else None
+        return dim if isinstance(dim, (_LinForm, _DivForm, _MonoForm, PolyForm)) else None
 
     def materialize(_ctx: object, _op: str, _i: int, form: Form, prefer: object = None) -> object:
+        # As the real one: the form in its one spelling, a constant as an int.
+        form = p._as_view(form)
         return form.const if isinstance(form, _LinForm) and not form.coeffs else form
 
     @functools.wraps(test)

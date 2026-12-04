@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING
 from mypy.types import AnyType, Type, TypeOfAny, TypeVarId, TypeVarLikeType, TypeVarType
 
 from ._errors import _swallowed
-from ._forms import _DivForm, _LinForm, _MonoForm, _eval_form
+from ._forms import _AnyForm, _DivForm, _LinForm, _MonoForm, _PolyForm, _as_view, _eval_form, _format_poly
+from ._forms import _form_names as _names_in_form
 from ._state import STATE
 from ._unknowns import _unknown_names
 from mypy.types import (
@@ -119,7 +120,7 @@ _EXPR_PREFIX = "__numty_expr__."
 # false proof, which is safe and never a false error.
 
 
-def _form_from_fullname(fullname: str) -> _LinForm | _DivForm | _MonoForm | None:
+def _form_from_fullname(fullname: str) -> _AnyForm | None:
     """Parse the canonical form embedded in an expr fullname (issue #42).
 
     A type deserialized from mypy's cache has no entry in the
@@ -144,7 +145,7 @@ def _form_from_fullname(fullname: str) -> _LinForm | _DivForm | _MonoForm | None
     return form
 
 
-def _form_of(d: int | Type) -> _LinForm | _DivForm | _MonoForm | None:
+def _form_of(d: int | Type) -> _AnyForm | None:
     """Canonical form of a dim var: registry first, fullname fallback."""
     if not isinstance(d, TypeVarType):
         return None
@@ -208,7 +209,7 @@ def _mono_str(form: _MonoForm) -> str:
     return f"{form.coeff}*{body}"
 
 
-def _resolve_dim(d: int | Type, ns: str | None = None) -> _LinForm | _DivForm | _MonoForm | None:
+def _resolve_dim(d: int | Type, ns: str | None = None) -> _AnyForm | None:
     """Canonical form of a dim: ints and TypeVars (expressions included).
 
     Plain TypeVars read as single-term linears, so N and N*1 compare
@@ -228,8 +229,11 @@ def _resolve_dim(d: int | Type, ns: str | None = None) -> _LinForm | _DivForm | 
     return None
 
 
-def _expr_str(form: _LinForm | _DivForm | _MonoForm) -> str:
-    """Readable dim formula: 2*N+3, N-1, (N+1)//2, N//2+1, H*D."""
+def _expr_str(form: _AnyForm) -> str:
+    """Readable dim formula: 2*N+3, N-1, (N+1)//2, N//2+1, H*D, M*N+M."""
+    form = _as_view(form)
+    if isinstance(form, _PolyForm):
+        return _format_poly(form, _short_var)
     if isinstance(form, _MonoForm):
         return _mono_str(form)
     if isinstance(form, _DivForm):
@@ -257,7 +261,7 @@ def _expr_str(form: _LinForm | _DivForm | _MonoForm) -> str:
 
 
 def _expr_var(
-    ctx: FunctionContext | MethodContext | AttributeContext, op: str, index: int, form: _LinForm | _DivForm | _MonoForm
+    ctx: FunctionContext | MethodContext | AttributeContext, op: str, index: int, form: _AnyForm
 ) -> TypeVarType:
     """Mint (or reuse) the variable denoting a dim expression (issue #32).
 
@@ -272,6 +276,7 @@ def _expr_var(
     # `op`/`index` only disambiguate the call site for debugging; identity
     # comes from the form itself.
     _ = op, index
+    form = _as_view(form)
     tree = getattr(ctx.api, "tree", None)
     _ = getattr(tree, "fullname", "") or ""
     line = ctx.context.line
@@ -295,12 +300,12 @@ def _expr_var(
     )
     # Remember current-scope constituents so a later diff of this inferred
     # expr finds its own M (concat N -> N+1 -> diff -> N roundtrip).
-    if isinstance(form, _LinForm) and form.coeffs:
+    if isinstance(form, (_LinForm, _PolyForm)) and _names_in_form(form):
         try:
             current = _current_scope_vars(ctx)
             consts = {
                 (_ns_of_ctx(ctx), fullname_c): current[fullname_c]
-                for fullname_c, _ in form.coeffs
+                for fullname_c in _names_in_form(form)
                 if fullname_c in current
             }
             if consts:
@@ -315,7 +320,7 @@ def _materialize_dim(
     ctx: FunctionContext | MethodContext | AttributeContext,
     op: str,
     index: int,
-    form: _LinForm | _DivForm | _MonoForm,
+    form: _AnyForm,
     prefer: int | Type | None = None,
 ) -> int | Type:
     """A dim for a canonical form: int, the real variable, or a fresh var.
@@ -324,6 +329,7 @@ def _materialize_dim(
     object (so N*2/2 checks as F64[N], not as a lookalike); anything else
     mints a formula-named variable.
     """
+    form = _as_view(form)
     if isinstance(form, _LinForm) and not form.coeffs:
         return form.const
     if prefer is not None and _resolve_dim(prefer) == form:

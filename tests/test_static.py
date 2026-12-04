@@ -1728,6 +1728,8 @@ def test_reshape_targets_written_as_arithmetic() -> None:
     #   signed for a uint8 input where numpy gives uint64.
     # - (N+1, 2) to (2*N+2,) was "reshape changes total size: 2 -> 1":
     #   only the literal factors were compared, and 2*N+2 hides one.
+    #   Since shaperules 0.6 the total of (N+1, 2) is the polynomial
+    #   2*N+2, so the result keeps that size (line 29) where it was `int`.
     result = run_mypy(FIXTURES / "reshape_arithmetic_ok.py")
     assert result.returncode == 0, result.stdout
     nd = "numpy.ndarray[tuple[{}], numpy.dtype[{}]]"
@@ -1743,7 +1745,7 @@ def test_reshape_targets_written_as_arithmetic() -> None:
         25: f'"{nd.format("Literal[3], Any, Literal[1]", f64)}"',
         26: f'"{nd.format("Any, Literal[3], Literal[1]", f64)}"',
         27: f'"{nd.format("Any", u64)}"',
-        29: f'"{nd.format("int", f64)}"',
+        29: f'"{nd.format("2*N+2", f64)}"',
         30: f'"{nd.format("Literal[2]", f64)}"',
     }, result.stdout
     assert _run_fixture("reshape_arithmetic_ok.py") == [
@@ -1769,16 +1771,18 @@ def test_builders_keep_arithmetic_sizes() -> None:
         23: f'"{nd.format("M*N", f64)}"',
         24: f'"{nd.format("M*N", f64)}"',
         25: f'"{nd.format("M-1, N//2", f64)}"',
-        27: f'"{nd.format("?U@27", f64)}"',
-        29: f'"{nd.format("M*N, M+1", f64)}"',
-        30: f'"{nd.format("2*M", f64)}"',
-        31: f'"{nd.format("M+1, 2*N", i64)}"',
-        35: f'"{nd.format("M*N, M+1", f64)}"',
-        36: f'"{nd.format("2*M", f64)}"',
+        27: f'"{nd.format("M*N+M+N+1", f64)}"',
+        28: f'"{nd.format("M*N+M+N+1", f64)}"',
+        29: f'"{nd.format("?U@29", f64)}"',
+        31: f'"{nd.format("M*N, M+1", f64)}"',
+        32: f'"{nd.format("2*M", f64)}"',
+        33: f'"{nd.format("M+1, 2*N", i64)}"',
+        37: f'"{nd.format("M*N, M+1", f64)}"',
+        38: f'"{nd.format("2*M", f64)}"',
     }, result.stdout
     assert _run_fixture("builders_arithmetic_ok.py") == [
         "(24, 5) float64", "(8,) float64", "(5, 12) float64", "(24,) float64",
-        "(24,) float64", "(3, 3) float64", "(35,) float64",
+        "(24,) float64", "(3, 3) float64", "(35,) float64", "(35,) float64", "(17,) float64",
         "(24, 5) float64", "(8,) float64", "(5, 12) int64",
         "(24, 5) float64", "(8,) float64",
     ]
@@ -3290,12 +3294,13 @@ def test_reshape_symbolic_total_mismatch() -> None:
 def test_reshape_total_sums_monos_divs() -> None:
     # Issue #137: (N+1)*M vs N*M and 2*N*M vs N*M always raise;
     # N//2+1 vs N (rfft, N=1,2 legal) bails to Any instead of
-    # tracking a precise impossible (N,).
+    # tracking a precise impossible (N,). Since shaperules 0.6 the total
+    # of (N+1, M) is the polynomial M*N+M, and the message gives totals.
     result = run_mypy(FIXTURES / "bad_reshape_total_137.py")
     assert result.returncode == 1, result.stdout
     errors = [line for line in result.stdout.splitlines() if ": error:" in line]
     assert len(errors) == 2, result.stdout
-    assert "reshape changes total size: N -> N+1" in errors[0], result.stdout
+    assert "reshape changes total size: M*N -> M*N+M" in errors[0], result.stdout
     assert "(N, M) vs (N+1, M)" in errors[0], result.stdout
     assert "reshape changes total size: M*N -> 2*M*N" in errors[1], result.stdout
     assert "(N, M) vs (2*N, M)" in errors[1], result.stdout

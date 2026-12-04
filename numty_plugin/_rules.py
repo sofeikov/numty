@@ -25,6 +25,8 @@ from shaperules.dims import normalize as _normalize
 from shaperules import AnyDim, Dim, Form, Outcome, Shape  # noqa: F401 (for the solvers)
 from shaperules.forms import names as _names  # noqa: F401
 
+from ._forms import _AnyForm, _poly
+
 if TYPE_CHECKING:
     from mypy.types import Type
 
@@ -126,7 +128,7 @@ def _normalized_axis(axis: int, rank: int) -> int | None:
     return None if isinstance(fixed, Refused) else fixed
 
 
-def _compared(form: Form | None) -> Dim:
+def _compared(form: _AnyForm | None) -> Dim:
     """A size for a rule that compares sizes: broadcasting, the matrix product.
 
     Args:
@@ -143,4 +145,4 @@ def _compared(form: Form | None) -> Dim:
     """
     if form is None:
         return _sr.fresh("u")
-    return _normalize(form)
+    return _normalize(_poly(form))

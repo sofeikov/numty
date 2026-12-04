@@ -32,7 +32,8 @@ from ._dtypes import (  # noqa: F401
     _WEAK_SCALARS, _datetime_string_kind, _promote_strong, _promote_weak,
 )
 from ._forms import (  # noqa: F401
-    _DivForm, _LinForm, _MonoForm, _UNKNOWN_PREFIX, _canon_div, _coeff_vars_to_form, _eval_form,
+    _DivForm, _LinForm, _MonoForm, _PolyForm, _UNKNOWN_PREFIX, _as_view, _canon_div, _coeff_vars_to_form,
+    _eval_form, _poly, _view,
     _form_has_unknown, _form_mul, _form_never_size, _form_to_coeff_vars, _forms_provably_ne,
     _is_unknown_fullname, _lin_add, _lin_scale, _mono_normalize,
 )

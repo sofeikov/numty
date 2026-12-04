@@ -23,8 +23,10 @@ def f(u: U8[M, N]) -> None:
     reveal_type(np.full((u.shape[0] * u.shape[1],), 1.5))  # R: (M*N,)
     reveal_type(np.zeros(u.shape[0] * u.shape[1]))  # R: (M*N,)
     reveal_type(np.zeros((u.shape[0] - 1, u.shape[1] // 2)))  # R: (M-1, N//2)
-    # A product the algebra cannot spell (a sum times a sum) is unknown.
-    reveal_type(np.zeros(((u.shape[0] + 1) * (u.shape[1] + 1),)))  # R: (?U,)
+    # A sum times a sum is a polynomial (shaperules 0.6).
+    reveal_type(np.zeros(((u.shape[0] + 1) * (u.shape[1] + 1),)))  # R: (M*N+M+N+1,)
+    reveal_type(np.zeros((2 * (u.shape[0] + 1) * (u.shape[1] + 1) // 2,)))  # R: (M*N+M+N+1,)
+    reveal_type(np.zeros(((u.shape[0] + 1) * (u.shape[1] + 1) // 2,)))  # R: (?U,) not exact
     rng = np.random.default_rng(0)
     reveal_type(rng.standard_normal(size=(u.shape[0] * u.shape[1], u.shape[0] + 1)))
     reveal_type(rng.normal(size=2 * u.shape[0]))

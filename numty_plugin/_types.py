@@ -27,8 +27,9 @@ if TYPE_CHECKING:
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from ._forms import (
-    _DivForm, _LinForm, _MonoForm, _coeff_vars_to_form, _form_has_clash, _form_has_unknown, _form_mul,
-    _form_has_site_unknown, _forms_provably_ne, _is_unknown_fullname, _lin_add, _lin_scale, _mono_normalize,
+    _AnyForm, _DivForm, _LinForm, _MonoForm, _PolyForm, _canon_div, _coeff_vars_to_form, _form_has_clash,
+    _form_has_unknown, _form_mul, _form_has_site_unknown, _forms_provably_ne, _is_unknown_fullname, _lin_add,
+    _lin_scale, _mono_normalize,
 )
 from ._rules import Dim, _compared
 from ._exprs import (
@@ -554,6 +555,13 @@ def _dim_div(
     fa = _resolve_dim(a)
     if fa is None or isinstance(fa, _DivForm):
         return _fresh_unknown(ctx, op, index)
+    if isinstance(fa, _PolyForm):
+        # A sum of products (M*N+M) is kept only when the division is
+        # exact, as for one product below.
+        q = _canon_div(fa, div)
+        if q is None:
+            return _fresh_unknown(ctx, op, index)
+        return _materialize_dim(ctx, op, index, _lin_add(q, _LinForm((), plus)), prefer=a)
     if isinstance(fa, _MonoForm):
         # Exact int division of a product keeps it exact (2*N*M//2);
         # anything else (plus, inexact) bails — no Div-of-monomial.
@@ -582,16 +590,12 @@ def _mul_dims(
 ) -> int | Type:
     """Product of dims: exact linear/monomial form, else a fresh unknown."""
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
-    acc: _LinForm | _MonoForm | None = _LinForm((), 1)
+    acc: object = _LinForm((), 1)
     for d in dims:
         f = _resolve_dim(d)
-        if acc is None or f is None or isinstance(f, _DivForm):
+        if f is None:
             return _fresh_unknown(ctx, op, index)
-        assert isinstance(f, (_LinForm, _MonoForm))
         acc = _form_mul(acc, f)
-        if acc is None:
-            return _fresh_unknown(ctx, op, index)
-    assert acc is not None
     return _materialize_dim(ctx, op, index, acc)
 
 
@@ -610,22 +614,19 @@ def _is_bare_name_dim(d: int | Type) -> bool:
     )
 
 
-def _linear_product(dims: Sequence[int | Type]) -> _LinForm | _MonoForm | None:
-    """Canonical total product: linear or single monomial, else None."""
+def _linear_product(dims: Sequence[int | Type]) -> _AnyForm | None:
+    """Canonical total product of the dims (a sum of products included), else None."""
     from numty_plugin import _resolve_dim
-    acc: _LinForm | _MonoForm | None = _LinForm((), 1)
+    acc: _AnyForm = _LinForm((), 1)
     for d in dims:
         f = _resolve_dim(d)
-        if acc is None or f is None or isinstance(f, _DivForm):
+        if f is None:
             return None
-        assert isinstance(f, (_LinForm, _MonoForm))
         acc = _form_mul(acc, f)
-        if acc is None:
-            return None
     return acc
 
 
-def _reshape_total_form(dims: Sequence[int | Type]) -> _LinForm | _DivForm | _MonoForm | None:
+def _reshape_total_form(dims: Sequence[int | Type]) -> _AnyForm | None:
     """Total elements for reshape legality: single dim resolves directly
     (so N+1, N+2 sums are comparable), multi-dim uses the pure-product
     canonical form; None when unrepresentable (issue #63)."""
@@ -1511,10 +1512,8 @@ def _fold_dim_expr(
             if isinstance(left, int):
                 return _dim_mul_const(ctx, op, index, right, left)
             fa, fb = _resolve_dim(left), _resolve_dim(right)
-            if isinstance(fa, (_LinForm, _MonoForm)) and isinstance(fb, (_LinForm, _MonoForm)):
-                product = _form_mul(fa, fb)
-                if product is not None:
-                    return _materialize_dim(ctx, op, index, product)
+            if fa is not None and fb is not None:
+                return _materialize_dim(ctx, op, index, _form_mul(fa, fb))
             return _fresh_unknown(ctx, op, index)
         if not isinstance(right, int) or right <= 0:
             return None

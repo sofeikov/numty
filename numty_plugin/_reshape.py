@@ -20,7 +20,7 @@ from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
     _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
-from ._forms import _DivForm, _LinForm, _MonoForm, _form_has_unknown
+from ._forms import _AnyForm, _DivForm, _LinForm, _MonoForm, _form_has_unknown
 from ._rules import (
     AnyDim, Known, Outcome, Refusal, Refused, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
     _normalized_axis, _rule_dims, _sr,
@@ -611,7 +611,7 @@ def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -
 
 def _reshape_inferred(
     dims_old: Sequence[int | Type], raw: Sequence[int | Type]
-) -> _LinForm | _DivForm | _MonoForm | None:
+) -> _AnyForm | None:
     """The size -1 stands for, when the element count divides exactly, else None.
 
     `(N, 2)` into `(-1,)` is `2*N`; `(B, C, H, W)` into `(B, -1)` is
