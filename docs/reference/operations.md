@@ -244,9 +244,11 @@ compute full/valid/same lengths (empty operands error). The fft family tracks co
 2-D ones (`fft2`, `ifft2`, `rfft2`, `irfft2`) over their `axes`, `(-2, -1)`
 by default; bad axes and non-positive sizes error. `irfftn` and `irfft2` are `irfft` on the last
 axis they transform (`(N, 2*K-2)` from `(N, K)`), or its `s` entry; the
-other axes keep their size. numpy's stubs keep the input's shape for all
-four, so a call the plugin cannot read (an `n` that is a plain `int`)
-keeps their dtype with an unknown shape. `fftfreq(n)` is `(n,)` and `rfftfreq(n)` is
+other axes keep their size. numpy's stubs keep the input's shape for every
+transform, so a call that changes the shape where the plugin cannot read
+it keeps their dtype with an unknown shape: an `n` or `s` entry that is a
+plain `int`, or an `axis` or `axes` that is not a literal with `n`, `s` or a
+real transform. `fft(z, axis=ax)` and `fftn(z, axes=(ax,))` keep the shape. `fftfreq(n)` is `(n,)` and `rfftfreq(n)` is
 `(n//2+1,)`, the size `rfft` gives an `n`-long axis, so
 `np.fft.rfft(v) * np.fft.rfftfreq(len(v))` lines up; a plain `int` `n` or
 an array `d` keeps the stubs' answer.
