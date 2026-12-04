@@ -8000,6 +8000,25 @@ def test_dot_nested_names_no_follow_on() -> None:
 # Issue 354: atleast_2d / atleast_1d of a union, a right `| Any` operand,
 # a union value written into a target, `.shape` of a union with a literal
 # member and `u + u` skipped or misread members.
+def test_diag_and_ravel_of_a_union_answer_per_member() -> None:
+    # Issue 414: `np.diag(d)` and `np.ravel(u)` of a union were
+    # `ndarray[Any, Any]`; each member alone was solved, and `u.ravel()`
+    # already answered per member.
+    result = run_mypy(FIXTURES / "union_diag_ravel.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert got[15].endswith(
+        f'"numpy.ndarray[tuple[N, N], {f64} | numpy.ndarray[tuple[N], {f64}"'
+    ), result.stdout
+    assert got[16].endswith(
+        f'"numpy.ndarray[tuple[K], {f64} | numpy.ndarray[tuple[K*M], {f64}"'
+    ), result.stdout
+    assert f"numpy.ndarray[tuple[K*M, Literal[1]], {f64}" in got[17], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21], errors
+    assert "[return-value]" in errors[21][0], errors
+
+
 def test_union_entry_points_ok() -> None:
     result = run_mypy(FIXTURES / "union_entry_points_ok.py")
     assert result.returncode == 0, result.stdout

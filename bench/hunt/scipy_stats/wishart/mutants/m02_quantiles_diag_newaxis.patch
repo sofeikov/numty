@@ -9,8 +9,8 @@
          if d == 1:
              x3 = x_a[np.newaxis, np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so every member is lifted
          else:
--            x3 = np.diag(x_a)[:, :, np.newaxis]
-+            x3 = np.diag(x_a)[np.newaxis, :, :]
+-            x3 = np.diag(x_a)[:, :, np.newaxis]  # type: ignore[numty-shape, numty-axis, arg-type]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D and 3-D members reach np.diag
++            x3 = np.diag(x_a)[np.newaxis, :, :]  # type: ignore[numty-shape, numty-axis, arg-type]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D and 3-D members reach np.diag
      elif x_a.ndim == 2:
          if not x_a.shape[0] == x_a.shape[1]:
              raise ValueError(

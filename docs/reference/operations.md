@@ -83,7 +83,9 @@ unknown axis may be 1, so the rank is open there: `ndarray[tuple[Any,
 ...]]` with the input's dtype (issue 351). The method on a union
 (`np.asarray(s).squeeze()` of `float | F64[n] | F64[n, n]`) keeps the
 stubs' answer, as `atleast_2d` does: such code narrows on `.ndim`
-afterwards. `np.concatenate(x)` of one array joins its first-axis items:
+afterwards. `np.ravel` and `np.diag` of a union answer per member, as
+`u.ravel()` does: `np.ravel(u)` of `F64[K] | F64[K, M]` is `(K,) | (K*M,)`.
+`np.concatenate(x)` of one array joins its first-axis items:
 `(2, n, m)` along axis 1 is `(n, 2*m)`; a product of two names (`(k, n,
 m)`) is an unknown, since code names it on its own (`kp = k * p`
 declared `F64["kp kp"]`), as a local bound to a product stays `int`.
