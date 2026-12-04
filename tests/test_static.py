@@ -5109,6 +5109,21 @@ def test_linspace_of_array_endpoints_puts_num_first() -> None:
     assert _run_fixture("linspace_arrays.py") == ["(5, 3) (3, 5) float32 (2, 5, 3) float64 float32 complex64"]
 
 
+def test_nonzero_method_is_np_nonzero() -> None:
+    # `a.nonzero()` was the stubs' `tuple[int]` intp arrays, and a 0-d
+    # array passed where numpy raises.
+    result = run_mypy(FIXTURES / "nonzero_method.py")
+    got = reveals_by_line(result)
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert got[13] == f'"tuple[{_ND}[tuple[?U@13], {i64}], {_ND}[tuple[?U@13b], {i64}]]"', result.stdout
+    assert got[14] == f'"tuple[{_ND}[tuple[?U@14], {i64}]]"', result.stdout
+    # Indexing with the result keeps its length.
+    assert got[16].endswith(f'"{_ND}[tuple[?U@15], {_F64}]"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [17] and errors[17][0].endswith("[numty-shape]"), errors
+    assert _run_fixture("nonzero_method.py") == ["(2,) int64"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

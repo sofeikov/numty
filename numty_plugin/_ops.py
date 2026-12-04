@@ -1128,7 +1128,7 @@ def array_split_function_hook(ctx: FunctionContext) -> Type:
 
 
 def _select_index_elem(
-    ctx: FunctionContext, op: str, index: int, count: Type | None = None
+    ctx: FunctionContext | MethodContext, op: str, index: int, count: Type | None = None
 ) -> Type | None:
     """A 1-d int64 ?U index array (of `count` entries when given), else None to bail."""
     from numty_plugin import _fresh_unknown
@@ -1139,7 +1139,7 @@ def _select_index_elem(
 
 
 def _record_flat_positions(
-    ctx: FunctionContext, result_elem: Type, axis_size: int | Type
+    ctx: FunctionContext | MethodContext, result_elem: Type, axis_size: int | Type
 ) -> None:
     """Record positions-on for one 1-d integer result (issue #285).
 
@@ -1201,7 +1201,7 @@ def _record_searchsorted(
     _record_index_on(ctx, values_dims, recorded)
 
 
-def _nonzero_like(ctx: FunctionContext, op: str, arg: Type) -> Type:
+def _nonzero_like(ctx: FunctionContext | MethodContext, op: str, arg: Type) -> Type:
     """Tuple of 1-d int ?U arrays, one per dim; 0-d fails loudly.
 
     Only the rank is read, so an `int` or `Any` axis is fine (issue 362):
@@ -1243,6 +1243,10 @@ def nonzero_function_hook(ctx: FunctionContext) -> Type:
     if not pairs:
         return ctx.default_return_type
     return _nonzero_like(ctx, "nonzero", pairs[0][0])
+
+
+def nonzero_method_hook(ctx: MethodContext) -> Type:
+    return _nonzero_like(ctx, "nonzero", ctx.type)
 
 
 def count_nonzero_function_hook(ctx: FunctionContext) -> Type:
