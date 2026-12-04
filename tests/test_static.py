@@ -1042,7 +1042,9 @@ def test_issue141_linalg_guards_ok() -> None:
     assert result.returncode == 0, result.stdout
     notes = reveals_by_line(result)
     assert notes[6] == '"numpy.float64"', result.stdout
-    assert notes[7] == '"tuple[numpy.float64, numpy.float64]"', result.stdout
+    assert notes[7] == (
+        '"tuple[numpy.float64, numpy.float64, fallback=numpy.linalg._linalg.SlogdetResult[Any, Any]]"'
+    ), result.stdout
     assert notes[8] == (
         '"tuple[numpy.ndarray[tuple[Literal[3], Literal[3]], '
         'numpy.dtype[numpy.float64]], numpy.ndarray[tuple[Literal[3], '
@@ -4896,6 +4898,24 @@ def test_quantile_of_every_axis_is_a_numpy_scalar() -> None:
     }, result.stdout
     assert _errors_by_line(result) == {}, result.stdout
     assert _run_fixture("quantile_scalar.py") == ["float64 float32", "float64 (1, 1)"]
+
+
+def test_eig_eigh_and_slogdet_keep_numpys_named_results() -> None:
+    # eig, eigh and slogdet gave plain tuples, so `.eigenvalues`,
+    # `.eigenvectors` and `.logabsdet` were [attr-defined] errors; they now
+    # keep the stubs' NamedTuple as svd and qr do, and unpacking keeps the shapes.
+    result = run_mypy(FIXTURES / "linalg_named_results.py")
+    loose = f'"{_ND}[tuple[Any, ...], numpy.dtype[Any]]"'
+    assert reveals_by_line(result) == {
+        13: '"Any"',
+        14: loose,
+        15: loose,
+        17: '"numpy.float64"',
+        19: f'"{_ND}[tuple[N], {_F64}]"',
+        20: f'"{_ND}[tuple[N, N], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("linalg_named_results.py") == ["0.0 (3,) (3, 3)"]
 
 
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:

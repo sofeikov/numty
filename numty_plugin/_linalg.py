@@ -52,7 +52,8 @@ def _linalg_tuple(ctx: FunctionContext | MethodContext, items: list[Type]) -> Ty
     return TupleType(items, fallback)
 
 def _linalg_named(ctx: FunctionContext, items: list[Type]) -> Type:
-    """items as the stubs' NamedTuple result (SVDResult, QRResult), else a plain tuple.
+    """items as the stubs' NamedTuple result (SVDResult, QRResult, EigResult, EighResult,
+    SlogdetResult), else a plain tuple.
 
     The fields stay readable (`.U`, `.S`, `.Q`), each typed by the stubs;
     unpacking and indexing get the solved shapes.
@@ -403,7 +404,8 @@ def _linalg_eig(ctx: FunctionContext, op: str) -> Type:
         return ctx.default_return_type
     if op == "eigvalsh":
         return _ndarray_type(ctx, [*batch, size], values_dtype)
-    return _linalg_tuple(
+    # EigResult/EighResult: `.eigenvalues` and `.eigenvectors` stay readable.
+    return _linalg_named(
         ctx,
         [
             _ndarray_type(ctx, [*batch, size], values_dtype),
@@ -903,7 +905,8 @@ def _linalg_slogdet(ctx: FunctionContext) -> Type:
     batch = dims[:-2]
     sign = _maybe_scalar(ctx, batch, sign_dtype)
     logabs = _maybe_scalar(ctx, batch, log_dtype)
-    return _linalg_tuple(ctx, [sign, logabs])
+    # SlogdetResult: `.sign` and `.logabsdet` stay readable.
+    return _linalg_named(ctx, [sign, logabs])
 
 
 def _linalg_qr(ctx: FunctionContext) -> Type:
