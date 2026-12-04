@@ -85,6 +85,14 @@ quiet, where it is approximate, and what to write instead.
     [valid-type]`. numty still gives the base its formula; silence that
     line with `# type: ignore[valid-type]`. In an annotation the formula
     needs nothing (issue 358).
+- An overload implementation whose parameter is a union with two
+    members of one rank, one of them naming a size the others do not
+    (`x: F64[K] | F64["K-1"] | F64[K, N]`, or `F64[K] | F64[M]`), gets
+    mypy's `Overloaded function implementation does not accept all
+    possible parameters [misc]`. mypy solves that size from the union
+    alone, which gives it nothing, and no plugin hook runs in that check.
+    Calls of the overloads are checked as usual; silence the
+    implementation line with `# type: ignore[misc]` (issue 415).
 - A `Protocol` member that returns a formula over the protocol's names
     does not match a class that returns the same formula over its own:
     mypy compares the two methods without putting the type arguments into

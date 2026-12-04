@@ -167,8 +167,13 @@ error: call-site shape conflict for 'dim2': 4 (argument 'x', axis 1) vs 5 (argum
 
 The check reads every literal size of an argument, also next to an `int`
 axis (`F64[int, 3]`, `np.zeros((n, 3))`), and a formal that is a union
-of heads (`x: F64[N] | F64[N, 1]`) through the member of the argument's
-rank. An overloaded method is not checked per item, as an overloaded
+of heads (`x: F64[N] | F64[N, 1]`, also with a scalar member as in
+`F64[N, N] | F64[N] | float`) through the member of the argument's
+rank; the `[numty-names]` report reads it the same way. A formula in a
+union formal (`x: F64[K] | F64["K-1"]`) takes the sizes the other
+arguments give its names: with `alpha: F64[K]` given an `F64[N]`, `x`
+accepts an `(N,)` or an `(N-1,)` array and refuses an `(N-2,)` one. An
+overloaded method is not checked per item, as an overloaded
 function is not. A size formal (`def plus1(maxn: M) -> F64["M+1"]`)
 binds its name to the argument's size: `plus1(L)` with `L: K` is
 `(K+1,)` and `plus1(10)` is `(11,)`. A name the receiver already fixed

@@ -194,7 +194,7 @@ def dir_logpdf(
 ) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]] | np.float64:
     """Log of the Dirichlet probability density function, one value per point."""
     alpha = _dirichlet_check_parameters(alpha)
-    xf: F64[k] | F64[k, n_pts] = _dirichlet_check_input(alpha, x)  # type: ignore[arg-type]  # NUMTY: a union parameter with F64[k] and F64[k-1] members is solved to Never for the k-1 members, so the same union is refused as an argument
+    xf: F64[k] | F64[k, n_pts] = _dirichlet_check_input(alpha, x)
 
     out = dir_logpdf_core(xf, alpha)
     return _squeeze_output(np.asarray(out))

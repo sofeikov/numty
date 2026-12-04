@@ -11880,3 +11880,43 @@ def test_coverage_review_catch() -> None:
             '"ndarray[tuple[Literal[3], Literal[3]], dtype[float64]]")  [assignment]'
         ],
     }, result.stdout
+
+
+# Issue 415: a union formal with a formula member (`F64[K] | F64["K-1"]`)
+# was solved to `Never` and refused a `(K-1,)` argument; the call-site
+# checks skipped a union formal with a scalar member.
+def test_union_formula_formal_ok() -> None:
+    result = run_mypy(FIXTURES / "union_formula_formal_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        43: f'"{_ND}[tuple[N-1], {_F64}]"',
+        44: f'"{_ND}[tuple[N, M], {_F64}]"',
+        45: f'"{_ND}[tuple[Literal[5]], {_F64}]"',
+    }, result.stdout
+
+
+def test_union_formula_formal_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_union_formula_formal.py")
+
+    def arg(got: str, members: tuple[str, str]) -> str:
+        expected = " | ".join(f"ndarray[tuple[{m}], dtype[float64]]" for m in members)
+        return (
+            f'Argument 2 to "fill" has incompatible type "ndarray[tuple[{got}], dtype[float64]]"; '
+            f'expected "{expected}"  [arg-type]'
+        )
+
+    def names(axis: int) -> str:
+        return (
+            f"call-site binding of 'N' (argument 'mean', axis 0, and argument 'rowcov', axis {axis}): "
+            "M and N are different names  [numty-names]"
+        )
+
+    assert _messages_by_line(result) == {
+        21: [arg("K-2", ("K", "K-1"))],
+        22: [arg("Literal[4]", ("Literal[6]", "Literal[5]"))],
+        24: [names(0), names(1)],
+        25: [
+            "call-site shape conflict for 'N': 3 (argument 'mean', axis 0) vs 4 (argument 'rowcov', axis 0)"
+            "  [numty-callsite]"
+        ],
+    }, result.stdout
