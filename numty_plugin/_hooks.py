@@ -106,6 +106,7 @@ from ._indexing import (
 )
 from ._arrays import asarray_function_hook
 from ._interp import interp_function_hook
+from ._apply import apply_along_axis_function_hook, apply_along_axis_signature_hook
 from ._broadcast import (
     angle_function_hook, broadcast_method_hook, broadcast_to_function_hook, real_if_close_function_hook,
     broadcast_arrays_function_hook,
@@ -216,6 +217,8 @@ class NumtyPlugin(Plugin):
             return _norm_signature_hook
         if fullname == "numpy._core.einsumfunc.einsum":
             return _einsum_signature_hook
+        if fullname == "numpy.lib._shape_base_impl.apply_along_axis":
+            return apply_along_axis_signature_hook
         if fullname == "numpy.linalg._linalg.cross":
             return _linalg_cross_signature_hook
         if fullname.startswith(("numpy.", "numty.")):
@@ -1877,6 +1880,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "nanvar": partial(reduction_function_hook, op="nanvar"),
         },
         "numpy.lib._shape_base_impl": {
+            "apply_along_axis": apply_along_axis_function_hook,
             "array_split": array_split_function_hook,
             "column_stack": column_stack_function_hook,
             "dstack": dstack_function_hook,
