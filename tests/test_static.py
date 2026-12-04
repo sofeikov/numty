@@ -11311,6 +11311,43 @@ def test_union_axis_index_bad() -> None:
     assert _run_fixture("bad_union_axis_index.py") == ["ValueError", "ValueError"]
 
 
+def test_name_bounds_ok() -> None:
+    # Issue 407: a slice bound that is another axis's size is assumed inside
+    # the axis, as an `int` variable is: `E[:, :m]` on a `P+S` axis is `M`,
+    # and `B[m:, n:]` of `(N+S, M+P)` is `(N+S-M, M+P-N)`.
+    result = run_mypy(FIXTURES / "name_bounds_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[M, P], {f64}]"',
+        17: f'"{_ND}[tuple[M, S], {f64}]"',
+        18: f'"{_ND}[tuple[M, M], {f64}]"',
+        19: f'"{_ND}[tuple[M-P], {f64}]"',
+        20: f'"{_ND}[tuple[-M+P], {f64}]"',
+        28: f'"{_ND}[tuple[-M+N+S, M-N+P], {f64}]"',
+    }, result.stdout
+
+
+def test_name_bounds_bad() -> None:
+    # Issue 407: python-control's `feedback` split at the wrong size and
+    # `append` with the block offsets swapped.
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_name_bounds.py"))
+    assert errors == {
+        16: ["broadcast at trailing axis 0 (shapes (P, P) vs (P, M)): P and M are different names  [numty-names]"],
+        22: [
+            "assignment of shape (S, P) into target of shape (-M+N+S, M-N+P): S and -M+N+S are different sizes"
+            "  [numty-names]",
+            "assignment of shape (S, P) into target of shape (-M+N+S, M-N+P): P and M-N+P are different sizes"
+            "  [numty-names]",
+        ],
+        28: [
+            "assignment of shape (N, M) into target of shape (M, N): N and M are different names  [numty-names]",
+            "assignment of shape (N, M) into target of shape (M, N): M and N are different names  [numty-names]",
+        ],
+    }, errors
+    assert _run_fixture("bad_name_bounds.py") == ["ValueError", "ValueError", "ValueError"]
+
+
 # Issue 352: np.dot / np.matmul / linalg.solve / lstsq gave Any for a scalar
 # operand, a union operand with a member that fits nothing, rows that are not
 # provably equal, and one unknown shared by both operands.

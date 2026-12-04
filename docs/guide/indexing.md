@@ -83,13 +83,18 @@ negated stop counts from the end: `x[:-m]` is `(n-?m,)`, as `x[m:]` is
 of them a constant apart are reported, `out[k:] = mins` as `-?k+N+1 and
 -?k+N are 1 apart` (`tests/fixtures/symbolic_slice.py`).
 
-A bound over names alone is given when it is inside the axis (issue
-333): with `n = X.shape[1]` of size `M` and `coef: F64["M+1"]`,
-`coef[:n]` is `(M,)` (the intercept split of a linear model), and so is
+A bound over names alone is read the same way (issue 333): with
+`n = X.shape[1]` of size `M` and `coef: F64["M+1"]`, `coef[:n]` is
+`(M,)` (the intercept split of a linear model), and so is
 `coef[: coef.shape[0] - 1]`. As for `x[1:]`, the axis is assumed long
-enough for a constant (`x[: len(x) - 1]` is `(N-1,)`), but one name is
-never assumed larger than another: `x[:n]` with `n` of size `N` on an
-`M` axis is unknown. A step that is a size gives the exact count when it
+enough for a constant (`x[: len(x) - 1]` is `(N-1,)`), and a bound that
+is another name is assumed inside the axis, as an `int` variable is
+(issue 407): `x[:n]` with `n` of size `N` on an `M` axis is `(N,)`, and
+`B[m:, n:]` of `(N+S, M+P)` is `(N+S-M, M+P-N)`. So under `numty-names`
+a block written at swapped offsets (`B[m:, n:] = B2` for `B[n:, m:]`)
+or split at the wrong size is reported
+(`tests/fixtures/bad_name_bounds.py`). A start that may be negative
+(`x[n - m:]`) or a width that is never positive stays unknown. A step that is a size gives the exact count when it
 divides the axis (`r[:, ::f]` of `(c, f*f)` is `(c, f)`), or when the
 axis is the square of the step less one: the flat diagonal
 `m.reshape(c, -1)[:, :: f + 1]` of an `(f, f)` block is `(c, f)`

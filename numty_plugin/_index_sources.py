@@ -124,11 +124,13 @@ def _symbolic_slice(
     proved from it, and it is compared only under the numty-names code:
     `N-?k` against `N-?k+1` are 1 apart; `x[i:i + 1]` is 1, and `x[:-k]`
     is `N-?k`), or when the bounds are over
-    names alone and inside the axis (issue 333): `s[:n]` with
-    `n = X.shape[1]` on an `M+1` axis is `(M,)`, since `0 <= M <= M+1`.
-    As for `x[1:]`, the axis is assumed long enough for a constant
-    (`x[0:n - 1]` is `(M-1,)` for `n: M`), but a name is never assumed
-    larger than another: `x[:n]` with `n: N` on an `M` axis is unknown.
+    names alone (issue 333): `s[:n]` with `n = X.shape[1]` on an `M+1`
+    axis is `(M,)`. A bound over names is assumed inside the axis, as
+    one with an `int` variable is (issue 407): `x[:n]` with `n: N` on an
+    `M` axis is `(N,)`, and `B[m:, n:]` of `(N+S, M+P)` is
+    `(N+S-M, M+P-N)`, so a block placed with swapped offsets is
+    reported under the numty-names code. A start that may be negative
+    (`x[n - m:]`) or a width that is never positive gives no answer.
     """
     from numty_plugin import _materialize_dim, _resolve_dim
 
@@ -171,8 +173,7 @@ def _symbolic_slice(
         if not form.coeffs and form.const != 1:
             return None
     elif not _form_has_unknown(form):
-        inside = _lin_add(whole, _lin_scale(hi, -1))
-        if not (_fits_long_axis(lo) and _fits_long_axis(form) and _fits_long_axis(inside)):
+        if not _fits_long_axis(lo) or (form.const <= 0 and all(c <= 0 for _, c in form.coeffs)):
             return None
     return _materialize_dim(ctx, "slice", dim, form)
 
