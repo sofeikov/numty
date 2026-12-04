@@ -4708,6 +4708,30 @@ def test_choose_method_is_np_choose() -> None:
     assert _run_fixture("choose_method_shape.py") == ["(2, 3) float64"]
 
 
+def test_broadcast_shapes_is_the_broadcast_of_its_shapes() -> None:
+    # np.broadcast_shapes was `tuple[Any, ...]`: it is now the shape its
+    # arguments broadcast to, in the form `.shape` has, and numpy's
+    # ValueError for shapes that cannot broadcast. A shape with a plain
+    # `int` size keeps the stubs' answer, as np.broadcast_arrays does.
+    result = run_mypy(FIXTURES / "broadcast_shapes.py")
+    assert reveals_by_line(result) == {
+        14: '"tuple[N, K]"',
+        15: '"tuple[N, K]"',
+        16: '"tuple[Literal[4]?, Literal[2]?, Literal[3]?]"',
+        17: '"tuple[N, K]"',
+        18: '"tuple[Any, ...]"',
+        19: '"tuple[Any, ...]"',
+        21: '"K"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [19], result.stdout
+    assert len(errors[19]) == 1 and errors[19][0].endswith(
+        "broadcast_shapes: broadcast shapes disagree at trailing axis 0: 3 vs 4"
+        " (shapes (2, 3) vs (4,))  [numty-broadcast]"
+    ), result.stdout
+    assert _run_fixture("broadcast_shapes.py") == ["(4, 2, 3)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

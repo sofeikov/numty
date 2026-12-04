@@ -54,9 +54,10 @@ from ._matrix import (
     linalg_tensorinv_function_hook, multi_dot_function_hook, outer_function_hook, vander_function_hook,
 )
 from ._broadcast import (
-    angle_function_hook, broadcast_arrays_function_hook, broadcast_to_function_hook, clip_function_hook,
-    i0_function_hook, isclose_function_hook, real_if_close_function_hook, round_function_hook,
-    choose_function_hook, select_function_hook, ufunc_function_hook, where_function_hook,
+    angle_function_hook, broadcast_arrays_function_hook, broadcast_shapes_function_hook,
+    broadcast_to_function_hook, clip_function_hook, i0_function_hook, isclose_function_hook,
+    real_if_close_function_hook, round_function_hook, choose_function_hook, select_function_hook,
+    ufunc_function_hook, where_function_hook,
 )
 from ._arrays import asarray_function_hook
 from ._fft import (
@@ -320,6 +321,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy.lib._stride_tricks_impl": {
             "broadcast_arrays": broadcast_arrays_function_hook,
+            "broadcast_shapes": broadcast_shapes_function_hook,
             "broadcast_to": broadcast_to_function_hook,
             "sliding_window_view": sliding_window_view_function_hook,
         },
