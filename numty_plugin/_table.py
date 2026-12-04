@@ -40,7 +40,7 @@ from ._matmul import (
 )
 from ._ops import (
     append_function_hook, argwhere_function_hook, array_split_function_hook, atleast_function_hook,
-    bincount_function_hook, convolve_function_hook, corrcoef_function_hook, correlate_function_hook,
+    bincount_function_hook, convolve_function_hook, correlate_function_hook,
     count_nonzero_function_hook, delete_function_hook, flip_function_hook, fliplr_function_hook,
     flipud_function_hook, gradient_function_hook, histogram_function_hook, insert_function_hook,
     isin_function_hook, nonzero_function_hook, pad_function_hook, repeat_function_hook, roll_function_hook,
@@ -48,9 +48,9 @@ from ._ops import (
     tile_function_hook, trace_function_hook, tril_function_hook, unique_function_hook,
 )
 from ._matrix import (
-    cov_function_hook, diag_function_hook, diagonal_function_hook, eye_function_hook, identity_function_hook,
-    linalg_diagonal_function_hook, linalg_outer_function_hook, linalg_trace_function_hook, multi_dot_function_hook,
-    outer_function_hook, vander_function_hook,
+    corrcoef_function_hook, cov_function_hook, diag_function_hook, diagonal_function_hook, eye_function_hook,
+    identity_function_hook, linalg_diagonal_function_hook, linalg_outer_function_hook, linalg_trace_function_hook,
+    multi_dot_function_hook, outer_function_hook, vander_function_hook,
 )
 from ._broadcast import (
     angle_function_hook, broadcast_arrays_function_hook, broadcast_to_function_hook, clip_function_hook,

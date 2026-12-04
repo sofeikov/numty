@@ -143,7 +143,7 @@ from ._ops import (  # noqa: F401
     fliplr_function_hook, flipud_function_hook, _rank_check_hook, trace_function_hook,
     tril_function_hook,
     trace_method_hook,
-    corrcoef_function_hook, roll_function_hook, gradient_function_hook,
+    roll_function_hook, gradient_function_hook,
     _gradient_result, _parse_int_pair, rot90_function_hook, _convolve_solve, _convolve_same_size,
     _convolve_valid_size, convolve_function_hook, correlate_function_hook, _hook_pair, _tile_reps,
     tile_function_hook, _repeat_count, _repeat_display, _repeat_display_size, repeat_function_hook,
@@ -158,7 +158,7 @@ from ._ops import (  # noqa: F401
 )
 from ._matrix import (  # noqa: F401
     eye_function_hook, identity_function_hook, diag_function_hook, diagonal_function_hook,
-    diagonal_method_hook, outer_function_hook, cov_function_hook,
+    diagonal_method_hook, outer_function_hook, cov_function_hook, corrcoef_function_hook,
 )
 from ._reshape import (  # noqa: F401
     _dims_str, _reshape_new_dims, _solve_reshape_unpack, _reshape_fold_arithmetic,

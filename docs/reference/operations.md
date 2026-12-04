@@ -190,6 +190,8 @@ out of range or the same axis twice is an error. `np.cov(m)` reads rows
 as variables: `(D, N)` gives `(D, D)`, `rowvar=False` reads columns
 (`(N, D)` gives `(D, D)`), a vector is one variable (`()`), and the
 dtype is `result_type(m, float64)` (`float32` input gives `float64`).
+`np.corrcoef(x)` has the same shape and dtype, except that one variable
+is a numpy scalar rather than a 0-d array.
 
 ## Indexing
 

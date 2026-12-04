@@ -1,6 +1,6 @@
 """_matrix.py — square-matrix builders and readers on symbolic shapes:
-eye/identity, diag/diagonal (and linalg.diagonal/trace), outer and cov
-(issue #330). Top-level
+eye/identity, diag/diagonal (and linalg.diagonal/trace), outer, cov and
+corrcoef (issue #330), and linalg.multi_dot. Top-level
 imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS). A function-local facade import is used only for a monkeypatch
 seam (_LAZY_SEAMS).
@@ -454,48 +454,65 @@ def _cov_dtype(ctx: FunctionContext, dtype: Type) -> Type | None:
     return None
 
 
-def cov_function_hook(ctx: FunctionContext) -> Type:
-    """np.cov(m): rows are variables, so (d, n) -> (d, d); rowvar=False
-    reads columns, so (n, d) -> (d, d). A vector is one variable: ().
+def _cov_parts(ctx: FunctionContext, first: str, op: str) -> tuple[list[int | Type], Type] | None:
+    """np.cov's and np.corrcoef's (dims, dtype): rows are variables, so
+    (d, n) -> (d, d); rowvar=False reads columns, so (n, d) -> (d, d).
 
-    numpy squeezes the result, so a literal single variable is () as
-    well. y=, a non-literal rowvar and ranks above 2 (which raise) are
-    left to the stubs or the rank check.
+    A vector is one variable: (), and numpy squeezes the result, so a
+    literal single variable is () as well. y=, a non-literal rowvar and
+    ranks above 2 (which raise) are None, left to the stubs or the rank
+    check.
     """
     pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    if not _rank_check_hook(ctx, pairs[0][0], "cov", max_rank=2):
-        return ctx.default_return_type
+    if not pairs or not _rank_check_hook(ctx, pairs[0][0], op, max_rank=2):
+        return None
+    if not _picture_complete(ctx, first):
+        return None
+    y_pair = _hook_pair(ctx, first, "y", 1)
+    if isinstance(y_pair, str) or (y_pair is not None and not _is_none_type(y_pair[0])):
+        return None
+    rowvar_pair = _hook_pair(ctx, first, "rowvar", 2)
+    if isinstance(rowvar_pair, str):
+        return None
+    rowvar = True if rowvar_pair is None else _fold_flag(rowvar_pair)
+    parts = None if rowvar is None else _ndarray_parts(pairs[0][0])
+    if parts is None:
+        return None
+    dims, dtype = parts
+    out_dtype = _cov_dtype(ctx, dtype)
+    if out_dtype is None or isinstance(get_proper_type(out_dtype), AnyType):
+        return None
+    if len(dims) < 2:
+        return [], out_dtype
+    size = dims[0] if rowvar else dims[1]
+    if isinstance(size, int) and size == 1:
+        return [], out_dtype
+    if not isinstance(size, (int, TypeVarType)):
+        return None
+    return [size, size], out_dtype
+
+
+def cov_function_hook(ctx: FunctionContext) -> Type:
+    """np.cov(m): (d, d) for d variables, () for one (`_cov_parts`)."""
     try:
-        if not _picture_complete(ctx, "m"):
-            return ctx.default_return_type
-        y_pair = _hook_pair(ctx, "m", "y", 1)
-        if isinstance(y_pair, str) or (y_pair is not None and not _is_none_type(y_pair[0])):
-            return ctx.default_return_type
-        rowvar_pair = _hook_pair(ctx, "m", "rowvar", 2)
-        if isinstance(rowvar_pair, str):
-            return ctx.default_return_type
-        rowvar = True if rowvar_pair is None else _fold_flag(rowvar_pair)
-        if rowvar is None:
-            return ctx.default_return_type
-        parts = _ndarray_parts(pairs[0][0])
-        if parts is None:
-            return ctx.default_return_type
-        dims, dtype = parts
-        out_dtype = _cov_dtype(ctx, dtype)
-        if out_dtype is None or isinstance(get_proper_type(out_dtype), AnyType):
-            return ctx.default_return_type
-        if len(dims) < 2:
-            return _ndarray_type(ctx, [], out_dtype)
-        size = dims[0] if rowvar else dims[1]
-        if isinstance(size, int) and size == 1:
-            return _ndarray_type(ctx, [], out_dtype)
-        if not isinstance(size, (int, TypeVarType)):
-            return ctx.default_return_type
-        return _ndarray_type(ctx, [size, size], out_dtype)
+        parts = _cov_parts(ctx, "m", "cov")
+        return ctx.default_return_type if parts is None else _ndarray_type(ctx, *parts)
     except Exception:
         _swallowed(ctx, "cov_function_hook")
+        return ctx.default_return_type
+
+
+def corrcoef_function_hook(ctx: FunctionContext) -> Type:
+    """np.corrcoef(x): np.cov's (d, d); one variable is a numpy scalar.
+
+    numpy divides the 0-d covariance by itself there, which gives a
+    scalar, not a 0-d array (`_cov_parts`).
+    """
+    try:
+        parts = _cov_parts(ctx, "x", "corrcoef")
+        return ctx.default_return_type if parts is None else _maybe_scalar(ctx, *parts)
+    except Exception:
+        _swallowed(ctx, "corrcoef_function_hook")
         return ctx.default_return_type
 
 
