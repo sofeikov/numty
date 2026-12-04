@@ -1838,6 +1838,19 @@ def test_folded_size_mismatch() -> None:
     )
 
 
+def test_stack_names_report_has_no_list_object_follow_on() -> None:
+    # Issue 409: with three items in a list display, a names report came
+    # with `Argument 1 to "hstack" has incompatible type "list[object]"`.
+    result = run_mypy(FIXTURES / "join_names_no_followon.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 16, 17, 18, 19], errors
+    for line in errors:
+        assert len(errors[line]) == 1 and errors[line][0].endswith("[numty-names]"), errors
+    # A call without the report keeps its solved shape.
+    got = reveals_by_line(result)
+    assert "numpy.ndarray[tuple[M, 3*N], " in got[20], result.stdout
+
+
 def test_folded_reshape_mismatch() -> None:
     # Issue #148: single targeted error, no Sequence[Never] follow-on.
     assert_single_error(

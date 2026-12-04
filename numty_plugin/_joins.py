@@ -5,13 +5,15 @@ _LAYERS).
 """
 from __future__ import annotations
 
-from mypy.nodes import Expression, FloatExpr, IntExpr, ListExpr, NameExpr, TupleExpr
-from mypy.plugin import FunctionContext, MethodContext
-from mypy.types import AnyType, Instance, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
+from mypy.nodes import ARG_POS, CallExpr, Expression, FloatExpr, IntExpr, ListExpr, NameExpr, TupleExpr
+from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
+from mypy.types import (
+    AnyType, CallableType, FunctionLike, Instance, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type,
+)
 
 from ._dtypes import _WEAK_DEFAULT
-from ._errors import NUMTY_SHAPE, _swallowed
-from ._types import _dim_eq, _ndarray_parts, _ndarray_type, INT_FULLNAME
+from ._errors import NUMTY_SHAPE, _quiet_type, _swallowed
+from ._types import _dim_eq, _named_sizes_differ, _names_enabled, _ndarray_parts, _ndarray_type, INT_FULLNAME
 from ._reshape import (
     _all_positionals, _construct_dtype, _dims_str, _formal_pair, _known_rank_parts, _promote_all, _scalar_key,
 )
@@ -279,3 +281,75 @@ def ix_function_hook(ctx: FunctionContext) -> Type:
     if not items:
         return ctx.default_return_type
     return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)]))
+
+
+# The stacking functions whose list display gets the follow-on (issue 409).
+_JOIN_SIGNATURES = {
+    "numpy._core.shape_base.hstack": "hstack",
+    "numpy._core.shape_base.vstack": "vstack",
+    "numpy._core.shape_base.stack": "stack",
+    "numpy.lib._shape_base_impl.column_stack": "column_stack",
+    "numpy.lib._shape_base_impl.dstack": "dstack",
+}
+# The axis each stacking function joins, by the items' own rank (None: no
+# axis of the items is joined, they are lifted first): the axes that are
+# not joined must agree (issue 409).
+_JOINED_AXIS = {
+    "hstack": lambda rank: 0 if rank == 1 else 1,
+    "vstack": lambda rank: None if rank == 1 else 0,
+    "column_stack": lambda rank: None if rank == 1 else 1,
+    "dstack": lambda rank: None if rank <= 2 else 2,
+    "stack": lambda rank: None,
+}
+
+
+def _join_names_clash(ctx: FunctionSigContext, op: str, items: list[Expression]) -> bool:
+    """Whether the function hook makes the names report for a display of arrays (issue 409).
+
+    Two different names on an axis that is not joined, with `numty-names`
+    on. Items of different ranks, or one that is not an array of known
+    sizes: no.
+    """
+    if not _names_enabled(ctx):
+        return False
+    dims: list[list[int | Type]] = []
+    for item in items:
+        part = _ndarray_parts(_quiet_type(ctx, item))
+        if part is None:
+            return False
+        dims.append(list(part[0]))
+    if len(dims) < 2 or len({len(d) for d in dims}) != 1 or not dims[0]:
+        return False
+    joined = _JOINED_AXIS[op](len(dims[0]))
+    for axis in range(len(dims[0])):
+        if axis == joined:
+            continue
+        sizes = [d[axis] for d in dims]
+        if any(_named_sizes_differ(a, b) for i, a in enumerate(sizes) for b in sizes[i + 1 :]):
+            return True
+    return False
+
+
+def join_signature_hook(ctx: FunctionSigContext, op: str) -> FunctionLike:
+    """The sequence argument as Any when the names report will be made (issue 409).
+
+    With three items or more in a list display, the report fails each
+    overload item mypy tries, and its fallback adds an `[arg-type]` error
+    about `list[object]` against the first, as for `np.dot` (issue 364).
+    The report stands alone with the argument widened; every other call
+    keeps the stubs' signature.
+    """
+    sig = ctx.default_signature
+    try:
+        call = ctx.context
+        if not isinstance(sig, CallableType) or not isinstance(call, CallExpr) or not call.args:
+            return sig
+        display = call.args[0]
+        if call.arg_kinds[0] != ARG_POS or not isinstance(display, (ListExpr, TupleExpr)):
+            return sig
+        if not _join_names_clash(ctx, op, list(display.items)):
+            return sig
+        return sig.copy_modified(arg_types=[AnyType(TypeOfAny.explicit)] + list(sig.arg_types[1:]))
+    except Exception:
+        _swallowed(ctx, "join_signature_hook")
+        return sig
