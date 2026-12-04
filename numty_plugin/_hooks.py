@@ -1,5 +1,5 @@
-"""_hooks.py — sole dispatch owner (Plugin + get_* + _method_hook +
-_numpy_function_hooks). (Phase 5, #199). Top-level imports go to earlier
+"""_hooks.py — sole dispatch owner (Plugin + get_* + _method_hook; the numpy
+function table is _table.py). (Phase 5, #199). Top-level imports go to earlier
 layers only (order in tests/test_layout.py, _LAYERS). A function-local
 facade import is used only for a monkeypatch seam (_LAZY_SEAMS).
 """
@@ -46,79 +46,33 @@ from ._types import (
 from ._callbind import (
     _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _union_actual_variants,
 )
-from ._builders import (
-    _guard_mixed, zeros_like_hook, _named_dtype, like_function_hook, copy_function_hook,
-    ascontiguousarray_function_hook, full_function_hook, linspace_function_hook,
-    tri_function_hook, concatenate_function_hook,
-    vstack_function_hook, hstack_function_hook, dstack_function_hook, column_stack_function_hook,
-    stack_function_hook,
-)
-from ._joins import (
-    _JOIN_SIGNATURES, block_function_hook, c_getitem_hook, ix_function_hook, join_signature_hook, r_getitem_hook,
-    set_op_function_hook,
-)
-from ._arange import arange_function_hook
+from ._builders import _guard_mixed, _named_dtype
+from ._joins import _JOIN_SIGNATURES, c_getitem_hook, join_signature_hook, r_getitem_hook
 from ._matmul import (
     _matmul_names_report, _matmul_result, _matmul_unpack_dims, _operand_parts, matmul_hook,
-    dot_function_hook, contraction_signature_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
-    imatmul_method_hook, inner_function_hook, kron_function_hook, vdot_function_hook,
-    tensordot_function_hook,
+    contraction_signature_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
+    imatmul_method_hook,
 )
-from ._ops import (
-    flip_function_hook, fliplr_function_hook, flipud_function_hook, trace_function_hook,
-    tril_function_hook,
-    trace_method_hook, corrcoef_function_hook, roll_function_hook, gradient_function_hook,
-    rot90_function_hook, convolve_function_hook, correlate_function_hook, tile_function_hook,
-    repeat_function_hook, repeat_method_hook, pad_function_hook, split_function_hook,
-    array_split_function_hook, nonzero_function_hook, count_nonzero_function_hook, bincount_function_hook,
-    argwhere_function_hook, unique_function_hook, isin_function_hook,
-    histogram_function_hook, searchsorted_function_hook, searchsorted_method_hook, sliding_window_view_function_hook,
-    atleast_function_hook, append_function_hook, insert_function_hook, delete_function_hook,
-)
-from ._matrix import (
-    cov_function_hook, diag_function_hook, diagonal_function_hook, diagonal_method_hook, eye_function_hook,
-    identity_function_hook, outer_function_hook, vander_function_hook,
-)
+from ._ops import trace_method_hook, repeat_method_hook, searchsorted_method_hook
+from ._matrix import diagonal_method_hook
 from ._reshape import (
-    _reshape_new_dims, _scalar_key, reshape_method_hook, reshape_function_hook,
-    transpose_method_hook, transpose_function_hook, swapaxes_function_hook, swapaxes_method_hook,
-    moveaxis_function_hook, rollaxis_function_hook, matrix_transpose_function_hook,
-    mt_attribute_hook, permute_dims_function_hook, squeeze_method_hook, squeeze_function_hook,
-    expand_dims_function_hook,
+    _reshape_new_dims, _scalar_key, reshape_method_hook, transpose_method_hook, swapaxes_method_hook,
+    mt_attribute_hook, squeeze_method_hook,
 )
 from ._reductions import (
-    allany_method_hook, allany_function_hook, reduction_method_hook, ufunc_method_hook,
-    arg_method_hook, arg_function_hook, rng_method_hook, legacy_rand_hook, RNG_METHODS, percentile_function_hook,
-    reduction_function_hook, average_function_hook, cumsum_function_hook, cumsum_method_hook, ediff1d_function_hook,
-    ravel_method_hook, flatten_method_hook, ravel_function_hook, diff_function_hook,
+    allany_method_hook, reduction_method_hook, ufunc_method_hook, arg_method_hook, rng_method_hook,
+    legacy_rand_hook, RNG_METHODS, cumsum_method_hook, ravel_method_hook, flatten_method_hook,
 )
-
-from ._fft import (
-    fft2_function_hook, fft_function_hook, fftfreq_function_hook, fftn_function_hook, fftshift_function_hook,
-    irfft_function_hook, rfft2_function_hook, rfft_function_hook, rfftn_function_hook,
-)
-from ._einsum import _einsum_signature_hook, einsum_function_hook
-from ._linalg import (
-    _linalg_cross_signature_hook, _norm_signature_hook, cross_function_hook,
-    linalg_cross_function_hook, linalg_function_hook, poly_function_hook, roots_function_hook,
-)
+from ._einsum import _einsum_signature_hook
+from ._linalg import _linalg_cross_signature_hook, _norm_signature_hook
 from ._indexing import (
-    flatnonzero_mask_hook, getitem_method_hook, iter_method_hook,
-    setitem_method_hook, take_along_axis_function_hook, take_function_hook, ufunc_at_method_hook,
-    take_method_hook,
+    getitem_method_hook, iter_method_hook, setitem_method_hook, take_method_hook, ufunc_at_method_hook,
 )
-from ._arrays import asarray_function_hook
-from ._interp import digitize_function_hook, interp_function_hook
-from ._shaped import indices_function_hook, meshgrid_function_hook, resize_function_hook, window_function_hook
-from ._poly import polyfit_function_hook, polyval_function_hook
-from ._apply import apply_along_axis_function_hook, apply_along_axis_signature_hook
+from ._apply import apply_along_axis_signature_hook
 from ._broadcast import (
-    angle_function_hook, broadcast_method_hook, broadcast_to_function_hook, real_if_close_function_hook,
-    broadcast_arrays_function_hook,
-    clip_function_hook, clip_method_hook, compare_method_hook, divmod_function_hook,
-    divmod_method_hook, floordiv_mod_pow_method_hook, inplace_method_hook, isclose_function_hook,
-    logical_method_hook, round_function_hook, round_method_hook, subtract_method_hook,
-    truediv_method_hook, ufunc_call_hook, ufunc_function_hook, where_function_hook,
+    broadcast_method_hook, clip_method_hook, compare_method_hook, divmod_function_hook, divmod_method_hook,
+    floordiv_mod_pow_method_hook, inplace_method_hook, logical_method_hook, round_method_hook,
+    subtract_method_hook, truediv_method_hook, ufunc_call_hook,
 )
 from ._heads import (
     _FAM_HEAD_DTYPES, _arr_head, _class_type_arg, _fam_applied, _fam_arg, _fam_bare, _fam_bind_words,
@@ -144,6 +98,8 @@ from ._sequences import len_function_hook, rows_function_hook, size_attribute_ho
 from ._frames import POLARS_FRAME_TO_NUMPY, POLARS_SERIES_TO_NUMPY, frame_to_numpy_hook
 from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hook
 from ._aliases import masked_function_hook, masked_method_hook
+from ._table import _NUMPY_FUNCTION_HOOKS
+
 
 class NumtyPlugin(Plugin):
     def __init__(self, options) -> None:
@@ -1712,287 +1668,3 @@ def _t_type(ctx: AttributeContext, tp: Type, default: Type) -> Type:
         dims, dtype = parts
         return _ndarray_type(ctx, list(reversed(dims)), dtype)
     return default
-
-
-def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
-    """Exact fullname -> hook for the numpy functions numty solves.
-
-    mypy reports a re-exported function under its defining module
-    (np.sum is numpy._core.fromnumeric.sum), so the keys are those
-    canonical names. Matching on the name tail instead would also catch
-    same-named twins with different semantics: numpy.ma (MaskedArray
-    results), numpy.emath / numpy.lib.scimath (complex results),
-    numpy.matlib (matrix results), numpy.char / numpy.strings,
-    numpy.rec and numpy.linalg.outer (1-D only). Those keep their stub
-    return types.
-    """
-    by_module: dict[str, dict[str, Callable[[FunctionContext], Type]]] = {
-        "numpy._core.einsumfunc": {"einsum": einsum_function_hook},
-        "numpy._core.fromnumeric": {
-            "resize": resize_function_hook,
-            "round": round_function_hook,
-            "around": round_function_hook,
-            "all": partial(allany_function_hook, op="all"),
-            "any": partial(allany_function_hook, op="any"),
-            "amax": partial(reduction_function_hook, op="amax"),
-            "amin": partial(reduction_function_hook, op="amin"),
-            "clip": clip_function_hook,
-            "cumprod": partial(cumsum_function_hook, op="cumprod"),
-            "cumsum": partial(cumsum_function_hook, op="cumsum"),
-            "diagonal": diagonal_function_hook,
-            "max": partial(reduction_function_hook, op="max"),
-            "mean": partial(reduction_function_hook, op="mean"),
-            "min": partial(reduction_function_hook, op="min"),
-            "nonzero": nonzero_function_hook,
-            "prod": partial(reduction_function_hook, op="prod"),
-            "ptp": partial(reduction_function_hook, op="ptp"),
-            "ravel": ravel_function_hook,
-            "repeat": repeat_function_hook,
-            "reshape": reshape_function_hook,
-            "searchsorted": searchsorted_function_hook,
-            "squeeze": squeeze_function_hook,
-            "std": partial(reduction_function_hook, op="std"),
-            "sum": partial(reduction_function_hook, op="sum"),
-            "take": take_function_hook,
-            "trace": trace_function_hook,
-            "transpose": transpose_function_hook,
-            "swapaxes": swapaxes_function_hook,
-            "matrix_transpose": matrix_transpose_function_hook,
-            "var": partial(reduction_function_hook, op="var"),
-            **{
-                op: partial(arg_function_hook, op=op)
-                for op in (
-                    "argmax",
-                    "argmin",
-                    "argpartition",
-                    "argsort",
-                    "partition",
-                    "sort",
-                )
-            },
-        },
-        "numpy._core.multiarray": {
-            "bincount": bincount_function_hook,
-            "arange": arange_function_hook,
-            "array": asarray_function_hook,
-            "asanyarray": asarray_function_hook,
-            "asarray": asarray_function_hook,
-            "ascontiguousarray": ascontiguousarray_function_hook,
-            "asfortranarray": ascontiguousarray_function_hook,
-            "concatenate": concatenate_function_hook,
-            "dot": dot_function_hook,
-            "empty": zeros_like_hook,
-            "empty_like": like_function_hook,
-            "inner": inner_function_hook,
-            "vdot": vdot_function_hook,
-            "where": where_function_hook,
-            "zeros": zeros_like_hook,
-        },
-        "numpy._core.numeric": {
-            "indices": indices_function_hook,
-            "argwhere": argwhere_function_hook,
-            "convolve": convolve_function_hook,
-            "correlate": correlate_function_hook,
-            "count_nonzero": count_nonzero_function_hook,
-            "cross": cross_function_hook,
-            "diagonal": diagonal_function_hook,
-            "flatnonzero": flatnonzero_mask_hook,
-            "full": full_function_hook,
-            "full_like": like_function_hook,
-            "identity": identity_function_hook,
-            "isclose": isclose_function_hook,
-            "ones": zeros_like_hook,
-            "ones_like": like_function_hook,
-            "outer": outer_function_hook,
-            "roll": roll_function_hook,
-            "moveaxis": moveaxis_function_hook,
-            "rollaxis": rollaxis_function_hook,
-            "swapaxes": swapaxes_function_hook,
-            "matrix_transpose": matrix_transpose_function_hook,
-            "tensordot": tensordot_function_hook,
-            "trace": trace_function_hook,
-            "zeros_like": like_function_hook,
-        },
-        "numpy._core.function_base": {
-            "linspace": linspace_function_hook,
-            "logspace": partial(linspace_function_hook, name="logspace"),
-            "geomspace": partial(linspace_function_hook, name="geomspace"),
-        },
-        "numpy._core.shape_base": {
-            "atleast_1d": partial(atleast_function_hook, rank=1),
-            "atleast_2d": partial(atleast_function_hook, rank=2),
-            "atleast_3d": partial(atleast_function_hook, rank=3),
-            "block": block_function_hook,
-            "hstack": hstack_function_hook,
-            "stack": stack_function_hook,
-            "vstack": vstack_function_hook,
-        },
-        "numpy.fft._pocketfft": {
-            "fft": fft_function_hook,
-            "fft2": fft2_function_hook,
-            "fftn": fftn_function_hook,
-            "ifft": fft_function_hook,
-            "ifft2": fft2_function_hook,
-            "ifftn": fftn_function_hook,
-            "rfft": rfft_function_hook,
-            "irfft": irfft_function_hook,
-            "rfft2": rfft2_function_hook,
-            "rfftn": rfftn_function_hook,
-        },
-        "numpy.fft._helper": {
-            "fftshift": fftshift_function_hook,
-            "ifftshift": fftshift_function_hook,
-            "fftfreq": fftfreq_function_hook,
-            "rfftfreq": partial(fftfreq_function_hook, op="rfftfreq"),
-        },
-        "numpy.lib._arraypad_impl": {"pad": pad_function_hook},
-        "numpy.lib._index_tricks_impl": {"ix_": ix_function_hook},
-        "numpy.lib._arraysetops_impl": {
-            "ediff1d": ediff1d_function_hook,
-            "isin": isin_function_hook,
-            "unique": unique_function_hook,
-            **{op: partial(set_op_function_hook, op=op) for op in ("intersect1d", "setdiff1d", "setxor1d", "union1d")},
-        },
-        "numpy.lib._function_base_impl": {
-            "digitize": digitize_function_hook,
-            "meshgrid": meshgrid_function_hook,
-            **dict.fromkeys(("bartlett", "blackman", "hamming", "hanning", "kaiser"), window_function_hook),
-            "angle": angle_function_hook,
-            "average": average_function_hook,
-            "copy": copy_function_hook,
-            "corrcoef": corrcoef_function_hook,
-            "cov": cov_function_hook,
-            "diag": diag_function_hook,
-            "interp": interp_function_hook,
-            "diff": diff_function_hook,
-            "flip": flip_function_hook,
-            "gradient": gradient_function_hook,
-            "median": partial(reduction_function_hook, op="median"),
-            "percentile": percentile_function_hook,
-            "quantile": percentile_function_hook,
-            "rot90": rot90_function_hook,
-            "append": append_function_hook,
-            "insert": insert_function_hook,
-            "delete": delete_function_hook,
-            "sinc": partial(ufunc_function_hook, like="sin", integers="numpy.float64"),
-        },
-        "numpy.lib._histograms_impl": {"histogram": histogram_function_hook},
-        "numpy.lib._polynomial_impl": {
-            "poly": poly_function_hook, "polyfit": polyfit_function_hook, "polyval": polyval_function_hook,
-            "roots": roots_function_hook,
-        },
-        "numpy.lib._nanfunctions_impl": {
-            "nanargmax": partial(arg_function_hook, op="nanargmax"),
-            "nanargmin": partial(arg_function_hook, op="nanargmin"),
-            "nancumprod": partial(cumsum_function_hook, op="nancumprod"),
-            "nancumsum": partial(cumsum_function_hook, op="nancumsum"),
-            "nanmax": partial(reduction_function_hook, op="nanmax"),
-            "nanmean": partial(reduction_function_hook, op="nanmean"),
-            "nanmedian": partial(reduction_function_hook, op="nanmedian"),
-            "nanmin": partial(reduction_function_hook, op="nanmin"),
-            "nanpercentile": percentile_function_hook,
-            "nanprod": partial(reduction_function_hook, op="nanprod"),
-            "nanquantile": percentile_function_hook,
-            "nanstd": partial(reduction_function_hook, op="nanstd"),
-            "nansum": partial(reduction_function_hook, op="nansum"),
-            "nanvar": partial(reduction_function_hook, op="nanvar"),
-        },
-        "numpy.lib._shape_base_impl": {
-            "apply_along_axis": apply_along_axis_function_hook,
-            "array_split": array_split_function_hook,
-            "column_stack": column_stack_function_hook,
-            "dstack": dstack_function_hook,
-            "expand_dims": expand_dims_function_hook,
-            "kron": kron_function_hook,
-            "split": split_function_hook,
-            "take_along_axis": take_along_axis_function_hook,
-            "tile": tile_function_hook,
-        },
-        "numpy.lib._stride_tricks_impl": {
-            "broadcast_arrays": broadcast_arrays_function_hook,
-            "broadcast_to": broadcast_to_function_hook,
-            "sliding_window_view": sliding_window_view_function_hook,
-        },
-        "numpy.lib._twodim_base_impl": {
-            "diag": diag_function_hook,
-            "diagonal": diagonal_function_hook,
-            "eye": eye_function_hook,
-            "fliplr": fliplr_function_hook,
-            "flipud": flipud_function_hook,
-            "tri": tri_function_hook,
-            "tril": tril_function_hook,
-            "triu": tril_function_hook,
-            "vander": vander_function_hook,
-        },
-        "numpy.lib._type_check_impl": {
-            "imag": partial(ufunc_function_hook, like="absolute"),
-            "real": partial(ufunc_function_hook, like="absolute"),
-            "nan_to_num": copy_function_hook,
-            "real_if_close": real_if_close_function_hook,
-        },
-        "numpy.lib._ufunclike_impl": {
-            "isneginf": partial(ufunc_function_hook, like="isinf"),
-            "isposinf": partial(ufunc_function_hook, like="isinf"),
-        },
-        "numpy.linalg._linalg": {
-            # numpy.linalg.tensordot is np.tensordot with keyword-only
-            # axes; numpy.linalg.outer (1-D only) is deliberately absent.
-            "tensordot": tensordot_function_hook,
-            "cross": linalg_cross_function_hook,
-            **{
-                op: partial(linalg_function_hook, op=op)
-                for op in (
-                    "cholesky",
-                    "cond",
-                    "det",
-                    "eig",
-                    "eigh",
-                    "eigvals",
-                    "eigvalsh",
-                    "inv",
-                    "lstsq",
-                    "matrix_power",
-                    "norm",
-                    "pinv",
-                    "qr",
-                    "slogdet",
-                    "solve",
-                    "svd",
-                    "tensorsolve",
-                )
-            },
-        },
-        "numpy.random.mtrand": {
-            "rand": legacy_rand_hook,
-            "randn": legacy_rand_hook,
-            # np.random.normal & co are the global RandomState's methods
-            # (`integers` is Generator's alone).
-            **{op: partial(rng_method_hook, op=op) for op in sorted(RNG_METHODS - {"integers"})},
-        },
-        "numpy._core": {
-            "moveaxis": moveaxis_function_hook,
-            "swapaxes": swapaxes_function_hook,
-            "rollaxis": rollaxis_function_hook,
-            "matrix_transpose": matrix_transpose_function_hook,
-            "permute_dims": permute_dims_function_hook,
-        },
-        "numpy": {
-            "moveaxis": moveaxis_function_hook,
-            "swapaxes": swapaxes_function_hook,
-            "rollaxis": rollaxis_function_hook,
-            "matrix_transpose": matrix_transpose_function_hook,
-            "permute_dims": permute_dims_function_hook,
-            "append": append_function_hook,
-            "insert": insert_function_hook,
-            "delete": delete_function_hook,
-            "transpose": transpose_function_hook,
-        },
-    }
-    return {
-        f"{module}.{name}": hook
-        for module, hooks in by_module.items()
-        for name, hook in hooks.items()
-    }
-
-
-_NUMPY_FUNCTION_HOOKS = _numpy_function_hooks()
