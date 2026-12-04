@@ -1811,6 +1811,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy._core.function_base": {
             "linspace": linspace_function_hook,
+            "logspace": partial(linspace_function_hook, name="logspace"),
+            "geomspace": partial(linspace_function_hook, name="geomspace"),
         },
         "numpy._core.shape_base": {
             "atleast_1d": partial(atleast_function_hook, rank=1),

@@ -1037,24 +1037,25 @@ def _linspace_result(ctx: FunctionContext, array: Type, retstep: bool) -> Type:
     return ctx.default_return_type
 
 
-def linspace_function_hook(ctx: FunctionContext) -> Type:
-    """np.linspace: (num,) with explicit dtype, else float64 or complex128 (issue #58).
+def linspace_function_hook(ctx: FunctionContext, name: str = "linspace") -> Type:
+    """np.linspace, logspace, geomspace: (num,) with explicit dtype, else float64 or complex128 (issue #58).
 
     Rank-only stubs reject correct Literal annotations, so solve the
     count exactly. Symbolic counts propagate; anything else bails.
-    A complex endpoint makes the samples complex128. `retstep=True`
-    returns `(samples, step)`: the samples get the solved shape and the
-    step stays the stubs'. A `retstep` that is not a literal bails.
+    A complex endpoint (or logspace base) makes the samples complex128.
+    linspace's `retstep=True` returns `(samples, step)`: the samples get
+    the solved shape and the step stays the stubs'. A `retstep` that is
+    not a literal bails.
     """
     retstep_pair = _formal_pair(ctx, "retstep")
     retstep = False if retstep_pair is None else _fold_flag(retstep_pair)
     if retstep is None:
         return ctx.default_return_type
-    # start/stop may be array-likes, and the result is then (num, *shape):
-    # only scalar endpoints are solved here.
+    # start/stop (and logspace's base) may be array-likes, and the result
+    # is then (num, *shape): only scalars are solved here.
     is_complex = False
-    for name, index in (("start", 0), ("stop", 1)):
-        end_pair = _formal_pair(ctx, name)
+    for formal, index in (("start", 0), ("stop", 1), ("base", 4))[: 3 if name == "logspace" else 2]:
+        end_pair = _formal_pair(ctx, formal)
         if end_pair is None:
             positional = _all_positionals(ctx)
             end_pair = positional[index] if len(positional) > index else None
@@ -1081,7 +1082,7 @@ def linspace_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
     if isinstance(num, int) and num < 0:
         ctx.api.fail(
-            f"linspace num must be non-negative, got {num}",
+            f"{name} num must be non-negative, got {num}",
             ctx.context,
             code=NUMTY_SHAPE,
         )
