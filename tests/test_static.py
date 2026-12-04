@@ -4756,6 +4756,31 @@ def test_packbits_and_unpackbits_count_bytes_and_bits() -> None:
     assert _run_fixture("packbits_shape.py") == ["(3, 2) (4,) (46,)"]
 
 
+def test_inverse_real_ffts_have_2_m_minus_1_points() -> None:
+    # numpy's stubs keep the input's shape for irfft, hfft, irfftn and
+    # irfft2, so a size `K` came back as `K` where numpy gives 2*(K-1)
+    # points. irfft and hfft now give `2*K-2`; irfftn and irfft2 are
+    # hooked (irfft on the last axis they transform, or its `s` entry);
+    # a call that cannot be read keeps the dtype with an unknown shape.
+    result = run_mypy(FIXTURES / "irfft_size.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
+        17: f'"{_ND}[tuple[2*N-2, K], {f32}]"',
+        18: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
+        19: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        20: f'"{_ND}[tuple[N, ?U@20], {_F64}]"',
+        21: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
+        22: f'"{_ND}[tuple[2*N-2, K], {f32}]"',
+        23: f'"{_ND}[tuple[Literal[5], Literal[6]], {_F64}]"',
+        24: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
+        25: f'"{_ND}[tuple[Literal[3], Literal[8]], {_F64}]"',
+        26: '"numpy.ndarray[Any, Any]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("irfft_size.py") == ["(3, 8) (4, 5) (3, 8) float32"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

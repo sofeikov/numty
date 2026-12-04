@@ -62,7 +62,8 @@ from ._broadcast import (
 from ._arrays import asarray_function_hook
 from ._fft import (
     fft2_function_hook, fft_function_hook, fftfreq_function_hook, fftn_function_hook, fftshift_function_hook,
-    irfft_function_hook, rfft2_function_hook, rfft_function_hook, rfftn_function_hook,
+    irfft2_function_hook, irfft_function_hook, irfftn_function_hook, rfft2_function_hook, rfft_function_hook,
+    rfftn_function_hook,
 )
 from ._interp import (
     digitize_function_hook, histogram_bin_edges_function_hook, interp_function_hook, piecewise_function_hook,
@@ -223,6 +224,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "ifftn": fftn_function_hook,
             "rfft": rfft_function_hook,
             "irfft": irfft_function_hook,
+            "irfft2": irfft2_function_hook,
+            "irfftn": irfftn_function_hook,
             "ihfft": partial(rfft_function_hook, op="ihfft"),
             "hfft": partial(irfft_function_hook, op="hfft"),
             "rfft2": rfft2_function_hook,
