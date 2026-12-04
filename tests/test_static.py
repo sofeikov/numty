@@ -4652,6 +4652,24 @@ def test_hfft_is_irfft_and_ihfft_is_rfft() -> None:
     assert _run_fixture("hfft_shape.py") == ["(8,) (2, 6) float32"]
 
 
+def test_compress_method_is_np_compress() -> None:
+    # ndarray.compress was `Any`-shaped for numty arrays: it is np.compress
+    # with the array as `a`, and a mask variable's count is the one
+    # `v[keep]` has.
+    result = run_mypy(FIXTURES / "compress_method_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[N, ?U@15], {_F64}]"',
+        16: f'"{_ND}[tuple[?U@15], {_F64}]"',
+        17: f'"{_ND}[tuple[?U@17], {f32}]"',
+        18: f'"{_ND}[tuple[N, ?U@15], {_F64}]"',
+        19: f'"{_ND}[tuple[?U@15], {_F64}]"',
+        20: f'"{_ND}[tuple[?U@20, Literal[4]], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("compress_method_shape.py") == ["(2, 4)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

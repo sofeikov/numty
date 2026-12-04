@@ -66,7 +66,8 @@ from ._reductions import (
 from ._einsum import _einsum_signature_hook
 from ._linalg import _linalg_cross_signature_hook, _norm_signature_hook
 from ._indexing import (
-    getitem_method_hook, iter_method_hook, setitem_method_hook, take_method_hook, ufunc_at_method_hook,
+    compress_method_hook, getitem_method_hook, iter_method_hook, setitem_method_hook, take_method_hook,
+    ufunc_at_method_hook,
 )
 from ._apply import apply_along_axis_signature_hook
 from ._broadcast import (
@@ -968,6 +969,8 @@ class NumtyPlugin(Plugin):
             return flatten_method_hook
         if fullname.startswith("numpy.ndarray.") and short == "take":
             return take_method_hook
+        if fullname == "numpy.ndarray.compress":
+            return compress_method_hook
         if fullname == "numpy.ndarray.searchsorted":
             return searchsorted_method_hook
         if fullname.startswith("numpy.ndarray.") and short == "swapaxes":

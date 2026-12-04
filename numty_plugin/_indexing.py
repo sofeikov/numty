@@ -368,7 +368,10 @@ def flatnonzero_mask_hook(ctx: FunctionContext) -> Type:
 
 
 def _condition_count(
-    ctx: FunctionContext, op: str, cond: tuple[Type, Expression | None], cond_parts: tuple[list[int | Type], Type]
+    ctx: FunctionContext | MethodContext,
+    op: str,
+    cond: tuple[Type, Expression | None],
+    cond_parts: tuple[list[int | Type], Type],
 ) -> Type:
     """How many entries a condition keeps.
 
@@ -403,16 +406,17 @@ def extract_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
 
 
-def compress_function_hook(ctx: FunctionContext) -> Type:
-    """`np.compress(condition, a, axis=None)`: `a` with `axis` cut to the entries condition keeps.
+def _compress(ctx: FunctionContext | MethodContext, a: tuple[Type, Expression | None] | None) -> Type:
+    """`np.compress(condition, a, axis=None)` and `a.compress(condition, axis=None)`.
 
-    The kept count is _condition_count's, as for np.extract. Without an
+    `a` comes back with `axis` cut to the entries condition keeps; the
+    kept count is _condition_count's, as for np.extract. Without an
     axis numpy works on the raveled `a`, so the answer is 1-D. A condition
     that is not 1-D (numpy raises), an axis out of range and an `out=`
     keep the stubs' answer.
     """
     try:
-        cond, a = _formal_pair(ctx, "condition"), _formal_pair(ctx, "a")
+        cond = _formal_pair(ctx, "condition")
         cond_parts = None if cond is None else _ndarray_parts(cond[0])
         a_parts = None if a is None else _ndarray_parts(a[0])
         out = _formal_pair(ctx, "out")
@@ -430,8 +434,16 @@ def compress_function_hook(ctx: FunctionContext) -> Type:
         dims[ax] = _condition_count(ctx, "compress", cond, cond_parts)
         return _ndarray_type(ctx, dims, a_parts[1])
     except Exception:
-        _swallowed(ctx, "compress_function_hook")
+        _swallowed(ctx, "compress")
         return ctx.default_return_type
+
+
+def compress_function_hook(ctx: FunctionContext) -> Type:
+    return _compress(ctx, _formal_pair(ctx, "a"))
+
+
+def compress_method_hook(ctx: MethodContext) -> Type:
+    return _compress(ctx, (ctx.type, None))
 
 
 def unique_values_function_hook(ctx: FunctionContext) -> Type:
