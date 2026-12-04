@@ -35,32 +35,42 @@ and the off-by-one on the last line is still an error, because
 
 ## What is tracked
 
-Dims stay exact through arithmetic:
-`repeat`/`tile` multiply (`N*2`), `pad` adds (`N+2`), `convolve` adds
-lengths (`N+M-1`), `rfft` halves (`N//2+1`), `split` divides (`N//2`),
-and reshape proves `N*2` vs `2*N` (dividing `-1` exactly); mismatches
-error with readable formulas. Products of distinct symbolic dims track
-as monomials (`H*D`, `C*H*W`): flattening `(B, C, H, W)` with `-1`
-infers `(B, C*H*W)`, `(N, K)` reshaped to `(N, -1)` infers `(N, K)`,
-and the round-trip back proves clean by commutativity. A product of
-sums multiplies out: `(m + 1) * (n + 1)` on sizes `M` and `N` is
-`M*N+M+N+1`, and flattening `(N+1, 2)` is `(2*N+2,)`. A reshape
-target may spell its sizes as arithmetic over known ones:
-`x.reshape(x.shape[0] * x.shape[1], -1)` on `(N, M, K)` is `(M*N, K)`,
-and `2 * n`, `n + 1` and `n // 2` are read the same way.
-`sliding_window_view` appends the window
-after the shrunken dims (`N-w+1`, symbolic included — the conv-output
-formula falls out for a literal window). A window that is a size,
-`w.shape[0]` of `(W,)`, is `W` on the window axis and leaves the
-shortened axis `int`: code pads the input to a size of its own name
-first (`n_padded`, really `n + w - 1`), and `n_padded - W + 1` would not
-be `n`. An `int` window keeps the rank with `int` sizes. Linear forms also spell in annotations: `I64["N+1"]`
-denotes one more than `N`, so the offsets/lengths duality checks both
-ways — `np.diff` of `I64["N+1"]` is `I64[N]`, and
-`np.concatenate([[0], np.cumsum(lengths)])` of `I64[N]` is `I64["N+1"]`
-(no `type: ignore`). Supported per dim: `N+1`, `N-1`, `2*N`, `N+M`,
-plain constants (`"5"` is `Literal[5]`); anything non-linear
-(`N*M`, `N//2`) fails loudly instead of going quietly `Any`.
+Sizes stay exact through arithmetic, and a mismatch is reported with
+the formulas.
+
+- **Operations that change a size:**
+    - `repeat` and `tile` multiply (`N*2`).
+    - `pad` adds (`N+2`).
+    - `convolve` adds the lengths (`N+M-1`).
+    - `rfft` halves (`N//2+1`).
+    - `split` divides (`N//2`).
+- **Products of names** stay products (`H*D`, `C*H*W`). Flattening
+  `(B, C, H, W)` with `-1` gives `(B, C*H*W)`, `(N, K)` reshaped to
+  `(N, -1)` gives `(N, K)`, and the reshape back is proven by
+  commutativity.
+- **Products of sums** multiply out: `(m + 1) * (n + 1)` on sizes `M`
+  and `N` is `M*N+M+N+1`, and flattening `(N+1, 2)` gives `(2*N+2,)`.
+- **`reshape`** proves `N*2` equal to `2*N` and fills a `-1` by exact
+  division. A target may be written as arithmetic over known sizes:
+  `x.reshape(x.shape[0] * x.shape[1], -1)` on `(N, M, K)` is
+  `(M*N, K)`, and `2 * n`, `n + 1` and `n // 2` are read the same way.
+- **`sliding_window_view`** puts the window after the shortened axes
+  (`N-w+1`, for symbolic sizes too; with a literal window this is the
+  convolution output size).
+    - A window that is a size (`w.shape[0]` of `(W,)`) is `W` on the
+      window axis and leaves the shortened axis `int`. Code pads the
+      input to a size with its own name first (`n_padded`, really
+      `n + w - 1`), and `n_padded - W + 1` would not be `n`.
+    - An `int` window keeps the rank, with `int` sizes.
+- **Annotations** take linear formulas: `I64["N+1"]` is one more than
+  `N`.
+    - Accepted for each axis: `N+1`, `N-1`, `2*N`, `N+M`, and constants
+      (`"5"` is `Literal[5]`).
+    - Anything else (`N*M`, `N//2`) is an error, not a silent `Any`.
+    - Offsets and lengths check both ways with no `type: ignore`:
+      `np.diff` of `I64["N+1"]` is `I64[N]`, and
+      `np.concatenate([[0], np.cumsum(lengths)])` of `I64[N]` is
+      `I64["N+1"]`.
 
 ## What that unlocks
 
