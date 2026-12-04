@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from mypy.plugin import MethodContext
 
 # Runtime-only (bodies check isinstance / read arg kinds).
-from mypy.nodes import Expression, OpExpr, StarExpr, TupleExpr
+from mypy.nodes import Expression, ListExpr, OpExpr, StarExpr, TupleExpr
 from mypy.copytype import copy_type
 from mypy.types import (
     AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UninhabitedType, UnionType,
@@ -1322,6 +1322,57 @@ def where_function_hook(ctx: FunctionContext) -> Type:
 
 def clip_function_hook(ctx: FunctionContext) -> Type:
     return _solve_clip(ctx)
+
+
+def _display_types(ctx: FunctionContext, name: str) -> list[Type] | None:
+    """The item types of a list or tuple display passed as `name`, else None."""
+    pair = _formal_pair(ctx, name)
+    if pair is None:
+        return None
+    if isinstance(pair[1], (ListExpr, TupleExpr)):
+        items = [ctx.api.get_expression_type(item) for item in pair[1].items]
+        return None if any(item is None for item in items) else items
+    proper = get_proper_type(pair[0])
+    return list(proper.items) if isinstance(proper, TupleType) else None
+
+
+def select_function_hook(ctx: FunctionContext) -> Type:
+    """np.select(condlist, choicelist, default=0): every condition and choice broadcast together.
+
+    The dtype is result_type over the choices and the default, where
+    numpy keeps Python scalars as they are, so they promote weakly
+    (`[f32, 1]` stays float32). condlist and choicelist must be list or
+    tuple displays of one length, the conditions bool arrays. A broadcast
+    that fails or is not provable keeps the stubs' answer: a report
+    would fail each of the stubs' overloads.
+    """
+    conds, choices = _display_types(ctx, "condlist"), _display_types(ctx, "choicelist")
+    if not conds or choices is None or len(conds) != len(choices):
+        return ctx.default_return_type
+    default = _formal_pair(ctx, "default")
+    operands = [*choices, default[0] if default is not None else ctx.api.named_generic_type("builtins.int", [])]
+    raw_specs = [_operand_spec(tp) for tp in operands]
+    specs = [spec for spec in raw_specs if spec is not None]
+    if len(specs) != len(raw_specs):
+        return ctx.default_return_type
+    shapes: list[list[int | Type]] = []
+    for tp in conds:
+        parts = _ndarray_parts(tp)
+        if parts is None or _dtype_base(parts[1]) != "b":
+            return ctx.default_return_type
+        shapes.append(list(parts[0]))
+    shapes += [list(spec[0]) for spec in specs if spec[0] is not None]
+    dims: list[int | Type] | None = shapes[0]
+    for shape in shapes[1:]:
+        assert dims is not None
+        dims, cause = _broadcast_result(dims, shape, None)
+        if dims is None or cause is not None:
+            return ctx.default_return_type
+    array_dtypes = [parts[1] for parts in map(_ndarray_parts, operands) if parts is not None]
+    dtype = _specs_dtype(ctx, [(kind, name) for _, kind, name in specs], array_dtypes)
+    if dtype is None or dims is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, dims, dtype)
 
 
 def broadcast_arrays_function_hook(ctx: FunctionContext) -> Type:

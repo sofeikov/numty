@@ -258,7 +258,10 @@ with `axis=`), and `unique_values(x)` is `unique(x)`.
 are `(?U,)` in the promoted dtype (`setdiff1d`: the first array's).
 `count_nonzero(a, axis=...)` drops the axes like
 `a.sum(axis=...)` (keeps them as 1 with `keepdims=True`) in int64; a
-full count stays numpy's scalar. `nonzero`/`where` with one argument return per-dim `?U` tuples (one
+full count stays numpy's scalar. `select(condlist, choicelist, default)`
+broadcasts every condition and choice, in the result type of the choices
+and the default, Python scalars weak (`[w, 1]` keeps float32).
+`nonzero`/`where` with one argument return per-dim `?U` tuples (one
 `?U` shared by every axis when the input has an `int` size, so
 `np.stack(np.nonzero(m))` is `(2, ?U)`)
 (`flatnonzero` flattens, `argwhere` pairs), `extract(condition, arr)` is

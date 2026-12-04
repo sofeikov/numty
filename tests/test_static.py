@@ -4391,6 +4391,26 @@ def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     assert _run_fixture("unstack_shape.py") == ["3 (2,)"]
 
 
+def test_select_broadcasts_its_conditions_and_choices() -> None:
+    # np.select was `Any` for numty arrays: the broadcast of every
+    # condition and choice, in result_type of the choices and the default
+    # with Python scalars weak, as numpy keeps them.
+    result = run_mypy(FIXTURES / "select_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[N, K], {f32}]"',
+        16: f'"{_ND}[tuple[N, K], {i64}]"',
+        17: f'"{_ND}[tuple[N, K], {_F64}]"',
+        18: f'"{_ND}[tuple[N, K], {_F64}]"',
+        19: f'"{_ND}[tuple[N, K], {_F64}]"',
+        20: f'"{_ND}[tuple[Literal[2], Literal[3]], {f32}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("select_shape.py") == ["float32 (2, 3)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
