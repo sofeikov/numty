@@ -230,15 +230,6 @@ def trace_method_hook(ctx: MethodContext) -> Type:
     return _trace_result(ctx, ctx.type)
 
 
-def corrcoef_function_hook(ctx: FunctionContext) -> Type:
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    if not _rank_check_hook(ctx, pairs[0][0], "corrcoef", max_rank=2):
-        return ctx.default_return_type
-    return ctx.default_return_type
-
-
 def roll_function_hook(ctx: FunctionContext) -> Type:
     return _same_shape_hook(ctx, "roll", first="a", axis_index=2)
 
