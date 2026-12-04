@@ -542,6 +542,7 @@ _LAYERS = (
     "_einsum",
     "_linalg",
     "_reductions",
+    "_random",
     "_broadcast_core",
     "_matmul",
     "_ops",

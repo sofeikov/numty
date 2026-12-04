@@ -25,6 +25,22 @@ _DTYPE_INFO: dict[str, tuple[str, int]] = {_NUMPY + name: info for name, info in
 
 _NAME_OF_KIND_SIZE = {v: k for k, v in _DTYPE_INFO.items()}
 
+# dtype= strings: the names, and the sized type codes with or without a
+# byte-order mark ("<f4" is float32).
+_DTYPE_CODES = {
+    "?": "numpy.bool", "b1": "numpy.bool",
+    "i1": "numpy.int8", "i2": "numpy.int16", "i4": "numpy.int32", "i8": "numpy.int64",
+    "u1": "numpy.uint8", "u2": "numpy.uint16", "u4": "numpy.uint32", "u8": "numpy.uint64",
+    "f2": "numpy.float16", "f4": "numpy.float32", "f8": "numpy.float64",
+    "c8": "numpy.complex64", "c16": "numpy.complex128",
+}
+_DTYPE_STRINGS = {
+    **{name.removeprefix("numpy."): name for name in _DTYPE_INFO},
+    **{order + code: name for code, name in _DTYPE_CODES.items() for order in ("", "<", ">", "=", "|")},
+    "float": "numpy.float64", "int": "numpy.int64", "complex": "numpy.complex128",
+    "half": "numpy.float16", "single": "numpy.float32", "double": "numpy.float64",
+}
+
 
 # Generic scalar classes whose width is a bit-width tag argument
 # (floating[_32Bit] is float32), by the kind they stand for.

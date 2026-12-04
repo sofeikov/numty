@@ -19,7 +19,10 @@ size 1); a 1-D boolean mask turns its axis into a fresh unknown
 (`a[np.ones(3, dtype=bool)]` on `(3, 4)` is `(?U0, 4)`, see [unknown dims](unknown-dims.md)), and unknown bounds bail out. An n-D mask consumes n axes for
 one count (`a[a > 0]` on `(3, 4)` is `(?U0,)`, numpy returns 1-D), and a
 mask whose length provably mismatches its axis errors with NumPy's
-wording. A full slice on a
+wording. A list of bools is a 1-D mask too: a display of `True`/`False`
+literals keeps its count of `True` (`a[[True, False, True]]` on `(3, 4)` is
+`(2, 4)`, and `a[[True, False]]` is the mismatch error), and a `list[bool]`
+gives a fresh unknown shared by its uses, as a mask array does. A full slice on a
 symbolic axis keeps the TypeVar (`a[:, :]` on `(N, K)` stays `(N, K)`);
 a slice bounded by a literal on one (`a[:, :3]`) bails out, since numpy
 clips a bound past the end. Indexing every axis
@@ -102,7 +105,8 @@ slice moves to the front as NumPy does (`x[0, :, idx]` on `(2, 3, 4)`
 with `idx: (5,)` is `(5, 3)`); `take_along_axis` broadcasts the two
 shapes, with the index winning along the axis (even a size-1 index:
 `take_along_axis(a, idx, axis=1)` with `a: (3, 4)`, `idx: (3, 1)` is
-typed `(3, 1)`, as numpy returns):
+typed `(3, 1)`, as numpy returns). `put_along_axis` checks its axis and
+indices the same way:
 
 ```python
 table[ids]                        # (5, 4): index shape + trailing dims

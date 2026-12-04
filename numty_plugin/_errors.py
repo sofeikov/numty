@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from mypy.errorcodes import MISC, ErrorCode
@@ -264,6 +266,31 @@ def _trial_failed(ctx: object) -> bool:
     if not isinstance(watchers, list) or not watchers:
         return False
     return bool(watchers[-1].has_new_errors())
+
+
+@contextmanager
+def _past_overload_trial(ctx: object) -> Generator[None]:
+    """Report the errors of a hook past mypy's overload trial (issue 333).
+
+    A key with a part that is not an array (`range(k)`, a list, a slice)
+    fits several `__getitem__` overloads, so mypy tries them with errors
+    filtered and drops a candidate that raised one: an error the hook
+    reports made every candidate fail, and mypy added `[index] Invalid
+    index type` to it. The hook's errors are about the shapes, not about
+    which overload fits, so while a trial that has not failed is running
+    they go past its watchers (as `_report_unsolved` does). A trial whose
+    arguments already failed is one mypy throws away: nothing changes.
+    """
+    errors = getattr(getattr(getattr(ctx, "api", None), "msg", None), "errors", None)
+    watchers = getattr(errors, "_watchers", None)
+    if not isinstance(watchers, list) or not watchers or _trial_failed(ctx):
+        yield
+        return
+    setattr(errors, "_watchers", [])
+    try:
+        yield
+    finally:
+        setattr(errors, "_watchers", watchers)
 
 
 def _report_unsolved(

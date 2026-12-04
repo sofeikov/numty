@@ -374,17 +374,24 @@ def _solve_vec_gufunc(ctx: FunctionContext | MethodContext, op: str, left: Type,
     matrix. The stacks before the core axes broadcast as matmul's do,
     the axes the vectors gained are dropped, and the dtype is matmul's.
     A core size that differs, or stacks that do not broadcast, is
-    matmul's error under the gufunc's name. These keep the stubs' answer:
-    an operand below its core rank (numpy raises), a union operand and
-    a TypeVarTuple shape.
+    matmul's error under the gufunc's name, and so is an operand below
+    its core rank, as numpy raises for it. A union operand and a
+    TypeVarTuple shape keep the stubs' answer.
     """
     parts_a, parts_b = _ndarray_parts(left), _ndarray_parts(right)
-    if parts_a is None or parts_b is None:
+    if parts_a is None or parts_b is None or _has_unpack(parts_a[0]) or _has_unpack(parts_b[0]):
         return ctx.default_return_type
     (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
     rank_a, rank_b = _VEC_GUFUNCS[op]
-    if len(dims_a) < rank_a or len(dims_b) < rank_b:
-        return ctx.default_return_type
+    for i, (dims, rank) in enumerate(((dims_a, rank_a), (dims_b, rank_b))):
+        if len(dims) < rank:
+            ctx.api.fail(
+                f"{op} operand {i} needs at least {rank} dimension{'s' if rank > 1 else ''}, "
+                f"got shape {_dims_str(dims)}",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+            return ctx.default_return_type
     row = list(dims_a) if rank_a == 2 else [*dims_a[:-1], 1, dims_a[-1]]
     column = list(dims_b) if rank_b == 2 else [*dims_b[:-1], dims_b[-1], 1]
     dims, message = _matmul_result(row, column, None)
@@ -966,6 +973,26 @@ def _tensordot_axes(
     return (sides[0], sides[1])
 
 
+def _name_bound_twice(pairs: list[tuple[int | Type, int | Type]]) -> tuple[str, int, int] | None:
+    """A name the contracted pairs set to two different literals, else None.
+
+    tensordot contracts each pair by equality, with no broadcasting, so
+    `N` against 2 on one pair and against 3 on another never fits.
+    Returns the name and the two literals.
+    """
+    bound: dict[str, int] = {}
+    for x, y in pairs:
+        for name, size in ((x, y), (y, x)):
+            if not isinstance(size, int) or not isinstance(name, TypeVarType):
+                continue
+            if _is_unknown_fullname(name.fullname):
+                continue
+            first = bound.setdefault(name.fullname, size)
+            if first != size:
+                return _dim_str(name), first, size
+    return None
+
+
 def tensordot_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
@@ -1044,6 +1071,15 @@ def tensordot_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
         undecided = undecided or not matched
     if undecided:
+        twice = _name_bound_twice([(dims_a[i], dims_b[j]) for i, j in contract])
+        if twice is not None:
+            name, first, second = twice
+            ctx.api.fail(
+                f"tensordot contracted dimensions disagree: {name} would be both {first} and {second} "
+                f"(shapes {_dims_str(dims_a)} vs {_dims_str(dims_b)})",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
         return ctx.default_return_type
     out = [d for i, d in enumerate(dims_a) if i not in drop_a] + [
         d for j, d in enumerate(dims_b) if j not in drop_b

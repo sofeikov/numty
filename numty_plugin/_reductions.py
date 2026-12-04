@@ -5,25 +5,25 @@ for a monkeypatch seam (_LAZY_SEAMS).
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from mypy.nodes import AssignmentStmt, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, StarExpr, TupleExpr, Var
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import (
-    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnionType, UnpackType,
+    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnpackType,
     get_proper_type,
 )
 
-from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _swallowed
-from ._dtypes import _NO_LOOP, _SAME, _WEAK_DEFAULT, _ufunc_method_result
+from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
+from ._dtypes import _NO_LOOP, _SAME, _WEAK_DEFAULT, _ufunc_dtype, _ufunc_method_result
 from ._forms import _DivForm, _form_has_unknown, _is_unknown_fullname
 from ._rules import (
     Refusal, Refused, _axis_argument, _carry, _normalized_axis, _reduction_answer, _rule_dims, _sr,
 )
 
 from ._types import (
-    _int_value, _dim_eq, _dim_add_const, _dim_add2, _mul_dims, _fold_int, _ndarray_parts, _parts_or_unpack,
-    _has_unpack, _distribute_solve, _split_flat, _ndarray_type, _int_shape_from_arg,
-    _dim_str, _dims_provably_ne, _optional_members, _report_names, _union_results, NDARRAY_FULLNAME,
+    _int_value, _dim_eq, _dim_add_const, _dim_add2, _mul_dims, _fold_int, _ndarray_parts,
+    _parts_or_unpack, _has_unpack, _distribute_solve, _split_flat, _ndarray_type, _int_shape_from_arg,
+    _dims_provably_ne, _optional_members, _report_names, _union_results, NDARRAY_FULLNAME,
 )
 from ._reshape import (
     _check_axis, _fail_axis_refusal, _fail_duplicate_axis, _validate_axes,
@@ -33,18 +33,18 @@ from ._reshape import (
     _promote_all, _promote_dtypes, _scalar_key, _weak_name,
 )
 from ._builders import (
-    _apply_out_dtype, _builder_shape, _default_dtype, _dims_fit_intp, _explicit_dtype, _named_dtype,
-    _scalar_spec,
+    _apply_out_dtype, _default_dtype, _named_dtype,
+    _scalar_spec, _sequence_parts,
 )
 from ._heads import _record_index_on
 from ._linalg import (
     _linalg_real_name, _linalg_tuple,
 )
 from ._reshape import (
-    _construct_dtype, _is_plain_int, _unknown_axis_parts,
+    _construct_dtype, _unknown_axis_parts,
 )
 from ._linalg import (
-    _dtype_base, _dtype_family, _is_inexact_dtype, _kind_of,
+    _dtype_family, _is_inexact_dtype, _kind_of,
 )
 from ._linalg import (
     _maybe_scalar, _scalar_of_dtype,
@@ -273,7 +273,7 @@ def allany_function_hook(ctx: FunctionContext, op: str) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    return _reduction_inputs_bool(ctx, pairs[0][0], op)
+    return _reduction_inputs_bool(ctx, _display_operand(ctx, pairs[0]), op)
 
 
 def _solve_reduction_unpack(
@@ -566,7 +566,36 @@ def _ufunc_outer_types(
     second = _ufunc_outer_shape(right)
     if first is None or second is None:
         return ctx.default_return_type
-    return _maybe_scalar(ctx, first + second, _ufunc_any_dtype())
+    return _maybe_scalar(ctx, first + second, _ufunc_outer_dtype(ctx, left, right))
+
+
+def _ufunc_outer_dtype(ctx: FunctionContext | MethodContext, left: Type, right: Type) -> Type:
+    """Result dtype of `ufunc.outer`: the ufunc's row of numpy's table.
+
+    outer makes both operands arrays first, so a Python scalar counts in
+    its default dtype (`np.add.outer(f32, 1.0)` is float64). Unknown, as
+    for the other methods, without a ufunc name or with `dtype=`.
+    """
+    name = _ufunc_receiver_name(ctx)
+    pair = _formal_pair(ctx, "dtype")
+    if name is None or (pair is not None and not _is_none_type(pair[0])):
+        return _ufunc_any_dtype()
+    specs: list[tuple[str, str]] = []
+    for tp in (left, right):
+        part = _parts_or_unpack(tp)
+        if part is not None:
+            spec = None if (full := _dtype_fullname(part[1])) is None else ("strong", full)
+        else:
+            spec = _scalar_spec(tp)
+            if spec is not None and spec[0] == "weak":
+                default = _WEAK_DEFAULT.get(spec[1])
+                spec = None if default is None else ("strong", default)
+        if spec is None:
+            return _ufunc_any_dtype()
+        specs.append(spec)
+    out = _ufunc_dtype(name, specs)
+    dtype = None if out is None or out == _NO_LOOP else _construct_dtype(ctx, out)
+    return _ufunc_any_dtype() if dtype is None else dtype
 
 
 def _ufunc_outer_inputs(ctx: MethodContext) -> Type:
@@ -592,6 +621,15 @@ def _ufunc_any_dtype() -> Type:
     return AnyType(TypeOfAny.explicit)
 
 
+def _ufunc_receiver_name(ctx: FunctionContext | MethodContext) -> str | None:
+    """The ufunc's name, from the Literal of its `_UFunc_Nin2_Nout1[...]` type."""
+    receiver = get_proper_type(getattr(ctx, "type", None))
+    if not isinstance(receiver, Instance) or not receiver.args:
+        return None
+    name = get_proper_type(receiver.args[0])
+    return str(name.value) if isinstance(name, LiteralType) else None
+
+
 def _ufunc_method_dtype(ctx: FunctionContext | MethodContext, operand_dtype: Type) -> Type:
     """Result dtype of `ufunc.reduce` / `.accumulate` / `.reduceat` (issue 283).
 
@@ -600,21 +638,16 @@ def _ufunc_method_dtype(ctx: FunctionContext | MethodContext, operand_dtype: Typ
     only, so it is the same for every overload candidate (see
     `_ufunc_any_dtype`).
     """
-    receiver = get_proper_type(getattr(ctx, "type", None))
-    if not isinstance(receiver, Instance) or not receiver.args:
-        return _ufunc_any_dtype()
-    name = get_proper_type(receiver.args[0])
-    if not isinstance(name, LiteralType):
-        return _ufunc_any_dtype()
+    ufunc = _ufunc_receiver_name(ctx)
     pair = _formal_pair(ctx, "dtype")
-    if pair is not None and not _is_none_type(pair[0]):
+    if ufunc is None or (pair is not None and not _is_none_type(pair[0])):
         return _ufunc_any_dtype()
     # The table of the ufunc's methods, in shaperules: the operand's
     # dtype for the ufuncs that pick an element (maximum, fmin), bool for
     # the logical ones, int64 or uint64 for add and multiply of a small
     # integer, as `sum` gives. An operand known only by its family gets
     # the answer every type of the family shares.
-    result = _ufunc_method_result(str(name.value), _dtype_family(operand_dtype), _dtype_fullname(operand_dtype))
+    result = _ufunc_method_result(ufunc, _dtype_family(operand_dtype), _dtype_fullname(operand_dtype))
     if result == _SAME:
         return operand_dtype
     if result == _NO_LOOP:
@@ -624,7 +657,7 @@ def _ufunc_method_dtype(ctx: FunctionContext | MethodContext, operand_dtype: Typ
         # (`np.bitwise_and.reduce` of a float one).
         shown = (_dtype_fullname(operand_dtype) or "").rsplit(".", 1)[-1] or "these"
         ctx.api.fail(
-            f"ufunc '{name.value}' cannot be reduced over {shown} elements",
+            f"ufunc '{ufunc}' cannot be reduced over {shown} elements",
             ctx.context,
             code=NUMTY_BROADCAST,
         )
@@ -714,13 +747,50 @@ def ufunc_method_hook(ctx: MethodContext, op: str) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
+    operand = _display_operand(ctx, pairs[0])
     if op == "reduce":
-        return _ufunc_reduce_inputs(ctx, pairs[0][0], op)
+        return _ufunc_reduce_inputs(ctx, operand, op)
     if op == "accumulate":
-        return _ufunc_accumulate_inputs(ctx, pairs[0][0], op)
+        return _ufunc_accumulate_inputs(ctx, operand, op)
     if op == "reduceat":
-        return _ufunc_reduceat_inputs(ctx, pairs[0][0], op)
+        return _ufunc_reduceat_inputs(ctx, operand, op)
     return ctx.default_return_type
+
+
+def _display_operand(ctx: FunctionContext | MethodContext, pair: tuple[Type, Expression | None]) -> Type:
+    """A list or tuple display of arrays of one shape is the array numpy makes of it.
+
+    `np.logical_and.reduce([m1, m2])` and `np.mean([a, b], axis=0)` reduce
+    `(2, *shape)` in the arrays' promoted dtype. Anything else is the
+    operand as written.
+    """
+    tp, expr = pair
+    if not isinstance(expr, (ListExpr, TupleExpr)) or _parts_or_unpack(tp) is not None:
+        return tp
+    items = _sequence_parts(ctx, tp, expr)
+    if not items:
+        return tp
+    first = items[0][0]
+    if any(len(d) != len(first) or not all(map(_dim_eq, d, first)) for d, _ in items):
+        return tp
+    dtype = _promote_all(ctx, [d for _, d in items])
+    return tp if dtype is None else _ndarray_type(ctx, [len(items), *first], dtype)
+
+
+def display_first_hook(hook: Callable[[FunctionContext], Type]) -> Callable[[FunctionContext], Type]:
+    """`hook` with a display first operand read as `_display_operand` reads it.
+
+    For hooks of an earlier layer, which cannot read a display themselves:
+    `np.transpose([x, y])` transposes the `(2, N)` array numpy makes.
+    """
+    def wrapped(ctx: FunctionContext) -> Type:
+        if ctx.args and ctx.args[0] and isinstance(ctx.args[0][0], (ListExpr, TupleExpr)):
+            first = ctx.arg_types[0][0]
+            stacked = _display_operand(ctx, (first, ctx.args[0][0]))
+            if stacked is not first:
+                ctx = ctx._replace(arg_types=[[stacked, *ctx.arg_types[0][1:]], *ctx.arg_types[1:]])
+        return hook(ctx)
+    return wrapped
 
 
 def _enum_member_value(modules: dict, tp: Type) -> int | None:
@@ -867,12 +937,15 @@ def _solve_argdrop(
 
     With keepdims=True the dropped axes stay as size 1; an omitted (or
     None) axis flattens, so keepdims gives all ones and the plain form
-    stays with the stubs (a scalar). An undecidable keepdims bails.
+    stays with the stubs (a scalar). An undecidable keepdims bails. An
+    array with no elements is an error with or without an axis.
     """
     keep_pair = _formal_pair(ctx, "keepdims")
     keepdims = False if keep_pair is None else _fold_flag(keep_pair)
     if not isinstance(axis, list):
         if axis in ("absent", "none"):
+            if _reduced_dims(ctx, op, dims, None, bool(keepdims)) is None:
+                return ctx.default_return_type
             if keepdims is None:
                 return ctx.default_return_type
             if keepdims:
@@ -999,7 +1072,10 @@ def _arg_inputs(ctx: FunctionContext | MethodContext, array: Type, op: str) -> T
     if op in ("partition", "argpartition") and not _kth_in_bounds(ctx, dims, axis, op):
         return ctx.default_return_type
     if op in ARG_DROP:
-        return _solve_argdrop(ctx, dims, axis, op)
+        # Past the trial: a report failed the keepdims=True overload and
+        # mypy put `No overload variant` in its place.
+        with _past_overload_trial(ctx):
+            return _solve_argdrop(ctx, dims, axis, op)
     return _solve_same_or_flat(ctx, dims, dtype, axis, int_out=op in ARG_SAME_INT, op=op)
 
 
@@ -1011,315 +1087,7 @@ def arg_function_hook(ctx: FunctionContext, op: str) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    return _arg_inputs(ctx, pairs[0][0], op)
-
-
-RNG_FLOAT_OPS = frozenset({"normal", "random", "standard_normal", "uniform"})
-# Samplers whose result is `size` in float64 once a size is given: the
-# parameters only have to broadcast to it (issue 412).
-RNG_SIZED_FLOAT_OPS = frozenset({
-    "beta", "chisquare", "exponential", "f", "gamma", "gumbel", "laplace", "logistic", "lognormal",
-    "noncentral_chisquare", "pareto", "power", "rayleigh", "standard_cauchy", "standard_exponential",
-    "standard_gamma", "standard_t", "triangular", "vonmises", "wald", "weibull",
-})
-# Integer samplers: `size` once a size is given, in the stubs' dtype
-# (int64 for Generator, the platform long for RandomState).
-RNG_SIZED_INT_OPS = frozenset({
-    "binomial", "geometric", "hypergeometric", "logseries", "negative_binomial", "poisson", "randint", "zipf",
-})
-# Samplers of one vector a draw: the vector argument, and the dtype.
-RNG_VECTOR_OPS = {
-    "dirichlet": ("alpha", "numpy.float64"),
-    "multinomial": ("pvals", "numpy.int64"),
-    "multivariate_normal": ("mean", "numpy.float64"),
-}
-RNG_METHODS = (
-    RNG_FLOAT_OPS | RNG_SIZED_FLOAT_OPS | RNG_SIZED_INT_OPS | set(RNG_VECTOR_OPS)
-    | {"integers", "choice", "permutation"}
-)
-
-
-def _parse_size_arg(ctx: FunctionContext | MethodContext) -> list[int | Type] | str | None:
-    """A sampler's size=: 'absent'/'none' as _parse_axis_arg, else builder dims."""
-    pair = _formal_pair(ctx, "size")
-    if pair is None:
-        return "absent"
-    if _is_none_type(pair[0]):
-        return "none"
-    dims = _builder_shape(ctx, *pair, ctx.default_return_type, shaped_stub=False)
-    if dims is not None and any(_is_plain_int(d) for d in dims):
-        # A mixed size= stays with the stubs (tuple[Any, ...]). Unlike
-        # np.zeros, whose overloads take the shape from the assignment's
-        # type context, a sampler's answer is final, so x =
-        # rng.standard_normal((n, d, 4)) could not rebind a name first
-        # bound to (n, 3, 4).
-        return None
-    return dims
-
-
-def _rng_vector_draws(ctx: FunctionContext | MethodContext, op: str) -> Type:
-    """dirichlet / multinomial / multivariate_normal: `(*size, N)` (issue 412).
-
-    `N` is the length of the vector argument; no size is one draw,
-    `(N,)`. The covariance of `multivariate_normal` is `(N, N)`: sizes
-    that cannot be equal are an error, two different names the names
-    report.
-    """
-    formal, dtype_name = RNG_VECTOR_OPS[op]
-    pair = _formal_pair(ctx, formal)
-    vector = _ndarray_parts(pair[0]) if pair is not None else None
-    size = _parse_size_arg(ctx)
-    dtype = _construct_dtype(ctx, dtype_name)
-    if vector is not None and len(vector[0]) != 1 and op == "multivariate_normal":
-        ctx.api.fail(
-            f"multivariate_normal mean must be 1-D, got shape {_dims_str(vector[0])}", ctx.context, code=NUMTY_SHAPE
-        )
-        return ctx.default_return_type
-    if vector is None or len(vector[0]) != 1 or size is None or dtype is None:
-        return ctx.default_return_type
-    n = vector[0][0]
-    if op == "multivariate_normal":
-        cov_pair = _formal_pair(ctx, "cov")
-        cov = _ndarray_parts(cov_pair[0]) if cov_pair is not None else None
-        if cov is None or len(cov[0]) != 2:
-            return ctx.default_return_type
-        for d in cov[0]:
-            if _dim_eq(d, n):
-                continue
-            where = f"multivariate_normal mean and cov (shapes {_dims_str(vector[0])} vs {_dims_str(cov[0])})"
-            if (isinstance(d, int) and isinstance(n, int)) or _dims_provably_ne(d, n):
-                ctx.api.fail(f"{where}: cov must be ({_dim_str(n)}, {_dim_str(n)})", ctx.context, code=NUMTY_SHAPE)
-                return ctx.default_return_type
-            _report_names(ctx, n, d, where)
-    return _ndarray_type(ctx, [*(size if isinstance(size, list) else []), n], dtype)
-
-
-def _stub_array_dtype(tp: Type) -> Type | None:
-    """The dtype of the stubs' answer when it is one ndarray, else None."""
-    proper = get_proper_type(tp)
-    if isinstance(proper, Instance) and proper.type.fullname == "numpy.ndarray" and len(proper.args) == 2:
-        return proper.args[1]
-    return None
-
-
-# Formals of a sampler that are not parameters of its distribution.
-_RNG_NON_PARAMS = frozenset({"size", "dtype", "out", "method"})
-
-
-def _rng_param_shape(ctx: FunctionContext | MethodContext, op: str) -> list[int | Type] | None:
-    """The broadcast shape of a sampler's array parameters, for a call with no size=.
-
-    numpy draws one value per element of that shape (`rng.normal(mu, 1.0)`
-    with `mu: F64[K]` is `(K,)`). None when no parameter is an array (one
-    draw: the stubs' scalar), when one is neither an array nor a scalar
-    (a list), or when the shapes cannot broadcast (after the error).
-    """
-    from numty_plugin import _broadcast_result
-
-    shape: list[int | Type] | None = None
-    for name, types in zip(ctx.callee_arg_names, ctx.arg_types):
-        if name in _RNG_NON_PARAMS or not types:
-            continue
-        if len(types) != 1:
-            return None
-        parts = _ndarray_parts(types[0])
-        if parts is None:
-            if _scalar_key(types[0]) is None:
-                return None
-            continue
-        if shape is None:
-            shape = list(parts[0])
-            continue
-        out, cause = _broadcast_result(shape, list(parts[0]), ctx)
-        if cause is not None:
-            ctx.api.fail(f"{op} parameters cannot broadcast: {cause}", ctx.context, code=NUMTY_BROADCAST)
-            return None
-        if out is None:
-            return None
-        shape = out
-    return shape
-
-
-def _rng_unsized(ctx: FunctionContext | MethodContext, op: str, dtype: Type | None) -> Type:
-    """A sampler called with no size=: the parameters' broadcast shape in `dtype`."""
-    shape = _rng_param_shape(ctx, op)
-    if shape is None or dtype is None:
-        return ctx.default_return_type
-    return _ndarray_type(ctx, shape, dtype)
-
-
-def _rng_int_dtype(ctx: FunctionContext | MethodContext) -> Type | None:
-    """An integer sampler's dtype with no size=: the array member of the stubs' answer.
-
-    `Generator`'s stubs give `Any` there: its draws are int64.
-    """
-    proper = get_proper_type(ctx.default_return_type)
-    members = proper.items if isinstance(proper, UnionType) else [proper]
-    for member in members:
-        dtype = _stub_array_dtype(member)
-        if dtype is not None:
-            return dtype
-    receiver = get_proper_type(ctx.type) if isinstance(ctx, MethodContext) else None
-    if isinstance(receiver, Instance) and receiver.type.fullname == "numpy.random._generator.Generator":
-        return _construct_dtype(ctx, "numpy.int64")
-    return None
-
-
-def rng_method_hook(ctx: FunctionContext | MethodContext, op: str) -> Type:
-    if op in RNG_VECTOR_OPS:
-        return _rng_vector_draws(ctx, op)
-    if op in RNG_SIZED_FLOAT_OPS:
-        size = _parse_size_arg(ctx)
-        dtype = _construct_dtype(ctx, "numpy.float64")
-        # A dtype= (float32 for the standard ones) is the stubs' to answer.
-        if dtype is None or _explicit_dtype(ctx):
-            return ctx.default_return_type
-        if isinstance(size, str):
-            return _rng_unsized(ctx, op, dtype)
-        if size is None:
-            return ctx.default_return_type
-        return _ndarray_type(ctx, size, dtype)
-    if op in RNG_SIZED_INT_OPS:
-        size = _parse_size_arg(ctx)
-        if isinstance(size, str):
-            return _rng_unsized(ctx, op, _rng_int_dtype(ctx))
-        # randint's stubs answer `ndarray | Any` for a size=: the array member.
-        dtype = _rng_int_dtype(ctx)
-        if size is None or dtype is None:
-            return ctx.default_return_type
-        return _ndarray_type(ctx, size, dtype)
-    if op in RNG_FLOAT_OPS:
-        size = _parse_size_arg(ctx)
-        if isinstance(size, str) and op in ("normal", "uniform"):
-            return _rng_unsized(ctx, op, _construct_dtype(ctx, "numpy.float64"))
-        if not isinstance(size, list):
-            return ctx.default_return_type
-        # random/standard_normal take dtype= (float32/float64); normal and
-        # uniform have no dtype parameter and stay float64 (issue #61).
-        if op in ("random", "standard_normal"):
-            named = _named_dtype(ctx)
-            if named is not None:
-                name = _dtype_fullname(named)
-                if name not in ("numpy.float32", "numpy.float64"):
-                    return ctx.default_return_type
-                return _ndarray_type(ctx, size, named)
-        dtype = _construct_dtype(ctx, "numpy.float64")
-        if dtype is None:
-            return ctx.default_return_type
-        return _ndarray_type(ctx, size, dtype)
-    if op == "integers":
-        size = _parse_size_arg(ctx)
-        if not isinstance(size, list):
-            return ctx.default_return_type
-        if _explicit_dtype(ctx):
-            return ctx.default_return_type
-        dtype = _construct_dtype(ctx, "numpy.int64")
-        if dtype is None:
-            return ctx.default_return_type
-        return _ndarray_type(ctx, size, dtype)
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    first_tp, first_expr = pairs[0]
-    if op == "choice":
-        size = _parse_size_arg(ctx)
-        if size is None:
-            return ctx.default_return_type
-        if isinstance(size, str):
-            # size=None (or omitted) means a single sample.
-            size = []
-        if any(not isinstance(d, (int, TypeVarType)) for d in size):
-            return ctx.default_return_type
-        value = _fold_int(first_expr) if first_expr is not None else None
-        if value is None:
-            value = _int_value(first_tp)
-        if value is not None:
-            dtype = _construct_dtype(ctx, "numpy.int64")
-            if dtype is None:
-                return ctx.default_return_type
-            return _ndarray_type(ctx, size, dtype)
-        parts = _ndarray_parts(first_tp)
-        if parts is None:
-            return ctx.default_return_type
-        dims, dtype = parts
-        axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
-        if axis is None or axis == "none":
-            return ctx.default_return_type
-        if axis == "absent":
-            k = 0
-        else:
-            if len(axis) != 1 or not isinstance(axis[0], int):
-                return ctx.default_return_type
-            norm = _check_axis(ctx, "choice axis", axis[0], dims)
-            if norm is None:
-                return ctx.default_return_type
-            k = norm
-        return _ndarray_type(ctx, dims[:k] + size + dims[k + 1 :], dtype)
-    if op == "permutation":
-        value = _fold_int(first_expr) if first_expr is not None else None
-        if value is None:
-            value = _int_value(first_tp)
-        parts = _ndarray_parts(first_tp)
-        # A scalar count that is a size (`n: N`, `x.shape[0]`) is read the way
-        # np.zeros reads one; a plain `int` stays with the stubs. A list or
-        # tuple is permuted, not read as a count.
-        scalar = get_proper_type(first_tp)
-        scalar_count = isinstance(scalar, TypeVarType) or (
-            isinstance(scalar, Instance) and scalar.type.fullname == "builtins.int"
-        )
-        count = [value] if value is not None else None if not scalar_count else _builder_shape(
-            ctx, first_tp, first_expr, ctx.default_return_type, shaped_stub=False
-        )
-        if count is not None and len(count) == 1 and not _is_plain_int(count[0]):
-            dtype = _construct_dtype(ctx, "numpy.int64")
-            if dtype is None:
-                return ctx.default_return_type
-            return _ndarray_type(ctx, count, dtype)
-        if parts is None:
-            return ctx.default_return_type
-        dims, dtype = parts
-        if not dims:
-            ctx.api.fail(
-                "permutation requires an int or at least 1 dimension, got shape ()",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
-        return _ndarray_type(ctx, dims, dtype)
-    return ctx.default_return_type
-
-
-def legacy_rand_hook(ctx: FunctionContext | MethodContext) -> Type:
-    """np.random.rand/randn(*dims): shape is the dims, float64 (issue #58).
-
-    No args is a scalar (stubs own it). Each positional is a size as
-    np.zeros reads one: a non-negative int, a size TypeVar, a `.shape`
-    entry (hmmlearn's `rand(n_components, n_features)`). A plain `int`
-    stays with the stubs, as for a sampler's size= (_parse_size_arg).
-    """
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    dims: list[int | Type] = []
-    for tp, expr in pairs:
-        value = _fold_int(expr) if expr is not None else None
-        if value is None:
-            value = _int_value(tp)
-        if value is not None:
-            if value < 0:
-                return ctx.default_return_type
-            dims.append(value)
-            continue
-        one = _builder_shape(ctx, tp, expr, ctx.default_return_type, shaped_stub=False)
-        if one is None or len(one) != 1 or _is_plain_int(one[0]):
-            return ctx.default_return_type
-        dims.append(one[0])
-    if not _dims_fit_intp(ctx, dims):
-        return ctx.default_return_type
-    dtype = _construct_dtype(ctx, "numpy.float64")
-    if dtype is None:
-        return ctx.default_return_type
-    return _ndarray_type(ctx, dims, dtype)
+    return _arg_inputs(ctx, _display_operand(ctx, pairs[0]), op)
 
 
 def _percentile_q_dims(
@@ -1370,7 +1138,7 @@ def percentile_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+    part = _ndarray_parts(_display_operand(ctx, pairs[0]))
     if part is None:
         return ctx.default_return_type
     dims_a, dtype_a = part
@@ -1456,7 +1224,7 @@ def reduction_function_hook(ctx: FunctionContext, op: str = "sum") -> Type:
         return ctx.default_return_type
     if not pairs:
         return ctx.default_return_type
-    return _reduction_inputs(ctx, pairs[0][0], op)
+    return _reduction_inputs(ctx, _display_operand(ctx, pairs[0]), op)
 
 
 def _same_dims(a: list[int | Type], b: list[int | Type]) -> bool:
@@ -1561,6 +1329,7 @@ def average_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
+    operand = _display_operand(ctx, pairs[0])
     weights = _formal_pair(ctx, "weights")
     # `weights: F64[N] | None` (sklearn's `sample_weight=None`) distributes
     # per member, as union array inputs do (issue 331): each array member
@@ -1572,7 +1341,7 @@ def average_function_hook(ctx: FunctionContext) -> Type:
     for option in options:
         if option is None:
             continue
-        message = _check_average_weights(ctx, pairs[0][0], option)
+        message = _check_average_weights(ctx, operand, option)
         if message is not None:
             ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
             return ctx.default_return_type
@@ -1583,9 +1352,9 @@ def average_function_hook(ctx: FunctionContext) -> Type:
     results: list[Type] = []
     for option in options:
         # Unweighted, it is the mean: an integer array averages to float64.
-        avg = _reduction_inputs(ctx, pairs[0][0], "mean", rule="average")
+        avg = _reduction_inputs(ctx, operand, "mean", rule="average")
         if option is not None:
-            avg = _average_weighted_dtype(ctx, avg, pairs[0][0], option)
+            avg = _average_weighted_dtype(ctx, avg, operand, option)
         # returned=True: (average, sum_of_weights), same shape for both.
         results.append(_linalg_tuple(ctx, [avg, avg]) if returned else avg)
     return _union_results(results)
@@ -1628,8 +1397,7 @@ def _cumsum_solve(
     axis=None flattens to the literal total like reshape(-1) (issue
     #145): (4, 3) -> (12,). 1-D inputs keep the shape (issue #32:
     np.cumsum without axis on I64[N] is (N,)). Unknown-containing dims
-    stay with the stubs. dtype is whatever the stubs claim: only the
-    shape is solved here.
+    stay with the stubs. A dtype= numty can read is the result's dtype.
     """
     parts = _parts_or_unpack(array)
     if parts is None:
@@ -1638,52 +1406,25 @@ def _cumsum_solve(
     if _has_unpack(dims):
         return ctx.default_return_type
     axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
-    if not isinstance(axis, list) or len(axis) != 1 or not isinstance(axis[0], int):
+    if axis in ("absent", "none") and len(dims) != 1:
         # Missing axis (default None): 1-D keeps shape, ND flattens.
-        if axis in ("absent", "none") and len(dims) == 1:
-            axis = [0]
-        elif axis in ("absent", "none"):
-            total = _flatten_total_dim(ctx, dims, "cumsum")
-            if total is None:
-                return ctx.default_return_type
-            dtype_pair = _formal_pair(ctx, "dtype")
-            if dtype_pair is not None and not _is_none_type(dtype_pair[0]):
-                return ctx.default_return_type
-            name = _dtype_fullname(dtype)
-            if name in (
-                "numpy.bool",
-                "numpy.int8",
-                "numpy.int16",
-                "numpy.int32",
-                "numpy.int64",
-            ):
-                promoted = _construct_dtype(ctx, "numpy.int64")
-                if promoted is None:
-                    return ctx.default_return_type
-                return _ndarray_type(ctx, [total], promoted)
-            if name in (
-                "numpy.uint8",
-                "numpy.uint16",
-                "numpy.uint32",
-                "numpy.uint64",
-            ):
-                promoted = _construct_dtype(ctx, "numpy.uint64")
-                if promoted is None:
-                    return ctx.default_return_type
-                return _ndarray_type(ctx, [total], promoted)
-            if not _family_keeps_dtype(dtype):
-                return ctx.default_return_type
-            return _ndarray_type(ctx, [total], dtype)
-        else:
+        total = _flatten_total_dim(ctx, dims, "cumsum")
+        if total is None:
             return ctx.default_return_type
-    norm = _check_axis(ctx, f"{op} axis", axis[0], dims, zero_d=True)
-    if norm is None:
+        out_dims: list[int | Type] = [total]
+    elif axis in ("absent", "none"):
+        out_dims = list(dims)
+    elif isinstance(axis, list) and len(axis) == 1 and isinstance(axis[0], int):
+        if _check_axis(ctx, f"{op} axis", axis[0], dims, zero_d=True) is None:
+            return ctx.default_return_type
+        # A 0-d input with axis 0/-1 accumulates to one element (issue #62).
+        out_dims = [1] if not dims else list(dims)
+    else:
         return ctx.default_return_type
-    # A 0-d input with axis 0/-1 accumulates to one element (issue #62).
-    out_dims = [1] if not dims else list(dims)
     dtype_pair = _formal_pair(ctx, "dtype")
     if dtype_pair is not None and not _is_none_type(dtype_pair[0]):
-        return ctx.default_return_type
+        named = _named_dtype(ctx)
+        return ctx.default_return_type if named is None else _ndarray_type(ctx, out_dims, named)
     # Accumulate promotes small ints (verified against the runtime:
     # bool/signed -> int64, unsigned -> uint64, float/complex keep).
     # Solving from the input keeps every overload candidate identical,
@@ -1691,25 +1432,21 @@ def _cumsum_solve(
     name = _dtype_fullname(dtype)
     if name in ("numpy.bool", "numpy.int8", "numpy.int16", "numpy.int32", "numpy.int64"):
         promoted = _construct_dtype(ctx, "numpy.int64")
-        if promoted is None:
-            return ctx.default_return_type
-        return _ndarray_type(ctx, out_dims, promoted)
-    if name in ("numpy.uint8", "numpy.uint16", "numpy.uint32", "numpy.uint64"):
+    elif name in ("numpy.uint8", "numpy.uint16", "numpy.uint32", "numpy.uint64"):
         promoted = _construct_dtype(ctx, "numpy.uint64")
-        if promoted is None:
-            return ctx.default_return_type
-        return _ndarray_type(ctx, out_dims, promoted)
-    if not _family_keeps_dtype(dtype):
+    elif _family_keeps_dtype(dtype):
+        promoted = dtype
+    else:
         # Non-numeric dtypes (strings, datetime64, ...): the stubs own it.
         return ctx.default_return_type
-    return _ndarray_type(ctx, out_dims, dtype)
+    return ctx.default_return_type if promoted is None else _ndarray_type(ctx, out_dims, promoted)
 
 
 def cumsum_function_hook(ctx: FunctionContext, op: str = "cumsum") -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    return _cumsum_solve(ctx, pairs[0][0], op)
+    return _cumsum_solve(ctx, _display_operand(ctx, pairs[0]), op)
 
 
 def cumsum_method_hook(ctx: MethodContext, op: str = "cumsum") -> Type:
@@ -1719,8 +1456,8 @@ def cumsum_method_hook(ctx: MethodContext, op: str = "cumsum") -> Type:
 def cumulative_function_hook(ctx: FunctionContext, op: str = "cumulative_sum") -> Type:
     """np.cumulative_sum / np.cumulative_prod: cumsum's answer, with include_initial.
 
-    A 1-D `x` may leave out `axis`; any other rank needs one (numpy
-    raises), so a missing axis there keeps the stubs' answer.
+    A 1-D `x` may leave out `axis`; a higher rank needs one, an error as
+    numpy raises, reported past the trial (0-d keeps the stubs' answer).
     include_initial=True adds one to the accumulated axis. An
     include_initial that is not a literal bool keeps the stubs' answer.
     """
@@ -1730,6 +1467,9 @@ def cumulative_function_hook(ctx: FunctionContext, op: str = "cumulative_sum") -
     include = _formal_pair(ctx, "include_initial")
     initial = False if include is None else _fold_flag(include)
     if parts is None or initial is None or (axis in ("absent", "none") and len(parts[0]) != 1):
+        if parts is not None and axis in ("absent", "none") and len(parts[0]) > 1 and not _has_unpack(parts[0]):
+            with _past_overload_trial(ctx):
+                ctx.api.fail(f"{op} needs an axis for shape {_dims_str(parts[0])}", ctx.context, code=NUMTY_AXIS)
         return ctx.default_return_type
     out = _cumsum_solve(ctx, pairs[0][0], op)
     solved = None if out is ctx.default_return_type else _ndarray_parts(out)
@@ -1892,26 +1632,6 @@ def diff_function_hook(ctx: FunctionContext) -> Type:
     # is identical for every overload candidate, which keeps mypy's
     # overload resolution from discarding it as ambiguous.
     return _ndarray_type(ctx, out, dtype)
-
-
-def ediff1d_function_hook(ctx: FunctionContext) -> Type:
-    """np.ediff1d(ary): ary flattened, then differenced: (size-1,) in ary's dtype.
-
-    A literal size is clamped at 0, as for diff. A bool `ary` (numpy
-    refuses to subtract bools) and to_begin=/to_end= (which add their
-    own lengths) keep the stubs' answer.
-    """
-    pair = _formal_pair(ctx, "ary")
-    parts = None if pair is None else _ndarray_parts(pair[0])
-    extra = [_formal_pair(ctx, name) for name in ("to_begin", "to_end")]
-    if parts is None or _dtype_base(parts[1]) == "b" or any(p is not None and not _is_none_type(p[0]) for p in extra):
-        return ctx.default_return_type
-    dims = list(parts[0])
-    total = dims[0] if len(dims) == 1 else _flatten_total_dim(ctx, dims, "ediff1d")
-    if total is None:
-        return ctx.default_return_type
-    size = max(0, total - 1) if isinstance(total, int) else _dim_add_const(ctx, "ediff1d", 0, total, -1)
-    return _ndarray_type(ctx, [size], parts[1])
 
 
 def _promoted_result_type(

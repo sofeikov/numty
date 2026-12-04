@@ -10,8 +10,8 @@ from mypy.nodes import Expression, ListExpr, StarExpr, TupleExpr
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
-from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
-from ._dtypes import _DTYPE_INFO, _WEAK_DEFAULT
+from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
+from ._dtypes import _DTYPE_INFO
 from ._forms import _LinForm, _form_has_unknown, _lin_add
 from ._heads import _record_index_on
 
@@ -20,7 +20,7 @@ from ._types import (
     _dims_provably_ne, _report_mask_names, _report_names,
     _int_value, _dim_value, _dim_eq, _dim_add_const, _dim_add2, _dim_mul_const, _dim_div, _mul_dims,
     _fold_int, _ndarray_parts, _parts_or_unpack, _has_unpack, _ndarray_type, _shape_from_arg,
-    _distribute_solve, _in_loop_body, _fold_dim_expr,
+    _fold_dim_expr,
 )
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_kind_size, _fold_flag, _formal_pair, _is_none_type,
@@ -37,7 +37,7 @@ from ._reshape import (
     _construct_dtype, _is_plain_int, _known_rank_parts, _mixed_parts,
 )
 from ._reshape import (
-    _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only, _promote_all,
+    _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only,
 )
 from ._builders import _scalar_spec
 from ._linalg import (
@@ -186,13 +186,21 @@ def _rank_check_hook(
     return True
 
 
-def tril_function_hook(ctx: FunctionContext) -> Type:
-    """tril/triu: the input itself; a 1-D input is repeated into (N, N) (issue 412)."""
+def tril_function_hook(ctx: FunctionContext, op: str = "tril") -> Type:
+    """tril/triu: the input itself; a 1-D input is repeated into (N, N) (issue 412).
+
+    numpy builds its mask with tri(*m.shape[-2:]), so a 0-d input raises
+    TypeError: an error here, past mypy's overload trial.
+    """
     pairs = _all_positionals(ctx)
     parts = _ndarray_parts(pairs[0][0]) if pairs else None
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
+    if not dims:
+        with _past_overload_trial(ctx):
+            ctx.api.fail(f"{op} needs at least 1 dimension, got shape ()", ctx.context, code=NUMTY_SHAPE)
+        return ctx.default_return_type
     if len(dims) >= 2:
         return pairs[0][0]
     if len(dims) == 1:
@@ -270,12 +278,14 @@ def gradient_function_hook(ctx: FunctionContext) -> Type:
     elif not _check_each_axis(ctx, dims, axis, "gradient") or not _check_unique_axes(ctx, dims, axis, "gradient"):
         return ctx.default_return_type
     norms = [_normalize_axis(ax, len(dims)) for ax in axis]
-    sizes = [None if n is None else dims[n] for n in norms]
-    if len(norms) > 1 and any(size is None or (isinstance(size, int) and size < 2) for size in sizes):
-        return ctx.default_return_type  # a report would fail each overload: one axis reports alone
+    if len(norms) > 1 and None in norms:
+        return ctx.default_return_type
     results: list[Type] = []
     for norm in norms:
-        result = ctx.default_return_type if norm is None else _gradient_result(ctx, pairs[0][0], dims, norm)
+        # Past the trial: with several axes, an axis too short failed each
+        # of the stubs' overloads, and mypy added an error of its own.
+        with _past_overload_trial(ctx):
+            result = ctx.default_return_type if norm is None else _gradient_result(ctx, pairs[0][0], dims, norm)
         if result is ctx.default_return_type:
             return result
         results.append(result)
@@ -290,15 +300,19 @@ def _gradient_result(
 ) -> Type:
     """gradient along one axis: the operand's shape, in a floating dtype.
 
-    Central differences need two points, so a known size below 2 on
-    the axis is numpy's "Shape of array too small" error. Integers
-    come back float64, floats and complex keep their dtype, and bool
-    is rejected by numpy (bail).
+    Central differences need two points, and edge_order=2 three, so a
+    known size below that on the axis is numpy's "Shape of array too
+    small" error. Integers come back float64, floats and complex keep
+    their dtype, and bool is rejected by numpy (bail).
     """
     size = dims[axis]
-    if isinstance(size, int) and size < 2:
+    edge = _formal_pair(ctx, "edge_order")
+    order = 1 if edge is None else _int_value(edge[0])
+    needed = 3 if order == 2 else 2
+    if isinstance(size, int) and size < needed:
+        for_order = "" if needed == 2 else " for edge_order=2"
         ctx.api.fail(
-            f"gradient needs at least 2 elements along axis {axis}, got {size} "
+            f"gradient needs at least {needed} elements along axis {axis}{for_order}, got {size} "
             f"(shape {_dims_str(dims)})",
             ctx.context,
             code=NUMTY_SHAPE,
@@ -991,8 +1005,19 @@ def split_function_hook(ctx: FunctionContext, op: str = "split") -> Type:
     from numty_plugin import _fresh_unknown
     if not pairs:
         return ctx.default_return_type
+    need = {"vsplit": 2, "hsplit": 1, "dsplit": 3}.get(op, 0)
+    known = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
+    if known is not None and not _has_unpack(known[0]) and len(known[0]) < need:
+        # numpy raises ValueError ("vsplit only works on arrays of 2 or more dimensions").
+        with _past_overload_trial(ctx):
+            ctx.api.fail(
+                f"{op} needs at least {need} dimension{'s' if need > 1 else ''}, got shape {_dims_str(list(known[0]))}",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+        return ctx.default_return_type
     parts = _ndarray_parts(pairs[0][0])
-    if parts is None or len(parts[0]) < {"vsplit": 2, "hsplit": 1, "dsplit": 3}.get(op, 0):
+    if parts is None or len(parts[0]) < need:
         return ctx.default_return_type
     dims, dtype = parts
     found_axis = None if op != "split" else _hook_pair(ctx, "ary", "axis", 2)
@@ -1300,16 +1325,41 @@ def bincount_function_hook(ctx: FunctionContext) -> Type:
     numpy raises "The weights and list don't have the same length", with
     no broadcasting. Provably different sizes are an error; two
     different names, or a selection count against a name, are reported
-    under the numty-names code. The result keeps the stubs' type.
+    under the numty-names code. An `x` or `weights` of a known rank
+    other than 1 and a negative literal `minlength` are errors, as numpy
+    raises for them. The result keeps the stubs' type. The reports go
+    past mypy's trial of the two overloads (`_past_overload_trial`).
     """
+    with _past_overload_trial(ctx):
+        _bincount_reports(ctx)
+    return ctx.default_return_type
+
+
+def _bincount_reports(ctx: FunctionContext) -> None:
     try:
         pairs = _all_positionals(ctx)
         found = _formal_pair(ctx, "weights")
-        if not pairs or found is None or _is_none_type(found[0]):
-            return ctx.default_return_type
+        if not pairs:
+            return
+        weights = found is not None and not _is_none_type(found[0])
+        for name, tp in [("x", pairs[0][0])] + ([("weights", found[0])] if found is not None and weights else []):
+            dims = _ndarray_parts(tp)
+            if dims is not None and len(dims[0]) != 1 and not _has_unpack(dims[0]):
+                ctx.api.fail(
+                    f"bincount {name} must be 1-dimensional, got shape {_dims_str(dims[0])}",
+                    ctx.context,
+                    code=NUMTY_SHAPE,
+                )
+                return
+        length = _formal_pair(ctx, "minlength")
+        least = _int_value(length[0]) if length is not None else None
+        if least is not None and least < 0:
+            ctx.api.fail(f"bincount minlength must be non-negative, got {least}", ctx.context, code=NUMTY_SHAPE)
+        if found is None or not weights:
+            return
         xs, ws = _ndarray_parts(pairs[0][0]), _ndarray_parts(found[0])
         if xs is None or ws is None or len(xs[0]) != 1 or len(ws[0]) != 1:
-            return ctx.default_return_type
+            return
         a, b = xs[0][0], ws[0][0]
         differ = (a != b) if isinstance(a, int) and isinstance(b, int) else _dims_provably_ne(a, b)
         if differ:
@@ -1323,7 +1373,6 @@ def bincount_function_hook(ctx: FunctionContext) -> Type:
             _report_mask_names(ctx, a, b, "bincount x and weights")
     except Exception:
         _swallowed(ctx, "bincount_function_hook")
-    return ctx.default_return_type
 
 
 def flatnonzero_function_hook(ctx: FunctionContext, count: Type | None = None) -> Type:
@@ -1448,18 +1497,20 @@ def isin_function_hook(ctx: FunctionContext) -> Type:
 def _search_values_dims(
     tp: Type | None, expr: Expression | None
 ) -> list[int | Type] | None:
-    """Shape of searchsorted values: [] scalar, dims otherwise, None to bail."""
+    """Shape of searchsorted values: [] scalar, dims otherwise, None to bail.
+
+    A display is read item by item, each from its expression and its type
+    (the display's item type): an item that is an array adds its axes, as
+    numpy builds one array from `[r, r]`.
+    """
     if expr is not None and isinstance(expr, (TupleExpr, ListExpr)):
         if not expr.items:
             return [0]
         subs: list[list[int | Type]] = []
-        for item in expr.items:
+        for item, item_tp in zip(expr.items, _display_item_types(tp, len(expr.items))):
             if isinstance(item, StarExpr):
                 return None
-            if isinstance(item, (TupleExpr, ListExpr)):
-                sub = _search_values_dims(None, item)
-            else:
-                sub = []
+            sub = _search_values_dims(item_tp, item)
             if sub is None:
                 return None
             subs.append(sub)
@@ -1467,8 +1518,6 @@ def _search_values_dims(
             return None
         return [len(expr.items), *subs[0]]
     if tp is None:
-        # Only the nested-literal recursion passes None, and that
-        # case returns above.
         return None
     # The result has the shape of the values as it stands, so a size
     # that is `int` or `Any` is kept too (issue 270).
@@ -1488,6 +1537,16 @@ def _search_values_dims(
     if proper.type.fullname in _DTYPE_INFO:
         return []
     return None
+
+
+def _display_item_types(tp: Type | None, count: int) -> list[Type | None]:
+    """The type of each of a display's `count` items: a tuple's own, a list's item type, else None."""
+    proper = None if tp is None else get_proper_type(tp)
+    if isinstance(proper, TupleType) and len(proper.items) == count:
+        return list(proper.items)
+    if isinstance(proper, Instance) and len(proper.args) == 1:
+        return [proper.args[0]] * count
+    return [None] * count
 
 
 def searchsorted_function_hook(ctx: FunctionContext) -> Type:
@@ -1529,79 +1588,6 @@ def _searchsorted_types(
     _record_searchsorted(ctx, sorted_parts, values_dims)
     # A scalar or 0-d `v` gives one position, a numpy scalar as numpy has it.
     return _maybe_scalar(ctx, list(values_dims), dtype)
-
-
-def histogram_function_hook(ctx: FunctionContext) -> Type:
-    """`np.histogram(a, bins)`: `(counts, edges)` with one edge more than counts (issue 283).
-
-    `bins` is a count (10 when left out), a 1-D array of edges or a
-    display of them. The counts are int64 (numpy's `intp`), or unknown
-    with `weights=` or `density=`, which make them floats. The edges of
-    an array of edges have its dtype. For a count they have the dtype of
-    `a` when that is a float and float64 when it is an integer or a
-    bool. The answer does not depend on the overload candidate.
-    """
-    from numty_plugin import _fresh_unknown
-
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    any_dtype = ctx.api.named_generic_type("numpy.dtype", [AnyType(TypeOfAny.special_form)])
-    pair = _formal_pair(ctx, "bins")
-    edges: int | Type | None
-    edges_dtype: Type | None = None
-    count: int | None = 10
-    if pair is not None:
-        count = _fold_int(pair[1]) if pair[1] is not None else None
-        if count is None:
-            count = _int_value(pair[0])
-    if count is not None:
-        if count < 1:
-            return ctx.default_return_type
-        edges = count + 1
-    else:
-        assert pair is not None
-        proper = get_proper_type(pair[0])
-        parts = _ndarray_parts(pair[0])
-        if isinstance(proper, Instance) and proper.type.fullname == "builtins.int":
-            edges = None
-        elif isinstance(proper, TypeVarType):
-            edges = _dim_add_const(ctx, "histogram", 1, proper, 1)  # a count that is a size
-        elif isinstance(pair[1], (ListExpr, TupleExpr)) and pair[1].items:
-            if any(isinstance(item, (ListExpr, TupleExpr, StarExpr)) for item in pair[1].items):
-                return ctx.default_return_type
-            edges, edges_dtype = len(pair[1].items), any_dtype
-        elif parts is not None and len(parts[0]) == 1:
-            edges, edges_dtype = parts[0][0], parts[1]
-        else:
-            return ctx.default_return_type
-    if edges_dtype is None:
-        # A count of bins: the edges are computed from the data.
-        data = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
-        ks = _dtype_kind_size(data[1]) if data is not None else None
-        if ks is not None and ks[0] == "f":
-            assert data is not None
-            edges_dtype = data[1]
-        elif ks is not None and ks[0] in ("b", "i", "u"):
-            edges_dtype = _construct_dtype(ctx, "numpy.float64")
-        if edges_dtype is None:
-            edges_dtype = any_dtype
-    if edges is None:
-        n_counts: int | Type = _fresh_unknown(ctx, "histogram", 0)
-        n_edges: int | Type = _fresh_unknown(ctx, "histogram", 1)
-    elif isinstance(edges, int):
-        n_counts, n_edges = edges - 1, edges
-    else:
-        n_counts, n_edges = _dim_add_const(ctx, "histogram", 0, edges, -1), edges
-    counts_dtype: Type | None = None
-    if all((found := _formal_pair(ctx, name)) is None or _is_none_type(found[0]) for name in ("weights", "density")):
-        counts_dtype = _construct_dtype(ctx, "numpy.int64")
-    if counts_dtype is None:
-        counts_dtype = any_dtype
-    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
-    return TupleType(
-        [_ndarray_type(ctx, [n_counts], counts_dtype), _ndarray_type(ctx, [n_edges], edges_dtype)], fallback
-    )
 
 
 def sliding_window_view_function_hook(ctx: FunctionContext) -> Type:
@@ -1814,137 +1800,6 @@ def _fft_seq_arg(
     return "bail"
 
 
-def append_function_hook(ctx: FunctionContext) -> Type:
-    pairs = _all_positionals(ctx)
-    if len(pairs) < 2:
-        return ctx.default_return_type
-    axis_pair = _formal_pair(ctx, "axis")
-    if axis_pair is None and len(pairs) > 2:
-        axis_pair = pairs[2]
-    # Union arguments reach the hook one member pair at a time, every
-    # member of `arr` with every member of `values`. `np.append(1 - y, y)`
-    # with `y` a union has co-derived arguments, so each call gives the
-    # members paired index-wise (issue 331), as other union inputs do.
-    # Not in a loop body (see _in_loop_body): `out = np.append(out, row)`.
-    if not _in_loop_body(ctx):
-        whole = [_whole_arg_type(ctx, tp, expr) for tp, expr in pairs[:2]]
-        dist = _distribute_solve(whole, lambda a, b: _append_types(ctx, a, b, axis_pair))
-        if dist is not None:
-            return dist
-    return _append_types(ctx, pairs[0][0], pairs[1][0], axis_pair)
-
-
-def _whole_arg_type(ctx: FunctionContext, tp: Type, expr: Expression | None) -> Type:
-    """The type of an argument expression before mypy split its union."""
-    if expr is None:
-        return tp
-    try:
-        return ctx.api.get_expression_type(expr)
-    except Exception:
-        _swallowed(ctx, "_whole_arg_type")
-        return tp
-
-
-def _append_parts(ctx: FunctionContext, tp: Type) -> tuple[list[int | Type], Type] | None:
-    """An array's (dims, dtype); a scalar is a 0-d array of its default dtype (numpy: asarray)."""
-    parts = _ndarray_parts(tp)
-    if parts is not None:
-        return list(parts[0]), parts[1]
-    spec = _scalar_spec(tp)
-    dtype = None if spec is None else _construct_dtype(ctx, _WEAK_DEFAULT.get(spec[1], spec[1]))
-    return None if dtype is None else ([], dtype)
-
-
-def _append_types(
-    ctx: FunctionContext, a: Type, b: Type, axis_pair: tuple[Type, Expression | None] | None
-) -> Type:
-    from numty_plugin import _fresh_unknown
-    parts_a = _append_parts(ctx, a)
-    parts_b = _append_parts(ctx, b)
-    if parts_a is None or parts_b is None:
-        return ctx.default_return_type
-    dims_a, dtype_a = parts_a
-    dims_b, dtype_b = parts_b
-    dtype = _promote_all(ctx, [dtype_a, dtype_b])
-    if dtype is None:
-        return ctx.default_return_type
-    axis_val = _int_or_none(axis_pair)
-    if axis_val is None:
-        # axis=None ravels both: one axis of size(a) + size(b).
-        if _has_unpack(dims_a) or _has_unpack(dims_b):
-            return _ndarray_type(ctx, [_fresh_unknown(ctx, "append", 0)], dtype)
-        sizes = [_mul_dims(ctx, "append", 0, dims) for dims in (dims_a, dims_b)]
-        return _ndarray_type(ctx, [_dim_add2(ctx, "append", 0, *sizes)], dtype)
-    if axis_val == "bail":
-        return ctx.default_return_type
-    assert isinstance(axis_val, int)
-    # With an axis numpy concatenates: one rank, the other axes equal.
-    if len(dims_a) != len(dims_b):
-        return ctx.default_return_type
-    norm = _check_axis(ctx, "append axis", axis_val, dims_a)
-    if norm is None:
-        return ctx.default_return_type
-    out = list(dims_a)
-    for i, (da, db) in enumerate(zip(dims_a, dims_b)):
-        if i == norm:
-            continue
-        if not _dim_eq(da, db):
-            if isinstance(da, int) and isinstance(db, int):
-                ctx.api.fail(
-                    f"append dimension {i} differs: {da} vs {db} "
-                    f"(shapes {_dims_str(dims_a)} vs {_dims_str(dims_b)})",
-                    ctx.context,
-                    code=NUMTY_SHAPE,
-                )
-                return ctx.default_return_type
-            return ctx.default_return_type
-    out[norm] = _dim_add2(ctx, "append", norm, dims_a[norm], dims_b[norm])
-    return _ndarray_type(ctx, out, dtype)
-
-
-def _insert_count(ctx: FunctionContext, ndim: int) -> int | Type | None:
-    """Entries np.insert adds at one integer index: the first axis of the values padded to `ndim`."""
-    values = _formal_pair(ctx, "values")
-    vdims = None if values is None else _search_values_dims(values[0], values[1])
-    if vdims is None or len(vdims) > ndim:
-        return None
-    return 1 if len(vdims) < ndim else vdims[0]
-
-
-def insert_function_hook(ctx: FunctionContext) -> Type:
-    """np.insert: one integer index adds _insert_count entries, others a fresh unknown (flattened without axis)."""
-    pairs = _all_positionals(ctx)
-    from numty_plugin import _fresh_unknown
-    if not pairs:
-        return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0])
-    if parts is None:
-        return ctx.default_return_type
-    dims, dtype = parts
-    single = len(pairs) > 1 and _is_single_index(pairs[1][0])
-    axis_pair = _formal_pair(ctx, "axis")
-    axis_val = None if axis_pair is None else _int_or_none(axis_pair)
-    if axis_val == "bail":
-        return ctx.default_return_type
-    if axis_val is None:
-        count = _insert_count(ctx, 1) if single else None
-        if count is None:
-            return _ndarray_type(ctx, [_fresh_unknown(ctx, "insert", 0)], dtype)
-        total = _mul_dims(ctx, "insert", 0, list(dims))
-        return _ndarray_type(ctx, [_dim_add2(ctx, "insert", 0, total, count)], dtype)
-    assert isinstance(axis_val, int)
-    norm = _check_axis(ctx, "insert axis", axis_val, dims)
-    if norm is None:
-        return ctx.default_return_type
-    out = list(dims)
-    count = _insert_count(ctx, len(dims)) if single else None
-    if count is None:
-        out[norm] = _fresh_unknown(ctx, "insert", norm)
-    else:
-        out[norm] = _dim_add2(ctx, "insert", norm, dims[norm], count)
-    return _ndarray_type(ctx, out, dtype)
-
-
 def _is_single_index(tp: Type) -> bool:
     """An integer scalar (`int`, a numpy integer, an int-bound size), not a bool."""
     key = _scalar_spec(tp)
@@ -1956,41 +1811,3 @@ def _is_single_index(tp: Type) -> bool:
     if isinstance(proper, LiteralType):
         return isinstance(proper.value, int) and not isinstance(proper.value, bool)
     return isinstance(proper, TypeVarType) and _dim_value(proper) is not None
-
-
-def delete_function_hook(ctx: FunctionContext) -> Type:
-    """np.delete: one entry less for a single integer index (issue 351).
-
-    A list, slice or mask removes a data-dependent count: that axis is a
-    fresh unknown. Without `axis=` the input is flattened first.
-    """
-    pairs = _all_positionals(ctx)
-    from numty_plugin import _fresh_unknown
-    if not pairs:
-        return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
-    if parts is None:
-        return ctx.default_return_type
-    dims, dtype = parts
-    single = len(pairs) > 1 and _is_single_index(pairs[1][0])
-    axis_pair = _formal_pair(ctx, "axis")
-    if axis_pair is None and len(pairs) > 2:
-        axis_pair = pairs[2]
-    axis_val = None if axis_pair is None else _int_or_none(axis_pair)
-    if axis_val == "bail":
-        return ctx.default_return_type
-    if axis_val is None:
-        if single:
-            total = _mul_dims(ctx, "delete", 0, list(dims))
-            return _ndarray_type(ctx, [_dim_add_const(ctx, "delete", 0, total, -1)], dtype)
-        return _ndarray_type(ctx, [_fresh_unknown(ctx, "delete", 0)], dtype)
-    assert isinstance(axis_val, int)
-    norm = _check_axis(ctx, "delete axis", axis_val, dims)
-    if norm is None:
-        return ctx.default_return_type
-    out = list(dims)
-    if single:
-        out[norm] = _dim_add_const(ctx, "delete", norm, dims[norm], -1)
-    else:
-        out[norm] = _fresh_unknown(ctx, "delete", norm)
-    return _ndarray_type(ctx, out, dtype)

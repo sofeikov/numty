@@ -14,7 +14,8 @@ def bucket(v: F64[N], w: F64[K], x: F32[N, K], b2: F64[N, K]) -> I64[N, K]:
     reveal_type(np.digitize(v, w))
     reveal_type(np.digitize(x, [0.0, 0.5, 1.0], right=True))
     reveal_type(np.digitize(1.5, w))
-    reveal_type(np.digitize(v, b2))
+    reveal_type(np.digitize(v, b2))  # E: bins must be 1-dimensional
+    np.digitize(np.ones((6, 5)), np.zeros(()))  # E: bins must be 1-dimensional, got shape ()
     return np.digitize(x, w)
 
 

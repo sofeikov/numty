@@ -5,10 +5,16 @@ _LAYERS).
 """
 from __future__ import annotations
 
-from mypy.nodes import ARG_POS, CallExpr, Expression, FloatExpr, IntExpr, ListExpr, NameExpr, TupleExpr
+import math
+
+from mypy.nodes import (
+    ARG_POS, CallExpr, ComplexExpr, Expression, FloatExpr, IntExpr, ListExpr, NameExpr, SliceExpr, TupleExpr,
+    UnaryExpr,
+)
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import (
-    AnyType, CallableType, FunctionLike, Instance, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, NoneType, TupleType, Type, TypeOfAny, TypeVarType,
+    get_proper_type,
 )
 
 from ._dtypes import _WEAK_DEFAULT
@@ -17,7 +23,7 @@ from ._types import _dim_eq, _named_sizes_differ, _names_enabled, _ndarray_parts
 from ._reshape import (
     _all_positionals, _construct_dtype, _dims_str, _formal_pair, _known_rank_parts, _promote_all, _scalar_key,
 )
-from ._builders import _concat_merge, _default_dtype, _scalar_ret_name, _stack_promote
+from ._builders import _builder_single_dim, _concat_merge, _default_dtype, _scalar_ret_name, _stack_promote
 
 Item = tuple[list[int | Type], Type]
 
@@ -68,8 +74,33 @@ def _display_of_arrays(ctx: MethodContext, expr: Expression | None) -> Item | No
     return None if dtype is None else ([len(rows), *rows[0][0]], dtype)
 
 
+def _slice_item(ctx: MethodContext, tp: Type, item: SliceExpr, index: int) -> Item | None:
+    """A slice in np.r_/np.c_ as numpy reads it, else None to bail.
+
+    numpy makes `arange(start, stop, step)` of it, or `linspace(start,
+    stop, num)` for a complex step of magnitude num: int64 for int parts,
+    float64 with a float part or a complex step. The length is counted as
+    for an mgrid slice (`_grid_axis`). A complex start or stop bails.
+    """
+    sl = get_proper_type(tp)
+    if not isinstance(sl, Instance) or sl.type.fullname != "builtins.slice" or len(sl.args) != 3:
+        return None
+    kinds = [_grid_kind(a) for a in sl.args]
+    if "bail" in kinds or "builtins.complex" in kinds[:2]:
+        return None
+    length = _grid_axis(ctx, item, kinds, index, "r_")
+    inexact = any(k in ("builtins.float", "builtins.complex") for k in kinds)
+    dtype = _construct_dtype(ctx, "numpy.float64" if inexact else "numpy.int64")
+    if length is None or dtype is None:
+        return None
+    return ([max(0, length) if isinstance(length, int) else length], dtype)
+
+
 def _index_trick_items(ctx: MethodContext) -> list[Item] | None:
-    """Items of `np.r_[...]` / `np.c_[...]`: arrays as they are, scalars and 0-d arrays as (1,)."""
+    """Items of `np.r_[...]` / `np.c_[...]`: arrays as they are, scalars and 0-d arrays as (1,).
+
+    A slice is the range numpy makes of it (`_slice_item`).
+    """
     pairs = _all_positionals(ctx)
     if len(pairs) != 1:
         return None
@@ -87,6 +118,12 @@ def _index_trick_items(ctx: MethodContext) -> list[Item] | None:
         expr_items = [None] * len(item_types)
     items: list[Item] = []
     for item_tp, item_expr in zip(item_types, expr_items):
+        if isinstance(item_expr, SliceExpr):
+            sliced = _slice_item(ctx, item_tp, item_expr, len(items))
+            if sliced is None:
+                return None
+            items.append(sliced)
+            continue
         rows = _display_of_arrays(ctx, item_expr)
         if rows is not None:
             items.append(rows)
@@ -358,3 +395,113 @@ def join_signature_hook(ctx: FunctionSigContext, op: str) -> FunctionLike:
     except Exception:
         _swallowed(ctx, "join_signature_hook")
         return sig
+
+
+def _grid_number(expr: Expression | None) -> int | float | complex | None:
+    """A literal number in a grid slice (`3`, `-2.5`, `5j`), else None."""
+    sign = 1
+    if isinstance(expr, UnaryExpr) and expr.op in ("-", "+"):
+        sign, expr = (-1 if expr.op == "-" else 1), expr.expr
+    if isinstance(expr, (IntExpr, FloatExpr, ComplexExpr)) and not isinstance(expr.value, bool):
+        return sign * expr.value
+    return None
+
+
+def _grid_kind(tp: Type) -> str | None:
+    """builtins name of a slice part's type (None when left out), "bail" for any other type."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, NoneType):
+        return None
+    if isinstance(proper, TypeVarType):
+        proper = get_proper_type(proper.upper_bound)
+    if isinstance(proper, LiteralType):
+        proper = proper.fallback
+    name = proper.type.fullname if isinstance(proper, Instance) else ""
+    return name if name in ("builtins.int", "builtins.float", "builtins.complex") else "bail"
+
+
+def _grid_axis(
+    ctx: MethodContext, item: Expression, kinds: list[str | None], index: int, op: str = "mgrid"
+) -> int | Type | None:
+    """The length of one mgrid/ogrid slice, as numpy counts it, else None to bail.
+
+    `kinds` are the builtin names of start, stop and step (None when left
+    out). A complex step is a count of points; else the length is
+    ceil((stop - start) / step). A stop held in a size (`:h`) with no
+    start or step is that size; other unread lengths are a fresh unknown.
+    """
+    from numty_plugin import _fresh_unknown
+    if not isinstance(item, SliceExpr) or item.end_index is None:
+        return None
+    start, stop, step = (_grid_number(e) for e in (item.begin_index, item.end_index, item.stride))
+    if kinds[2] == "builtins.complex":
+        return int(abs(step)) if isinstance(step, complex) else _fresh_unknown(ctx, op, index)
+    start = 0 if item.begin_index is None else start
+    step = 1 if item.stride is None else step
+    if isinstance(start, (int, float)) and isinstance(stop, (int, float)) and isinstance(step, (int, float)):
+        if step == 0:
+            return None
+        if isinstance(start, int) and isinstance(stop, int) and isinstance(step, int):
+            return -((start - stop) // step)
+        return math.ceil((stop - start) / step)
+    if start == 0 and step == 1:
+        try:
+            size = _builder_single_dim((ctx.api.get_expression_type(item.end_index), item.end_index))
+        except Exception:
+            _swallowed(ctx, "_grid_axis")
+            return None
+        if size is not None:
+            return size
+    return _fresh_unknown(ctx, op, index)
+
+
+def grid_getitem_hook(ctx: MethodContext, sparse: bool) -> Type:
+    """np.mgrid[...] and np.ogrid[...] of slices (numpy's nd_grid).
+
+    One slice gives a 1-D array of its length. k slices give `(k, *lens)`
+    for mgrid and, for ogrid, k arrays of rank k, each with its length on
+    its own axis and 1 elsewhere. A float anywhere, or a complex step,
+    makes them float64, else int64. A negative length is an empty axis,
+    except for mgrid of several slices, where numpy raises.
+    """
+    try:
+        pairs = _all_positionals(ctx)
+        if len(pairs) != 1:
+            return ctx.default_return_type
+        tp, expr = pairs[0]
+        if expr is None:
+            return ctx.default_return_type
+        proper = get_proper_type(tp)
+        slice_types = list(proper.items) if isinstance(proper, TupleType) else [tp]
+        items: list[Expression] = list(expr.items) if isinstance(expr, TupleExpr) else [expr]
+        if len(items) != len(slice_types):
+            return ctx.default_return_type
+        lengths: list[int | Type] = []
+        has_float = False
+        for i, (item, slice_tp) in enumerate(zip(items, slice_types)):
+            sl = get_proper_type(slice_tp)
+            if not isinstance(sl, Instance) or sl.type.fullname != "builtins.slice" or len(sl.args) != 3:
+                return ctx.default_return_type
+            kinds = [_grid_kind(a) for a in sl.args]
+            if "bail" in kinds:
+                return ctx.default_return_type
+            has_float = has_float or any(k in ("builtins.float", "builtins.complex") for k in kinds)
+            length = _grid_axis(ctx, item, kinds, i)
+            if length is None or (isinstance(length, int) and length < 0 and not sparse and len(items) > 1):
+                return ctx.default_return_type
+            lengths.append(max(0, length) if isinstance(length, int) else length)
+        dtype = _construct_dtype(ctx, "numpy.float64" if has_float else "numpy.int64")
+        if dtype is None:
+            return ctx.default_return_type
+        if not isinstance(expr, TupleExpr):
+            return _ndarray_type(ctx, lengths, dtype)
+        if not sparse:
+            return _ndarray_type(ctx, [len(lengths), *lengths], dtype)
+        rank = len(lengths)
+        arrays: list[Type] = [
+            _ndarray_type(ctx, [n if j == i else 1 for j in range(rank)], dtype) for i, n in enumerate(lengths)
+        ]
+        return TupleType(arrays, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)]))
+    except Exception:
+        _swallowed(ctx, "grid_getitem_hook")
+        return ctx.default_return_type

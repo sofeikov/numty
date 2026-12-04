@@ -129,7 +129,7 @@ from ._builders import (  # noqa: F401
     _single_axis_value, _element_expr_type, _dynamic_sequence_element, concatenate_function_hook,
     _stack_promote, _concat_merge, _stack_solve, vstack_function_hook, hstack_function_hook,
     dstack_function_hook, column_stack_function_hook, _dynamic_explicit_dtype, _concat_dynamic,
-    _stack_dynamic, stack_function_hook, _SHAPE_KEEPERS, INTP_MAX, _BUILTIN_DTYPE, _DTYPE_STRINGS,
+    _stack_dynamic, stack_function_hook, _SHAPE_KEEPERS, _BUILTIN_DTYPE, _DTYPE_STRINGS,
 )
 from ._matmul import (  # noqa: F401
     _matmul_inner, _matmul_result, _matmul_unpack_dims, _matmul_promoted, _operand_parts,
@@ -152,9 +152,12 @@ from ._ops import (  # noqa: F401
     _nonzero_like, nonzero_function_hook, count_nonzero_function_hook, flatnonzero_function_hook,
     bincount_function_hook,
     argwhere_function_hook, unique_function_hook, isin_function_hook, _search_values_dims,
-    histogram_function_hook, searchsorted_function_hook, searchsorted_method_hook,
+    searchsorted_function_hook, searchsorted_method_hook,
     sliding_window_view_function_hook, atleast_function_hook,
-    _fft_seq_arg, _fft_seq_entry, append_function_hook, insert_function_hook, delete_function_hook,
+    _fft_seq_arg, _fft_seq_entry,
+)
+from ._shaped import (  # noqa: F401
+    append_function_hook, insert_function_hook, delete_function_hook,
 )
 from ._matrix import (  # noqa: F401
     eye_function_hook, identity_function_hook, diag_function_hook, diagonal_function_hook,
@@ -186,13 +189,14 @@ from ._reductions import (  # noqa: F401
     _ufunc_outer_types, _ufunc_outer_inputs, _ufunc_any_dtype, _reduceat_length,
     _ufunc_reduceat_types, _ufunc_reduceat_inputs, ufunc_method_hook, _enum_member_value,
     _fold_index_bound, _final_slice_call, _solve_argdrop, _solve_same_or_flat, _kth_in_bounds,
-    _arg_inputs, arg_method_hook, arg_function_hook, _parse_size_arg, rng_method_hook,
-    legacy_rand_hook, _percentile_q_dims, percentile_function_hook, reduction_function_hook,
+    _arg_inputs, arg_method_hook, arg_function_hook,
+    _percentile_q_dims, percentile_function_hook, reduction_function_hook,
     _same_dims, _check_average_weights, _average_weighted_dtype, average_function_hook,
     _flatten_total_dim, _cumsum_solve, cumsum_function_hook, cumsum_method_hook, _ravel_solve,
     ravel_method_hook, flatten_method_hook, ravel_function_hook, diff_function_hook,
-    _promoted_result_type, ARG_DROP, ARG_SAME_INT, ARG_SAME, RNG_FLOAT_OPS,
+    _promoted_result_type, ARG_DROP, ARG_SAME_INT, ARG_SAME,
 )
+from ._random import _parse_size_arg, legacy_rand_hook, rng_method_hook, RNG_FLOAT_OPS  # noqa: F401
 from ._broadcast_core import (  # noqa: F401
     _broadcast_types, _merge_known_pair, _merge_unpack_dims, _same_unpack, _solve_broadcast,
     _solve_broadcast_scalar, _solve_broadcast_unpack,
@@ -203,7 +207,7 @@ from ._frames import (  # noqa: F401
 from ._callsite import (  # noqa: F401
     _int_sizes_accept_any, _relax_dynamic_formals, _report_call_site_names, minmax_function_hook
 )
-from ._types import _shape_type  # noqa: F401
+from ._types import _shape_type, INTP_MAX  # noqa: F401
 from ._hooks import (  # noqa: F401
     NumtyPlugin, _reshape_signature_hook, _broadcast_signature_hook, _matmul_signature_hook,
     identity_method_hook, _identity_type, astype_method_hook, _astype_type, _has_expr_var,

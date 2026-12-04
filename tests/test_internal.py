@@ -371,7 +371,7 @@ def test_scalar_dtype_resolution() -> None:
     assert _scalar_ret_name(_inst("numpy.floating", b32)) == "numpy.float32"
     assert _scalar_ret_name(_inst("numpy.bool")) == "numpy.bool"
     assert _scalar_ret_name(intp) == "numpy.int64"
-    assert _scalar_ret_name(_inst("numpy.complexfloating", b32, b32)) is None
+    assert _scalar_ret_name(_inst("numpy.complexfloating", b32, b32)) == "numpy.complex64"
     assert _dtype_kind_size(_inst("numpy.dtype", _inst("numpy.complexfloating", b32, b32))) == ("c", 8)
     assert _dtype_kind_size(_inst("numpy.dtype", _inst("numpy.unsignedinteger", b32))) == ("u", 4)
     assert _dtype_kind_size(_inst("numpy.dtype", _inst("numpy.float64"))) == ("f", 8)

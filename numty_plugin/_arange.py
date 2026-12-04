@@ -5,16 +5,17 @@ _LAYERS).
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
-from mypy.nodes import Expression, OpExpr
+from mypy.nodes import Expression, FloatExpr, OpExpr, UnaryExpr
 from mypy.plugin import FunctionContext
 from mypy.types import Type, TypeVarType
 
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._heads import _record_index_on
 from ._forms import _LinForm, _form_has_unknown, _lin_add, _lin_scale
-from ._dtypes import _DTYPE_INFO, _promote_many, _promote_weak
+from ._dtypes import _DTYPE_INFO, _WEAK_DEFAULT, _promote_many, _promote_weak
 from ._types import (
     _builder_dim_add_const, _builder_fold_dim_expr, _dim_eq, _dim_value, _int_expr_dim, _int_value, _ndarray_parts,
     _ndarray_type,
@@ -163,6 +164,46 @@ def _record_arange(
     _record_index_on(ctx, result_dims, stop, exact=True)
 
 
+def _number_literal(pair: tuple[Type, Expression | None] | None) -> int | float | None:
+    """An arange bound written as a number: an int as _fold_single reads it, or a float literal."""
+    if pair is None:
+        return None
+    expr = pair[1]
+    sign = 1
+    if isinstance(expr, UnaryExpr) and expr.op in ("-", "+"):
+        sign, expr = (-1 if expr.op == "-" else 1), expr.expr
+    if isinstance(expr, FloatExpr):
+        return sign * expr.value
+    return _fold_single(pair)
+
+
+def _arange_float(
+    ctx: FunctionContext, ordered: list[tuple[Type, Expression | None] | None]
+) -> Type | None:
+    """arange with a float literal bound: float64, as numpy makes it.
+
+    The stubs give `float64 | Any`, since a `float` may be an int at
+    runtime; a float literal cannot. With every bound a number literal
+    the length is numpy's `ceil((stop - start) / step)`, computed in the
+    same double arithmetic, else `int`; a zero step is an error, as in
+    the int path. A dtype= keeps its own reading.
+    """
+    values = [_number_literal(p) for p in ordered]
+    if not any(isinstance(v, float) for v in values):
+        return None
+    start, stop, step = (0 if values[0] is None and ordered[0] is None else values[0]), values[1], (
+        1 if values[2] is None and ordered[2] is None else values[2]
+    )
+    if step == 0:
+        ctx.api.fail("arange step is zero", ctx.context, code=NUMTY_SHAPE)
+        return ctx.default_return_type
+    size: int | Type = ctx.api.named_generic_type("builtins.int", [])
+    if start is not None and stop is not None and step is not None:
+        size = max(0, math.ceil((stop - start) / step))
+    dtype = _named_dtype(ctx) if _explicit_dtype(ctx) else _construct_dtype(ctx, "numpy.float64")
+    return None if dtype is None else _ndarray_type(ctx, [size], dtype)
+
+
 def arange_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) > 3:
@@ -193,6 +234,9 @@ def arange_function_hook(ctx: FunctionContext) -> Type:
         # mypy bound positionals; a missing stop is an invalid call.
         if ordered[1] is None:
             return ctx.default_return_type
+        floated = _arange_float(ctx, ordered)
+        if floated is not None:
+            return floated
         start_v = 0 if ordered[0] is None else _fold_single(ordered[0])
         stop_v = _fold_single(ordered[1])
         step_v = 1 if ordered[2] is None else _fold_single(ordered[2])
@@ -238,18 +282,46 @@ def _linspace_ends(ctx: FunctionContext) -> list[tuple[list[int | Type], str, st
     return ends
 
 
-def linspace_hook(ctx: FunctionContext) -> Type:
-    """np.linspace with an array or numpy-scalar endpoint: (num, *shape), num at `axis`.
+def _space_dtype_name(ctx: FunctionContext, ends: list[tuple[list[int | Type], str, str]], name: str) -> str | None:
+    """The dtype name of linspace, logspace or geomspace, before a dtype= argument.
 
-    numpy takes the dtype of start and stop together, a Python scalar
-    weakly, and an integer or bool one becomes float64. Two arrays of
-    shapes that are not one shape, and retstep=True, keep the stubs'
-    answer. Python-scalar endpoints are linspace_function_hook's.
+    linspace takes start and stop together, a Python scalar weakly, and
+    makes an integer or bool result float64. logspace raises a base to
+    that; a Python-number base counts weakly, an array base bails.
+    geomspace makes both ends arrays and promotes them with float64.
+    """
+    if name == "geomspace":
+        return _promote_many([_WEAK_DEFAULT.get(n, n) for _, _, n in ends] + ["numpy.float64"])
+    strong = [n for _, strength, n in ends if strength == "strong"]
+    found = _promote_many(strong or [_WEAK_DEFAULT.get(n, n) for _, _, n in ends])
+    for _, strength, weak in ends:
+        if strong and strength == "weak" and found is not None:
+            found = _promote_weak(weak, found)
+    if found is None or _DTYPE_INFO.get(found, ("", 0))[0] not in ("f", "c", "b", "i", "u"):
+        return None
+    found = "numpy.float64" if _DTYPE_INFO[found][0] in ("b", "i", "u") else found
+    base = _formal_pair(ctx, "base") if name == "logspace" else None
+    spec = None if base is None else _scalar_spec(base[0])
+    if base is not None and spec is None:
+        return None
+    if spec is not None:
+        found = _promote_weak(spec[1], found) if spec[0] == "weak" else _promote_many([found, spec[1]])
+    return found
+
+
+def linspace_hook(ctx: FunctionContext, name: str = "linspace") -> Type:
+    """np.linspace, logspace, geomspace with an array or numpy-scalar endpoint: (num, *shape), num at `axis`.
+
+    The dtype is _space_dtype_name's. Two arrays of shapes that are not
+    one shape, and retstep=True, keep the stubs' answer. Python-scalar
+    endpoints (and base) are linspace_function_hook's.
     """
     try:
         ends = _linspace_ends(ctx)
-        if ends is not None and all(strength == "weak" for _, strength, _ in ends):
-            return linspace_function_hook(ctx)
+        base = _formal_pair(ctx, "base") if name == "logspace" else None
+        weak_base = base is None or (_scalar_spec(base[0]) or ("",))[0] == "weak"
+        if ends is not None and weak_base and all(strength == "weak" for _, strength, _ in ends):
+            return linspace_function_hook(ctx, name=name)
         retstep = _formal_pair(ctx, "retstep")
         if ends is None or (retstep is not None and _fold_flag(retstep) is not False):
             return ctx.default_return_type
@@ -257,15 +329,10 @@ def linspace_hook(ctx: FunctionContext) -> Type:
         if len(shapes) == 2 and (len(shapes[0]) != len(shapes[1]) or not all(map(_dim_eq, *shapes))):
             return ctx.default_return_type
         shape = shapes[0] if shapes else []
-        name = _promote_many([n for _, strength, n in ends if strength == "strong"])
-        for _, strength, weak in ends:
-            if strength == "weak" and name is not None:
-                name = _promote_weak(weak, name)
-        if name is None or _DTYPE_INFO.get(name, ("", 0))[0] not in ("f", "c", "b", "i", "u"):
+        found = _space_dtype_name(ctx, ends, name)
+        if found is None:
             return ctx.default_return_type
-        dtype = _named_dtype(ctx) if _explicit_dtype(ctx) else _construct_dtype(
-            ctx, "numpy.float64" if _DTYPE_INFO[name][0] in ("b", "i", "u") else name
-        )
+        dtype = _named_dtype(ctx) if _explicit_dtype(ctx) else _construct_dtype(ctx, found)
         pairs = _all_positionals(ctx)
         num_pair = _formal_pair(ctx, "num") or (pairs[2] if len(pairs) > 2 else None)
         num = 50 if num_pair is None else _builder_single_dim(num_pair)

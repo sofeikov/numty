@@ -24,7 +24,8 @@ from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _report_unsolved, _swallowed, _tri
 from ._state import STATE
 from ._trace import _numty_trace_path, _trace_event
 from ._dtypes import (
-    _DATETIME_FULLNAMES, _DTYPE_INFO, _GENERIC_KIND, _WEAK_DEFAULT, _datetime_string_kind, _kind_bits_name,
+    _DATETIME_FULLNAMES, _DTYPE_INFO, _DTYPE_STRINGS, _GENERIC_KIND, _WEAK_DEFAULT, _datetime_string_kind,
+    _kind_bits_name,
 )
 
 from collections.abc import Sequence
@@ -36,7 +37,7 @@ from ._types import (
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
     _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _report_names,
     _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _has_unpack,
-    NDARRAY_FULLNAME, INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
+    _dims_fit_intp, NDARRAY_FULLNAME, INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
 from ._returns import _return_any_for_dynamic
 from ._bindings import _is_conditional_branch
@@ -51,8 +52,8 @@ from ._types import (
 from ._sequences import _comprehension_length, _union_item_parts
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._reshape import (
-    _construct_dtype, _is_mixed_shape, _is_plain_int, _literal_positions, _ndarrays_in,
-    _widen_literal_dims,
+    _construct_dtype, _is_mixed_shape, _is_numpy_scalar, _is_plain_int, _literal_positions, _ndarrays_in,
+    _scalar_of_dtype, _widen_literal_dims,
 )
 
 def _operands_have_known_shape(operands: list[Type]) -> bool:
@@ -483,23 +484,6 @@ def _default_float_dtype(ctx: FunctionContext | MethodContext) -> Type:
     )
 
 
-INTP_MAX = 2**63 - 1
-
-
-def _dims_fit_intp(ctx: FunctionContext | MethodContext, dims: list[int | Type]) -> bool:
-    """numpy stores dims as intp: a larger literal dim always raises."""
-    for d in dims:
-        if isinstance(d, int) and d > INTP_MAX:
-            ctx.api.fail(
-                f"dimension {d} exceeds the maximum allowed dimension "
-                f"{INTP_MAX} (shape {_dims_str(list(dims))})",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return False
-    return True
-
-
 def zeros_like_hook(ctx: FunctionContext) -> Type:
     shape_arg = _single_shape_arg(ctx)
     shape_expr = _single_shape_expr(ctx)
@@ -734,7 +718,6 @@ def _instance_fullname(tp: Type) -> str | None:
     return None
 
 
-_DTYPE_STRINGS = {name.removeprefix("numpy."): name for name in _DTYPE_INFO}
 
 
 def _scalar_ret_name(ret: Type) -> str | None:
@@ -748,13 +731,14 @@ def _scalar_ret_name(ret: Type) -> str | None:
         # generic class with a width tag (issue #349).
         return base
     kind = _GENERIC_KIND.get(base)
-    if kind is None or len(proper.args) != 1:
+    # np.complex64 is complexfloating[_32Bit, _32Bit]: a tag per part.
+    parts = 2 if kind == "c" else 1
+    if kind is None or len(proper.args) != parts:
         return None
     # Issue #223: np.intp is signedinteger[_32Bit | _64Bit] (and uintp
-    # likewise). Map the platform union to the 64-bit entry (linux x64
-    # CI; the 32-bit member would also be valid but less precise).
+    # likewise): the platform union maps to the 64-bit entry (linux x64 CI).
     bits = _nbit_bits(proper.args[0], union=True)
-    return None if bits is None else _kind_bits_name(kind, bits)
+    return None if bits is None else _kind_bits_name(kind, parts * bits)
 
 
 def _scalar_spec(tp: Type) -> tuple[str, str] | None:
@@ -867,17 +851,19 @@ def _apply_out_dtype(
     """
     if result is ctx.default_return_type:
         return result
+    out_pair = _formal_pair(ctx, "out")
+    no_out = out_pair is None or _is_none_type(out_pair[0])
     if _explicit_dtype(ctx):
         named = _named_dtype(ctx)
         if named is None:
             return ctx.default_return_type
         parts = _parts_or_unpack(result)
         if parts is None:
-            return ctx.default_return_type
-        dims, _ = parts
-        result = _ndarray_type(ctx, list(dims), named)
-    out_pair = _formal_pair(ctx, "out")
-    if out_pair is None or _is_none_type(out_pair[0]):
+            # Every axis reduced: a numpy scalar of the named dtype.
+            scalar = _scalar_of_dtype(named) if no_out and _is_numpy_scalar(result) else None
+            return ctx.default_return_type if scalar is None else scalar
+        result = _ndarray_type(ctx, list(parts[0]), named)
+    if out_pair is None or no_out:
         return result
     out_parts = _parts_or_unpack(out_pair[0])
     if out_parts is None:
@@ -927,7 +913,7 @@ def _like_types(ctx: FunctionContext, tp: Type) -> Type:
     shape_pair = _formal_pair(ctx, "shape")
     if shape_pair is not None and not _is_none_type(shape_pair[0]):
         override = _builder_shape(ctx, *shape_pair, ctx.default_return_type, shaped_stub=False)
-        if override is None:
+        if override is None or not _dims_fit_intp(ctx, override):
             return ctx.default_return_type
         dims = override
     if _explicit_dtype(ctx):
@@ -984,6 +970,8 @@ def full_function_hook(ctx: FunctionContext) -> Type:
             return _stub_shape_named_dtype(ctx, _named_dtype(ctx), shape_pair)
         fill_name = _fill_dtype_name(fill_pair[0])
         return _stub_shape_named_dtype(ctx, _construct_dtype(ctx, fill_name) if fill_name is not None else None)
+    if not _dims_fit_intp(ctx, dims):
+        return ctx.default_return_type
     if _explicit_dtype(ctx):
         named = _named_dtype(ctx)
         if named is None:
@@ -1097,7 +1085,11 @@ def linspace_function_hook(ctx: FunctionContext, name: str = "linspace") -> Type
 
 
 def tri_function_hook(ctx: FunctionContext) -> Type:
-    """np.tri: (N, M or N) with explicit dtype or float64 (issue #58)."""
+    """np.tri: (N, M or N) with explicit dtype or float64 (issue #58).
+
+    A negative literal size is 0, as numpy has it: its rows are
+    arange(N) and its columns arange(-k, M-k), both empty then.
+    """
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
@@ -1117,13 +1109,7 @@ def tri_function_hook(ctx: FunctionContext) -> Type:
         if m is None:
             return ctx.default_return_type
     assert m is not None
-    if isinstance(n, int) and isinstance(m, int) and (n < 0 or m < 0):
-        ctx.api.fail(
-            f"tri dimensions must be non-negative, got ({n}, {m})",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
+    n, m = (max(n, 0) if isinstance(n, int) else n), (max(m, 0) if isinstance(m, int) else m)
     if _explicit_dtype(ctx):
         named = _named_dtype(ctx)
         if named is None:

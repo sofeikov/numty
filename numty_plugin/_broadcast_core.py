@@ -27,8 +27,8 @@ from ._types import (
     _named_size, _ndarray_parts, _ndarray_type, _same_own_size, _unpack_shape,
 )
 from ._reshape import (
-    _construct_dtype, _datetime_kind, _dims_str, _dtype_fullname, _known_rank_parts, _promote_dtypes,
-    _scalar_key,
+    _construct_datetime_dtype, _construct_dtype, _datetime_kind, _dims_str, _dtype_fullname, _known_rank_parts,
+    _promote_dtypes, _scalar_key,
 )
 from ._builders import _default_dtype, _scalar_ret_name, _scalar_spec
 from ._reshape import _is_numpy_scalar
@@ -295,7 +295,7 @@ def _fallback_dtype(
     # datetime64, timedelta64, np.number, a union.
     other: list[Type] = []
     for tp in operands:
-        dtype = _array_dtype(tp)
+        dtype = _array_dtype(tp) or _datetime_scalar_dtype(ctx, tp)
         if dtype is not None:
             base = _dtype_base(_bound_dtype(dtype))
             if base is None or base not in _KIND_RANK:
@@ -704,10 +704,26 @@ def _op_dtype_name(op: str | None, dta: Type, dtb: Type) -> str | None:
     return _promote_dtypes(dta, dtb)
 
 
+def _datetime_scalar_dtype(ctx: FunctionContext | MethodContext, tp: Type) -> Type | None:
+    """dtype[datetime64] or dtype[timedelta64] of such a numpy scalar, else None."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance) and proper.type.fullname in ("numpy.datetime64", "numpy.timedelta64"):
+        return _construct_datetime_dtype(ctx, "M" if proper.type.fullname == "numpy.datetime64" else "m")
+    return None
+
+
 def _solve_broadcast(
     ctx: FunctionContext | MethodContext, left: Type, right: Type, op: str | None = None
 ) -> Type:
     left, right = _scalar_bound(left), _scalar_bound(right)
+    # A datetime64 or timedelta64 scalar with an array is a 0-d array of
+    # its dtype, so the array rules for the op decide (d - d[0] is m8).
+    pair = [left, right]
+    for i, tp in enumerate(pair):
+        dtype = _datetime_scalar_dtype(ctx, tp)
+        if dtype is not None and _array_dtype(pair[1 - i]) is not None:
+            pair[i] = _ndarray_type(ctx, [], dtype)
+    left, right = pair
     dist = _distribute_solve([left, right], lambda l, r: _broadcast_types(ctx, l, r, op))
     if dist is not None:
         return dist
@@ -819,33 +835,34 @@ def _broadcast_types(
     name = _op_dtype_name(op, dtype_a, dtype_b)
     if name is None:
         # Datetime family add/subtract (issue #144): promotion has no
-        # entry, but the stubs already carry the right dtype
-        # (datetime/timedelta). Keep the solved broadcast shape with the
-        # stub dtype instead of dropping both to Any. Only add/subtract
-        # are valid (M+m, m+M, m+m, M-m, M-M, m-m); anything else
-        # (M+M, m-M, *, /) bails so invalid loops stay errors. The op
-        # rides in from the method/ufunc caller; unknown callers bail.
-        if op in ("add", "subtract") and (
-            _datetime_kind(dtype_a) is not None or _datetime_kind(dtype_b) is not None
+        # entry, so the kinds decide the dtype. Only M+m, m+M, m+m, M-m,
+        # M-M, m-m are valid; anything else with a datetime operand (M+M,
+        # m-M, datetime with a numeric dtype) bails so invalid loops stay
+        # errors. Two timedelta64 operands floor-divide to int64 and keep
+        # timedelta64 under remainder. The op rides in from the
+        # method/ufunc caller; unknown callers bail.
+        ka, kb = _datetime_kind(dtype_a), _datetime_kind(dtype_b)
+        if (op in ("add", "subtract") and (ka is not None or kb is not None)) or (
+            op in ("floor_divide", "remainder") and ka == kb == "m"
         ):
-            # Valid combos only: M+m, m+M, m+m, M-m, M-M, m-m. Anything
-            # else (M+M, m-M, datetime with a numeric dtype) bails so
-            # invalid loops stay errors.
-            ka, kb = _datetime_kind(dtype_a), _datetime_kind(dtype_b)
-            if (ka, kb, op) not in {
-                ("M", "m", "add"),
-                ("m", "M", "add"),
-                ("m", "m", "add"),
-                ("M", "m", "subtract"),
-                ("M", "M", "subtract"),
-                ("m", "m", "subtract"),
-            }:
+            out_kind = {
+                ("M", "m", "add"): "M",
+                ("m", "M", "add"): "M",
+                ("m", "m", "add"): "m",
+                ("M", "m", "subtract"): "M",
+                ("M", "M", "subtract"): "m",
+                ("m", "m", "subtract"): "m",
+                ("m", "m", "floor_divide"): "i",
+                ("m", "m", "remainder"): "m",
+            }.get((ka, kb, op))
+            if out_kind is None or isinstance(get_proper_type(ctx.default_return_type), UninhabitedType):
                 return ctx.default_return_type
-            if isinstance(
-                get_proper_type(ctx.default_return_type), UninhabitedType
-            ):
-                return ctx.default_return_type
-            return _ndarray_type(ctx, dims, _default_dtype(ctx))
+            # np.subtract's stubs answer dtype[Any]: the kinds decide it.
+            if out_kind == "i":
+                out_dtype = _construct_dtype(ctx, "numpy.int64")
+            else:
+                out_dtype = _construct_datetime_dtype(ctx, out_kind)
+            return _ndarray_type(ctx, dims, out_dtype or _default_dtype(ctx))
         # Trial-invariant keep-dims dtype (issue #217): the stub's answer
         # varies per overload trial while the operands do not, so derive
         # the dtype from the operand kinds (issue #248), else dtype[Any].

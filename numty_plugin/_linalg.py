@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _swallowed
+from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._forms import _form_has_unknown
 from ._dtypes import (
     _GENERIC_KIND, _NAME_OF_KIND_SIZE,
@@ -260,11 +260,9 @@ def _linalg_same_shape(ctx: FunctionContext, op: str) -> Type:
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if len(dims) < 2 and op == "svdvals":
-        return ctx.default_return_type
     if len(dims) < 2:
         ctx.api.fail(
-            f"linalg.svd requires a square (..., N, N) array, got shape "
+            f"linalg.{op} requires a square (..., N, N) array, got shape "
             f"{_dims_str(dims)}",
             ctx.context,
             code=NUMTY_SHAPE,
@@ -366,11 +364,9 @@ def _linalg_eig(ctx: FunctionContext, op: str) -> Type:
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if len(dims) < 2 and op == "svdvals":
-        return ctx.default_return_type
     if len(dims) < 2:
         ctx.api.fail(
-            f"linalg.svd requires a square (..., M, M) array, got shape "
+            f"linalg.{op} requires a square (..., M, M) array, got shape "
             f"{_dims_str(dims)}",
             ctx.context,
             code=NUMTY_SHAPE,
@@ -425,9 +421,7 @@ def _linalg_flag(ctx: FunctionContext, name: str, default: bool) -> bool | None:
 def _linalg_svd(ctx: FunctionContext, op: str = "svd") -> Type:
     """linalg.svd, and linalg.svdvals, which is svd(a, compute_uv=False).
 
-    svdvals leaves an input of rank below 2 to the stubs without a
-    report: the hook runs per overload candidate, so a report would fail
-    each one and mypy would add an `[arg-type]` error against the first.
+    An input of rank below 2 is an error for both.
     """
     from numty_plugin import _fresh_unknown
     pairs = _all_positionals(ctx)
@@ -439,11 +433,9 @@ def _linalg_svd(ctx: FunctionContext, op: str = "svd") -> Type:
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if len(dims) < 2 and op == "svdvals":
-        return ctx.default_return_type
     if len(dims) < 2:
         ctx.api.fail(
-            f"linalg.svd requires at least 2 dimensions, got shape {_dims_str(dims)}",
+            f"linalg.{op} requires at least 2 dimensions, got shape {_dims_str(dims)}",
             ctx.context,
             code=NUMTY_SHAPE,
         )
@@ -717,9 +709,9 @@ def _linalg_norm(ctx: FunctionContext, op: str = "norm") -> Type:
     """linalg.norm, matrix_norm (over the last two axes) and vector_norm.
 
     vector_norm takes any ord over any axes (axis=None flattens every
-    rank). matrix_norm of rank below 2, a vector_norm axis out of range
-    and a string ord to vector_norm keep the stubs' answer without a
-    report, which would fail every overload candidate.
+    rank). matrix_norm of rank below 2 and an axis out of range are
+    errors; a string ord to vector_norm keeps the stubs' answer, which
+    mypy reports as `[call-overload]`.
     """
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -736,6 +728,11 @@ def _linalg_norm(ctx: FunctionContext, op: str = "norm") -> Type:
         return ctx.default_return_type
     if axis == "matrix":
         if len(dims) < 2:
+            ctx.api.fail(
+                f"linalg.{op} requires at least 2 dimensions, got shape {_dims_str(dims)}",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
             return ctx.default_return_type
         axes = [len(dims) - 2, len(dims) - 1]
     elif axis in ("absent", "none"):
@@ -744,7 +741,7 @@ def _linalg_norm(ctx: FunctionContext, op: str = "norm") -> Type:
         assert isinstance(axis, list)
         axes = []
         for ax in axis:
-            norm = _check_axis(ctx, "linalg.norm axis", ax, dims) if op == "norm" else _normalize_axis(ax, len(dims))
+            norm = _check_axis(ctx, f"linalg.{op} axis", ax, dims)
             if norm is None:
                 return ctx.default_return_type
             axes.append(norm)
@@ -778,6 +775,17 @@ def _linalg_norm(ctx: FunctionContext, op: str = "norm") -> Type:
 
 
 def linalg_function_hook(ctx: FunctionContext, op: str) -> Type:
+    """The np.linalg functions, their reports made past mypy's overload trial.
+
+    The stubs overload each function by dtype: a report inside one trial
+    failed it, and mypy added an `[arg-type]` or `[type-var]` error
+    against another (`_past_overload_trial`).
+    """
+    with _past_overload_trial(ctx):
+        return _linalg_dispatch(ctx, op)
+
+
+def _linalg_dispatch(ctx: FunctionContext, op: str) -> Type:
     if op == "solve":
         return _linalg_solve(ctx)
     if op in ("inv", "cholesky"):
