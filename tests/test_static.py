@@ -4158,6 +4158,29 @@ def test_tril_and_triu_indices_count_the_triangle() -> None:
     assert _run_fixture("tril_indices_shape.py") == ["[(10,), (10,)] [(6,), (6,)] (6,)", "(12,) (6,)"]
 
 
+def test_cumulative_sum_and_prod_keep_the_shape() -> None:
+    # Both were `ndarray[Any, Any]` for numty arrays: cumsum's answer,
+    # one more along the axis with include_initial=True. A 2-D input
+    # with no axis (numpy raises) keeps the stubs' answer; an axis out of
+    # range is reported as for cumsum.
+    result = run_mypy(FIXTURES / "cumulative_sum_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N], {_F64}]"',
+        15: f'"{_ND}[tuple[N+1], {f32}]"',
+        16: f'"{_ND}[tuple[N, K], {_F64}]"',
+        17: f'"{_ND}[tuple[N+1, K], {_F64}]"',
+        18: f'"{_ND}[tuple[N], {i64}]"',
+        19: f'"{_ND}[tuple[Literal[2], Literal[4]], {_F64}]"',
+        20: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [21], result.stdout
+    assert "cumulative_sum axis 2 is out of range for 2 dimensions" in errors[21][0], result.stdout
+    assert _run_fixture("cumulative_sum_shape.py") == ["(2, 4) int64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

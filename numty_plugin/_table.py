@@ -30,6 +30,7 @@ from ._linalg import (
 )
 from ._reductions import (
     RNG_METHODS, allany_function_hook, arg_function_hook, average_function_hook, cumsum_function_hook,
+    cumulative_function_hook,
     diff_function_hook, ediff1d_function_hook, legacy_rand_hook, percentile_function_hook, ravel_function_hook,
     reduction_function_hook, rng_method_hook,
 )
@@ -97,6 +98,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "clip": clip_function_hook,
             "cumprod": partial(cumsum_function_hook, op="cumprod"),
             "cumsum": partial(cumsum_function_hook, op="cumsum"),
+            "cumulative_prod": partial(cumulative_function_hook, op="cumulative_prod"),
+            "cumulative_sum": cumulative_function_hook,
             "diagonal": diagonal_function_hook,
             "max": partial(reduction_function_hook, op="max"),
             "mean": partial(reduction_function_hook, op="mean"),
