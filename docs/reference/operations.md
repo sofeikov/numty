@@ -234,7 +234,8 @@ full count stays numpy's scalar. `nonzero`/`where` with one argument return per-
 `?U` shared by every axis when the input has an `int` size, so
 `np.stack(np.nonzero(m))` is `(2, ?U)`)
 (`flatnonzero` flattens, `argwhere` pairs), `isin` keeps the input shape
-with a bool dtype, `searchsorted` follows the values shape; 0-d nonzero
+with a bool dtype, `searchsorted` follows the values shape, and so does
+`digitize(x, bins)` (the shape of `x`, int64); 0-d nonzero
 errors. `histogram` returns `(counts, edges)` with one edge more than
 counts: `bins=16` gives `(16,)` and `(17,)`, an array of `B` edges gives
 `(B-1,)` and `(B,)`; a count that is a size, `bins=k` with `k: K`, gives
