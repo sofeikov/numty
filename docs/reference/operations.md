@@ -17,7 +17,9 @@ the size of `x[ws:we]`, and `np.arange(i, i + 3)` is `(3,)`.
 endpoint, and with `retstep=True` the pair `(samples, step)`.
 `np.logspace` and `np.geomspace` are `(n,)` the same way (a complex
 `base` also gives complex128); an array endpoint or base keeps the
-stubs' answer. A builder
+stubs' answer. The window functions (`np.hamming`, `hanning`,
+`blackman`, `bartlett`, `kaiser`) are `(M,)` float64, `M` read like
+`np.eye`'s size: `x * np.hanning(x.shape[1])` keeps `x`'s shape. A builder
 keeps its shape when the
 `dtype=` it is given is `Any` (`np.full((n, k), np.nan,
 dtype=other.dtype)` with a bare `np.ndarray` is `(int, int)` with dtype

@@ -3829,6 +3829,24 @@ def test_randint_solves_its_size() -> None:
     assert _run_fixture("randint_sizes.py") == ["(4, 3) (3,)"]
 
 
+def test_window_functions_are_m_long() -> None:
+    # np.hamming & co took the stubs' `(int,)`: M is now read like eye's
+    # N, and a literal below 1 is (0,) as numpy gives, never an error. A
+    # plain `int` or a float M (numpy truncates it) keeps `(int,)`.
+    result = run_mypy(FIXTURES / "window_sizes.py")
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N], {_F64}]"',
+        15: f'"{_ND}[tuple[K], {_F64}]"',
+        16: f'"{_ND}[tuple[N+1], {_F64}]"',
+        17: f'"{_ND}[tuple[Literal[4]], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[0]], {_F64}]"',
+        19: f'"{_ND}[tuple[int], {_F64}]"',
+        20: f'"{_ND}[tuple[int], {_F64}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("window_sizes.py") == ["(4, 3) (0,) (4,)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

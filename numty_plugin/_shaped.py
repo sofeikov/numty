@@ -1,5 +1,5 @@
-"""_shaped.py — np.resize and np.indices: arrays whose shape is read from a
-shape argument, as np.zeros reads one.
+"""_shaped.py — np.resize, np.indices and the window functions: arrays whose
+shape is read from a shape or size argument, as np.zeros reads one.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -11,8 +11,9 @@ from mypy.types import Instance, Type, get_proper_type
 
 from ._errors import _swallowed
 from ._types import _ndarray_parts, _ndarray_type
-from ._reshape import _fold_flag, _formal_pair
+from ._reshape import _construct_dtype, _fold_flag, _formal_pair
 from ._builders import _builder_shape
+from ._matrix import _size_arg
 
 
 def _shape_arg(ctx: FunctionContext, name: str) -> list[int | Type] | None:
@@ -64,4 +65,24 @@ def indices_function_hook(ctx: FunctionContext) -> Type:
         return _ndarray_type(ctx, [len(dims), *dims], default.args[1])
     except Exception:
         _swallowed(ctx, "indices_function_hook")
+        return ctx.default_return_type
+
+
+def window_function_hook(ctx: FunctionContext) -> Type:
+    """np.hamming/hanning/blackman/bartlett/kaiser(M): (M,) float64.
+
+    M is read like eye's N (a literal, a size, arithmetic over sizes, a
+    plain `int` that stays `int`); a literal below 1 gives (0,) or (1,)
+    as numpy does, never an error. A float M (numpy truncates it) stays
+    with the stubs.
+    """
+    try:
+        pair = _formal_pair(ctx, "M")
+        size = None if pair is None else _size_arg(ctx, pair)
+        dtype = _construct_dtype(ctx, "numpy.float64")
+        if size is None or dtype is None:
+            return ctx.default_return_type
+        return _ndarray_type(ctx, [max(size, 0) if isinstance(size, int) else size], dtype)
+    except Exception:
+        _swallowed(ctx, "window_function_hook")
         return ctx.default_return_type
