@@ -15,10 +15,12 @@ from typing import TYPE_CHECKING
 from mypy.types import AnyType, Type, TypeOfAny, TypeVarId, TypeVarLikeType, TypeVarType
 
 from ._errors import _swallowed
-from ._forms import _AnyForm, _DivForm, _LinForm, _MonoForm, _PolyForm, _as_view, _eval_form, _format_poly
-from ._forms import _form_names as _names_in_form
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
+from ._forms import _eval_form
 from ._state import STATE
-from ._unknowns import _unknown_names
+from ._unknowns import _fresh_unknown, _unknown_names
 from mypy.types import (
     CallableType, Instance, TupleType, TypeAliasType, UnionType, UnpackType, get_proper_type,
 )
@@ -120,7 +122,7 @@ _EXPR_PREFIX = "__numty_expr__."
 # false proof, which is safe and never a false error.
 
 
-def _form_from_fullname(fullname: str) -> _AnyForm | None:
+def _form_from_fullname(fullname: str) -> PolyForm | None:
     """Parse the canonical form embedded in an expr fullname (issue #42).
 
     A type deserialized from mypy's cache has no entry in the
@@ -145,7 +147,7 @@ def _form_from_fullname(fullname: str) -> _AnyForm | None:
     return form
 
 
-def _form_of(d: int | Type) -> _AnyForm | None:
+def _form_of(d: int | Type) -> PolyForm | None:
     """Canonical form of a dim var: registry first, fullname fallback."""
     if not isinstance(d, TypeVarType):
         return None
@@ -195,73 +197,37 @@ def _short_var(fullname: str) -> str:
     return _unknown_names.get(fullname) or fullname.rsplit(".", 1)[-1]
 
 
-def _mono_str(form: _MonoForm) -> str:
-    """Readable product: H*D, 2*M*N, 6, 0."""
-    if form.coeff == 0:
-        return "0"
-    if not form.vars:
-        return str(form.coeff)
-    body = "*".join(_short_var(v) for v in form.vars)
-    if form.coeff == 1:
-        return body
-    if form.coeff == -1:
-        return f"-{body}"
-    return f"{form.coeff}*{body}"
-
-
-def _resolve_dim(d: int | Type, ns: str | None = None) -> _AnyForm | None:
+def _resolve_dim(d: int | Type, ns: str | None = None) -> PolyForm | None:
     """Canonical form of a dim: ints and TypeVars (expressions included).
 
-    Plain TypeVars read as single-term linears, so N and N*1 compare
-    equal; anything else is unresolvable. Seen variables are remembered
+    A plain TypeVar reads as the form of its one name, so N and N*1
+    compare equal; anything else is unresolvable. Seen variables are remembered
     namespaced ((ns, fullname)) so materialization can return the real
     object for the current function; last-wins, not first-wins (#43).
     """
     if isinstance(d, int):
-        return _LinForm((), d)
+        return _sf.const(d)
     if isinstance(d, TypeVarType):
         form = _form_of(d)
         if form is not None:
             return form
         key_ns = ns if ns is not None else _normalize_ns(getattr(getattr(d, "id", None), "namespace", "") or "")
         _seen_vars[(key_ns, d.fullname)] = d
-        return _LinForm(((d.fullname, 1),), 0)
+        return _sf.atom(d.fullname)
     return None
 
 
-def _expr_str(form: _AnyForm) -> str:
-    """Readable dim formula: 2*N+3, N-1, (N+1)//2, N//2+1, H*D, M*N+M."""
-    form = _as_view(form)
-    if isinstance(form, _PolyForm):
-        return _format_poly(form, _short_var)
-    if isinstance(form, _MonoForm):
-        return _mono_str(form)
-    if isinstance(form, _DivForm):
-        inner = _expr_str(form.inner)
-        compound = len(form.inner.coeffs) + (form.inner.const != 0) > 1
-        out = f"({inner})" if compound else inner
-        out += f"//{form.div}"
-        if form.plus:
-            out += f"{form.plus:+d}"
-        return out
-    parts = []
-    for fullname, coeff in form.coeffs:
-        # Unknowns carry a display name (?U@line); their fullname is an
-        # internal site key that must never reach a message.
-        short = _unknown_names.get(fullname) or fullname.rsplit(".", 1)[-1]
-        if coeff == 1:
-            parts.append(short)
-        elif coeff == -1:
-            parts.append(f"-{short}")
-        else:
-            parts.append(f"{coeff}*{short}")
-    if form.const or not parts:
-        parts.append(str(form.const))
-    return "+".join(parts).replace("+-", "-")
+def _expr_str(form: PolyForm) -> str:
+    """Readable dim formula: 2*N+3, N-1, (N+1)//2, N//2+1, H*D, M*N+M.
+
+    Unknowns print by their display name (?U@line); their fullname is an
+    internal site key that must never reach a message.
+    """
+    return _sf.format_form(form, _short_var)
 
 
 def _expr_var(
-    ctx: FunctionContext | MethodContext | AttributeContext, op: str, index: int, form: _AnyForm
+    ctx: FunctionContext | MethodContext | AttributeContext, op: str, index: int, form: PolyForm
 ) -> TypeVarType:
     """Mint (or reuse) the variable denoting a dim expression (issue #32).
 
@@ -276,7 +242,6 @@ def _expr_var(
     # `op`/`index` only disambiguate the call site for debugging; identity
     # comes from the form itself.
     _ = op, index
-    form = _as_view(form)
     tree = getattr(ctx.api, "tree", None)
     _ = getattr(tree, "fullname", "") or ""
     line = ctx.context.line
@@ -300,12 +265,12 @@ def _expr_var(
     )
     # Remember current-scope constituents so a later diff of this inferred
     # expr finds its own M (concat N -> N+1 -> diff -> N roundtrip).
-    if isinstance(form, (_LinForm, _PolyForm)) and _names_in_form(form):
+    if _sf.names(form):
         try:
             current = _current_scope_vars(ctx)
             consts = {
                 (_ns_of_ctx(ctx), fullname_c): current[fullname_c]
-                for fullname_c in _names_in_form(form)
+                for fullname_c in _sf.names(form)
                 if fullname_c in current
             }
             if consts:
@@ -320,27 +285,25 @@ def _materialize_dim(
     ctx: FunctionContext | MethodContext | AttributeContext,
     op: str,
     index: int,
-    form: _AnyForm,
+    form: PolyForm,
     prefer: int | Type | None = None,
 ) -> int | Type:
     """A dim for a canonical form: int, the real variable, or a fresh var.
 
     A form that is just one known variable returns that variable's own
     object (so N*2/2 checks as F64[N], not as a lookalike); anything else
-    mints a formula-named variable.
+    mints a formula-named variable. A form of more terms than shaperules
+    keeps (`forms.MAX_TERMS`, a product of many sums) is a fresh unknown.
     """
-    form = _as_view(form)
-    if isinstance(form, _LinForm) and not form.coeffs:
-        return form.const
+    if len(form.terms) > _sf.MAX_TERMS:
+        return _fresh_unknown(ctx, op, index)
+    value = _sf.as_constant(form)
+    if value is not None:
+        return value
     if prefer is not None and _resolve_dim(prefer) == form:
         return prefer
-    if (
-        isinstance(form, _LinForm)
-        and len(form.coeffs) == 1
-        and form.coeffs[0][1] == 1
-        and form.const == 0
-    ):
-        want = form.coeffs[0][0]
+    want = _sf.as_name(form)
+    if want is not None:
         # Issue #146: the process-wide `_expr_constituents`/`_seen_vars`
         # registries hold whichever module was checked first, so a stale
         # entry (another scope's object for the same fullname) must never
@@ -419,12 +382,8 @@ def _iter_tvarlikes(
 def _form_names(tv: TypeVarLikeType) -> set[str]:
     """Fullnames a size names: its own, or for a formula (`N+1`) the names in it."""
     form = _form_of(tv) if isinstance(tv, TypeVarType) else None
-    if isinstance(form, _LinForm):
-        return {name for name, _ in form.coeffs}
-    if isinstance(form, _DivForm):
-        return {name for name, _ in form.inner.coeffs}
-    if isinstance(form, _MonoForm):
-        return set(form.vars)
+    if form is not None:
+        return set(_sf.names(form))
     return {tv.fullname}
 
 

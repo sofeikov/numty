@@ -14,7 +14,7 @@ from ._exprs import (
     _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_of, _implicit_scope_vars,
     _iter_tvarlikes, _normalize_ns, _seen_vars,
 )
-from ._forms import _LinForm, _form_never_size
+from shaperules import forms as _sf
 from ._state import STATE
 from ._types import (
     INT_FULLNAME, _dim_eq, _dim_str, _dim_value,
@@ -302,7 +302,7 @@ def _fam_parse_dims(
         if isinstance(d, int) and d < 0:
             raise _FamFail(f"{head} dim {d} is negative; a size cannot be below 0")
         form = _form_of(d)
-        if form is not None and _form_never_size(form):
+        if form is not None and _sf.never_size(form):
             raise _FamFail(
                 f"{head} dim {_expr_str(form)} is negative for every size;"
                 " a size cannot be below 0"
@@ -642,7 +642,9 @@ def _fam_expr(
     coeffs = {k: v for k, v in coeffs.items() if v}
     if not coeffs:
         return const
-    form = _LinForm(tuple(sorted(coeffs.items())), const)
+    form = _sf.const(const)
+    for fullname, c in coeffs.items():
+        form = _sf.add(form, _sf.scale(_sf.atom(fullname), c))
     # Form-keyed identity shared with inferred expressions (_expr_var):
     # the same canonical form is the same variable everywhere, so an
     # inferred `N+1` is identical to an annotated `I64["N+1"]` and
@@ -1404,21 +1406,21 @@ def _index_recorded_exceeds(rec: int | Type, size: int | Type) -> bool:
     Position values run below the recorded size, so `arange(5)` on a
     size-22 axis is fine (5 < 22) while `searchsorted` positions on N+1
     over an N axis always overflow. Strictly below zero for every size
-    (`_form_never_size`), so the empty-axis edge (2*N vs N, equal at
+    (`forms.never_size`), so the empty-axis edge (2*N vs N, equal at
     N == 0) stays silent like every other check.
     """
     from numty_plugin import _resolve_dim
-    from ._forms import _form_has_unknown, _lin_add, _lin_scale
+    from ._forms import _form_has_unknown
     try:
         if isinstance(rec, int) and isinstance(size, int):
             return rec > size
         fa = _resolve_dim(rec)
         fb = _resolve_dim(size)
-        if not isinstance(fa, _LinForm) or not isinstance(fb, _LinForm):
+        if fa is None or fb is None:
             return False
         if _form_has_unknown(fa) or _form_has_unknown(fb):
             return False
-        return _form_never_size(_lin_add(fb, _lin_scale(fa, -1)))
+        return _sf.never_size(_sf.sub(fb, fa))
     except Exception:
         _swallowed(None, "_index_recorded_exceeds")
         return False
@@ -1445,7 +1447,7 @@ def _index_head(ctx: AnalyzeTypeContext, late_bound: set[str]) -> Type:
             if isinstance(d, int) and d < 0:
                 raise _FamFail(f"{head} dim {d} is negative; a size cannot be below 0")
             form = _form_of(d)
-            if form is not None and _form_never_size(form):
+            if form is not None and _sf.never_size(form):
                 raise _FamFail(
                     f"{head} dim {_expr_str(form)} is negative for every size;"
                     " a size cannot be below 0"

@@ -20,7 +20,10 @@ from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
     _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
-from ._forms import _AnyForm, _DivForm, _LinForm, _MonoForm, _form_has_unknown
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
+from ._forms import _form_has_unknown, _linear_coeffs
 from ._rules import (
     AnyDim, Known, Outcome, Refusal, Refused, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
     _normalized_axis, _rule_dims, _sr,
@@ -570,22 +573,16 @@ def _solve_reshape(
             old_total is not None and new_total is not None and old_total == new_total
         )
         if not totals_equal and old_vars != new_vars:
-            # Unrepresentable or monomial/div totals that are not proven
+            # Totals with a product or a division that are not proven
             # equal (issue #137): the request might be impossible
             # (N//2+1 vs N, (N+1)*M vs N*M when the per-dim proof misses)
             # but we cannot prove it, so bail to Any instead of tracking
-            # a precise impossible shape. Plain linear totals (N vs M)
-            # keep tracking — they hold by construction when legal.
-            # Verified equal totals (forms_equal) also keep tracking.
-            nonlin = (
-                old_form is None
-                or new_form is None
-                or isinstance(old_form, (_MonoForm, _DivForm))
-                or isinstance(new_form, (_MonoForm, _DivForm))
-                or old_total is None
-                or new_total is None
-                or isinstance(old_total, (_MonoForm, _DivForm))
-                or isinstance(new_total, (_MonoForm, _DivForm))
+            # a precise impossible shape. Linear totals (N vs M) keep
+            # tracking — they hold by construction when legal. Verified
+            # equal totals (forms_equal) also keep tracking.
+            nonlin = any(
+                form is None or _linear_coeffs(form) is None
+                for form in (old_form, new_form, old_total, new_total)
             )
             # An input with an unknown size (`p[k:k + 3]`, issue 333) can
             # be any total, so nothing makes the request impossible.
@@ -611,7 +608,7 @@ def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -
 
 def _reshape_inferred(
     dims_old: Sequence[int | Type], raw: Sequence[int | Type]
-) -> _AnyForm | None:
+) -> PolyForm | None:
     """The size -1 stands for, when the element count divides exactly, else None.
 
     `(N, 2)` into `(-1,)` is `2*N`; `(B, C, H, W)` into `(B, -1)` is
@@ -628,7 +625,7 @@ def _reshape_inferred(
         return None
     size = answer.value[list(raw).index(-1)]
     if isinstance(size, int):
-        return _LinForm((), size)
+        return _sf.const(size)
     if isinstance(size, AnyDim) or any("#" in name for name in _names(size)):
         # No exact quotient, or one over a size nothing is known of.
         return None

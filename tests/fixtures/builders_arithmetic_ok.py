@@ -26,7 +26,7 @@ def f(u: U8[M, N]) -> None:
     # A sum times a sum is a polynomial (shaperules 0.6).
     reveal_type(np.zeros(((u.shape[0] + 1) * (u.shape[1] + 1),)))  # R: (M*N+M+N+1,)
     reveal_type(np.zeros((2 * (u.shape[0] + 1) * (u.shape[1] + 1) // 2,)))  # R: (M*N+M+N+1,)
-    reveal_type(np.zeros(((u.shape[0] + 1) * (u.shape[1] + 1) // 2,)))  # R: (?U,) not exact
+    reveal_type(np.zeros(((u.shape[0] + 1) * (u.shape[1] + 1) // 2,)))  # R: ((M*N+M+N+1)//2,)
     rng = np.random.default_rng(0)
     reveal_type(rng.standard_normal(size=(u.shape[0] * u.shape[1], u.shape[0] + 1)))
     reveal_type(rng.normal(size=2 * u.shape[0]))

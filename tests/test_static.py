@@ -1773,7 +1773,7 @@ def test_builders_keep_arithmetic_sizes() -> None:
         25: f'"{nd.format("M-1, N//2", f64)}"',
         27: f'"{nd.format("M*N+M+N+1", f64)}"',
         28: f'"{nd.format("M*N+M+N+1", f64)}"',
-        29: f'"{nd.format("?U@29", f64)}"',
+        29: f'"{nd.format("(M*N+M+N+1)//2", f64)}"',
         31: f'"{nd.format("M*N, M+1", f64)}"',
         32: f'"{nd.format("2*M", f64)}"',
         33: f'"{nd.format("M+1, 2*N", i64)}"',
@@ -5090,6 +5090,9 @@ def test_inverse_real_ffts_have_2_m_minus_1_points() -> None:
     # points. irfft and hfft now give `2*K-2`; irfftn and irfft2 are
     # hooked (irfft on the last axis they transform, or its `s` entry);
     # a call that cannot be read keeps the dtype with an unknown shape.
+    # irfft of rfft (line 20) is 2*(K//2): K//2+1 points in, numpy's
+    # length for a round trip of K (was an unknown before the size
+    # algebra could scale a division).
     result = run_mypy(FIXTURES / "irfft_size.py")
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     assert reveals_by_line(result) == {
@@ -5097,7 +5100,7 @@ def test_inverse_real_ffts_have_2_m_minus_1_points() -> None:
         17: f'"{_ND}[tuple[2*N-2, K], {f32}]"',
         18: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
         19: f'"{_ND}[tuple[Any, ...], {_F64}]"',
-        20: f'"{_ND}[tuple[N, ?U@20], {_F64}]"',
+        20: f'"{_ND}[tuple[N, 2*(K//2)], {_F64}]"',
         21: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
         22: f'"{_ND}[tuple[2*N-2, K], {f32}]"',
         23: f'"{_ND}[tuple[Literal[5], Literal[6]], {_F64}]"',

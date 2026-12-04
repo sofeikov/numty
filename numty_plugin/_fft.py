@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
-from ._forms import _DivForm, _form_has_unknown
+from ._forms import _form_has_unknown
 from ._types import (
     NDARRAY_FULLNAME, _dim_add_const, _dim_div, _dim_mul_const, _has_unpack, _int_value, _ndarray_parts,
     _ndarray_type,
@@ -160,12 +160,12 @@ def _resizes(ctx: FunctionContext, name: str) -> bool:
 
 
 def _irfft_size(ctx: FunctionContext, op: str, index: int, m: int | Type) -> int | Type:
-    """2*(m-1) output points from m: `2*K-2` for a size, a fresh unknown where the algebra has no spelling."""
+    """2*(m-1) output points from m: `2*K-2` for a size, a fresh unknown for an unknown one."""
     from numty_plugin import _fresh_unknown, _resolve_dim
     if isinstance(m, int):
         return 2 * (m - 1)
     form = _resolve_dim(m)
-    if form is None or isinstance(form, _DivForm) or _form_has_unknown(form):
+    if form is None or _form_has_unknown(form):
         return _fresh_unknown(ctx, op, index)
     return _dim_add_const(ctx, op, index, _dim_mul_const(ctx, op, index, m, 2), -2)
 

@@ -37,7 +37,10 @@ from ._exprs import (
     _EXPR_PREFIX, _form_names, _form_of, _implicit_scope_vars, _iter_tvarlikes, _ns_of_ctx, _resolve_dim,
     _signature_names,
 )
-from ._forms import _LinForm, _form_has_unknown, _is_unknown_fullname
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
+from ._forms import _form_has_unknown, _is_unknown_fullname, _scaled_name
 from ._types import _OWN_NAME_OF, INT_FULLNAME, NDARRAY_FULLNAME
 from ._unknowns import _AST_REPEATED, _module_ast
 
@@ -444,38 +447,41 @@ def _formula_base(want: TypeVarType, have: Type, names: frozenset[str]) -> tuple
     is then the unknown, the literal less `c`, or the `int`.
     """
     form = _form_of(want)
-    if not isinstance(form, _LinForm) or len(form.coeffs) != 1 or form.coeffs[0][1] != 1:
+    named = None if form is None else _scaled_name(form)
+    if form is None or named is None or named[1] != 1:
         return None
-    name = form.coeffs[0][0]
+    name = named[0]
     if name not in names:
         return None
     if _is_dynamic_return_dim(have):
         return name, have
+    offset = _sf.constant(form)
     value = _literal_value(have)
     if value is not None:
-        return (name, _LinForm((), value - form.const)) if value >= form.const else None
+        return (name, _sf.const(value - offset)) if value >= offset else None
     have_form = _form_of(have) if isinstance(have, TypeVarType) else None
+    have_named = None if have_form is None else _scaled_name(have_form)
     if (
-        isinstance(have_form, _LinForm)
-        and len(have_form.coeffs) == 1
-        and have_form.coeffs[0][1] == 1
-        and _is_unknown_fullname(have_form.coeffs[0][0])
-        and have_form.const == form.const
+        have_form is not None
+        and have_named is not None
+        and have_named[1] == 1
+        and _is_unknown_fullname(have_named[0])
+        and _sf.constant(have_form) == offset
     ):
-        return name, _LinForm(((have_form.coeffs[0][0], 1),), 0)
+        return name, _sf.atom(have_named[0])
     return None
 
 
 def _size_key(dim: object) -> object:
     """`dim` for comparing sizes given to one free name: a literal or a variable as its form."""
-    if isinstance(dim, _LinForm):
+    if isinstance(dim, PolyForm):
         return dim
     if isinstance(dim, Type):
         value = _literal_value(dim)
         if value is not None:
-            return _LinForm((), value)
+            return _sf.const(value)
         if isinstance(dim, TypeVarType):
-            return _form_of(dim) or _LinForm(((dim.fullname, 1),), 0)
+            return _form_of(dim) or _sf.atom(dim.fullname)
     return dim
 
 

@@ -20,7 +20,10 @@ from ._types import (
     _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _names_enabled, _report_mask_names, _report_names,
     _rule_dim, _rule_size,
 )
-from ._forms import _DivForm, _forms_provably_ne, _LinForm
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
+from ._forms import _forms_provably_ne
 from ._dtypes import _NO_LOOP, _promote_many, _promote_strong, _promote_weak, _ufunc_dtype
 from ._types import (
     DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _dims_provably_ne, _distribute_solve,
@@ -980,11 +983,9 @@ def _inplace_never_fits(lhs_dims: list[int | Type], rhs_dims: list[int | Type]) 
 
 
 def _shift_form(form: object, k: int) -> object:
-    """`form + k` for a linear or floored-division form, else None."""
-    if isinstance(form, _LinForm):
-        return form._replace(const=form.const + k)
-    if isinstance(form, _DivForm):
-        return form._replace(plus=form.plus + k)
+    """`form + k` for a form, else None."""
+    if isinstance(form, PolyForm):
+        return _sf.add(form, _sf.const(k))
     return None
 
 

@@ -34,7 +34,10 @@ from ._errors import NUMTY_ANNOTATION, NUMTY_BROADCAST, _CANARY_BY_MODULE, _swal
 from ._errors import _checked_operand, _quiet_type
 from ._trace import _numty_strict
 from ._state import STATE
-from ._forms import _LinForm, _is_unknown_fullname
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
+from ._forms import _is_unknown_fullname
 from ._exprs import _EXPR_PREFIX, _LATE_PREFIXES, _expr_var, _form_of
 from ._unknowns import _fresh_unknown
 
@@ -1599,34 +1602,34 @@ def _subst_expr_dim(
     if not dim.fullname.startswith(_EXPR_PREFIX):
         return dim
     form = _form_of(dim)
-    if not isinstance(form, _LinForm):
+    if form is None:
         return None
-    const = form.const
-    coeffs: list[tuple[str, int]] = []
-    for name, coeff in form.coeffs:
+    values: dict[str, int | PolyForm] = {}
+    for name in _sf.names(form):
         if _is_unknown_fullname(name):
-            coeffs.append((name, coeff))
             continue
         actual = mapping.get(name)
         if actual is None:
             return None
         value = _dim_value(actual)
         if isinstance(value, int):
-            const += coeff * value
+            values[name] = value
         elif isinstance(value, TypeVarType):
-            coeffs.append((value.fullname, coeff))
+            values[name] = _form_of(value) or _sf.atom(value.fullname)
         else:
             return None
-    coeffs = [(n, c) for n, c in coeffs if c != 0]
-    if not coeffs:
-        return const
-    if len(coeffs) == 1 and coeffs[0][1] == 1 and const == 0:
+    result = _sf.substitute(form, values)
+    fixed = _sf.as_constant(result)
+    if fixed is not None:
+        return fixed
+    only = _sf.as_name(result)
+    if only is not None:
         # A single substituted var: return the real object, not a lookalike.
         for tp in mapping.values():
             proper = get_proper_type(tp)
-            if isinstance(proper, TypeVarType) and proper.fullname == coeffs[0][0]:
+            if isinstance(proper, TypeVarType) and proper.fullname == only:
                 return proper
-    return _expr_var(ctx, "attr", 0, _LinForm(tuple(sorted(coeffs)), const))
+    return _expr_var(ctx, "attr", 0, result)
 
 
 def _subst_attr_type(

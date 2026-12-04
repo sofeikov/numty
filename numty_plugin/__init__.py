@@ -32,10 +32,8 @@ from ._dtypes import (  # noqa: F401
     _WEAK_SCALARS, _datetime_string_kind, _promote_strong, _promote_weak,
 )
 from ._forms import (  # noqa: F401
-    _DivForm, _LinForm, _MonoForm, _PolyForm, _UNKNOWN_PREFIX, _as_view, _canon_div, _coeff_vars_to_form,
-    _eval_form, _poly, _view,
-    _form_has_unknown, _form_mul, _form_never_size, _form_to_coeff_vars, _forms_provably_ne,
-    _is_unknown_fullname, _lin_add, _lin_scale, _mono_normalize,
+    _UNKNOWN_PREFIX, _eval_form, _form_has_floor, _form_has_unknown, _forms_provably_ne, _is_unknown_fullname,
+    _linear_coeffs, _scaled_name,
 )
 from ._unknowns import (  # noqa: F401
     _fresh_mask_count, _fresh_unknown, _is_same_unknown, _unknown_display_name, _unknown_ids, _unknown_names,
@@ -43,7 +41,7 @@ from ._unknowns import (  # noqa: F401
 )
 from ._exprs import (  # noqa: F401
     _EXPR_PREFIX, _LATE_PREFIXES, _expr_constituents, _expr_forms, _expr_ids, _expr_str, _expr_var,
-    _form_from_fullname, _form_of, _implicit_scope_vars, _materialize_dim, _mono_str, _ns_of_ctx,
+    _form_from_fullname, _form_of, _implicit_scope_vars, _materialize_dim, _ns_of_ctx,
     _normalize_ns, _resolve_dim, _seen_vars, _short_var, _current_scope_vars, _iter_tvarlikes,
 )
 from ._casts import (  # noqa: F401
