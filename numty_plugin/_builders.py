@@ -738,8 +738,7 @@ _DTYPE_STRINGS = {name.removeprefix("numpy."): name for name in _DTYPE_INFO}
 
 
 def _scalar_ret_name(ret: Type) -> str | None:
-    """Concrete dtype name for a scalar-constructor return type (np.float32
-    is a stub function returning floating[_32Bit]), else None."""
+    """Concrete dtype name of a scalar type (np.float32() is floating[_32Bit]), else None."""
     proper = get_proper_type(ret)
     if not isinstance(proper, Instance):
         return None
@@ -818,6 +817,9 @@ def _named_dtype(ctx: FunctionContext | MethodContext) -> Type | None:
                 return proper
             if isinstance(element, Instance) and element.type.fullname in _DTYPE_INFO:
                 return _construct_dtype(ctx, element.type.fullname)
+            sized = _scalar_ret_name(element)  # dtype[floating[_32Bit]]: np.dtype(np.float32), x.dtype
+            if sized is not None:
+                return _construct_dtype(ctx, sized)
             if isinstance(element, Instance) and element.type.fullname in _DATETIME_FULLNAMES:
                 kind = "M" if element.type.fullname == "numpy.datetime64" else "m"
                 return _construct_datetime_dtype(ctx, kind)
@@ -939,11 +941,7 @@ def _like_types(ctx: FunctionContext, tp: Type) -> Type:
 
 
 def copy_function_hook(ctx: FunctionContext) -> Type:
-    """np.copy: same shape and dtype (issue #58).
-
-    Trivial keep-shape twin of the hooked method (m.copy() already
-    solved); previously fell back to Any and accepted any annotation.
-    """
+    """np.copy: same shape and dtype, as m.copy() (issue #58)."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type

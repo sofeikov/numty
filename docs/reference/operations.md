@@ -544,7 +544,8 @@ the same way: `rng.permutation(n)` is `(N,)` int64, and
 `rng.permutation(x.shape[1])` is the size of that axis. Tuple and list displays keep per-item precision. An explicit
 `dtype=` you name is used as-is when it resolves (a type such as `float`
 or `np.float64`, a scalar constructor such as `np.float32`, a string
-such as `"float64"`, or an `np.dtype`); anything exotic bails out
+such as `"float64"`, or an `np.dtype`, including the `.dtype` of a
+float32 or int32 array); anything exotic bails out
 instead of guessing. Builders, `arange` and conversions keep their shape
 under every spelling: `np.zeros(n + 1, np.float64)` is `(N+1,)` and
 `np.asarray(c, np.float64)` keeps `c`'s shape (issue 349).
