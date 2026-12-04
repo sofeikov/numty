@@ -94,7 +94,7 @@ from ._reductions import (
 )
 
 from ._fft import (
-    fft2_function_hook, fft_function_hook, fftn_function_hook, fftshift_function_hook,
+    fft2_function_hook, fft_function_hook, fftfreq_function_hook, fftn_function_hook, fftshift_function_hook,
     irfft_function_hook, rfft2_function_hook, rfft_function_hook, rfftn_function_hook,
 )
 from ._einsum import _einsum_signature_hook, einsum_function_hook
@@ -1841,6 +1841,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.fft._helper": {
             "fftshift": fftshift_function_hook,
             "ifftshift": fftshift_function_hook,
+            "fftfreq": fftfreq_function_hook,
+            "rfftfreq": partial(fftfreq_function_hook, op="rfftfreq"),
         },
         "numpy.lib._arraypad_impl": {"pad": pad_function_hook},
         "numpy.lib._index_tricks_impl": {"ix_": ix_function_hook},

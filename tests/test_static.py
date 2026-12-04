@@ -3847,6 +3847,25 @@ def test_window_functions_are_m_long() -> None:
     assert _run_fixture("window_sizes.py") == ["(4, 3) (0,) (4,)"]
 
 
+def test_fftfreq_and_rfftfreq_read_n() -> None:
+    # They took the stubs' `(int,)`: fftfreq(n) is now (n,) and
+    # rfftfreq(n) (n//2+1,), the size rfft gives an n-long axis. A plain
+    # `int` n and an array d keep the stubs' answer.
+    result = run_mypy(FIXTURES / "fftfreq_sizes.py")
+    c128 = "numpy.dtype[numpy.complex128]"
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[N], {_F64}]"',
+        14: f'"{_ND}[tuple[N], {_F64}]"',
+        15: f'"{_ND}[tuple[N//2+1], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[5]], {_F64}]"',
+        17: f'"{_ND}[tuple[int], {_F64}]"',
+        18: f'"{_ND}[Any, Any]"',
+        19: f'"{_ND}[tuple[N//2+1], {c128}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("fftfreq_sizes.py") == ["(5,) (9,)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

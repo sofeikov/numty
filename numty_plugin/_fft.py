@@ -21,9 +21,9 @@ if TYPE_CHECKING:
     from mypy.types import Type
 
 # Runtime-only imports for bodies that index node types at runtime.
-from mypy.types import Type
+from mypy.types import Instance, Type, get_proper_type
 from ._reshape import (
-    _construct_dtype, _int_or_none,
+    _construct_dtype, _formal_pair, _int_or_none, _is_plain_int,
 )
 from ._linalg import (
     _dtype_base,
@@ -31,6 +31,7 @@ from ._linalg import (
 from ._ops import (
     _fft_seq_arg,
 )
+from ._matrix import _size_arg
 
 def _complex_dtype(ctx: FunctionContext, dtype: Type) -> Type:
     """complex64 for float16/float32, else complex128 (issue #61)."""
@@ -385,3 +386,24 @@ def rfftn_function_hook(ctx: FunctionContext) -> Type:
         # call-overload error already fires; bail silently here.
         return ctx.default_return_type
     return _fftn_solve(ctx, "rfftn", pairs[0][0], axes, s, True)
+
+
+def fftfreq_function_hook(ctx: FunctionContext, op: str = "fftfreq") -> Type:
+    """np.fft.fftfreq(n, d): (n,); rfftfreq(n, d): (n//2+1,), in the stubs' dtype.
+
+    n is read like eye's N. A plain `int` n, an n below 1 (numpy raises)
+    and an array d (the stubs give d's shape) keep the stubs' answer.
+    """
+    pair = _formal_pair(ctx, "n")
+    d_pair = _formal_pair(ctx, "d")
+    default = get_proper_type(ctx.default_return_type)
+    if pair is None or not isinstance(default, Instance) or len(default.args) != 2:
+        return ctx.default_return_type
+    if d_pair is not None and _ndarray_parts(d_pair[0]) is not None:
+        return ctx.default_return_type
+    n = _size_arg(ctx, pair)
+    if n is None or _is_plain_int(n) or (isinstance(n, int) and n < 1):
+        return ctx.default_return_type
+    if op == "rfftfreq":
+        n = n // 2 + 1 if isinstance(n, int) else _rfft_size(ctx, op, 0, n)
+    return _ndarray_type(ctx, [n], default.args[1])
