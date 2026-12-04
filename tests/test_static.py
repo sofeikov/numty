@@ -4732,6 +4732,30 @@ def test_broadcast_shapes_is_the_broadcast_of_its_shapes() -> None:
     assert _run_fixture("broadcast_shapes.py") == ["(4, 2, 3)"]
 
 
+def test_packbits_and_unpackbits_count_bytes_and_bits() -> None:
+    # np.packbits and np.unpackbits were `tuple[Any, ...]` along an axis.
+    # packbits gives ceil(K/8) bytes, the size `b[:, ::8]` has, and
+    # unpackbits 8*K bits, or `count` of them; no axis flattens first.
+    result = run_mypy(FIXTURES / "packbits_shape.py")
+    u8 = "numpy.dtype[numpy.unsignedinteger[numpy._typing._nbit_base._8Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, (K+7)//8], {u8}]"',
+        15: f'"{_ND}[tuple[N, (K+7)//8], {u8}]"',
+        16: f'"{_ND}[tuple[(N+7)//8, K], {u8}]"',
+        17: f'"{_ND}[tuple[Literal[3], Literal[2]], {u8}]"',
+        18: f'"{_ND}[tuple[Literal[4]], {u8}]"',
+        19: f'"{_ND}[tuple[Any, ...], {u8}]"',
+        20: f'"{_ND}[tuple[8*N, K], {u8}]"',
+        21: f'"{_ND}[tuple[N, Literal[5]], {u8}]"',
+        22: f'"{_ND}[tuple[N, 8*K-3], {u8}]"',
+        23: f'"{_ND}[tuple[8*K*N], {u8}]"',
+        24: f'"{_ND}[tuple[Literal[46]], {u8}]"',
+        25: f'"{_ND}[tuple[Any, ...], {u8}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("packbits_shape.py") == ["(3, 2) (4,) (46,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

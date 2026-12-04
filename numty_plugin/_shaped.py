@@ -3,7 +3,8 @@ np.unravel_index, np.ravel_multi_index, np.lexsort, np.sort_complex,
 np.diag_indices and np.tril_indices/triu_indices: arrays whose shape is
 read from a shape or size argument, as np.zeros reads one, or from the
 sizes of the inputs; np.unstack, a tuple of one array per entry of an
-axis; np.shape, the tuple `.shape` gives.
+axis; np.shape, the tuple `.shape` gives; np.packbits and np.unpackbits,
+eight bits to a byte along an axis.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -11,10 +12,14 @@ _LAYERS).
 from __future__ import annotations
 
 from mypy.plugin import AttributeContext, FunctionContext
-from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, get_proper_type
+from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._errors import _swallowed
-from ._types import NDARRAY_FULLNAME, _dim_eq, _int_value, _ndarray_parts, _ndarray_type, shape_attribute_hook
+from ._rules import AnyDim, Known, _names, _sr
+from ._types import (
+    NDARRAY_FULLNAME, _dim_add_const, _dim_eq, _dim_mul_const, _dim_value, _int_value, _ndarray_parts, _ndarray_type,
+    _rule_size, shape_attribute_hook,
+)
 from ._reshape import (
     _all_positionals_expanded, _construct_dtype, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
     _normalize_axis,
@@ -447,4 +452,94 @@ def unstack_function_hook(ctx: FunctionContext) -> Type:
         return fallback
     except Exception:
         _swallowed(ctx, "unstack_function_hook")
+        return ctx.default_return_type
+
+
+def _bytes_for_bits(ctx: FunctionContext, op: str, index: int, size: int | Type) -> int | Type | None:
+    """ceil(size / 8), the bytes that hold `size` bits.
+
+    That is the length of `range(0, size, 8)`, so shaperules' slice rule
+    spells it as `x[::8]` has it: `(K+7)//8`, the same variable.
+    """
+    from numty_plugin import _materialize_dim
+    if isinstance(size, int):
+        return -(-size // 8)
+    answer = _sr.slice_length(_rule_size(size, {}), slice(None, None, 8))
+    if not isinstance(answer, Known):
+        return None
+    length = answer.value
+    if isinstance(length, int):
+        return length
+    if isinstance(length, AnyDim) or any("#" in name for name in _names(length)):
+        return None
+    return _materialize_dim(ctx, op, index, length)
+
+
+def _bits_for_bytes(ctx: FunctionContext, op: str, index: int, size: int | Type) -> int | Type | None:
+    """8 * size bits, or `count` of them: a negative count drops that many from the end.
+
+    A count that is a size (`count=x.shape[1]`) is that size.
+    """
+    count_pair = _formal_pair(ctx, "count")
+    if count_pair is not None and not _is_none_type(count_pair[0]):
+        count = _int_value(count_pair[0])
+        if count is None:
+            named = _dim_value(count_pair[0])
+            return named if isinstance(named, TypeVarType) else None
+        if count >= 0:
+            return count
+        bits = _dim_add_const(ctx, op, index, _dim_mul_const(ctx, op, index, size, 8), count)
+        return None if isinstance(bits, int) and bits < 0 else bits
+    return _dim_mul_const(ctx, op, index, size, 8)
+
+
+def _bits_solve(ctx: FunctionContext, op: str) -> Type:
+    """np.packbits / np.unpackbits: the size along `axis` in bytes / bits, as uint8.
+
+    No axis flattens first, as numpy does. packbits takes integer or bool
+    input and unpackbits uint8; other input, an axis that is not a
+    literal in range, and a size the algebra cannot spell keep the stubs'
+    answer (a report would fail each of the stubs' overloads).
+    """
+    pack = op == "packbits"
+    # `a` is positional-only in the stubs, so it has no formal name.
+    parts = _ndarray_parts(ctx.arg_types[0][0]) if ctx.arg_types and len(ctx.arg_types[0]) == 1 else None
+    if parts is None:
+        return ctx.default_return_type
+    dims, dtype = list(parts[0]), parts[1]
+    if (_dtype_base(dtype) not in ("b", "i", "u")) if pack else (_dtype_fullname(dtype) != "numpy.uint8"):
+        return ctx.default_return_type
+    axis_pair = _formal_pair(ctx, "axis")
+    if axis_pair is None or _is_none_type(axis_pair[0]):
+        total = _flatten_total_dim(ctx, dims, op)
+        if total is None:
+            return ctx.default_return_type
+        dims, target = [total], 0
+    else:
+        axis = _int_value(axis_pair[0])
+        normalized = None if axis is None else _normalize_axis(axis, len(dims))
+        if normalized is None:
+            return ctx.default_return_type
+        target = normalized
+    size = (_bytes_for_bits if pack else _bits_for_bytes)(ctx, op, target, dims[target])
+    uint8 = _construct_dtype(ctx, "numpy.uint8")
+    if size is None or uint8 is None:
+        return ctx.default_return_type
+    dims[target] = size
+    return _ndarray_type(ctx, dims, uint8)
+
+
+def packbits_function_hook(ctx: FunctionContext) -> Type:
+    try:
+        return _bits_solve(ctx, "packbits")
+    except Exception:
+        _swallowed(ctx, "packbits_function_hook")
+        return ctx.default_return_type
+
+
+def unpackbits_function_hook(ctx: FunctionContext) -> Type:
+    try:
+        return _bits_solve(ctx, "unpackbits")
+    except Exception:
+        _swallowed(ctx, "unpackbits_function_hook")
         return ctx.default_return_type

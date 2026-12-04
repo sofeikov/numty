@@ -263,7 +263,12 @@ with its dtype, `np.delete` with one integer index removes one entry
 mask gives `?U`), `split` returns a list of equal parts (`?U` for
 uneven index splits), and `vsplit`, `hsplit` and `dsplit` split along
 axis 0, 1 (0 for a vector) and 2; negative counts and uneven divisions
-error.
+error. `np.packbits(b, axis=1)` of `(N, K)` is `(N, (K+7)//8)` uint8, the
+size `b[:, ::8]` has, and `np.unpackbits(u, axis=1)` is `(N, 8*K)`, or
+`count` bits (`count=-3` drops three: `8*K-3`; `count=b.shape[1]` is
+`K`). Without `axis` both flatten first. Other dtypes than numpy takes
+(integer or bool for `packbits`, uint8 for `unpackbits`) and an axis
+that is not a literal keep the stubs' answer.
 
 ## Selection
 

@@ -70,9 +70,9 @@ from ._interp import (
 )
 from ._shaped import (
     diag_indices_from_function_hook, diag_indices_function_hook, indices_function_hook, lexsort_function_hook,
-    meshgrid_function_hook, ravel_multi_index_function_hook, resize_function_hook, shape_function_hook,
-    sort_complex_function_hook, tril_indices_from_function_hook, tril_indices_function_hook,
-    unravel_index_function_hook, unstack_function_hook, window_function_hook,
+    meshgrid_function_hook, packbits_function_hook, ravel_multi_index_function_hook, resize_function_hook,
+    shape_function_hook, sort_complex_function_hook, tril_indices_from_function_hook, tril_indices_function_hook,
+    unpackbits_function_hook, unravel_index_function_hook, unstack_function_hook, window_function_hook,
 )
 from ._poly import (
     polyadd_function_hook, polyder_function_hook, polyfit_function_hook, polyint_function_hook, polyval_function_hook,
@@ -154,6 +154,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy._core.multiarray": {
             "bincount": bincount_function_hook,
+            "packbits": packbits_function_hook,
+            "unpackbits": unpackbits_function_hook,
             "arange": arange_function_hook,
             "array": asarray_function_hook,
             "asanyarray": asarray_function_hook,
