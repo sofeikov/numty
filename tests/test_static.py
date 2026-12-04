@@ -3784,6 +3784,31 @@ def test_resize_and_indices_read_their_shape() -> None:
     assert _run_fixture("resize_indices.py") == ["(4, 3) float32 (2, 4, 3) (0,)"]
 
 
+def test_module_random_samplers_solve_as_randomstate() -> None:
+    # np.random.normal & co are the global RandomState's bound methods,
+    # but only rand/randn were hooked: the rest kept the stubs'
+    # `(Any, ...)`, and parameters that cannot broadcast were silent.
+    result = run_mypy(FIXTURES / "module_random_samplers.py")
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"',
+        15: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"',
+        16: f'"{_ND}[tuple[N], {_F64}]"',
+        17: f'"{_ND}[tuple[N], {_F64}]"',
+        18: f'"{_ND}[tuple[N], {i64}]"',
+        19: f'"{_ND}[tuple[K], {i64}]"',
+        20: f'"{_ND}[tuple[N, K], {_F64}]"',
+        21: f'"{_ND}[tuple[N], {intp}]"',
+        22: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        23: '"float"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [24], result.stdout
+    assert "normal parameters cannot broadcast" in errors[24][0], result.stdout
+    assert _run_fixture("module_random_samplers.py") == ["(4, 3) (3,)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

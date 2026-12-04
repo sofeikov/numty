@@ -1032,7 +1032,7 @@ RNG_METHODS = (
 )
 
 
-def _parse_size_arg(ctx: MethodContext) -> list[int | Type] | str | None:
+def _parse_size_arg(ctx: FunctionContext | MethodContext) -> list[int | Type] | str | None:
     """A sampler's size=: 'absent'/'none' as _parse_axis_arg, else builder dims."""
     pair = _formal_pair(ctx, "size")
     if pair is None:
@@ -1050,7 +1050,7 @@ def _parse_size_arg(ctx: MethodContext) -> list[int | Type] | str | None:
     return dims
 
 
-def _rng_vector_draws(ctx: MethodContext, op: str) -> Type:
+def _rng_vector_draws(ctx: FunctionContext | MethodContext, op: str) -> Type:
     """dirichlet / multinomial / multivariate_normal: `(*size, N)` (issue 412).
 
     `N` is the length of the vector argument; no size is one draw,
@@ -1099,7 +1099,7 @@ def _stub_array_dtype(tp: Type) -> Type | None:
 _RNG_NON_PARAMS = frozenset({"size", "dtype", "out", "method"})
 
 
-def _rng_param_shape(ctx: MethodContext, op: str) -> list[int | Type] | None:
+def _rng_param_shape(ctx: FunctionContext | MethodContext, op: str) -> list[int | Type] | None:
     """The broadcast shape of a sampler's array parameters, for a call with no size=.
 
     numpy draws one value per element of that shape (`rng.normal(mu, 1.0)`
@@ -1133,7 +1133,7 @@ def _rng_param_shape(ctx: MethodContext, op: str) -> list[int | Type] | None:
     return shape
 
 
-def _rng_unsized(ctx: MethodContext, op: str, dtype: Type | None) -> Type:
+def _rng_unsized(ctx: FunctionContext | MethodContext, op: str, dtype: Type | None) -> Type:
     """A sampler called with no size=: the parameters' broadcast shape in `dtype`."""
     shape = _rng_param_shape(ctx, op)
     if shape is None or dtype is None:
@@ -1141,7 +1141,7 @@ def _rng_unsized(ctx: MethodContext, op: str, dtype: Type | None) -> Type:
     return _ndarray_type(ctx, shape, dtype)
 
 
-def _rng_int_dtype(ctx: MethodContext) -> Type | None:
+def _rng_int_dtype(ctx: FunctionContext | MethodContext) -> Type | None:
     """An integer sampler's dtype with no size=: the array member of the stubs' answer.
 
     `Generator`'s stubs give `Any` there: its draws are int64.
@@ -1152,13 +1152,13 @@ def _rng_int_dtype(ctx: MethodContext) -> Type | None:
         dtype = _stub_array_dtype(member)
         if dtype is not None:
             return dtype
-    receiver = get_proper_type(ctx.type)
+    receiver = get_proper_type(ctx.type) if isinstance(ctx, MethodContext) else None
     if isinstance(receiver, Instance) and receiver.type.fullname == "numpy.random._generator.Generator":
         return _construct_dtype(ctx, "numpy.int64")
     return None
 
 
-def rng_method_hook(ctx: MethodContext, op: str) -> Type:
+def rng_method_hook(ctx: FunctionContext | MethodContext, op: str) -> Type:
     if op in RNG_VECTOR_OPS:
         return _rng_vector_draws(ctx, op)
     if op in RNG_SIZED_FLOAT_OPS:

@@ -1958,6 +1958,9 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.random.mtrand": {
             "rand": legacy_rand_hook,
             "randn": legacy_rand_hook,
+            # np.random.normal & co are the global RandomState's methods
+            # (`integers` is Generator's alone).
+            **{op: partial(rng_method_hook, op=op) for op in sorted(RNG_METHODS - {"integers"})},
         },
         "numpy._core": {
             "moveaxis": moveaxis_function_hook,

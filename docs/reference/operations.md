@@ -391,7 +391,9 @@ one coefficient more than it has roots: `(k+1,)` for `(k,)` roots and
 `(n+1,)` for an `(n, n)` matrix, float32 for a float32 input and
 float64 for another real one; `np.roots` is
 `(?U,)` (leading and trailing zeros are dropped), complex or float as
-the stubs say. `Generator` random methods solve from `size=`; the integer
+the stubs say. `Generator` and `RandomState` random methods, and the
+module functions bound to the global `RandomState` (`np.random.normal`,
+`np.random.choice`, ...), solve from `size=`; the integer
 samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
 `negative_binomial`, `zipf`, `logseries`) keep the stubs' dtype. With no `size=`, a sampler
 draws one value per element of its parameters' broadcast shape
@@ -400,7 +402,7 @@ cannot broadcast are an error. The legacy `rand(d0, d1, ...)` and
 `randn(...)` (module and `RandomState`) take each positional as a size,
 as `np.zeros` does: `rs.rand(n, m)` with `n: N`, `m: M` is `(N, M)`; a
 plain `int` size keeps the stubs' answer, as in `size=`. The
-`permutation` method (`Generator` and `RandomState`) reads a scalar count
+`permutation` method (and `np.random.permutation`) reads a scalar count
 the same way: `rng.permutation(n)` is `(N,)` int64, and
 `rng.permutation(x.shape[1])` is the size of that axis. Tuple and list displays keep per-item precision. An explicit
 `dtype=` you name is used as-is when it resolves (a type such as `float`
