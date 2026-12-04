@@ -11,7 +11,7 @@ from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
-from ._dtypes import _DTYPE_INFO
+from ._dtypes import _DTYPE_INFO, _WEAK_DEFAULT
 from ._forms import _LinForm, _form_has_unknown, _lin_add
 from ._heads import _record_index_on
 
@@ -1845,12 +1845,22 @@ def _whole_arg_type(ctx: FunctionContext, tp: Type, expr: Expression | None) -> 
         return tp
 
 
+def _append_parts(ctx: FunctionContext, tp: Type) -> tuple[list[int | Type], Type] | None:
+    """An array's (dims, dtype); a scalar is a 0-d array of its default dtype (numpy: asarray)."""
+    parts = _ndarray_parts(tp)
+    if parts is not None:
+        return list(parts[0]), parts[1]
+    spec = _scalar_spec(tp)
+    dtype = None if spec is None else _construct_dtype(ctx, _WEAK_DEFAULT.get(spec[1], spec[1]))
+    return None if dtype is None else ([], dtype)
+
+
 def _append_types(
     ctx: FunctionContext, a: Type, b: Type, axis_pair: tuple[Type, Expression | None] | None
 ) -> Type:
     from numty_plugin import _fresh_unknown
-    parts_a = _ndarray_parts(a)
-    parts_b = _ndarray_parts(b)
+    parts_a = _append_parts(ctx, a)
+    parts_b = _append_parts(ctx, b)
     if parts_a is None or parts_b is None:
         return ctx.default_return_type
     dims_a, dtype_a = parts_a
@@ -1860,28 +1870,16 @@ def _append_types(
         return ctx.default_return_type
     axis_val = _int_or_none(axis_pair)
     if axis_val is None:
-        # axis=None: flatten and concat -> 1-D
-        # total = product(a) + product(b) if concrete, else unknown
-        if all(isinstance(d, int) for d in dims_a) and all(isinstance(d, int) for d in dims_b):
-            prod_a = 1
-            for d in dims_a:
-                assert isinstance(d, int)
-                prod_a *= d
-            prod_b = 1
-            for d in dims_b:
-                assert isinstance(d, int)
-                prod_b *= d
-            return _ndarray_type(ctx, [prod_a + prod_b], dtype)
-        return _ndarray_type(ctx, [_fresh_unknown(ctx, "append", 0)], dtype)
+        # axis=None ravels both: one axis of size(a) + size(b).
+        if _has_unpack(dims_a) or _has_unpack(dims_b):
+            return _ndarray_type(ctx, [_fresh_unknown(ctx, "append", 0)], dtype)
+        sizes = [_mul_dims(ctx, "append", 0, dims) for dims in (dims_a, dims_b)]
+        return _ndarray_type(ctx, [_dim_add2(ctx, "append", 0, *sizes)], dtype)
     if axis_val == "bail":
         return ctx.default_return_type
     assert isinstance(axis_val, int)
-    # axis specified: must be valid for both, ranks must match?
-    # Reuse concat logic: out dims same except axis summed
-    # For append, values can be 1-D? but we check ranks equal for simplicity, else bail to Any-like (unknown)
+    # With an axis numpy concatenates: one rank, the other axes equal.
     if len(dims_a) != len(dims_b):
-        # If ranks differ, numpy still allows? Actually append with axis requires same shape except axis.
-        # We'll bail if ranks differ.
         return ctx.default_return_type
     norm = _check_axis(ctx, "append axis", axis_val, dims_a)
     if norm is None:

@@ -4970,6 +4970,24 @@ def test_insert_at_one_index_adds_the_values_first_axis() -> None:
     assert _run_fixture("insert_one_index.py") == ["(5, 3) (3, 5)", "(3, 7) (5, 4)", "(13,) (9,)"]
 
 
+def test_append_without_an_axis_sums_the_two_sizes() -> None:
+    # np.append without an axis gave a fresh unknown for symbolic sizes
+    # and left a scalar value to the stubs; numpy ravels both, and a
+    # Python scalar is an array of its default dtype (float32 + 0.0 is float64).
+    result = run_mypy(FIXTURES / "append_flat.py")
+    nbit = "numpy._typing._nbit_base"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N+1], {_F64}]"',
+        15: f'"{_ND}[tuple[M+N], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[13]], {_F64}]"',
+        17: f'"{_ND}[tuple[Literal[4]], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[4]], numpy.dtype[numpy.floating[{nbit}._32Bit]]]"',
+        19: f'"{_ND}[tuple[Literal[4]], numpy.dtype[numpy.signedinteger[{nbit}._64Bit]]]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("append_flat.py") == ["(6,) (7,) (13,)", "float64 float32 int64"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
