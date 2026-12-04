@@ -711,7 +711,14 @@ def _linalg_cross_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
         return ctx.default_signature
 
 
-def _linalg_norm(ctx: FunctionContext) -> Type:
+def _linalg_norm(ctx: FunctionContext, op: str = "norm") -> Type:
+    """linalg.norm, matrix_norm (over the last two axes) and vector_norm.
+
+    vector_norm takes any ord over any axes (axis=None flattens every
+    rank). matrix_norm of rank below 2, a vector_norm axis out of range
+    and a string ord to vector_norm keep the stubs' answer without a
+    report, which would fail every overload candidate.
+    """
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
@@ -719,25 +726,33 @@ def _linalg_norm(ctx: FunctionContext) -> Type:
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
+    axis = "matrix" if op == "matrix_norm" else _parse_axis_arg(_formal_pair(ctx, "axis"))
     if axis is None:
         return ctx.default_return_type
     keepdims = _linalg_flag(ctx, "keepdims", False)
     if keepdims is None:
         return ctx.default_return_type
-    if axis in ("absent", "none"):
+    if axis == "matrix":
+        if len(dims) < 2:
+            return ctx.default_return_type
+        axes = [len(dims) - 2, len(dims) - 1]
+    elif axis in ("absent", "none"):
         axes = list(range(len(dims)))
     else:
         assert isinstance(axis, list)
         axes = []
         for ax in axis:
-            norm = _check_axis(ctx, "linalg.norm axis", ax, dims)
+            norm = _check_axis(ctx, "linalg.norm axis", ax, dims) if op == "norm" else _normalize_axis(ax, len(dims))
             if norm is None:
                 return ctx.default_return_type
             axes.append(norm)
         if len(set(axes)) != len(axes):
             return ctx.default_return_type
-    if not _norm_ord_fits(ctx, dims, len(axes)):
+    if op == "vector_norm":
+        order = _formal_pair(ctx, "ord")
+        if order is not None and _string_value(order[0]) is not None:
+            return ctx.default_return_type
+    elif op == "norm" and not _norm_ord_fits(ctx, dims, len(axes)):
         return ctx.default_return_type
     if keepdims:
         out_dims = [1 if i in axes else d for i, d in enumerate(dims)]
@@ -773,8 +788,8 @@ def linalg_function_hook(ctx: FunctionContext, op: str) -> Type:
         return _linalg_svd(ctx, op)
     if op == "lstsq":
         return _linalg_lstsq(ctx)
-    if op == "norm":
-        return _linalg_norm(ctx)
+    if op in ("norm", "matrix_norm", "vector_norm"):
+        return _linalg_norm(ctx, op)
     if op == "det":
         return _linalg_det(ctx)
     if op == "slogdet":
