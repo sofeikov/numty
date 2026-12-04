@@ -259,9 +259,11 @@ def _linalg_same_shape(ctx: FunctionContext, op: str) -> Type:
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
+    if len(dims) < 2 and op == "svdvals":
+        return ctx.default_return_type
     if len(dims) < 2:
         ctx.api.fail(
-            f"linalg.{op} requires a square (..., N, N) array, got shape "
+            f"linalg.svd requires a square (..., N, N) array, got shape "
             f"{_dims_str(dims)}",
             ctx.context,
             code=NUMTY_SHAPE,
@@ -363,9 +365,11 @@ def _linalg_eig(ctx: FunctionContext, op: str) -> Type:
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
+    if len(dims) < 2 and op == "svdvals":
+        return ctx.default_return_type
     if len(dims) < 2:
         ctx.api.fail(
-            f"linalg.{op} requires a square (..., M, M) array, got shape "
+            f"linalg.svd requires a square (..., M, M) array, got shape "
             f"{_dims_str(dims)}",
             ctx.context,
             code=NUMTY_SHAPE,
@@ -416,7 +420,13 @@ def _linalg_flag(ctx: FunctionContext, name: str, default: bool) -> bool | None:
     return _fold_flag(pair)
 
 
-def _linalg_svd(ctx: FunctionContext) -> Type:
+def _linalg_svd(ctx: FunctionContext, op: str = "svd") -> Type:
+    """linalg.svd, and linalg.svdvals, which is svd(a, compute_uv=False).
+
+    svdvals leaves an input of rank below 2 to the stubs without a
+    report: the hook runs per overload candidate, so a report would fail
+    each one and mypy would add an `[arg-type]` error against the first.
+    """
     from numty_plugin import _fresh_unknown
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -427,6 +437,8 @@ def _linalg_svd(ctx: FunctionContext) -> Type:
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
+    if len(dims) < 2 and op == "svdvals":
+        return ctx.default_return_type
     if len(dims) < 2:
         ctx.api.fail(
             f"linalg.svd requires at least 2 dimensions, got shape {_dims_str(dims)}",
@@ -438,7 +450,7 @@ def _linalg_svd(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
     rows, cols = dims[-2], dims[-1]
     full = _linalg_flag(ctx, "full_matrices", True)
-    compute_uv = _linalg_flag(ctx, "compute_uv", True)
+    compute_uv = False if op == "svdvals" else _linalg_flag(ctx, "compute_uv", True)
     if compute_uv is None:
         return ctx.default_return_type
     ks = _dtype_kind_size(dtype)
@@ -757,8 +769,8 @@ def linalg_function_hook(ctx: FunctionContext, op: str) -> Type:
         return _linalg_pinv(ctx)
     if op in ("eig", "eigh", "eigvals", "eigvalsh"):
         return _linalg_eig(ctx, op)
-    if op == "svd":
-        return _linalg_svd(ctx)
+    if op in ("svd", "svdvals"):
+        return _linalg_svd(ctx, op)
     if op == "lstsq":
         return _linalg_lstsq(ctx)
     if op == "norm":

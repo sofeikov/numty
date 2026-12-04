@@ -316,6 +316,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
                     "slogdet",
                     "solve",
                     "svd",
+                    "svdvals",
                     "tensorsolve",
                 )
             },
