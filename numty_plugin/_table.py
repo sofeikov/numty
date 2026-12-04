@@ -63,8 +63,8 @@ from ._fft import (
     irfft_function_hook, rfft2_function_hook, rfft_function_hook, rfftn_function_hook,
 )
 from ._interp import (
-    digitize_function_hook, histogram_bin_edges_function_hook, interp_function_hook, trapezoid_function_hook,
-    unwrap_function_hook,
+    digitize_function_hook, histogram_bin_edges_function_hook, interp_function_hook, piecewise_function_hook,
+    trapezoid_function_hook, unwrap_function_hook,
 )
 from ._shaped import (
     diag_indices_from_function_hook, diag_indices_function_hook, indices_function_hook, lexsort_function_hook,
@@ -235,6 +235,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "cov": cov_function_hook,
             "diag": diag_function_hook,
             "interp": interp_function_hook,
+            "piecewise": piecewise_function_hook,
             "diff": diff_function_hook,
             "flip": flip_function_hook,
             "gradient": gradient_function_hook,
