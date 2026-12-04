@@ -1,5 +1,5 @@
 """_matrix.py — square-matrix builders and readers on symbolic shapes:
-eye/identity, diag/diagonal (and linalg.diagonal/trace), outer, cov and
+eye/identity, diag/diagflat/diagonal (and linalg.diagonal/trace), outer, cov and
 corrcoef (issue #330), and linalg.multi_dot. Top-level
 imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS). A function-local facade import is used only for a monkeypatch
@@ -180,6 +180,26 @@ def diag_function_hook(ctx: FunctionContext) -> Type:
         return dist if dist is not None else _diag_member(ctx, pairs[0][0])
     except Exception:
         _swallowed(ctx, "diag_function_hook")
+        return ctx.default_return_type
+
+
+def diagflat_function_hook(ctx: FunctionContext) -> Type:
+    """np.diagflat(v, k=0): v flattened onto the k-th diagonal of a square.
+
+    (N, K) gives (N*K, N*K) and k=2 adds 2 to both sizes, in v's dtype.
+    A list and a non-literal k keep the stubs' answer.
+    """
+    try:
+        pairs = _all_positionals(ctx)
+        parts = _ndarray_parts(pairs[0][0]) if pairs else None
+        k = _offset(ctx, "k", 1)
+        total = None if parts is None or k is None else _flatten_total_dim(ctx, list(parts[0]), "diagflat")
+        if parts is None or k is None or total is None:
+            return ctx.default_return_type
+        size = total if k == 0 else _dim_add_const(ctx, "diagflat", 0, total, abs(k))
+        return _ndarray_type(ctx, [size, size], parts[1])
+    except Exception:
+        _swallowed(ctx, "diagflat_function_hook")
         return ctx.default_return_type
 
 
