@@ -198,7 +198,10 @@ not match its axes), `rot90` swaps dims on odd turns (equal axes error),
 `gradient` keeps the shape for one resolved axis, `convolve`/`correlate`
 compute full/valid/same lengths (empty operands error). The fft family tracks complex dtypes — `rfft` halves (`N//2+1`),
 `fftn`/`rfftn` apply `s` over `axes` with trailing alignment; bad axes and
-non-positive sizes error.
+non-positive sizes error. `fftfreq(n)` is `(n,)` and `rfftfreq(n)` is
+`(n//2+1,)`, the size `rfft` gives an `n`-long axis, so
+`np.fft.rfft(v) * np.fft.rfftfreq(len(v))` lines up; a plain `int` `n` or
+an array `d` keeps the stubs' answer.
 
 ## Data prep
 
