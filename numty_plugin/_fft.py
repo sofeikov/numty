@@ -6,8 +6,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE
+from ._forms import _DivForm, _form_has_unknown
 from ._types import (
-    _dim_div, _ndarray_parts, _ndarray_type,
+    NDARRAY_FULLNAME, _dim_add_const, _dim_div, _dim_mul_const, _ndarray_parts, _ndarray_type,
 )
 from ._reshape import (
     _check_axis, _all_positionals, _bound_args, _dims_str, _dtype_fullname,
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
     from mypy.types import Type
 
 # Runtime-only imports for bodies that index node types at runtime.
-from mypy.types import Instance, Type, get_proper_type
+from mypy.types import AnyType, Instance, Type, TypeOfAny, get_proper_type
 from ._reshape import (
     _construct_dtype, _formal_pair, _int_or_none, _is_plain_int,
 )
@@ -65,13 +66,54 @@ def fft_function_hook(ctx: FunctionContext) -> Type:
     return _ndarray_type(ctx, out, _complex_dtype(ctx, dtype))
 
 
+def _real_dtype(ctx: FunctionContext, dtype: Type) -> Type | None:
+    """The inverse real transforms' dtype: float32 for float32/complex64, float16 for float16, else float64."""
+    name = _dtype_fullname(dtype)
+    if name is None:
+        return None
+    if name == "numpy.float16":
+        real = "numpy.float16"
+    elif name in ("numpy.float32", "numpy.complex64"):
+        real = "numpy.float32"
+    else:
+        real = "numpy.float64"
+    return _construct_dtype(ctx, real)
+
+
+def _unshaped(ctx: FunctionContext) -> Type:
+    """The stubs' answer with an unknown shape.
+
+    The stubs keep the input's shape for the inverse real transforms,
+    which change the size of the last axis they transform, so a call the
+    hook cannot solve must not keep it.
+    """
+    default = get_proper_type(ctx.default_return_type)
+    if not isinstance(default, Instance) or default.type.fullname != NDARRAY_FULLNAME or len(default.args) != 2:
+        return ctx.default_return_type
+    shape = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+    return default.copy_modified(args=[shape, default.args[1]])
+
+
+def _irfft_size(ctx: FunctionContext, op: str, index: int, m: int | Type) -> int | Type:
+    """2*(m-1) output points from m: `2*K-2` for a size, a fresh unknown where the algebra has no spelling."""
+    from numty_plugin import _fresh_unknown, _resolve_dim
+    if isinstance(m, int):
+        return 2 * (m - 1)
+    form = _resolve_dim(m)
+    if form is None or isinstance(form, _DivForm) or _form_has_unknown(form):
+        return _fresh_unknown(ctx, op, index)
+    return _dim_add_const(ctx, op, index, _dim_mul_const(ctx, op, index, m, 2), -2)
+
+
 def irfft_function_hook(ctx: FunctionContext, op: str = "irfft") -> Type:
     """np.fft.irfft and np.fft.hfft: n points on the axis (default 2*(m-1)), real dtype.
 
     hfft is irfft of the conjugate. The stubs keep the input's shape and
     answer float64 whatever comes in. numpy returns float32 for
     float32/complex64 input and float16 for float16; everything else is
-    float64. A symbolic axis without n stays with the stubs.
+    float64. A size without n gives `2*K-2` (a fresh unknown where the
+    algebra cannot spell it); a call the hook cannot read keeps the
+    stubs' dtype with an unknown shape.
     """
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -82,7 +124,7 @@ def irfft_function_hook(ctx: FunctionContext, op: str = "irfft") -> Type:
     dims, dtype = parts
     parsed = _fft_axis_n(ctx)
     if parsed is None:
-        return ctx.default_return_type
+        return _unshaped(ctx)
     n, axis = parsed
     target = _check_axis(ctx, f"{op} axis", axis, dims)
     if target is None:
@@ -92,9 +134,7 @@ def irfft_function_hook(ctx: FunctionContext, op: str = "irfft") -> Type:
         out[target] = n
     else:
         m = out[target]
-        if not isinstance(m, int):
-            return ctx.default_return_type
-        if m < 2:
+        if isinstance(m, int) and m < 2:
             ctx.api.fail(
                 f"{op} of {m} point{'s' if m != 1 else ''} along axis {target} has no "
                 f"output points (2*(m-1) = 0); pass n= (shape {_dims_str(dims)})",
@@ -102,19 +142,10 @@ def irfft_function_hook(ctx: FunctionContext, op: str = "irfft") -> Type:
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        out[target] = 2 * (m - 1)
-    name = _dtype_fullname(dtype)
-    if name is None:
-        return ctx.default_return_type
-    if name == "numpy.float16":
-        real = "numpy.float16"
-    elif name in ("numpy.float32", "numpy.complex64"):
-        real = "numpy.float32"
-    else:
-        real = "numpy.float64"
-    built = _construct_dtype(ctx, real)
+        out[target] = _irfft_size(ctx, op, target, m)
+    built = _real_dtype(ctx, dtype)
     if built is None:
-        return ctx.default_return_type
+        return _unshaped(ctx)
     return _ndarray_type(ctx, out, built)
 
 
@@ -207,23 +238,29 @@ def _fftn_solve(
     axes: list[int | None] | None,
     s: list[int | None] | None,
     rfft: bool,
+    inverse: bool = False,
 ) -> Type:
-    """fftn/rfftn output shape: s resizes, the last listed axis halves for rfft.
+    """fftn/rfftn/irfftn output shape: s resizes, the last listed axis halves for rfft.
 
     axes=None with s aligns s to the trailing axes. Unlisted dims keep
     their size; None entries in s keep too. Duplicate axes bail: the
     runtime result follows application order, which has no static shape.
+    `inverse` (with rfft) is irfftn: the last listed axis has 2*(m-1)
+    points, or its s entry, in the real dtype.
     """
     parts = _ndarray_parts(arg)
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
     ndim = len(dims)
-    if rfft and _dtype_base(dtype) == "c":
+    if rfft and not inverse and _dtype_base(dtype) == "c":
         return _rfft_complex_input(ctx, op)
+    out_dtype = _real_dtype(ctx, dtype) if inverse else _complex_dtype(ctx, dtype)
+    if out_dtype is None:
+        return _unshaped(ctx)
     if s is None and axes is None:
         # Default axes: the last two for fft2/ifft2, every axis otherwise.
-        need = 2 if op in ("fft2", "rfft2") else 1 if rfft else 0
+        need = 2 if op in ("fft2", "rfft2", "irfft2") else 1 if rfft else 0
         if ndim < need:
             ctx.api.fail(
                 f"{op} needs at least {need} dimension{'s' if need > 1 else ''}, "
@@ -237,8 +274,13 @@ def _fftn_solve(
             return arg
         out = list(dims)
         if rfft and out:
-            out[-1] = _rfft_size(ctx, op, len(out) - 1, out[-1])
-        return _ndarray_type(ctx, out, _complex_dtype(ctx, dtype))
+            last, m = len(out) - 1, out[-1]
+            if inverse and isinstance(m, int) and m < 2:
+                # numpy's ValueError, unreported: a report fails each of
+                # the stubs' overloads ([type-var] noise).
+                return _unshaped(ctx)
+            out[-1] = _irfft_size(ctx, op, last, m) if inverse else _rfft_size(ctx, op, last, m)
+        return _ndarray_type(ctx, out, out_dtype)
     sizes: list[int | None]
     if axes is None:
         assert s is not None
@@ -301,8 +343,14 @@ def _fftn_solve(
         out[ax] = size
     if rfft and eff:
         last = eff[-1]
-        out[last] = _dim_div(ctx, op, last, out[last], 2, 1)
-    return _ndarray_type(ctx, out, _complex_dtype(ctx, dtype))
+        if not inverse:
+            out[last] = _dim_div(ctx, op, last, out[last], 2, 1)
+        elif sizes[-1] is None:
+            m = out[last]
+            if isinstance(m, int) and m < 2:
+                return _unshaped(ctx)
+            out[last] = _irfft_size(ctx, op, last, m)
+    return _ndarray_type(ctx, out, out_dtype)
 
 
 def fftn_function_hook(ctx: FunctionContext) -> Type:
@@ -387,6 +435,34 @@ def rfftn_function_hook(ctx: FunctionContext) -> Type:
         # call-overload error already fires; bail silently here.
         return ctx.default_return_type
     return _fftn_solve(ctx, "rfftn", pairs[0][0], axes, s, True)
+
+
+def irfftn_function_hook(ctx: FunctionContext) -> Type:
+    """np.fft.irfftn: the inverse of rfftn, 2*(m-1) points on the last axis it transforms."""
+    pairs = _all_positionals(ctx)
+    if not pairs:
+        return ctx.default_return_type
+    parsed = _fft_s_axes(ctx)
+    if parsed is None:
+        return _unshaped(ctx)
+    s, axes = parsed
+    if isinstance(s, str) or isinstance(axes, str):
+        return _unshaped(ctx)
+    return _fftn_solve(ctx, "irfftn", pairs[0][0], axes, s, True, inverse=True)
+
+
+def irfft2_function_hook(ctx: FunctionContext) -> Type:
+    """np.fft.irfft2: irfftn over the last two axes, no s (as rfft2)."""
+    pairs = _all_positionals(ctx)
+    if not pairs:
+        return ctx.default_return_type
+    parsed = _fft_s_axes(ctx)
+    if parsed is None:
+        return _unshaped(ctx)
+    s, axes = parsed
+    if isinstance(s, str) or isinstance(axes, str) or s is not None:
+        return _unshaped(ctx)
+    return _fftn_solve(ctx, "irfft2", pairs[0][0], axes, s, True, inverse=True)
 
 
 def fftfreq_function_hook(ctx: FunctionContext, op: str = "fftfreq") -> Type:
