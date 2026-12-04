@@ -4439,6 +4439,26 @@ def test_multi_dot_is_matmul_folded_over_its_arrays() -> None:
     assert _run_fixture("multi_dot_shape.py") == ["(2,)"]
 
 
+def test_choose_broadcasts_its_index_array_and_its_choices() -> None:
+    # np.choose was `Any` for numty arrays: the broadcast of `a` and every
+    # choice, in result_type of the choices with Python scalars weak, as
+    # numpy keeps them; an array of choices lists them on its first axis.
+    result = run_mypy(FIXTURES / "choose_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, K], {_F64}]"',
+        15: f'"{_ND}[tuple[N, K], {f32}]"',
+        16: f'"{_ND}[tuple[N, K], {_F64}]"',
+        17: f'"{_ND}[tuple[N, K], {f32}]"',
+        18: f'"{_ND}[tuple[N, K], {i64}]"',
+        19: f'"{_ND}[tuple[N, K], {_F64}]"',
+        20: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("choose_shape.py") == ["(2, 3) float32"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
