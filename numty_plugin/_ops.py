@@ -34,7 +34,7 @@ from ._matmul import (
     _matmul_promoted,
 )
 from ._reshape import (
-    _construct_dtype, _known_rank_parts, _mixed_parts,
+    _construct_dtype, _is_plain_int, _known_rank_parts, _mixed_parts,
 )
 from ._reshape import (
     _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only, _promote_all,
@@ -650,21 +650,29 @@ def _repeat_display_size(
 
 
 def _repeat_unknown(
-    ctx: FunctionContext | MethodContext, repeats: tuple[Type, Expression | None] | None, index: int
+    ctx: FunctionContext | MethodContext,
+    repeats: tuple[Type, Expression | None] | None,
+    index: int,
+    scaled: list[int | Type],
 ) -> int | Type:
     """The size along the repeated axis when the count is not a literal.
 
     An array of counts gives the sum of its values, which no shape can
     say: a plain `int`, a size that is not followed, so a declared name
     takes it at a `return` or an annotated local (`per_entry: F64[N] =
-    np.repeat(peak, lengths)`, issue #289). A scalar count is one
-    unknown multiple.
+    np.repeat(peak, lengths)`, issue #289). A scalar count that is a size
+    (`k: K`, `x.shape[1]`) multiplies the sizes it repeats (`scaled`), as
+    tile's reps do; any other scalar count is one unknown multiple.
     """
     from numty_plugin import _fresh_unknown
     try:
         parts = _ndarray_parts(repeats[0]) if repeats is not None else None
         if parts is not None and parts[0]:
             return ctx.api.named_generic_type("builtins.int", [])
+        if parts is None and repeats is not None and repeats[1] is not None:
+            count = _builder_fold_dim_expr(ctx, repeats[1], index)
+            if count is not None and not isinstance(count, int) and not _is_plain_int(count):
+                return _mul_dims(ctx, "repeat", index, [*scaled, count])
     except Exception:
         _swallowed(ctx, "_repeat_unknown")
     return _fresh_unknown(ctx, "repeat", index)
@@ -720,7 +728,7 @@ def repeat_function_hook(ctx: FunctionContext) -> Type:
             return _ndarray_type(
                 ctx, [_mul_dims(ctx, "repeat", 0, [*dims, count])], dtype
             )
-        return _ndarray_type(ctx, [_repeat_unknown(ctx, found_repeats, 0)], dtype)
+        return _ndarray_type(ctx, [_repeat_unknown(ctx, found_repeats, 0, dims)], dtype)
     target = _check_axis(ctx, "repeat axis", axis, dims, zero_d=True)
     if target is None:
         return ctx.default_return_type
@@ -728,14 +736,14 @@ def repeat_function_hook(ctx: FunctionContext) -> Type:
         # A 0-d input with axis 0/-1 repeats the scalar (issue #62).
         if isinstance(count, int):
             return _ndarray_type(ctx, [count], dtype)
-        return _ndarray_type(ctx, [_repeat_unknown(ctx, found_repeats, 0)], dtype)
+        return _ndarray_type(ctx, [_repeat_unknown(ctx, found_repeats, 0, dims)], dtype)
     out = list(dims)
     if isinstance(size, int):
         out[target] = size
     elif isinstance(count, int):
         out[target] = _dim_mul_const(ctx, "repeat", target, out[target], count)
     else:
-        out[target] = _repeat_unknown(ctx, found_repeats, target)
+        out[target] = _repeat_unknown(ctx, found_repeats, target, [out[target]])
     return _ndarray_type(ctx, out, dtype)
 
 
@@ -798,7 +806,7 @@ def repeat_method_hook(ctx: MethodContext) -> Type:
             return _ndarray_type(
                 ctx, [_mul_dims(ctx, "repeat", 0, [*dims, count])], dtype
             )
-        return _ndarray_type(ctx, [_repeat_unknown(ctx, repeats_pair, 0)], dtype)
+        return _ndarray_type(ctx, [_repeat_unknown(ctx, repeats_pair, 0, dims)], dtype)
     target = _check_axis(ctx, "repeat axis", axis, dims, zero_d=True)
     if target is None:
         return ctx.default_return_type
@@ -806,14 +814,14 @@ def repeat_method_hook(ctx: MethodContext) -> Type:
         # A 0-d input with axis 0/-1 repeats the scalar (issue #62).
         if isinstance(count, int):
             return _ndarray_type(ctx, [count], dtype)
-        return _ndarray_type(ctx, [_repeat_unknown(ctx, repeats_pair, 0)], dtype)
+        return _ndarray_type(ctx, [_repeat_unknown(ctx, repeats_pair, 0, dims)], dtype)
     out = list(dims)
     if isinstance(size, int):
         out[target] = size
     elif isinstance(count, int):
         out[target] = _dim_mul_const(ctx, "repeat", target, out[target], count)
     else:
-        out[target] = _repeat_unknown(ctx, repeats_pair, target)
+        out[target] = _repeat_unknown(ctx, repeats_pair, target, [out[target]])
     return _ndarray_type(ctx, out, dtype)
 
 

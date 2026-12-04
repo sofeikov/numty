@@ -1099,6 +1099,22 @@ def test_einsum_literal_one_label_broadcasts_against_a_size() -> None:
     assert "einsum label 'n' has conflicting sizes: 1 vs 3" in errors[22][0], errors
 
 
+def test_repeat_multiplies_by_a_named_count() -> None:
+    # As tile does (issue 418): a scalar count that is a size multiplies
+    # the repeated sizes, where it was a fresh unknown. An `int` count
+    # stays one.
+    result = run_mypy(FIXTURES / "repeat_named_count.py")
+    got = reveals_by_line(result)
+    assert got[14] == f'"{_ND}[tuple[K], {_F64}]"', result.stdout
+    assert got[15] == got[16] == f'"{_ND}[tuple[K*N], {_F64}]"', result.stdout
+    assert got[17] == f'"{_ND}[tuple[K*N, K], {_F64}]"', result.stdout
+    assert got[18] == f'"{_ND}[tuple[N, K*N], {_F64}]"', result.stdout
+    assert got[19].startswith(f'"{_ND}[tuple[?U@19]'), result.stdout
+    # `np.repeat(a, n)` of `(1,)` returned as `F64[K]` was refused (`?U`).
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("repeat_named_count.py") == ["(6, 3) (2, 6) (6,)"]
+
+
 def test_einsum_reads_an_operand_with_an_int_axis() -> None:
     # Issue 413: an operand with an `int` axis made the call `Any`, and a
     # conflict on another label was silent.

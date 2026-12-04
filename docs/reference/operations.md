@@ -198,7 +198,9 @@ non-positive sizes error.
 `tile` multiplies reps, `repeat` scales the axis
 (flattening to one dim for `axis=None`; a count list of several entries
 must have one per element and literal counts sum to the new size; an
-array of counts gives a plain `int`, a size that is not followed, and a
+array of counts gives a plain `int`, a size that is not followed; a
+scalar count that is a size multiplies, as a `tile` rep does, so
+`np.repeat(c, k)` of `(N,)` with `k: K` is `(K*N,)`, and any other
 scalar count that is not a literal gives `?U`), `pad`
 adds widths per axis (an `int` width gives `?U`: `np.pad(v, (0, k))` is
 `(?U,)`), `np.ravel` of an input whose total is not spelled is `(?U,)`
