@@ -3991,6 +3991,25 @@ def test_unravel_index_and_ravel_multi_index_shapes() -> None:
     assert _run_fixture("unravel_index_shapes.py") == ["[(4,), (4,)] 3", "(4,) (2, 3)"]
 
 
+def test_svdvals_is_svd_without_uv() -> None:
+    # np.linalg.svdvals was the stubs' `(Any, ...)`: it is svd's `s`,
+    # (..., ?K) for K = min(M, N) in the real dtype, exact for a square
+    # input. A 1-D input keeps the stubs' answer, with no report.
+    result = run_mypy(FIXTURES / "svdvals_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    got = {line: re.sub(r"\?U@\d+[a-z]?", "?U", note) for line, note in reveals_by_line(result).items()}
+    assert got == {
+        15: f'"{_ND}[tuple[?U], {_F64}]"',
+        16: f'"{_ND}[tuple[B, ?U], {f32}]"',
+        17: f'"{_ND}[tuple[N], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[3]], {_F64}]"',
+        19: f'"{_ND}[tuple[Literal[2]], {f32}]"',
+        20: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("svdvals_shape.py") == ["(3,) float32"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
