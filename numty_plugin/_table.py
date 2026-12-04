@@ -98,6 +98,10 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
     """
     by_module: dict[str, dict[str, Callable[[FunctionContext], Type]]] = {
         "numpy._core.einsumfunc": {"einsum": einsum_function_hook},
+        "numpy._core._asarray": {
+            # asanyarray with flags.
+            "require": asarray_function_hook,
+        },
         "numpy._core.fromnumeric": {
             "choose": choose_function_hook,
             "compress": compress_function_hook,
@@ -237,6 +241,8 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             **{op: partial(set_op_function_hook, op=op) for op in ("intersect1d", "setdiff1d", "setxor1d", "union1d")},
         },
         "numpy.lib._function_base_impl": {
+            # asarray with a finiteness check.
+            "asarray_chkfinite": asarray_function_hook,
             "digitize": digitize_function_hook,
             "meshgrid": meshgrid_function_hook,
             **dict.fromkeys(("bartlett", "blackman", "hamming", "hanning", "kaiser"), window_function_hook),
