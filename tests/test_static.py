@@ -3809,6 +3809,26 @@ def test_module_random_samplers_solve_as_randomstate() -> None:
     assert _run_fixture("module_random_samplers.py") == ["(4, 3) (3,)"]
 
 
+def test_randint_solves_its_size() -> None:
+    # randint was not among the samplers (`(Any, ...) | Any`): it is now
+    # one of the integer samplers, which keep the stubs' dtype.
+    result = run_mypy(FIXTURES / "randint_sizes.py")
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    i8 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._8Bit]]"
+    got = reveals_by_line(result)
+    assert got[15] == f'"{_ND}[tuple[N, Literal[3]], {intp}]"', result.stdout
+    assert got[16] == f'"{_ND}[tuple[N, K], {intp}]"', result.stdout
+    assert got[17] == f'"{_ND}[tuple[N], {i8}]"', result.stdout
+    assert got[18] == f'"{_ND}[tuple[N], {intp}]"', result.stdout
+    assert got[19] == '"int"', result.stdout
+    # A size= with a plain `int` stays with the stubs, as for the others.
+    assert got[20].startswith(f'"{_ND}[tuple[Any, ...]'), result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [21], result.stdout
+    assert "randint parameters cannot broadcast" in errors[21][0], result.stdout
+    assert _run_fixture("randint_sizes.py") == ["(4, 3) (3,)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

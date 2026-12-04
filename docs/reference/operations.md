@@ -395,7 +395,7 @@ the stubs say. `Generator` and `RandomState` random methods, and the
 module functions bound to the global `RandomState` (`np.random.normal`,
 `np.random.choice`, ...), solve from `size=`; the integer
 samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
-`negative_binomial`, `zipf`, `logseries`) keep the stubs' dtype. With no `size=`, a sampler
+`negative_binomial`, `zipf`, `logseries`, and `RandomState.randint`) keep the stubs' dtype. With no `size=`, a sampler
 draws one value per element of its parameters' broadcast shape
 (`rng.normal(mu, 1.0)` with `mu: F64[K]` is `(K,)`); parameters that
 cannot broadcast are an error. The legacy `rand(d0, d1, ...)` and
