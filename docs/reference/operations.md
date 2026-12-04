@@ -253,7 +253,9 @@ it is `(?U,)`), `np.ravel` of an input whose total is not spelled is `(?U,)`
 with its dtype, `np.delete` with one integer index removes one entry
 (`np.delete(X, j, axis=1)` of `(n, n)` is `(n, n-1)`; a list, slice or
 mask gives `?U`), `split` returns a list of equal parts (`?U` for
-uneven index splits); negative counts and uneven divisions error.
+uneven index splits), and `vsplit`, `hsplit` and `dsplit` split along
+axis 0, 1 (0 for a vector) and 2; negative counts and uneven divisions
+error.
 
 ## Selection
 

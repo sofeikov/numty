@@ -978,28 +978,29 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
     return _ndarray_type(ctx, out, dtype)
 
 
-def split_function_hook(ctx: FunctionContext) -> Type:
+def split_function_hook(ctx: FunctionContext, op: str = "split") -> Type:
+    """np.split, and vsplit/hsplit/dsplit: split along axis 0, 1 (0 for 1-D) and 2, from rank 2, 1 and 3."""
     pairs = _all_positionals(ctx)
     from numty_plugin import _fresh_unknown
     if not pairs:
         return ctx.default_return_type
     parts = _ndarray_parts(pairs[0][0])
-    if parts is None:
+    if parts is None or len(parts[0]) < {"vsplit": 2, "hsplit": 1, "dsplit": 3}.get(op, 0):
         return ctx.default_return_type
     dims, dtype = parts
-    found_axis = _hook_pair(ctx, "ary", "axis", 2)
+    found_axis = None if op != "split" else _hook_pair(ctx, "ary", "axis", 2)
     found_sections = _hook_pair(ctx, "ary", "indices_or_sections", 1)
     if found_axis == "incomplete" or found_sections == "incomplete":
         return ctx.default_return_type
     assert not isinstance(found_axis, str) and not isinstance(found_sections, str)
-    axis = 0
+    axis = {"vsplit": 0, "hsplit": int(len(dims) > 1), "dsplit": 2}.get(op, 0)
     if found_axis is not None:
         folded = _int_or_none(found_axis)
         if folded == "bail" or folded is None:
             return ctx.default_return_type
         assert isinstance(folded, int)
         axis = folded
-    target = _check_axis(ctx, "split axis", axis, dims)
+    target = _check_axis(ctx, f"{op} axis", axis, dims)
     if target is None:
         return ctx.default_return_type
     out = list(dims)
@@ -1009,7 +1010,7 @@ def split_function_hook(ctx: FunctionContext) -> Type:
     if isinstance(sections, int):
         if sections < 1:
             ctx.api.fail(
-                f"split sections must be positive, got {sections}",
+                f"{op} sections must be positive, got {sections}",
                 ctx.context,
                 code=NUMTY_SHAPE,
             )
@@ -1018,7 +1019,7 @@ def split_function_hook(ctx: FunctionContext) -> Type:
         if isinstance(dim, int):
             if dim % sections != 0:
                 ctx.api.fail(
-                    f"split cannot divide axis {target} of size {dim} into "
+                    f"{op} cannot divide axis {target} of size {dim} into "
                     f"{sections} equal sections (shape {_dims_str(dims)})",
                     ctx.context,
                     code=NUMTY_SHAPE,
@@ -1026,7 +1027,7 @@ def split_function_hook(ctx: FunctionContext) -> Type:
                 return ctx.default_return_type
             out[target] = dim // sections
         else:
-            out[target] = _dim_div(ctx, "split", target, dim, sections, 0)
+            out[target] = _dim_div(ctx, op, target, dim, sections, 0)
     elif sections == "bail":
         seq = _fft_seq_arg(found_sections)
         if seq == "bail" or isinstance(seq, str):
@@ -1036,15 +1037,15 @@ def split_function_hook(ctx: FunctionContext) -> Type:
                 isinstance(proper, Instance)
                 and proper.type.fullname == "builtins.int"
             ) or isinstance(proper, TypeVarType):
-                out[target] = _fresh_unknown(ctx, "split", target)
+                out[target] = _fresh_unknown(ctx, op, target)
             elif index_array is not None and len(index_array[0]) == 1:
                 # A 1-D array of split points, like a list of them
                 # (issue 283): each piece has an unknown size on the axis.
-                out[target] = _fresh_unknown(ctx, "split", target)
+                out[target] = _fresh_unknown(ctx, op, target)
             else:
                 return ctx.default_return_type
         else:
-            out[target] = _fresh_unknown(ctx, "split", target)
+            out[target] = _fresh_unknown(ctx, op, target)
     else:
         return ctx.default_return_type
     element = _ndarray_type(ctx, out, dtype)
