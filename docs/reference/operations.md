@@ -319,6 +319,10 @@ See [polars and numba](../guide/integrations.md).
 
 ## Elementwise, einsum, linalg, random
 
+An `einsum` operand with an `int` axis is read too: that label is `int`
+in the result (the literal, where it meets one), and the other labels are
+compared as usual.
+
 Operators and bare `np.*`
 ufuncs alike — broadcast shapes and promote dtypes. In-place ops
 (`+=`, `-=`, …) reuse the broadcast check and additionally require the
