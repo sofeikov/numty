@@ -458,7 +458,11 @@ float64 for another real one; `np.roots` is
 `(?U,)` (leading and trailing zeros are dropped), complex or float as
 the stubs say. `np.polyfit(x, y, deg)` is `(deg+1,)` float64, and
 `(deg+1, K)` for an `(M, K)` `y`; `np.polyval(p, x)` has the shape of
-`x` in the promoted dtype of `p` and `x`. `Generator` and `RandomState` random methods, and the
+`x` in the promoted dtype of `p` and `x`. `np.polyder(p, m)` has `m`
+coefficients fewer (`(N-m,)`, `(0,)` once `m` reaches a literal count)
+in `p`'s dtype promoted with int64, and `np.polyint(p, m)` has `m` more
+in float64 (complex128 for complex `p`); `m=0` gives `p` back.
+`Generator` and `RandomState` random methods, and the
 module functions bound to the global `RandomState` (`np.random.normal`,
 `np.random.choice`, ...), solve from `size=`; the integer
 samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
