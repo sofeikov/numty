@@ -116,7 +116,10 @@ answer.
 `nansum`, `nanmean`, `nanargmin`, …), `average` (1-D weights must match
 the averaged axis; `weights: F64[N] | None` is checked on its array
 member, and named sizes that differ are `numty-names`), `diff` (concrete lengths subtract, bad axes and
-negative orders error; `ediff1d` flattens first, so `(N,)` gives `(N-1,)`),
+negative orders error; `prepend=` and `append=` are joined on first, so each
+adds its length along the axis, one for a scalar, and the dtype is promoted
+as `concatenate` promotes it, with a Python scalar in its default dtype;
+`ediff1d` flattens first, so `(N,)` gives `(N-1,)`),
 `cumsum`/`cumprod` (shape-preserving; `cumulative_sum` and `cumulative_prod`
 likewise, with one more along the axis for `include_initial=True`), `trapezoid` (drops `axis`, -1 by
 default; integer and bool samples give float64, and an array `x` of
