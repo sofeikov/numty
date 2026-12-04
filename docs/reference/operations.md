@@ -108,7 +108,8 @@ answer.
 `nansum`, `nanmean`, `nanargmin`, …), `average` (1-D weights must match
 the averaged axis; `weights: F64[N] | None` is checked on its array
 member, and named sizes that differ are `numty-names`), `diff` (concrete lengths subtract, bad axes and
-negative orders error), `cumsum`/`cumprod` (shape-preserving).
+negative orders error; `ediff1d` flattens first, so `(N,)` gives `(N-1,)`),
+`cumsum`/`cumprod` (shape-preserving).
 
 What each reduction refuses is read from
 [shaperules](https://github.com/sofeikov/shaperules) by the reduction's

@@ -3919,6 +3919,24 @@ def test_polyfit_and_polyval_shapes() -> None:
     assert _run_fixture("polyfit_polyval.py") == ["(3, 2) (6,) float64"]
 
 
+def test_ediff1d_is_size_minus_one() -> None:
+    # np.ediff1d was `ndarray[Any, Any]`: it is the flattened size minus
+    # one (clamped at 0) in the input's dtype. to_begin=/to_end= and a
+    # bool input (numpy refuses to subtract bools) keep the stubs' answer.
+    result = run_mypy(FIXTURES / "ediff1d_size.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        13: f'"{_ND}[tuple[N-1], {_F64}]"',
+        14: f'"{_ND}[tuple[N-1], {f32}]"',
+        15: f'"{_ND}[tuple[Literal[5]], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[0]], {_F64}]"',
+        17: f'"{_ND}[Any, Any]"',
+        18: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("ediff1d_size.py") == ["(4,) (5,) (0,)"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

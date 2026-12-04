@@ -89,7 +89,7 @@ from ._reshape import (
 from ._reductions import (
     allany_method_hook, allany_function_hook, reduction_method_hook, ufunc_method_hook,
     arg_method_hook, arg_function_hook, rng_method_hook, legacy_rand_hook, RNG_METHODS, percentile_function_hook,
-    reduction_function_hook, average_function_hook, cumsum_function_hook, cumsum_method_hook,
+    reduction_function_hook, average_function_hook, cumsum_function_hook, cumsum_method_hook, ediff1d_function_hook,
     ravel_method_hook, flatten_method_hook, ravel_function_hook, diff_function_hook,
 )
 
@@ -1848,6 +1848,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.lib._arraypad_impl": {"pad": pad_function_hook},
         "numpy.lib._index_tricks_impl": {"ix_": ix_function_hook},
         "numpy.lib._arraysetops_impl": {
+            "ediff1d": ediff1d_function_hook,
             "isin": isin_function_hook,
             "unique": unique_function_hook,
             **{op: partial(set_op_function_hook, op=op) for op in ("intersect1d", "setdiff1d", "setxor1d", "union1d")},
@@ -1877,9 +1878,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy.lib._histograms_impl": {"histogram": histogram_function_hook},
         "numpy.lib._polynomial_impl": {
-            "poly": poly_function_hook,
-            "polyfit": polyfit_function_hook,
-            "polyval": polyval_function_hook,
+            "poly": poly_function_hook, "polyfit": polyfit_function_hook, "polyval": polyval_function_hook,
             "roots": roots_function_hook,
         },
         "numpy.lib._nanfunctions_impl": {
