@@ -1018,7 +1018,7 @@ RNG_SIZED_FLOAT_OPS = frozenset({
 # Integer samplers: `size` once a size is given, in the stubs' dtype
 # (int64 for Generator, the platform long for RandomState).
 RNG_SIZED_INT_OPS = frozenset({
-    "binomial", "geometric", "hypergeometric", "logseries", "negative_binomial", "poisson", "zipf",
+    "binomial", "geometric", "hypergeometric", "logseries", "negative_binomial", "poisson", "randint", "zipf",
 })
 # Samplers of one vector a draw: the vector argument, and the dtype.
 RNG_VECTOR_OPS = {
@@ -1176,7 +1176,8 @@ def rng_method_hook(ctx: FunctionContext | MethodContext, op: str) -> Type:
         size = _parse_size_arg(ctx)
         if isinstance(size, str):
             return _rng_unsized(ctx, op, _rng_int_dtype(ctx))
-        dtype = _stub_array_dtype(ctx.default_return_type)
+        # randint's stubs answer `ndarray | Any` for a size=: the array member.
+        dtype = _rng_int_dtype(ctx)
         if size is None or dtype is None:
             return ctx.default_return_type
         return _ndarray_type(ctx, size, dtype)
