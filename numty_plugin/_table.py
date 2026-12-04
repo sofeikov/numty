@@ -75,6 +75,7 @@ from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook
 from ._indexing import (
     extract_function_hook, flatnonzero_mask_hook, take_along_axis_function_hook, take_function_hook,
+    unique_values_function_hook,
 )
 
 
@@ -224,6 +225,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "ediff1d": ediff1d_function_hook,
             "isin": isin_function_hook,
             "unique": unique_function_hook,
+            "unique_values": unique_values_function_hook,
             **{op: partial(set_op_function_hook, op=op) for op in ("intersect1d", "setdiff1d", "setxor1d", "union1d")},
         },
         "numpy.lib._function_base_impl": {

@@ -4291,6 +4291,23 @@ def test_i0_keeps_the_shape_typed_as_sinc() -> None:
     assert _run_fixture("i0_shape.py") == ["float64 float32 (2, 3)"]
 
 
+def test_unique_values_is_unique() -> None:
+    # np.unique_values was `Any` for numty arrays: (?U,) in x's dtype, as
+    # np.unique(x) gives.
+    result = run_mypy(FIXTURES / "unique_values_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    i32 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit]]"
+    i16 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._16Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[?U@14], {_F64}]"',
+        15: f'"{_ND}[tuple[?U@15], {f32}]"',
+        16: f'"{_ND}[tuple[?U@16], {i32}]"',
+        17: f'"{_ND}[tuple[?U@17], {i16}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("unique_values_shape.py") == ["(3,) int16"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
