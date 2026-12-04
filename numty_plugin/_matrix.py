@@ -285,6 +285,19 @@ def outer_function_hook(ctx: FunctionContext) -> Type:
     return _matmul_promoted(ctx, [size_a, size_b], dtype_a, dtype_b)
 
 
+def linalg_outer_function_hook(ctx: FunctionContext) -> Type:
+    """np.linalg.outer(x1, x2): (n, m) for two vectors, as np.outer gives.
+
+    numpy raises for any other rank (np.outer ravels instead), so those
+    keep the stubs' answer.
+    """
+    pair = _two_arrays(ctx)
+    parts = None if pair is None else (_ndarray_parts(pair[0]), _ndarray_parts(pair[1]))
+    if parts is None or parts[0] is None or parts[1] is None or len(parts[0][0]) != 1 or len(parts[1][0]) != 1:
+        return ctx.default_return_type
+    return outer_function_hook(ctx)
+
+
 def vander_function_hook(ctx: FunctionContext) -> Type:
     """np.vander(x, N=None): (len(x), N), N defaulting to len(x).
 
