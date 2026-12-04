@@ -4202,6 +4202,27 @@ def test_unwrap_keeps_the_shape() -> None:
     assert _run_fixture("unwrap_shape.py") == ["(2, 3) float64 float32"]
 
 
+def test_sort_complex_keeps_the_shape_as_complex() -> None:
+    # np.sort_complex was `Any` for numty arrays of real dtypes: a's shape,
+    # complex64 for int8, int16, uint8 and uint16, complex128 for the other
+    # real dtypes. A complex `a` keeps its dtype, as the stubs had it.
+    result = run_mypy(FIXTURES / "sort_complex_shape.py")
+    c128 = "numpy.dtype[numpy.complex128]"
+    c64 = "numpy.dtype[numpy.complexfloating[numpy._typing._nbit_base._32Bit, numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        22: f'"{_ND}[tuple[N, K], {c128}]"',
+        23: f'"{_ND}[tuple[N], {c128}]"',
+        24: f'"{_ND}[tuple[N], {c64}]"',
+        25: f'"{_ND}[tuple[N, K], {c64}]"',
+        26: f'"{_ND}[tuple[N], {c128}]"',
+        27: f'"{_ND}[tuple[N], {c128}]"',
+        28: f'"{_ND}[tuple[N], {c64}]"',
+        29: f'"{_ND}[tuple[Literal[2], Literal[3]], {c128}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("sort_complex_shape.py") == ["(2, 3) complex64 complex128"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout

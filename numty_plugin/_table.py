@@ -66,8 +66,8 @@ from ._interp import (
 )
 from ._shaped import (
     diag_indices_from_function_hook, diag_indices_function_hook, indices_function_hook, lexsort_function_hook,
-    meshgrid_function_hook, ravel_multi_index_function_hook, resize_function_hook, tril_indices_from_function_hook,
-    tril_indices_function_hook, unravel_index_function_hook, window_function_hook,
+    meshgrid_function_hook, ravel_multi_index_function_hook, resize_function_hook, sort_complex_function_hook,
+    tril_indices_from_function_hook, tril_indices_function_hook, unravel_index_function_hook, window_function_hook,
 )
 from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook
@@ -246,6 +246,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "sinc": partial(ufunc_function_hook, like="sin", integers="numpy.float64"),
             "trapezoid": trapezoid_function_hook,
             "unwrap": unwrap_function_hook,
+            "sort_complex": sort_complex_function_hook,
         },
         "numpy.lib._histograms_impl": {
             "histogram": histogram_function_hook,

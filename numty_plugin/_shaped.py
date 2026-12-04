@@ -1,7 +1,8 @@
 """_shaped.py — np.resize, np.indices, np.meshgrid, the window functions,
-np.unravel_index, np.ravel_multi_index, np.lexsort, np.diag_indices and
-np.tril_indices/triu_indices: arrays whose shape is read from a shape or size
-argument, as np.zeros reads one, or from the sizes of the inputs.
+np.unravel_index, np.ravel_multi_index, np.lexsort, np.sort_complex,
+np.diag_indices and np.tril_indices/triu_indices: arrays whose shape is
+read from a shape or size argument, as np.zeros reads one, or from the
+sizes of the inputs.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -13,7 +14,9 @@ from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAn
 
 from ._errors import _swallowed
 from ._types import NDARRAY_FULLNAME, _dim_eq, _int_value, _ndarray_parts, _ndarray_type
-from ._reshape import _all_positionals_expanded, _construct_dtype, _fold_flag, _formal_pair, _is_none_type
+from ._reshape import (
+    _all_positionals_expanded, _construct_dtype, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
+)
 from ._builders import _builder_shape
 from ._linalg import _dtype_base, _string_value
 from ._reductions import _flatten_total_dim
@@ -250,6 +253,41 @@ def lexsort_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type if dims is None else _ndarray_type(ctx, dims, default.args[1])
     except Exception:
         _swallowed(ctx, "lexsort_function_hook")
+        return ctx.default_return_type
+
+
+_TO_COMPLEX64 = frozenset(f"numpy.{name}" for name in ("int8", "int16", "uint8", "uint16"))
+_TO_COMPLEX128 = frozenset(
+    f"numpy.{name}" for name in ("bool", "int32", "int64", "uint32", "uint64", "float16", "float32", "float64")
+)
+
+
+def sort_complex_function_hook(ctx: FunctionContext) -> Type:
+    """np.sort_complex(a): a's shape, sorted along the last axis, as complex.
+
+    A complex64 or complex128 `a` keeps its dtype. numpy turns int8,
+    int16, uint8 and uint16 into complex64 and the other real dtypes
+    (float32 included) into complex128. A 0-d `a` (numpy raises) and a
+    long double keep the stubs' answer.
+    """
+    try:
+        pair = _formal_pair(ctx, "a")
+        parts = None if pair is None else _ndarray_parts(pair[0])
+        if parts is None or not parts[0]:
+            return ctx.default_return_type
+        dims, dtype = list(parts[0]), parts[1]
+        name = _dtype_fullname(dtype)
+        if name in ("numpy.complex64", "numpy.complex128"):
+            return _ndarray_type(ctx, dims, dtype)
+        if name in _TO_COMPLEX64:
+            out = _construct_dtype(ctx, "numpy.complex64")
+        elif name in _TO_COMPLEX128:
+            out = _construct_dtype(ctx, "numpy.complex128")
+        else:
+            return ctx.default_return_type
+        return ctx.default_return_type if out is None else _ndarray_type(ctx, dims, out)
+    except Exception:
+        _swallowed(ctx, "sort_complex_function_hook")
         return ctx.default_return_type
 
 
