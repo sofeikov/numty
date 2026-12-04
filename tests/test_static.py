@@ -5467,6 +5467,25 @@ def test_samplers_with_a_size_have_that_shape() -> None:
     assert _run_fixture("rng_sized_samplers.py") == ["(2, 3)"]
 
 
+def test_integer_samplers_with_a_size_have_that_shape() -> None:
+    # Issue 412: poisson, binomial and the other integer samplers ignored
+    # `size=`. The dtype is the stubs': int64 for Generator, the platform
+    # long for RandomState.
+    result = run_mypy(FIXTURES / "rng_int_samplers.py")
+    got = reveals_by_line(result)
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]]"
+    assert f"numpy.ndarray[tuple[N, M], {i64}" in got[14], result.stdout
+    assert f"numpy.ndarray[tuple[N], {i64}" in got[15], result.stdout
+    assert f"numpy.ndarray[tuple[Literal[4]], {i64}" in got[16], result.stdout
+    assert "numpy.ndarray[tuple[N, Literal[3]], numpy.dtype[numpy.signedinteger[" in got[17], result.stdout
+    # No size: one draw, the stubs' answer.
+    assert got[18].endswith('"int"'), result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [22], errors
+    assert '"ndarray[tuple[M, N], dtype[float64]]"' in errors[22][0], errors
+    assert _run_fixture("rng_int_samplers.py") == ["(2, 3)"]
+
+
 def test_r_with_one_item() -> None:
     # Issue 412: `np.r_[[a[0], a[1]]]` and `np.r_[x]` were `Any`: only a
     # tuple of items was read.

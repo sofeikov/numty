@@ -370,7 +370,9 @@ one coefficient more than it has roots: `(k+1,)` for `(k,)` roots and
 `(n+1,)` for an `(n, n)` matrix, float32 for a float32 input and
 float64 for another real one; `np.roots` is
 `(?U,)` (leading and trailing zeros are dropped), complex or float as
-the stubs say. `Generator` random methods solve from `size=`. Tuple and list displays keep per-item precision. An explicit
+the stubs say. `Generator` random methods solve from `size=`; the integer
+samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
+`negative_binomial`, `zipf`, `logseries`) keep the stubs' dtype. Tuple and list displays keep per-item precision. An explicit
 `dtype=` you name is used as-is when it resolves (a type such as `float`
 or `np.float64`, a scalar constructor such as `np.float32`, a string
 such as `"float64"`, or an `np.dtype`); anything exotic bails out

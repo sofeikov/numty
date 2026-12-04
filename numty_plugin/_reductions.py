@@ -1015,13 +1015,21 @@ RNG_SIZED_FLOAT_OPS = frozenset({
     "noncentral_chisquare", "pareto", "power", "rayleigh", "standard_cauchy", "standard_exponential",
     "standard_gamma", "standard_t", "triangular", "vonmises", "wald", "weibull",
 })
+# Integer samplers: `size` once a size is given, in the stubs' dtype
+# (int64 for Generator, the platform long for RandomState).
+RNG_SIZED_INT_OPS = frozenset({
+    "binomial", "geometric", "hypergeometric", "logseries", "negative_binomial", "poisson", "zipf",
+})
 # Samplers of one vector a draw: the vector argument, and the dtype.
 RNG_VECTOR_OPS = {
     "dirichlet": ("alpha", "numpy.float64"),
     "multinomial": ("pvals", "numpy.int64"),
     "multivariate_normal": ("mean", "numpy.float64"),
 }
-RNG_METHODS = RNG_FLOAT_OPS | RNG_SIZED_FLOAT_OPS | set(RNG_VECTOR_OPS) | {"integers", "choice", "permutation"}
+RNG_METHODS = (
+    RNG_FLOAT_OPS | RNG_SIZED_FLOAT_OPS | RNG_SIZED_INT_OPS | set(RNG_VECTOR_OPS)
+    | {"integers", "choice", "permutation"}
+)
 
 
 def _parse_size_arg(ctx: MethodContext) -> list[int | Type] | str | None:
@@ -1079,6 +1087,14 @@ def _rng_vector_draws(ctx: MethodContext, op: str) -> Type:
     return _ndarray_type(ctx, [*(size if isinstance(size, list) else []), n], dtype)
 
 
+def _stub_array_dtype(tp: Type) -> Type | None:
+    """The dtype of the stubs' answer when it is one ndarray, else None."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance) and proper.type.fullname == "numpy.ndarray" and len(proper.args) == 2:
+        return proper.args[1]
+    return None
+
+
 def rng_method_hook(ctx: MethodContext, op: str) -> Type:
     if op in RNG_VECTOR_OPS:
         return _rng_vector_draws(ctx, op)
@@ -1087,6 +1103,12 @@ def rng_method_hook(ctx: MethodContext, op: str) -> Type:
         dtype = _construct_dtype(ctx, "numpy.float64")
         # A dtype= (float32 for the standard ones) is the stubs' to answer.
         if not isinstance(size, list) or dtype is None or _explicit_dtype(ctx):
+            return ctx.default_return_type
+        return _ndarray_type(ctx, size, dtype)
+    if op in RNG_SIZED_INT_OPS:
+        size = _parse_size_arg(ctx)
+        dtype = _stub_array_dtype(ctx.default_return_type)
+        if not isinstance(size, list) or dtype is None:
             return ctx.default_return_type
         return _ndarray_type(ctx, size, dtype)
     if op in RNG_FLOAT_OPS:
