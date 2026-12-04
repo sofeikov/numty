@@ -5459,8 +5459,10 @@ def test_samplers_with_a_size_have_that_shape() -> None:
     assert f"numpy.ndarray[tuple[M], {f64}" in got[14], result.stdout
     assert f"numpy.ndarray[tuple[Literal[2], Literal[3]], {f64}" in got[16], result.stdout
     assert f"numpy.ndarray[tuple[N], {f64}" in got[17], result.stdout
-    # A dtype= and a call with no size are left to the stubs.
-    assert "tuple[Any, ...]" in got[19] and got[20].endswith('"Any"'), result.stdout
+    # A dtype= is left to the stubs; with no size the draw has the
+    # parameter's shape.
+    assert "tuple[Any, ...]" in got[19], result.stdout
+    assert f"numpy.ndarray[tuple[N], {f64}" in got[20], result.stdout
     errors = _errors_by_line(result)
     assert sorted(errors) == [22], errors
     assert all(e.endswith("[numty-names]") for e in errors[22]), errors
@@ -5484,6 +5486,31 @@ def test_integer_samplers_with_a_size_have_that_shape() -> None:
     assert sorted(errors) == [22], errors
     assert '"ndarray[tuple[M, N], dtype[float64]]"' in errors[22][0], errors
     assert _run_fixture("rng_int_samplers.py") == ["(2, 3)"]
+
+
+def test_samplers_with_no_size_have_the_parameters_shape() -> None:
+    # Issue 412: `rs.poisson(lam)` and `rng.normal(mu, 1.0)` with array
+    # parameters were `Any`: numpy draws one value per element of the
+    # parameters' broadcast shape.
+    result = run_mypy(FIXTURES / "rng_unsized_samplers.py")
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert f"numpy.ndarray[tuple[M], {f64}" in got[14], result.stdout
+    assert f"numpy.ndarray[tuple[K, M], {f64}" in got[15], result.stdout
+    assert f"numpy.ndarray[tuple[M], {f64}" in got[16], result.stdout
+    assert "numpy.ndarray[tuple[M], numpy.dtype[numpy.signedinteger[" in got[17], result.stdout
+    assert "numpy.ndarray[tuple[M], numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]]" in got[18]
+    # Scalar parameters are one draw, and a list is left to the stubs.
+    assert got[19].endswith('"float"'), result.stdout
+    assert "tuple[Any, ...]" in got[20], result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21, 25], errors
+    assert errors[21][0].endswith(
+        "normal parameters cannot broadcast: broadcast shapes disagree at trailing axis 0: 3 vs 4 "
+        "(shapes (3,) vs (4,))  [numty-broadcast]"
+    ), errors
+    assert '"ndarray[tuple[M], dtype[float64]]"' in errors[25][0], errors
+    assert _run_fixture("rng_unsized_samplers.py") == ["(2, 3)", "(4,)"]
 
 
 def test_r_with_one_item() -> None:

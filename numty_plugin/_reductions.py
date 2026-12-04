@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from mypy.nodes import AssignmentStmt, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, StarExpr, TupleExpr, Var
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import (
-    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnpackType,
+    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnionType, UnpackType,
     get_proper_type,
 )
 
@@ -1095,6 +1095,69 @@ def _stub_array_dtype(tp: Type) -> Type | None:
     return None
 
 
+# Formals of a sampler that are not parameters of its distribution.
+_RNG_NON_PARAMS = frozenset({"size", "dtype", "out", "method"})
+
+
+def _rng_param_shape(ctx: MethodContext, op: str) -> list[int | Type] | None:
+    """The broadcast shape of a sampler's array parameters, for a call with no size=.
+
+    numpy draws one value per element of that shape (`rng.normal(mu, 1.0)`
+    with `mu: F64[K]` is `(K,)`). None when no parameter is an array (one
+    draw: the stubs' scalar), when one is neither an array nor a scalar
+    (a list), or when the shapes cannot broadcast (after the error).
+    """
+    from numty_plugin import _broadcast_result
+
+    shape: list[int | Type] | None = None
+    for name, types in zip(ctx.callee_arg_names, ctx.arg_types):
+        if name in _RNG_NON_PARAMS or not types:
+            continue
+        if len(types) != 1:
+            return None
+        parts = _ndarray_parts(types[0])
+        if parts is None:
+            if _scalar_key(types[0]) is None:
+                return None
+            continue
+        if shape is None:
+            shape = list(parts[0])
+            continue
+        out, cause = _broadcast_result(shape, list(parts[0]), ctx)
+        if cause is not None:
+            ctx.api.fail(f"{op} parameters cannot broadcast: {cause}", ctx.context, code=NUMTY_BROADCAST)
+            return None
+        if out is None:
+            return None
+        shape = out
+    return shape
+
+
+def _rng_unsized(ctx: MethodContext, op: str, dtype: Type | None) -> Type:
+    """A sampler called with no size=: the parameters' broadcast shape in `dtype`."""
+    shape = _rng_param_shape(ctx, op)
+    if shape is None or dtype is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, shape, dtype)
+
+
+def _rng_int_dtype(ctx: MethodContext) -> Type | None:
+    """An integer sampler's dtype with no size=: the array member of the stubs' answer.
+
+    `Generator`'s stubs give `Any` there: its draws are int64.
+    """
+    proper = get_proper_type(ctx.default_return_type)
+    members = proper.items if isinstance(proper, UnionType) else [proper]
+    for member in members:
+        dtype = _stub_array_dtype(member)
+        if dtype is not None:
+            return dtype
+    receiver = get_proper_type(ctx.type)
+    if isinstance(receiver, Instance) and receiver.type.fullname == "numpy.random._generator.Generator":
+        return _construct_dtype(ctx, "numpy.int64")
+    return None
+
+
 def rng_method_hook(ctx: MethodContext, op: str) -> Type:
     if op in RNG_VECTOR_OPS:
         return _rng_vector_draws(ctx, op)
@@ -1102,17 +1165,25 @@ def rng_method_hook(ctx: MethodContext, op: str) -> Type:
         size = _parse_size_arg(ctx)
         dtype = _construct_dtype(ctx, "numpy.float64")
         # A dtype= (float32 for the standard ones) is the stubs' to answer.
-        if not isinstance(size, list) or dtype is None or _explicit_dtype(ctx):
+        if dtype is None or _explicit_dtype(ctx):
+            return ctx.default_return_type
+        if isinstance(size, str):
+            return _rng_unsized(ctx, op, dtype)
+        if size is None:
             return ctx.default_return_type
         return _ndarray_type(ctx, size, dtype)
     if op in RNG_SIZED_INT_OPS:
         size = _parse_size_arg(ctx)
+        if isinstance(size, str):
+            return _rng_unsized(ctx, op, _rng_int_dtype(ctx))
         dtype = _stub_array_dtype(ctx.default_return_type)
-        if not isinstance(size, list) or dtype is None:
+        if size is None or dtype is None:
             return ctx.default_return_type
         return _ndarray_type(ctx, size, dtype)
     if op in RNG_FLOAT_OPS:
         size = _parse_size_arg(ctx)
+        if isinstance(size, str) and op in ("normal", "uniform"):
+            return _rng_unsized(ctx, op, _construct_dtype(ctx, "numpy.float64"))
         if not isinstance(size, list):
             return ctx.default_return_type
         # random/standard_normal take dtype= (float32/float64); normal and

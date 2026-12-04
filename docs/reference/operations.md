@@ -372,7 +372,10 @@ float64 for another real one; `np.roots` is
 `(?U,)` (leading and trailing zeros are dropped), complex or float as
 the stubs say. `Generator` random methods solve from `size=`; the integer
 samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
-`negative_binomial`, `zipf`, `logseries`) keep the stubs' dtype. Tuple and list displays keep per-item precision. An explicit
+`negative_binomial`, `zipf`, `logseries`) keep the stubs' dtype. With no `size=`, a sampler
+draws one value per element of its parameters' broadcast shape
+(`rng.normal(mu, 1.0)` with `mu: F64[K]` is `(K,)`); parameters that
+cannot broadcast are an error. Tuple and list displays keep per-item precision. An explicit
 `dtype=` you name is used as-is when it resolves (a type such as `float`
 or `np.float64`, a scalar constructor such as `np.float32`, a string
 such as `"float64"`, or an `np.dtype`); anything exotic bails out
