@@ -125,6 +125,7 @@ swapped for the index shape; literal indices past the axis error unless
 `dot` with a scalar or 0-d operand is multiplication (`np.dot(B, 0)` and
 `B.dot(0)` keep `B`'s shape), and
 `linalg.norm` with an explicit `ord` needs one or two reduced axes.
+`linalg.det` and `linalg.slogdet` keep an `int` batch axis: `(int, N, N)` gives `(int,)`.
 `kron` multiplies the aligned dims, symbolic ones too (`(a, a)` kron
 `(b, b)` is `(a*b, a*b)`; an `int` size gives `?U`).
 A union operand of `dot` or `matmul` solves per member, as `@` does: a

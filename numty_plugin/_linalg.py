@@ -750,7 +750,7 @@ def _linalg_det(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+    part = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
@@ -794,7 +794,7 @@ def _linalg_slogdet(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+    part = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
