@@ -23,7 +23,9 @@ wording. A full slice on a
 symbolic axis keeps the TypeVar (`a[:, :]` on `(N, K)` stays `(N, K)`);
 a slice bounded by a literal on one (`a[:, :3]`) bails out, since numpy
 clips a bound past the end. Indexing every axis
-with integers yields a scalar, which the plugin leaves to the stubs.
+with integers yields a scalar, which the plugin leaves to the stubs; with
+an ellipsis in the index numpy returns a 0-d array instead, so `z[...]`
+on a 0-d array and `m[0, 1, ...]` on a 2-D one are `tuple[()]` arrays.
 
 ## Iterating and unpacking
 

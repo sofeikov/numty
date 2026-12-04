@@ -4934,6 +4934,24 @@ def test_searchsorted_of_one_value_is_a_numpy_scalar() -> None:
     assert _run_fixture("searchsorted_scalar.py") == ["int64 int64", "int64 (1,)"]
 
 
+def test_an_index_with_an_ellipsis_is_a_0d_array() -> None:
+    # `z[...]` and `m[0, 1, ...]` were typed as numpy scalars, so taking a
+    # 0-d view with `z[...]` was an [assignment] error; numpy returns a
+    # 0-d array whenever the index holds an ellipsis.
+    result = run_mypy(FIXTURES / "ellipsis_zero_d.py")
+    zero_d = f'"{_ND}[tuple[()], {_F64}]"'
+    assert reveals_by_line(result) == {
+        9: zero_d,
+        10: zero_d,
+        11: zero_d,
+        12: zero_d,
+        13: '"numpy.float64"',
+        14: '"numpy.float64"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("ellipsis_zero_d.py") == ["ndarray ndarray ndarray ndarray", "float64 float64"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
