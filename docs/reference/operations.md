@@ -250,7 +250,8 @@ uneven index splits); negative counts and uneven divisions error.
 `axis=`). With literal `return_index`/`return_inverse`/`return_counts`
 it is numpy's tuple: the index and counts arrays are int64 and share
 the values' `?U`, and the inverse has the input's shape (its axis length
-with `axis=`). `union1d`/`intersect1d`/`setdiff1d`/`setxor1d` of two arrays
+with `axis=`), and `unique_values(x)` is `unique(x)`.
+`union1d`/`intersect1d`/`setdiff1d`/`setxor1d` of two arrays
 are `(?U,)` in the promoted dtype (`setdiff1d`: the first array's).
 `count_nonzero(a, axis=...)` drops the axes like
 `a.sum(axis=...)` (keeps them as 1 with `keepdims=True`) in int64; a

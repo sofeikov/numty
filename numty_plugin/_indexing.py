@@ -395,6 +395,19 @@ def extract_function_hook(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
 
 
+def unique_values_function_hook(ctx: FunctionContext) -> Type:
+    """`np.unique_values(x)`: the distinct values, `(?U,)` in x's dtype, as `np.unique(x)` gives.
+
+    An `x` that is not an array keeps the stubs' answer.
+    """
+    from numty_plugin import _fresh_unknown
+    pair = _formal_pair(ctx, "x")
+    parts = None if pair is None else _ndarray_parts(pair[0])
+    if parts is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, [_fresh_unknown(ctx, "unique_values", 0)], parts[1])
+
+
 def _take_indices(
     pair: tuple[Type, Expression | None],
 ) -> tuple[list[int | Type] | None, bool]:
