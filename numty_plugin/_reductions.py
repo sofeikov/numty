@@ -1722,14 +1722,22 @@ def ravel_function_hook(ctx: FunctionContext) -> Type:
     rank and dtype (issue 351), so the function answers `(?U,)` with
     the input's dtype.
     """
-    from numty_plugin import _fresh_unknown
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    result = _ravel_solve(ctx, pairs[0][0])
+    # A union (`F64[K] | F64[K, M]`) is answered per member, as the
+    # method form is (issue 414).
+    dist = _distribute_solve([pairs[0][0]], lambda t: _ravel_function_types(ctx, t))
+    return dist if dist is not None else _ravel_function_types(ctx, pairs[0][0])
+
+
+def _ravel_function_types(ctx: FunctionContext, array: Type) -> Type:
+    """np.ravel of one array type."""
+    from numty_plugin import _fresh_unknown
+    result = _ravel_solve(ctx, array)
     if result is not ctx.default_return_type:
         return result
-    parts = _parts_or_unpack(pairs[0][0]) or _known_rank_parts(pairs[0][0])
+    parts = _parts_or_unpack(array) or _known_rank_parts(array)
     if parts is None:
         return result
     return _ndarray_type(ctx, [_fresh_unknown(ctx, "ravel", 0)], parts[1])

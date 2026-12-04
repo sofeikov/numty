@@ -11,7 +11,7 @@ from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, Type, TypeVarType, get_proper_type
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
-from ._types import _dim_add_const, _dim_eq, _ndarray_parts, _ndarray_type
+from ._types import _dim_add_const, _dim_eq, _distribute_solve, _ndarray_parts, _ndarray_type
 from ._reshape import (
     _check_axis,
     _all_positionals, _construct_dtype, _dims_str, _dtype_kind_size, _fold_flag, _formal_pair, _int_or_none,
@@ -170,13 +170,20 @@ def diag_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    if not _rank_check_hook(ctx, pairs[0][0], "diag", min_rank=1, max_rank=2):
-        return ctx.default_return_type
     try:
-        return _diag_solve(ctx, pairs[0][0])
+        # A union (`F64[N] | F64[N, N]`) is answered per member (issue 414).
+        dist = _distribute_solve([pairs[0][0]], lambda t: _diag_member(ctx, t))
+        return dist if dist is not None else _diag_member(ctx, pairs[0][0])
     except Exception:
         _swallowed(ctx, "diag_function_hook")
         return ctx.default_return_type
+
+
+def _diag_member(ctx: FunctionContext, array: Type) -> Type:
+    """np.diag of one array type: the rank check, then the solve."""
+    if not _rank_check_hook(ctx, array, "diag", min_rank=1, max_rank=2):
+        return ctx.default_return_type
+    return _diag_solve(ctx, array)
 
 
 def _diagonal_solve(ctx: FunctionContext | MethodContext, array: Type, first: int) -> Type:
