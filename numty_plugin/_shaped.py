@@ -1,7 +1,7 @@
 """_shaped.py — np.resize, np.indices, np.meshgrid, the window functions,
-np.unravel_index, np.ravel_multi_index, np.lexsort and np.diag_indices:
-arrays whose shape is read from a shape or size argument, as np.zeros reads
-one, or from the sizes of the inputs.
+np.unravel_index, np.ravel_multi_index, np.lexsort, np.diag_indices and
+np.tril_indices/triu_indices: arrays whose shape is read from a shape or size
+argument, as np.zeros reads one, or from the sizes of the inputs.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -13,7 +13,7 @@ from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAn
 
 from ._errors import _swallowed
 from ._types import NDARRAY_FULLNAME, _dim_eq, _int_value, _ndarray_parts, _ndarray_type
-from ._reshape import _all_positionals_expanded, _construct_dtype, _fold_flag, _formal_pair
+from ._reshape import _all_positionals_expanded, _construct_dtype, _fold_flag, _formal_pair, _is_none_type
 from ._builders import _builder_shape
 from ._linalg import _dtype_base, _string_value
 from ._reductions import _flatten_total_dim
@@ -298,4 +298,63 @@ def diag_indices_from_function_hook(ctx: FunctionContext) -> Type:
         return _index_tuple(ctx, parts[0][0], len(parts[0]))
     except Exception:
         _swallowed(ctx, "diag_indices_from_function_hook")
+        return ctx.default_return_type
+
+
+def _triangle_count(op: str, n: int, m: int, k: int) -> int:
+    """How many (i, j) of an (n, m) grid np.tril (j <= i + k) or np.triu (j >= i + k) keeps."""
+    if op.startswith("tril"):
+        return sum(max(0, min(m, i + k + 1)) for i in range(n))
+    return sum(max(0, m - max(0, i + k)) for i in range(n))
+
+
+def _triangle_indices(ctx: FunctionContext, op: str, n: int | Type, m: int | Type) -> Type:
+    """Two intp arrays of one length: counted for literal sizes, a fresh unknown otherwise."""
+    from numty_plugin import _fresh_unknown
+    k_pair = _formal_pair(ctx, "k")
+    k = 0 if k_pair is None else _int_value(k_pair[0])
+    if k is None:
+        return ctx.default_return_type
+    if isinstance(n, int) and isinstance(m, int):
+        if n < 0 or m < 0:
+            return ctx.default_return_type
+        length: int | Type = _triangle_count(op, n, m, k)
+    else:
+        length = _fresh_unknown(ctx, op, 0)
+    return _index_tuple(ctx, length, 2)
+
+
+def tril_indices_function_hook(ctx: FunctionContext, op: str = "tril_indices") -> Type:
+    """np.tril_indices(n, k=0, m=None) and triu_indices: (rows, cols) of one length.
+
+    The length is counted for literal sizes and a literal k; a size that
+    is not a literal gives a fresh unknown, which the two arrays share.
+    n and m are read like eye's N and M. A k that is not a literal int and
+    a negative literal size keep the stubs' answer.
+    """
+    try:
+        n_pair, m_pair = _formal_pair(ctx, "n"), _formal_pair(ctx, "m")
+        n = None if n_pair is None else _size_arg(ctx, n_pair)
+        m = n if m_pair is None or _is_none_type(m_pair[0]) else _size_arg(ctx, m_pair)
+        if n is None or m is None:
+            return ctx.default_return_type
+        return _triangle_indices(ctx, op, n, m)
+    except Exception:
+        _swallowed(ctx, "tril_indices_function_hook")
+        return ctx.default_return_type
+
+
+def tril_indices_from_function_hook(ctx: FunctionContext, op: str = "tril_indices_from") -> Type:
+    """np.tril_indices_from(arr, k=0) and triu_indices_from: the indices of a 2-D arr's triangle.
+
+    Any other rank (numpy raises) keeps the stubs' answer.
+    """
+    try:
+        pair = _formal_pair(ctx, "arr")
+        parts = None if pair is None else _ndarray_parts(pair[0])
+        if parts is None or len(parts[0]) != 2:
+            return ctx.default_return_type
+        return _triangle_indices(ctx, op, parts[0][0], parts[0][1])
+    except Exception:
+        _swallowed(ctx, "tril_indices_from_function_hook")
         return ctx.default_return_type

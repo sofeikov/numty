@@ -310,6 +310,10 @@ shape; index arrays of different shapes keep the stubs' answer. `np.lexsort(keys
 has the shape of one key, for a tuple of keys of one shape or an array
 whose first axis counts them. `np.diag_indices(n, ndim)` is `ndim` intp
 arrays of `(n,)`, and `np.diag_indices_from(a)` reads both from a square `a`.
+`np.tril_indices(n, k, m)` and `np.triu_indices` (and their `_from` forms
+for a 2-D array) are two intp arrays of one length: the count of the
+triangle for literal sizes and a literal `k` (`np.triu_indices(4, 1)` is
+`(6,)` twice), one fresh unknown shared by both otherwise.
 
 A display whose items are numpy scalars has the display's length:
 `np.array([v[0], v[1], 0.0])` is `(3,)`. numpy promotes the items as

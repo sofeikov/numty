@@ -64,8 +64,8 @@ from ._interp import (
 )
 from ._shaped import (
     diag_indices_from_function_hook, diag_indices_function_hook, indices_function_hook, lexsort_function_hook,
-    meshgrid_function_hook, ravel_multi_index_function_hook, resize_function_hook, unravel_index_function_hook,
-    window_function_hook,
+    meshgrid_function_hook, ravel_multi_index_function_hook, resize_function_hook, tril_indices_from_function_hook,
+    tril_indices_function_hook, unravel_index_function_hook, window_function_hook,
 )
 from ._poly import polyfit_function_hook, polyval_function_hook
 from ._apply import apply_along_axis_function_hook
@@ -291,6 +291,10 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
             "tri": tri_function_hook,
             "tril": tril_function_hook,
             "triu": tril_function_hook,
+            "tril_indices": tril_indices_function_hook,
+            "triu_indices": partial(tril_indices_function_hook, op="triu_indices"),
+            "tril_indices_from": tril_indices_from_function_hook,
+            "triu_indices_from": partial(tril_indices_from_function_hook, op="triu_indices_from"),
             "vander": vander_function_hook,
         },
         "numpy.lib._type_check_impl": {
