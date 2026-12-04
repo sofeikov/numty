@@ -183,7 +183,9 @@ made it is not in a loop or a comprehension, so `q @ r` is `(M, N)`.
 `np.diag` of a vector `(N,)` is the square `(N, N)` (`(N+2, N+2)` with
 `k=2`); of a matrix it is the diagonal: `(N,)` for a square `(N, N)`,
 the exact count for literal sizes, and a `?U` for two different names
-(numpy's `min(N, M)`) or an offset on a symbolic size. `np.diagonal`
+(numpy's `min(N, M)`) or an offset on a symbolic size. `np.diagflat`
+flattens first: `(N, K)` gives `(K*N, K*N)`, and `k=2` adds 2 to both
+sizes. `np.diagonal`
 and `.diagonal()` drop `axis1`/`axis2` and append the diagonal, so
 `np.diagonal(P, axis1=1, axis2=2)` of `(C, D, D)` is `(C, D)`; an axis
 out of range or the same axis twice is an error. `np.cov(m)` reads rows

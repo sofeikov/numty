@@ -48,7 +48,8 @@ from ._ops import (
     tile_function_hook, trace_function_hook, tril_function_hook, unique_function_hook,
 )
 from ._matrix import (
-    corrcoef_function_hook, cov_function_hook, diag_function_hook, diagonal_function_hook, eye_function_hook,
+    corrcoef_function_hook, cov_function_hook, diag_function_hook, diagflat_function_hook, diagonal_function_hook,
+    eye_function_hook,
     identity_function_hook, linalg_diagonal_function_hook, linalg_outer_function_hook, linalg_trace_function_hook,
     multi_dot_function_hook, outer_function_hook, vander_function_hook,
 )
@@ -318,6 +319,7 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         },
         "numpy.lib._twodim_base_impl": {
             "diag": diag_function_hook,
+            "diagflat": diagflat_function_hook,
             "diagonal": diagonal_function_hook,
             "eye": eye_function_hook,
             "fliplr": fliplr_function_hook,

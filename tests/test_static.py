@@ -4543,6 +4543,23 @@ def test_corrcoef_has_the_shape_of_cov() -> None:
     assert _run_fixture("corrcoef_shape.py") == ["(2, 2) float64"]
 
 
+def test_diagflat_is_diag_of_the_flattened_input() -> None:
+    # np.diagflat was `Any` for numty arrays: the flattened size on the
+    # k-th diagonal of a square, (size+|k|, size+|k|), in the input dtype.
+    result = run_mypy(FIXTURES / "diagflat_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[K, K], {_F64}]"',
+        15: f'"{_ND}[tuple[K+2, K+2], {_F64}]"',
+        16: f'"{_ND}[tuple[K+1, K+1], {f32}]"',
+        17: f'"{_ND}[tuple[K*N, K*N], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[7], Literal[7]], {_F64}]"',
+        19: f'"{_ND}[tuple[int, int], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("diagflat_shape.py") == ["(7, 7) (1, 1)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
