@@ -308,7 +308,8 @@ array whose first axis lists them).
 `a.compress(condition, axis)` cut `axis` to
 `?U` (1-D without an axis), `trim_zeros` gives each trimmed axis (all of
 them without `axis=`) a `?U` of its own, `isin` keeps the input shape
-with a bool dtype, `searchsorted` follows the values shape, and so does
+with a bool dtype, `searchsorted` follows the values shape (one scalar
+value, or a 0-d array, gives an int64 scalar), and so does
 `digitize(x, bins)` (the shape of `x`, int64); 0-d nonzero
 errors. `histogram` returns `(counts, edges)` with one edge more than
 counts: `bins=16` gives `(16,)` and `(17,)`, an array of `B` edges gives
