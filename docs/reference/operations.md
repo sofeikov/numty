@@ -296,7 +296,11 @@ in `a`'s dtype (`np.resize(v, x.shape)` is `x`'s shape), and
 answer. `np.meshgrid(x, y)` of `(N,)` and `(K,)` is two `(K, N)` grids
 (`(N, K)` with `indexing="ij"`), each in its own input's dtype; an
 input of higher rank counts its total size, and `sparse=True` keeps
-each size on its own axis.
+each size on its own axis. `np.unravel_index(i, shape)` is one
+intp array per entry of `shape`, each of `i`'s shape (intp scalars for a
+scalar `i`), so `r, c = np.unravel_index(np.argmax(x), x.shape)` checks
+the count. `np.ravel_multi_index((i, j), dims)` has the index arrays'
+shape; index arrays of different shapes keep the stubs' answer.
 
 A display whose items are numpy scalars has the display's length:
 `np.array([v[0], v[1], 0.0])` is `(3,)`. numpy promotes the items as
