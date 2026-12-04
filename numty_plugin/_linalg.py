@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _swallowed
+from ._forms import _form_has_unknown
 from ._dtypes import (
     _GENERIC_KIND, _NAME_OF_KIND_SIZE,
 )
@@ -185,7 +186,12 @@ def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
             code=NUMTY_SHAPE,
         )
         return ctx.default_return_type
-    if not _check_dim_eq(
+    # Issue 405: a matrix whose sizes are unknowns (`(?U+?U', ?U'')` of an
+    # np.block, R of a reduced qr) cannot be proven square, nor proven not
+    # square; whenever the call runs its two sizes and b's rows are one
+    # number, so the first of them free of unknowns is the size.
+    unknown_square = _unknown_square(dims_a[-1], dims_a[-2])
+    if not unknown_square and not _check_dim_eq(
         ctx,
         dims_a[-1],
         dims_a[-2],
@@ -205,7 +211,9 @@ def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
     rows = dims_b[0] if len(dims_b) == 1 else dims_b[-2]
     if not _check_rows(ctx, "solve", size, rows, dims_a, dims_b):
         return ctx.default_return_type
-    if _is_plain_int(size):
+    if unknown_square:
+        size = next((d for d in (size, dims_a[-2], rows) if not _is_plain_int(d) and not _mentions_unknown(d)), rows)
+    elif _is_plain_int(size):
         size = rows
     if len(dims_b) == 1:
         batch_b: list[int | Type] = []
@@ -227,6 +235,19 @@ def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
     if dtype is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, [*batch, *core], dtype)
+
+
+def _unknown_square(x: int | Type, y: int | Type) -> bool:
+    """Two sizes of a matrix that differ, are not provably different, and mention an unknown (`?U`)."""
+    if _dim_eq(x, y) or _dims_provably_ne(x, y):
+        return False
+    return _mentions_unknown(x) or _mentions_unknown(y)
+
+
+def _mentions_unknown(d: int | Type) -> bool:
+    """A size that is or contains an unknown (`?U`, `?U+?U'`)."""
+    from numty_plugin import _resolve_dim
+    return not isinstance(d, int) and _form_has_unknown(_resolve_dim(d))
 
 
 def _linalg_same_shape(ctx: FunctionContext, op: str) -> Type:
