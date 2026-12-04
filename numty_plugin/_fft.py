@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 # Runtime-only imports for bodies that index node types at runtime.
 from mypy.types import AnyType, Instance, Type, TypeOfAny, get_proper_type
 from ._reshape import (
-    _construct_dtype, _formal_pair, _int_or_none, _is_plain_int,
+    _construct_dtype, _formal_pair, _int_or_none, _is_none_type, _is_plain_int,
 )
 from ._linalg import (
     _dtype_base,
@@ -46,6 +46,11 @@ def _complex_dtype(ctx: FunctionContext, dtype: Type) -> Type:
 
 
 def fft_function_hook(ctx: FunctionContext) -> Type:
+    """np.fft.fft/ifft: the shape, with n points on the axis when n is given.
+
+    A call that passes n where the hook cannot read n or the axis keeps
+    the stubs' dtype with an unknown shape; without n the shape stays.
+    """
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
@@ -55,7 +60,7 @@ def fft_function_hook(ctx: FunctionContext) -> Type:
     dims, dtype = parts
     parsed = _fft_axis_n(ctx)
     if parsed is None:
-        return ctx.default_return_type
+        return _unshaped(ctx) if _resizes(ctx, "n") else ctx.default_return_type
     n, axis = parsed
     target = _check_axis(ctx, "fft axis", axis, dims)
     if target is None:
@@ -83,8 +88,8 @@ def _real_dtype(ctx: FunctionContext, dtype: Type) -> Type | None:
 def _unshaped(ctx: FunctionContext) -> Type:
     """The stubs' answer with an unknown shape.
 
-    The stubs keep the input's shape for the inverse real transforms,
-    which change the size of the last axis they transform, so a call the
+    The stubs keep the input's shape for every transform, including the
+    ones that resize an axis (n, s, the real transforms), so a call the
     hook cannot solve must not keep it.
     """
     default = get_proper_type(ctx.default_return_type)
@@ -92,6 +97,18 @@ def _unshaped(ctx: FunctionContext) -> Type:
         return ctx.default_return_type
     shape = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
     return default.copy_modified(args=[shape, default.args[1]])
+
+
+def _resizes(ctx: FunctionContext, name: str) -> bool:
+    """Whether the call passes `n` or `s` (the slot after `a`) as anything but None.
+
+    A call whose arguments cannot be bound counts as resizing.
+    """
+    found = _bound_args(ctx, "a", (name,), (1,), slots_first=True)
+    if found is None:
+        return True
+    pair = found[0]
+    return pair is not None and not _is_none_type(pair[0])
 
 
 def _irfft_size(ctx: FunctionContext, op: str, index: int, m: int | Type) -> int | Type:
@@ -186,13 +203,16 @@ def _rfft_solve(
 
 
 def rfft_function_hook(ctx: FunctionContext, op: str = "rfft") -> Type:
-    """np.fft.rfft and np.fft.ihfft (the conjugate of rfft): n//2+1 complex points on the axis."""
+    """np.fft.rfft and np.fft.ihfft (the conjugate of rfft): n//2+1 complex points on the axis.
+
+    An unreadable n or axis keeps the stubs' dtype with an unknown shape.
+    """
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
     parsed = _fft_axis_n(ctx)
     if parsed is None:
-        return ctx.default_return_type
+        return _unshaped(ctx)
     n, axis = parsed
     return _rfft_solve(ctx, op, pairs[0][0], axis, n)
 
@@ -296,7 +316,7 @@ def _fftn_solve(
         sizes = list(s)
     else:
         if any(ax is None for ax in axes):
-            return ctx.default_return_type
+            return _unshaped(ctx) if rfft or s is not None else ctx.default_return_type
         raw = [ax for ax in axes if ax is not None]
         assert len(raw) == len(axes)
         eff = []
@@ -306,7 +326,8 @@ def _fftn_solve(
                 return ctx.default_return_type
             eff.append(target)
         if len(set(eff)) != len(eff):
-            return ctx.default_return_type
+            # An axis named twice: unresized, fftn keeps the shape.
+            return _unshaped(ctx) if rfft or s is not None else ctx.default_return_type
         if s is not None and len(s) != len(eff):
             ctx.api.fail(
                 f"{op} Shape and axes have different lengths "
@@ -354,12 +375,17 @@ def _fftn_solve(
 
 
 def fftn_function_hook(ctx: FunctionContext) -> Type:
+    """np.fft.fftn/ifftn: s resizes the axes it lines up with.
+
+    A call with s where the hook cannot read s or axes keeps the stubs'
+    dtype with an unknown shape; without s the shape stays.
+    """
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
     parsed = _fft_s_axes(ctx)
     if parsed is None:
-        return ctx.default_return_type
+        return _unshaped(ctx) if _resizes(ctx, "s") else ctx.default_return_type
     s, axes = parsed
     if isinstance(s, str) or isinstance(axes, str):
         # A bare scalar matches no stub overload, so the native
@@ -392,14 +418,15 @@ def fft2_function_hook(ctx: FunctionContext) -> Type:
     """np.fft.fft2/ifft2: 2-D fft over the last two axes (issue #58).
 
     No s keeps the shape with the fft complex dtype; s resizes the axes
-    it lines up with, (-2, -1) by default, as fftn does.
+    it lines up with, (-2, -1) by default, as fftn does, and an
+    unreadable s or axes with s keeps the stubs' dtype only.
     """
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
     parsed = _fft_s_axes(ctx)
     if parsed is None:
-        return ctx.default_return_type
+        return _unshaped(ctx) if _resizes(ctx, "s") else ctx.default_return_type
     s, axes = parsed
     if isinstance(s, str) or isinstance(axes, str):
         return ctx.default_return_type
@@ -411,14 +438,15 @@ def fft2_function_hook(ctx: FunctionContext) -> Type:
 def rfft2_function_hook(ctx: FunctionContext) -> Type:
     """np.fft.rfft2: real 2-D fft over the last two axes.
 
-    Same contract as fft2_function_hook; the last axis halves.
+    Same contract as fft2_function_hook; the last axis halves, so an
+    unreadable s or axes always loses the shape.
     """
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
     parsed = _fft_s_axes(ctx)
     if parsed is None:
-        return ctx.default_return_type
+        return _unshaped(ctx)
     s, axes = parsed
     if isinstance(s, str) or isinstance(axes, str):
         return ctx.default_return_type
@@ -444,12 +472,16 @@ def fftshift_function_hook(ctx: FunctionContext) -> Type:
 
 
 def rfftn_function_hook(ctx: FunctionContext) -> Type:
+    """np.fft.rfftn: fftn with the last transformed axis halved.
+
+    An unreadable s or axes keeps the stubs' dtype with an unknown shape.
+    """
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
     parsed = _fft_s_axes(ctx)
     if parsed is None:
-        return ctx.default_return_type
+        return _unshaped(ctx)
     s, axes = parsed
     if isinstance(s, str) or isinstance(axes, str):
         # A bare scalar matches no stub overload, so the native

@@ -4846,6 +4846,21 @@ def test_histogramdd_has_one_axis_per_sample_dimension() -> None:
     assert _run_fixture("histogramdd_shape.py") == ["(2, 3, 4) float64 [(3,), (4,), (5,)] float32 (10,)"]
 
 
+def test_ffts_that_resize_unreadably_lose_the_stubs_shape() -> None:
+    # numpy's stubs keep the input's shape for every fft, and the hooks
+    # handed an unreadable `n`, `s` or `axis`/`axes` back to them: a call
+    # that resizes there now has an unknown shape; one that doesn't keeps it.
+    result = run_mypy(FIXTURES / "fft_unread_size.py")
+    lost = f'"{_ND}[tuple[Any, ...], numpy.dtype[numpy.complex128]]"'
+    kept = f'"{_ND}[tuple[N, K], numpy.dtype[numpy.complex128]]"'
+    assert reveals_by_line(result) == {
+        **{line: lost for line in range(14, 25)},
+        **{line: kept for line in (28, 29, 30)},
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("fft_unread_size.py") == ["(3, 7) (7, 3) (3, 5)", "(2, 5) (4, 5)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
