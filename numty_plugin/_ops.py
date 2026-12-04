@@ -239,8 +239,8 @@ def gradient_function_hook(ctx: FunctionContext) -> Type:
 
     axis=None (or absent) differentiates along every axis, returning a
     tuple for ndim > 1; an int or single-element tuple resolves one axis
-    and keeps the shape. Multi-axis tuples bail to the stub type once
-    their axes are checked to be in range and distinct.
+    and keeps the shape. A tuple of axes, once they are checked to be in
+    range and distinct, gives one array of the shape per axis.
     """
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -260,19 +260,23 @@ def gradient_function_hook(ctx: FunctionContext) -> Type:
     if axis is None:
         return ctx.default_return_type
     if isinstance(axis, str):
-        if len(dims) == 1:
-            return _gradient_result(ctx, pairs[0][0], dims, 0)
+        axis = list(range(len(dims)))
+    elif not _check_each_axis(ctx, dims, axis, "gradient") or not _check_unique_axes(ctx, dims, axis, "gradient"):
         return ctx.default_return_type
-    if not _check_each_axis(ctx, dims, axis, "gradient") or not _check_unique_axes(
-        ctx, dims, axis, "gradient"
-    ):
-        return ctx.default_return_type
-    if len(axis) != 1:
-        return ctx.default_return_type
-    norm = _normalize_axis(axis[0], len(dims))
-    if norm is None:
-        return ctx.default_return_type
-    return _gradient_result(ctx, pairs[0][0], dims, norm)
+    norms = [_normalize_axis(ax, len(dims)) for ax in axis]
+    sizes = [None if n is None else dims[n] for n in norms]
+    if len(norms) > 1 and any(size is None or (isinstance(size, int) and size < 2) for size in sizes):
+        return ctx.default_return_type  # a report would fail each overload: one axis reports alone
+    results: list[Type] = []
+    for norm in norms:
+        result = ctx.default_return_type if norm is None else _gradient_result(ctx, pairs[0][0], dims, norm)
+        if result is ctx.default_return_type:
+            return result
+        results.append(result)
+    if len(results) == 1:
+        return results[0]
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+    return TupleType(results, fallback) if results else ctx.default_return_type
 
 
 def _gradient_result(

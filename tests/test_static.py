@@ -4584,6 +4584,30 @@ def test_vsplit_hsplit_dsplit_are_split_along_a_fixed_axis() -> None:
     assert _run_fixture("vsplit_shape.py") == ["(4, 2) (4, 6, 2)"]
 
 
+def test_gradient_along_several_axes_is_a_tuple_of_the_shape() -> None:
+    # np.gradient of an N-d array, or along a tuple of axes, was `Any`:
+    # numpy returns one array of the input's shape per axis, in the
+    # dtype of one axis's gradient. An axis too short among several
+    # keeps the stubs' answer without a report (it would fail each
+    # overload); one axis alone still reports.
+    result = run_mypy(FIXTURES / "gradient_axes.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    nk = f"{_ND}[tuple[N, K], {_F64}]"
+    nkm = f"{_ND}[tuple[N, K, M], {f32}]"
+    lit = f"{_ND}[tuple[Literal[3], Literal[4]], {_F64}]"
+    assert reveals_by_line(result) == {
+        15: f'"tuple[{nk}, {nk}]"',
+        16: f'"tuple[{nkm}, {nkm}]"',
+        17: f'"tuple[{nk}, {nk}]"',
+        18: f'"{_ND}[tuple[K], {_F64}]"',
+        19: f'"{nk}"',
+        20: f'"tuple[{lit}, {lit}]"',
+        22: f'"{nk}"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("gradient_axes.py") == ["2 (3, 4)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
