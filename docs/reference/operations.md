@@ -156,6 +156,9 @@ stubs' answer).
 a 1-D first array a row and a 1-D last one a column: `(N, K)`, `(K, M)`,
 `(M, P)` give `(N, P)`, two vectors at the ends give a scalar, and a
 mismatch names the two arrays (`arrays[0] and arrays[1]`).
+`linalg.tensorinv(a, ind)` moves the first `ind` axes to the end
+(`(N, K, N, K)` stays `(N, K, N, K)`, `(6, 2, 3)` with `ind=1` gives
+`(2, 3, 6)`) in `inv`'s dtype, when the two products are shown equal.
 `vecdot`, `matvec` and `vecmat` are `matmul` with each vector made a row or
 a column: stacks broadcast, the core sizes must agree, and the axes the
 vectors gained are dropped, so `vecdot` of `(N, K)` and `(K,)` is `(N,)`.

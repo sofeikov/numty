@@ -4608,6 +4608,24 @@ def test_gradient_along_several_axes_is_a_tuple_of_the_shape() -> None:
     assert _run_fixture("gradient_axes.py") == ["2 (3, 4)"]
 
 
+def test_tensorinv_moves_the_first_ind_axes_to_the_end() -> None:
+    # np.linalg.tensorinv was `Any` for numty arrays: a.shape[ind:] +
+    # a.shape[:ind] in inv's dtype, when prod(a.shape[:ind]) is shown to
+    # equal prod(a.shape[ind:]); (N, K) with ind=1 keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "tensorinv_shape.py")
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N, N], {_F64}]"',
+        15: f'"{_ND}[tuple[N, K, N, K], {f32}]"',
+        16: f'"{_ND}[tuple[N, N], {_F64}]"',
+        17: f'"{_ND}[tuple[Literal[8], Literal[3], Literal[4], Literal[6]], {_F64}]"',
+        18: f'"{_ND}[tuple[Literal[2], Literal[3], Literal[6]], {_F64}]"',
+        19: f'"{_ND}[Any, Any]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("tensorinv_shape.py") == ["(8, 3, 4, 6) (2, 3, 6)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
