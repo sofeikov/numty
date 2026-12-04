@@ -4094,6 +4094,25 @@ def test_histogram_bin_edges_is_histograms_edges() -> None:
     assert _run_fixture("histogram_bin_edges_shape.py") == ["(11,) float64"]
 
 
+def test_lexsort_has_the_shape_of_one_key() -> None:
+    # np.lexsort was the stubs' unsized intp array: it has the shape of
+    # one key. Keys of different shapes, a 1-D array of keys (a scalar
+    # answer) and a written axis keep the stubs' answer.
+    result = run_mypy(FIXTURES / "lexsort_shape.py")
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N], {intp}]"',
+        15: f'"{_ND}[tuple[N, K], {intp}]"',
+        16: f'"{_ND}[tuple[N], {intp}]"',
+        17: f'"{_ND}[tuple[Literal[2], Literal[5]], {intp}]"',
+        18: f'"{_ND}[tuple[Any, ...], {intp}]"',
+        19: f'"{_ND}[tuple[Any, ...], {intp}]"',
+        20: f'"{_ND}[tuple[Any, ...], {intp}]"',
+    }, result.stdout
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("lexsort_shape.py") == ["(5,) (2, 5) int64"]
+
+
 def test_issue58_copy_repeat_isclose_ok() -> None:
     result = run_mypy(FIXTURES / "issue58_copy_repeat_isclose_ok.py")
     assert result.returncode == 0, result.stdout
