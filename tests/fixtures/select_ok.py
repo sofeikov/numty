@@ -8,7 +8,6 @@ from numty import F64
 N = TypeVar("N", bound=int)
 
 I2 = np.ndarray[tuple[Literal[2]], np.dtype[np.signedinteger[Any]]]
-I0 = np.ndarray[tuple[()], np.dtype[np.signedinteger[Any]]]
 Bool2x3 = np.ndarray[tuple[Literal[2], Literal[3]], np.dtype[np.bool_]]
 
 
@@ -29,6 +28,6 @@ def f(a: F64[2, 3], v: F64[4], u: F64[N]) -> None:
     _ = np.sum(qx)
     b: Bool2x3 = np.isin(a, [1.0, 2.0])
     s1: I2 = np.searchsorted(v, [1.5, 2.5])
-    s2: I0 = np.searchsorted(v, 1.5)
+    s2: np.intp = np.searchsorted(v, 1.5)
     s3 = np.searchsorted(v, u)
     _ = np.sum(s3)

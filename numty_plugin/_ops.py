@@ -1527,7 +1527,8 @@ def _searchsorted_types(
     if dtype is None:
         return ctx.default_return_type
     _record_searchsorted(ctx, sorted_parts, values_dims)
-    return _ndarray_type(ctx, values_dims, dtype)
+    # A scalar or 0-d `v` gives one position, a numpy scalar as numpy has it.
+    return _maybe_scalar(ctx, list(values_dims), dtype)
 
 
 def histogram_function_hook(ctx: FunctionContext) -> Type:

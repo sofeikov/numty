@@ -4918,6 +4918,22 @@ def test_eig_eigh_and_slogdet_keep_numpys_named_results() -> None:
     assert _run_fixture("linalg_named_results.py") == ["0.0 (3,) (3, 3)"]
 
 
+def test_searchsorted_of_one_value_is_a_numpy_scalar() -> None:
+    # np.searchsorted and a.searchsorted of a scalar or 0-d value were a
+    # 0-d array, so `k: np.intp = np.searchsorted(v, 1.0)` was an
+    # [assignment] error; numpy and its stubs return a scalar there.
+    result = run_mypy(FIXTURES / "searchsorted_scalar.py")
+    i64 = "numpy.signedinteger[numpy._typing._nbit_base._64Bit]"
+    assert reveals_by_line(result) == {
+        13: f'"{i64}"',
+        14: f'"{i64}"',
+        15: f'"{i64}"',
+        16: f'"{_ND}[tuple[Literal[1]], numpy.dtype[{i64}]]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("searchsorted_scalar.py") == ["int64 int64", "int64 (1,)"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.
