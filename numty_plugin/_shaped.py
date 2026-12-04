@@ -4,25 +4,26 @@ np.diag_indices and np.tril_indices/triu_indices: arrays whose shape is
 read from a shape or size argument, as np.zeros reads one, or from the
 sizes of the inputs; np.unstack, a tuple of one array per entry of an
 axis; np.shape, the tuple `.shape` gives; np.packbits and np.unpackbits,
-eight bits to a byte along an axis.
+eight bits to a byte along an axis; ndarray.view, items of another size
+along the last axis.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
 """
 from __future__ import annotations
 
-from mypy.plugin import AttributeContext, FunctionContext
+from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._errors import _swallowed
 from ._rules import AnyDim, Known, _names, _sr
 from ._types import (
-    NDARRAY_FULLNAME, _dim_add_const, _dim_eq, _dim_mul_const, _dim_value, _int_value, _ndarray_parts, _ndarray_type,
-    _rule_size, shape_attribute_hook,
+    NDARRAY_FULLNAME, _dim_add_const, _dim_div, _dim_eq, _dim_mul_const, _dim_value, _int_value, _ndarray_parts,
+    _ndarray_type, _rule_size, shape_attribute_hook,
 )
 from ._reshape import (
-    _all_positionals_expanded, _construct_dtype, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
-    _normalize_axis,
+    _all_positionals_expanded, _construct_dtype, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
+    _is_none_type, _normalize_axis,
 )
 from ._builders import _builder_shape
 from ._linalg import _dtype_base, _string_value
@@ -542,4 +543,44 @@ def unpackbits_function_hook(ctx: FunctionContext) -> Type:
         return _bits_solve(ctx, "unpackbits")
     except Exception:
         _swallowed(ctx, "unpackbits_function_hook")
+        return ctx.default_return_type
+
+
+def _view_last(ctx: MethodContext, last: int | Type, index: int, old: int, new: int) -> int | Type | None:
+    """The last axis once `old`-byte items are read as `new`-byte ones; None where numpy raises."""
+    if new < old:
+        return last * (old // new) if isinstance(last, int) else _dim_mul_const(ctx, "view", index, last, old // new)
+    if isinstance(last, int):
+        return None if (last * old) % new else last * old // new
+    return _dim_div(ctx, "view", index, last, new // old, 0)
+
+
+def _view_solve(ctx: MethodContext) -> Type:
+    """ndarray.view(dtype): the last axis scales by the ratio of the item sizes.
+
+    The stubs keep the shape. float64 read as float32 doubles the last
+    axis; float32 read as float64 halves it (numpy raises unless its bytes
+    divide evenly). A `type=`, a dtype of unknown size or a 0-d array keeps
+    the stubs' answer.
+    """
+    default = ctx.default_return_type
+    parts = _ndarray_parts(ctx.type)
+    viewed = _ndarray_parts(default)
+    if parts is None or viewed is None or _formal_pair(ctx, "dtype") is None or _formal_pair(ctx, "type") is not None:
+        return default
+    dims, dtype = parts
+    old, new = _dtype_kind_size(dtype), _dtype_kind_size(viewed[1])
+    if old is None or new is None or old[1] == new[1] or not dims:
+        return default
+    last = _view_last(ctx, dims[-1], len(dims) - 1, old[1], new[1])
+    if last is None:
+        return default
+    return _ndarray_type(ctx, [*dims[:-1], last], viewed[1])
+
+
+def view_method_hook(ctx: MethodContext) -> Type:
+    try:
+        return _view_solve(ctx)
+    except Exception:
+        _swallowed(ctx, "view_method_hook")
         return ctx.default_return_type

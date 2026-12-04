@@ -275,7 +275,11 @@ size `b[:, ::8]` has, and `np.unpackbits(u, axis=1)` is `(N, 8*K)`, or
 `count` bits (`count=-3` drops three: `8*K-3`; `count=b.shape[1]` is
 `K`). Without `axis` both flatten first. Other dtypes than numpy takes
 (integer or bool for `packbits`, uint8 for `unpackbits`) and an axis
-that is not a literal keep the stubs' answer.
+that is not a literal keep the stubs' answer. `x.view(dtype)` reads the
+last axis as items of the new size: `(N, K)` float64 viewed as float32 is
+`(N, 2*K)`, as uint8 `(N, 8*K)`, and float32 viewed as float64 is
+`(N, K//2)` (numpy raises unless the bytes divide evenly). A `type=`, a
+dtype of unknown size and a 0-d array keep the stubs' answer.
 
 ## Selection
 
