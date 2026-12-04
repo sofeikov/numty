@@ -1,6 +1,7 @@
 """_shaped.py — np.resize, np.indices, np.meshgrid, the window functions,
-np.unravel_index and np.ravel_multi_index: arrays whose shape is read from a
-shape or size argument, as np.zeros reads one, or from the sizes of the inputs.
+np.unravel_index, np.ravel_multi_index and np.lexsort: arrays whose shape is
+read from a shape or size argument, as np.zeros reads one, or from the sizes
+of the inputs.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -206,4 +207,47 @@ def ravel_multi_index_function_hook(ctx: FunctionContext) -> Type:
         return _ndarray_type(ctx, first, default.args[1])
     except Exception:
         _swallowed(ctx, "ravel_multi_index_function_hook")
+        return ctx.default_return_type
+
+
+def _key_dims(tp: Type) -> list[int | Type] | None:
+    """The sizes of one lexsort key: a numeric array of rank 1 or more, else None."""
+    parts = _ndarray_parts(tp)
+    if parts is None or not parts[0] or _dtype_base(parts[1]) not in ("b", "i", "u", "f"):
+        return None
+    return list(parts[0])
+
+
+def lexsort_function_hook(ctx: FunctionContext) -> Type:
+    """np.lexsort(keys): the shape of one key, in intp.
+
+    `keys` is a tuple of arrays of one shape, or an array whose first
+    axis counts the keys. Keys of different shapes (numpy broadcasts
+    them), a 1-D array of keys (numpy answers a scalar), complex keys
+    and a written `axis` keep the stubs' answer.
+    """
+    try:
+        default = get_proper_type(ctx.default_return_type)
+        pair = _formal_pair(ctx, "keys")
+        if pair is None or _formal_pair(ctx, "axis") is not None:
+            return ctx.default_return_type
+        if not isinstance(default, Instance) or default.type.fullname != NDARRAY_FULLNAME:
+            return ctx.default_return_type
+        keys = get_proper_type(pair[0])
+        dims: list[int | Type] | None
+        if isinstance(keys, TupleType) and keys.items:
+            shapes = [_key_dims(item) for item in keys.items]
+            first = shapes[0]
+            same = first is not None and all(
+                s is not None and len(s) == len(first) and all(map(_dim_eq, s, first)) for s in shapes
+            )
+            if first is None or not same:
+                return ctx.default_return_type
+            dims = first
+        else:
+            whole = _key_dims(keys)
+            dims = whole[1:] if whole is not None and len(whole) > 1 else None
+        return ctx.default_return_type if dims is None else _ndarray_type(ctx, dims, default.args[1])
+    except Exception:
+        _swallowed(ctx, "lexsort_function_hook")
         return ctx.default_return_type
