@@ -11257,6 +11257,35 @@ def test_sizes_in_ints_bad() -> None:
     assert _run_fixture("bad_sizes_in_ints.py") == ["(5,)", "ValueError"]
 
 
+def test_block_slices_ok() -> None:
+    # Issue 359: a slice whose bounds hold the loop variable times a size
+    # (`k * m:(k + 1) * m`) is the size, on an axis that is a product too.
+    # A constant width (`k * 32:(k + 1) * 32`) stays unknown, as `X[i:i + 32]`
+    # does, and so does an end before the start.
+    result = run_mypy(FIXTURES / "block_slices_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]"
+    assert reveals_by_line(result) == {
+        22: f'"{_ND}[tuple[N, M], {f64}]"',
+        23: f'"{_ND}[tuple[N, M], {f64}]"',
+        24: f'"{_ND}[tuple[N, M], {f64}]"',
+        31: f'"{_ND}[tuple[?m], {f64}]"',
+        32: f'"{_ND}[tuple[?U@32], {f64}]"',
+        33: f'"{_ND}[tuple[?U@33], {f64}]"',
+    }, result.stdout
+
+
+def test_block_slices_bad() -> None:
+    # Issue 359: python-control's `ctrb` with the product in the wrong order,
+    # and a block written with a value of another shape.
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_block_slices.py"))
+    assert errors == {
+        17: ["matmul inner dimensions (shapes (N, M) vs (N, N)): M and N are different names  [numty-names]"],
+        24: ["assignment of shape (N, N) into target of shape (N, M): N and M are different names  [numty-names]"],
+    }, errors
+    assert _run_fixture("bad_block_slices.py") == ["ValueError", "ValueError"]
+
+
 # Issue 352: np.dot / np.matmul / linalg.solve / lstsq gave Any for a scalar
 # operand, a union operand with a member that fits nothing, rows that are not
 # provably equal, and one unknown shared by both operands.

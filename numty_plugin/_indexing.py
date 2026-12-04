@@ -23,7 +23,7 @@ import ast
 from ._returns import _module_ast
 from ._casts import _report_cast
 from ._index_sources import (
-    _FromEnd, _is_size_bound, _sliced_size, _strided_count, _symbolic_slice,
+    _FromEnd, _is_size_bound, _product_slice, _sliced_size, _strided_count, _symbolic_slice,
     _tuple_target_value,
 )
 from ._unknowns import _fresh_mask_count
@@ -1538,6 +1538,11 @@ def _solve_getitem(
                     step = _int_expr_dim(ctx, slice_expr.stride)
                     if isinstance(step, Type):
                         symbolic = _strided_count(ctx, dim, size, step)
+                except Exception:
+                    _swallowed(ctx, "_solve_getitem")
+            if symbolic is None and isinstance(slice_expr, SliceExpr) and stride in ("missing", 1):
+                try:  # bounds with a product of sizes (`k * m:(k + 1) * m`, issue 359)
+                    symbolic = _product_slice(ctx, dim, slice_expr)
                 except Exception:
                     _swallowed(ctx, "_solve_getitem")
             if symbolic is not None:

@@ -10,13 +10,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from mypy.nodes import (
-    AssignmentStmt, Block, Expression, ListExpr, NameExpr, OperatorAssignmentStmt, OpExpr, StarExpr, TupleExpr,
+    AssignmentStmt, Block, Expression, ListExpr, NameExpr, OperatorAssignmentStmt, OpExpr, SliceExpr, StarExpr,
+    TupleExpr, UnaryExpr,
 )
 from mypy.types import Type, TypeVarType
 
-from ._forms import _LinForm, _MonoForm, _canon_div, _form_has_unknown, _form_mul, _lin_add, _lin_scale
+from ._bindings import _single_rvalue_of
+from ._forms import (
+    _LinForm, _MonoForm, _canon_div, _coeff_vars_to_form, _form_has_unknown, _form_mul, _is_unknown_fullname,
+    _lin_add, _lin_scale,
+)
 from ._rules import AnyDim, Known, Unknown, _names, _sr
-from ._types import _rule_size
+from ._types import _int_expr_dim, _rule_size
 
 if TYPE_CHECKING:
     from mypy.plugin import FunctionContext, MethodContext
@@ -168,6 +173,97 @@ def _symbolic_slice(
     elif not _form_has_unknown(form):
         inside = _lin_add(whole, _lin_scale(hi, -1))
         if not (_fits_long_axis(lo) and _fits_long_axis(form) and _fits_long_axis(inside)):
+            return None
+    return _materialize_dim(ctx, "slice", dim, form)
+
+
+_Poly = dict[tuple[str, ...], int]
+
+
+def _bound_poly(ctx: MethodContext | FunctionContext, expr: Expression | None, depth: int = 0) -> _Poly | None:
+    """A slice bound as a sum of products of sizes, `{names: coefficient}`, else None.
+
+    `_int_expr_dim` reads a bound that is linear in its sizes; a bound
+    with a product of two (`k * m`, `(k + 1) * m`) is a sum of products,
+    which no size form holds, so it is read here term by term.
+    """
+    from numty_plugin import _resolve_dim
+
+    if expr is None or depth > 6:
+        return None
+    if isinstance(expr, OpExpr) and expr.op in ("+", "-", "*"):
+        left, right = _bound_poly(ctx, expr.left, depth + 1), _bound_poly(ctx, expr.right, depth + 1)
+        if left is None or right is None:
+            return None
+        out: _Poly = {} if expr.op == "*" else dict(left)
+        if expr.op == "*":
+            for ka, ca in left.items():
+                for kb, cb in right.items():
+                    key = tuple(sorted(ka + kb))
+                    out[key] = out.get(key, 0) + ca * cb
+        else:
+            for key, c in right.items():
+                out[key] = out.get(key, 0) + (c if expr.op == "+" else -c)
+        return {key: c for key, c in out.items() if c}
+    if isinstance(expr, UnaryExpr) and expr.op == "-":
+        inner = _bound_poly(ctx, expr.expr, depth + 1)
+        return None if inner is None else {key: -c for key, c in inner.items()}
+    dim = _int_expr_dim(ctx, expr)
+    if dim is None:
+        rvalue = _single_rvalue_of(ctx, expr) if isinstance(expr, NameExpr) else None
+        return None if rvalue is None else _bound_poly(ctx, rvalue, depth + 1)
+    if isinstance(dim, int):
+        return {(): dim} if dim else {}
+    form = _resolve_dim(dim)
+    if isinstance(form, _LinForm):
+        terms: _Poly = {(name,): c for name, c in form.coeffs}
+        if form.const:
+            terms[()] = form.const
+        return terms
+    if isinstance(form, _MonoForm):
+        return {form.vars: form.coeff} if form.coeff else {}
+    return None
+
+
+def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceExpr) -> int | Type | None:
+    """The size of `a[k * m:(k + 1) * m]`: the end less the start, else None (issue 359).
+
+    The block idiom of a loop over `k`: both bounds hold the `int` loop
+    variable times a size, which cancels from the difference. The rule is
+    `_symbolic_slice`'s for a bound with an `int` variable in it: such a
+    bound is assumed inside the axis, and a constant width other than 1
+    gives no answer. A negative literal bound counts from the end and is
+    left to `_symbolic_slice`.
+    """
+    from numty_plugin import _materialize_dim
+
+    if expr.begin_index is None or expr.end_index is None or expr.stride is not None:
+        return None
+    lo, hi = _bound_poly(ctx, expr.begin_index), _bound_poly(ctx, expr.end_index)
+    if lo is None or hi is None:
+        return None
+    if any(set(bound) == {()} and bound[()] < 0 for bound in (lo, hi)):
+        return None
+    if not any(_is_unknown_fullname(name) for key in (*lo, *hi) for name in key):
+        return None
+    diff = dict(hi)
+    for key, c in lo.items():
+        diff[key] = diff.get(key, 0) - c
+    diff = {key: c for key, c in diff.items() if c}
+    if any(len(key) > 1 for key in diff):
+        if len(diff) != 1:
+            return None
+        ((names, coeff),) = diff.items()
+        if coeff < 0:
+            return None
+        return _materialize_dim(ctx, "slice", dim, _coeff_vars_to_form(coeff, names))
+    form = _LinForm(tuple(sorted((key[0], c) for key, c in diff.items() if key)), diff.get((), 0))
+    if form.const <= 0 and all(c <= 0 for _, c in form.coeffs):
+        return None  # an end before the start
+    if not _form_has_unknown(form):
+        if not form.coeffs and form.const != 1:
+            return None
+        if not _never_negative(form):
             return None
     return _materialize_dim(ctx, "slice", dim, form)
 
