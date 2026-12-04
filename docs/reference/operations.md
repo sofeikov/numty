@@ -491,8 +491,10 @@ With a `full_matrices` that is a `bool` variable, `s` is `(?K,)` either
 way, and `u` and `vh` keep the axes the two answers agree on: `(M, ?U)`
 and `(?V, N)` for a symbolic matrix, `(3, 3)` and `(?V, 5)` for a `(3,
 5)` one.
-The result keeps its NamedTuple fields (`.U`, `.S`, `.Q`), typed by the
-stubs (`tests/fixtures/svd_qr_symbolic_ok.py`). `linalg.cross` takes batches of vectors of any
+The results of `svd`, `qr`, `eig`, `eigh` and `slogdet` keep their
+NamedTuple fields (`.U`, `.S`, `.Q`, `.eigenvalues`, `.eigenvectors`,
+`.sign`, `.logabsdet`), typed by the stubs; unpacking and indexing give
+the solved shapes (`tests/fixtures/svd_qr_symbolic_ok.py`). `linalg.cross` takes batches of vectors of any
 rank, where NumPy's stubs stop at 2-D. `np.round` and `np.around` keep
 the shape and dtype; a bool array comes back `float16`, and rounding
 one to `decimals` other than 0, which NumPy refuses, is typed `Any`
