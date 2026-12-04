@@ -1708,6 +1708,34 @@ def cumsum_method_hook(ctx: MethodContext, op: str = "cumsum") -> Type:
     return _cumsum_solve(ctx, ctx.type, op)
 
 
+def cumulative_function_hook(ctx: FunctionContext, op: str = "cumulative_sum") -> Type:
+    """np.cumulative_sum / np.cumulative_prod: cumsum's answer, with include_initial.
+
+    A 1-D `x` may leave out `axis`; any other rank needs one (numpy
+    raises), so a missing axis there keeps the stubs' answer.
+    include_initial=True adds one to the accumulated axis. An
+    include_initial that is not a literal bool keeps the stubs' answer.
+    """
+    pairs = _all_positionals(ctx)
+    parts = _ndarray_parts(pairs[0][0]) if pairs else None
+    axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
+    include = _formal_pair(ctx, "include_initial")
+    initial = False if include is None else _fold_flag(include)
+    if parts is None or initial is None or (axis in ("absent", "none") and len(parts[0]) != 1):
+        return ctx.default_return_type
+    out = _cumsum_solve(ctx, pairs[0][0], op)
+    solved = None if out is ctx.default_return_type else _ndarray_parts(out)
+    if not initial or solved is None:
+        return out
+    dims = list(solved[0])
+    ax = 0 if not isinstance(axis, list) else _normalize_axis(axis[0], len(dims))
+    if ax is None:
+        return ctx.default_return_type
+    size = dims[ax]
+    dims[ax] = size + 1 if isinstance(size, int) else _dim_add_const(ctx, op, ax, size, 1)
+    return _ndarray_type(ctx, dims, solved[1])
+
+
 def _ravel_solve(ctx: FunctionContext | MethodContext, array: Type) -> Type:
     """ravel/flatten flatten to the literal total (issue #145).
 
