@@ -483,7 +483,8 @@ across all operands, `linalg.solve` maps ints to `float64` and rejects
 `float16`, and reductions keep NumPy dtypes (`sum` of ints is `int64`,
 `mean` is `float64`, complex `std` is real).
 `einsum` parses the subscript string (explicit, implicit,
-ellipsis, diagonals) and `linalg` checks squareness and inner dims while
+ellipsis, diagonals); one that contracts every label (`"ii"`, `"i,i->"`)
+is a numpy scalar in the promoted dtype, as numpy returns it. `linalg` checks squareness and inner dims while
 tracking dtypes (`eigh` and `eigvalsh` stay real, `eigvals` checks
 squareness like `eig` and keeps the stubs' type, `svd` shrinks with
 `full_matrices=False`). `svd` and `qr` of a symbolic `(M, N)` matrix

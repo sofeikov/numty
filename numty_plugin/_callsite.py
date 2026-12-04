@@ -28,7 +28,7 @@ from ._callbind import (
     _where,
 )
 from ._reshape import _is_plain_int, _known_rank_parts, _scalar_key
-from ._linalg import _is_numpy_scalar
+from ._reshape import _is_numpy_scalar
 
 
 def _is_int_instance(tp: Type) -> bool:

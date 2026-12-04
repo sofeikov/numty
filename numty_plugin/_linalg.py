@@ -20,7 +20,7 @@ from ._types import (
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
     _is_none_type, _is_plain_int, _known_rank_parts, _normalize_axis, _parse_axis_arg, _promote_all,
-    _promote_dtypes, _weak_name,
+    _promote_dtypes, _scalar_of_dtype, _weak_name,
 )
 from ._builders import (
     _fold_single,
@@ -1386,12 +1386,6 @@ def _is_inexact_dtype(dtype: Type) -> bool:
     return isinstance(element, Instance) and any(base.fullname == "numpy.inexact" for base in element.type.mro)
 
 
-def _is_numpy_scalar(tp: Type) -> bool:
-    """A numpy scalar type of any width: `np.float32`, `floating[Any]`, `np.integer`."""
-    proper = get_proper_type(tp)
-    return isinstance(proper, Instance) and any(base.fullname == "numpy.generic" for base in proper.type.mro)
-
-
 def _scalar_family(tp: Type) -> str | None:
     """b/i/u/f/c for a numpy scalar type whose width may be unknown, else None."""
     proper = get_proper_type(tp)
@@ -1411,27 +1405,6 @@ def _string_value(tp: Type) -> str | None:
         return proper.value
     if isinstance(proper, Instance) and proper.last_known_value is not None:
         return _string_value(proper.last_known_value)
-    return None
-
-
-def _scalar_of_dtype(dtype: Type) -> Type | None:
-    """The element type of a dtype[...], else None.
-
-    This is the numpy scalar Instance of the dtype. For `object_` it is
-    `Any`: an element of an object array is the Python object that the
-    array holds, not an `np.object_` (issue #250, as in the numpy stubs).
-    """
-    proper = get_proper_type(dtype)
-    if isinstance(proper, Instance) and proper.args:
-        inner = get_proper_type(proper.args[0])
-        if isinstance(inner, Instance):
-            if inner.type.fullname == "numpy.object_":
-                return AnyType(TypeOfAny.implementation_artifact)
-            return inner
-        if isinstance(inner, TypeVarType) and _is_numpy_scalar(inner.upper_bound):
-            # `dtype[PT]`, PT bound by a numpy scalar type: an element is
-            # a PT (issue 362).
-            return inner
     return None
 
 

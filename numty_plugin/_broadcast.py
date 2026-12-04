@@ -62,8 +62,9 @@ from ._linalg import (
 from ._types import (
     _unpack_shape,
 )
+from ._reshape import _is_numpy_scalar
 from ._linalg import (
-    _dtype_base, _dtype_family, _is_numpy_scalar, _kind_of,
+    _dtype_base, _dtype_family, _kind_of,
 )
 from ._broadcast_core import (
     _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name, _merge_unpack_dims,

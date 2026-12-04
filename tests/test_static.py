@@ -4988,6 +4988,22 @@ def test_append_without_an_axis_sums_the_two_sizes() -> None:
     assert _run_fixture("append_flat.py") == ["(6,) (7,) (13,)", "float64 float32 int64"]
 
 
+def test_einsum_of_every_label_is_a_numpy_scalar() -> None:
+    # An einsum that contracts every label was left to the stubs, which
+    # answer `Any`; numpy returns a scalar in the promoted dtype there.
+    result = run_mypy(FIXTURES / "einsum_scalar.py")
+    assert reveals_by_line(result) == {
+        14: '"numpy.float64"',
+        15: '"numpy.float64"',
+        16: '"numpy.float64"',
+        17: '"numpy.float64"',
+        18: '"numpy.floating[numpy._typing._nbit_base._32Bit]"',
+        19: f'"{_ND}[tuple[K], {_F64}]"',
+    }, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("einsum_scalar.py") == ["float64 float64 float32"]
+
+
 def test_piecewise_has_the_shape_and_dtype_of_x() -> None:
     # np.piecewise was `Any` for numty arrays. numpy fills zeros_like(x),
     # so the answer is x's shape and dtype whatever the functions return.

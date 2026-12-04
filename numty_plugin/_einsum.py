@@ -16,6 +16,7 @@ from ._types import (
 )
 from ._reshape import (
     _all_positionals_expanded, _dims_str, _formal_pair, _is_plain_int, _known_rank_parts, _promote_all,
+    _scalar_of_dtype,
 )
 
 if TYPE_CHECKING:
@@ -81,12 +82,15 @@ def einsum_function_hook(ctx: FunctionContext) -> Type:
         msg, code = problem
         ctx.api.fail(msg, ctx.context, code=code)
         return ctx.default_return_type
-    if not out_dims:
-        # Bail, or a scalar result (trace, full reduction): the stubs own it.
+    if out_dims is None:
         return ctx.default_return_type
     dtype = _promote_all(ctx, [dtype for _, dtype in parts])
     if dtype is None:
         return ctx.default_return_type
+    if not out_dims:
+        # A full contraction (a trace, a dot of vectors) is a numpy scalar, as numpy returns it.
+        scalar = _scalar_of_dtype(dtype)
+        return scalar if scalar is not None else ctx.default_return_type
     return _ndarray_type(ctx, out_dims, dtype)
 
 
