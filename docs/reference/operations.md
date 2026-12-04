@@ -398,6 +398,8 @@ is `(M, ?K)`, `(?K,)`, `(?K, N)` with `full_matrices=False` and `(M, M)`,
 `(?K,)`, `(N, N)` with the default; a square `(D, D)` input is exact.
 `linalg.svdvals(a)` is that `s`: `(?K,)` in the real dtype, `(D,)` for a
 square input.
+`linalg.matrix_rank(a)` is one int64 rank per matrix: a scalar for one
+matrix, `(B,)` for a `(B, N, K)` stack.
 With a `full_matrices` that is a `bool` variable, `s` is `(?K,)` either
 way, and `u` and `vh` keep the axes the two answers agree on: `(M, ?U)`
 and `(?V, N)` for a symbolic matrix, `(3, 3)` and `(?V, 5)` for a `(3,
