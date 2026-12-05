@@ -15,7 +15,7 @@ from mypy.types import (
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _NO_LOOP, _SAME, _WEAK_DEFAULT, _ufunc_dtype, _ufunc_method_result
-from ._forms import _DivForm, _form_has_unknown, _is_unknown_fullname
+from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._rules import (
     Refusal, Refused, _axis_argument, _carry, _normalized_axis, _reduction_answer, _rule_dims, _sr,
 )
@@ -1366,9 +1366,9 @@ def _flatten_total_dim(
     """Total elements for a flatten (ravel/cumsum axis=None), else None.
 
     Issue #145: method flatten paths pinned to the literal total like
-    reshape(-1). All-literal totals stay ints; pure-symbolic totals stay
-    exact (monomials) via _mul_dims. Unknown-containing dims (?U, Div,
-    unresolvable) stay with the stubs: the ?U-empty edge (empty-mask ?U
+    reshape(-1). All-literal totals stay ints; symbolic totals stay
+    exact via _mul_dims. Unknown-containing dims (?U, unresolvable)
+    stay with the stubs: the ?U-empty edge (empty-mask ?U
     vs ?U-1, which numpy clamps) is left untouched beyond this bail.
     """
     from numty_plugin import _resolve_dim
@@ -1378,7 +1378,7 @@ def _flatten_total_dim(
         if isinstance(d, TypeVarType) and _is_unknown_fullname(d.fullname):
             return None
         f = _resolve_dim(d)
-        if f is None or isinstance(f, _DivForm) or _form_has_unknown(f):
+        if f is None or _form_has_unknown(f):
             return None
     if not dims:
         return 1

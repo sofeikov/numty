@@ -18,7 +18,7 @@ from mypy.types import (
 
 from ._bindings import _value_of_rebound_name
 from ._errors import NUMTY_SHAPE, _swallowed
-from ._forms import _form_has_unknown, _is_unknown_fullname, _LinForm
+from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._unknowns import _OWN_SIZE_MARK
 from ._types import (
     _builder_fold_dim_expr, _dim_eq, _enum_member_count, _kept_name, _linear_product, _named_size,
@@ -134,9 +134,9 @@ def _may_be_positive(size: Type) -> bool:
     from numty_plugin import _resolve_dim
 
     form = _resolve_dim(size)
-    if not isinstance(form, _LinForm):
+    if form is None:
         return True
-    return any(c > 0 for _, c in form.coeffs)
+    return any(c > 0 for mono, c in form.terms if mono)
 
 
 def len_function_hook(ctx: FunctionContext) -> Type:

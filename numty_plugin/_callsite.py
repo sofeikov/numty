@@ -16,7 +16,10 @@ from mypy.types import (
 
 from ._errors import NUMTY_CALLSITE, NUMTY_NAMES, _swallowed
 from ._exprs import _expr_str, _form_of, _iter_tvarlikes, _short_var
-from ._forms import _LinForm, _form_has_unknown, _forms_provably_ne
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
+from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
 from ._indexing import _recorded_for_operand
 from ._types import (
     INT_FULLNAME, NDARRAY_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _has_unpack,
@@ -312,7 +315,7 @@ def _report_formula_bindings(
     own_ids = {v.id for v in sig.variables}
     # name -> (its value, the expression that gave it, the size there,
     # argument, axis, whether that position was the plain name)
-    bound: dict[str, tuple[_LinForm, str, int | Type, str, int, bool]] = {}
+    bound: dict[str, tuple[PolyForm, str, int | Type, str, int, bool]] = {}
     for i, (tp, kind) in enumerate(zip(sig.arg_types, sig.arg_kinds)):
         if kind not in (ARG_POS, ARG_OPT, ARG_NAMED, ARG_NAMED_OPT) or len(ctx.args[i]) != 1:
             continue
@@ -320,47 +323,40 @@ def _report_formula_bindings(
         fname = _formal_name(sig, i)
         for axis, tvar, adim in positions:
             fa = _resolve_dim(adim)
-            if not isinstance(fa, _LinForm) or _form_has_unknown(fa):
+            if fa is None or _form_has_unknown(fa):
                 continue
             form = _form_of(tvar)
             plain = form is None
             if form is None:
                 if tvar.id not in own_ids:
                     continue
-                form = _LinForm(((tvar.fullname, 1),), 0)
-            if not isinstance(form, _LinForm) or not form.coeffs or any(n not in own for n, _ in form.coeffs):
+                form = _sf.atom(tvar.fullname)
+            names = _sf.names(form)
+            if not names or any(n not in own for n in names):
                 continue
-            missing = [n for n, _ in form.coeffs if n not in bound]
-            if missing:
-                if len(form.coeffs) == 1:
-                    # Solve the one name: (A - k) / c, when that is whole.
-                    name, scale = form.coeffs[0]
-                    rest = fa.const - form.const
-                    if scale > 0 and rest % scale == 0 and all(c % scale == 0 for _, c in fa.coeffs):
-                        value = _LinForm(tuple((n, c // scale) for n, c in fa.coeffs), rest // scale)
-                        if fa.coeffs or value.const >= 0:
-                            bound[name] = (value, _expr_str(form), adim, fname, axis, plain)
+            if any(n not in bound for n in names):
+                named = _scaled_name(form)
+                if named is not None and named[1] > 0:
+                    # Solve the one name: (A - k) / c, when that divides exactly.
+                    name, scale = named
+                    value = _sf.exact_div(_sf.sub(fa, _sf.const(_sf.constant(form))), _sf.const(scale))
+                    fixed = None if value is None else _sf.as_constant(value)
+                    if value is not None and (fixed is None or fixed >= 0):
+                        bound[name] = (value, _expr_str(form), adim, fname, axis, plain)
                 continue
-            if plain and bound[form.coeffs[0][0]][5]:
+            if plain and bound[names[0]][5]:
                 # Two plain positions: the call-site check's.
                 continue
-            const = form.const
-            coeffs: dict[str, int] = {}
-            for name, scale in form.coeffs:
-                value = bound[name][0]
-                const += scale * value.const
-                for n, c in value.coeffs:
-                    coeffs[n] = coeffs.get(n, 0) + scale * c
-            expected = _LinForm(tuple(sorted((n, c) for n, c in coeffs.items() if c)), const)
+            expected = _sf.substitute(form, {n: bound[n][0] for n in names})
             if not _forms_provably_ne(expected, fa):
                 continue
-            src_expr, src_dim, src_arg, src_axis, _ = bound[form.coeffs[0][0]][1:]
+            src_expr, src_dim, src_arg, src_axis, _ = bound[names[0]][1:]
             given = src_expr if _dim_str(src_dim) == src_expr else f"{src_expr} = {_dim_str(src_dim)}"
             # The caller's name may print as the callee's (`N` for `N`).
             want, said = _expr_str(form), _expr_str(expected)
             makes = f"gives {said}" if want == said else f"makes {want} equal {said}"
             ctx.api.fail(
-                f"call-site shape conflict for '{_short_var(form.coeffs[0][0])}': "
+                f"call-site shape conflict for '{_short_var(names[0])}': "
                 f"{given} ({_arg_phrase(src_arg)}, {_where(src_axis)}) {makes}, "
                 f"not {_dim_str(adim)} ({_arg_phrase(fname)}, {_where(axis)})",
                 ctx.context,

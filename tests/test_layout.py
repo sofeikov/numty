@@ -24,6 +24,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from shaperules import forms as sf
 
 import numty_plugin
 
@@ -36,9 +37,6 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_EXPORTS: list[str] = [
     "plugin",
     "NumtyPlugin",
-    "_DivForm",
-    "_LinForm",
-    "_MonoForm",
     "_parse_version_tuple",
     "_mypy_version_warning",
     "_numpy_version_warning",
@@ -59,15 +57,8 @@ REQUIRED_EXPORTS: list[str] = [
     "_unknown_ids",
     "_unknown_names",
     "_unknown_per_line",
-    "_lin_add",
-    "_lin_scale",
-    "_form_mul",
-    "_form_to_coeff_vars",
-    "_coeff_vars_to_form",
-    "_canon_div",
     "_form_has_unknown",
     "_forms_provably_ne",
-    "_form_never_size",
     "_UNKNOWN_PREFIX",
     "_eval_form",
     "_EXPR_PREFIX",
@@ -129,14 +120,6 @@ def test_required_export_present(name: str) -> None:
     assert hasattr(numty_plugin, name), (
         f"numty_plugin.{name} missing: facade must re-export {name}"
     )
-
-
-def test_fam_import_identity() -> None:
-    from numty_plugin import _DivForm, _LinForm, _MonoForm
-
-    assert _LinForm is numty_plugin._LinForm
-    assert _DivForm is numty_plugin._DivForm
-    assert _MonoForm is numty_plugin._MonoForm
 
 
 def test_plugin_entry_returns_numty_plugin() -> None:
@@ -231,17 +214,18 @@ def test_recheck_depth_is_int_and_agrees_across_modules() -> None:
 
 
 def _fixed_forms():
-    from numty_plugin import _DivForm, _LinForm, _MonoForm
-
+    k, m, n = sf.atom("t.K"), sf.atom("t.M"), sf.atom("t.N")
     return [
-        _LinForm((), 0),
-        _LinForm((), 7),
-        _LinForm((("t.N", 1),), 0),
-        _LinForm((("t.K", 2), ("t.N", -1)), 3),
-        _MonoForm(1, ("t.K", "t.N")),
-        _MonoForm(2, ("t.M", "t.M", "t.N")),
-        _DivForm(_LinForm((("t.N", 1),), 0), 2, 1),
-        _DivForm(_LinForm((("t.K", 3),), 2), 4, -1),
+        sf.const(0),
+        sf.const(7),
+        n,
+        sf.add(sf.sub(sf.scale(k, 2), n), sf.const(3)),
+        sf.mul(k, n),
+        sf.scale(sf.mul(sf.mul(m, m), n), 2),
+        sf.add(sf.floor_div(n, 2), sf.const(1)),
+        sf.sub(sf.floor_div(sf.add(sf.scale(k, 3), sf.const(2)), 4), sf.const(1)),
+        sf.mul(sf.add(m, sf.const(1)), sf.add(n, sf.const(1))),
+        sf.mul(m, sf.floor_div(n, 2)),
     ]
 
 
@@ -249,6 +233,26 @@ def _fixed_forms():
 def test_form_cache_round_trip(form) -> None:
     assert numty_plugin._eval_form(ast.parse(repr(form), mode="eval").body) == form
     fullname = numty_plugin._EXPR_PREFIX + repr(form)
+    try:
+        assert numty_plugin._form_from_fullname(fullname) == form
+    finally:
+        numty_plugin._expr_forms.pop(fullname, None)
+
+
+@pytest.mark.parametrize(
+    ("legacy", "form"),
+    [
+        ("LinForm(coeffs=(('t.K', 2), ('t.N', -1)), const=3)",
+         sf.add(sf.sub(sf.scale(sf.atom("t.K"), 2), sf.atom("t.N")), sf.const(3))),
+        ("MonoForm(coeff=2, vars=('t.M', 't.N'))", sf.scale(sf.mul(sf.atom("t.M"), sf.atom("t.N")), 2)),
+        ("DivForm(inner=LinForm(coeffs=(('t.N', 1),), const=0), div=2, plus=1)",
+         sf.add(sf.floor_div(sf.atom("t.N"), 2), sf.const(1))),
+    ],
+)
+def test_form_from_an_older_cache(legacy: str, form: object) -> None:
+    # A dim numty wrote to mypy's cache before shaperules 0.6 spells one
+    # of the three old forms; it reads back as the same size.
+    fullname = numty_plugin._EXPR_PREFIX + legacy
     try:
         assert numty_plugin._form_from_fullname(fullname) == form
     finally:

@@ -16,10 +16,10 @@ from mypy.nodes import (
 from mypy.types import Type, TypeVarType
 
 from ._bindings import _single_rvalue_of
-from ._forms import (
-    _LinForm, _MonoForm, _canon_div, _coeff_vars_to_form, _form_has_unknown, _form_mul, _is_unknown_fullname,
-    _lin_add, _lin_scale,
-)
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
+from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_coeffs
 from ._rules import AnyDim, Known, Unknown, _names, _sr
 from ._types import _int_expr_dim, _rule_size
 
@@ -27,20 +27,27 @@ if TYPE_CHECKING:
     from mypy.plugin import FunctionContext, MethodContext
 
 
-def _never_negative(form: _LinForm) -> bool:
-    """A linear form that is at least 0 for all sizes: no negative coefficient or constant."""
-    return form.const >= 0 and all(c >= 0 for _, c in form.coeffs)
+def _never_negative(form: PolyForm) -> bool:
+    """At least 0 for all sizes: no negative coefficient or constant."""
+    low = _sf.lower_bound(form)
+    return low is not None and low >= 0
 
 
-def _fits_long_axis(form: _LinForm) -> bool:
+def _never_positive(form: PolyForm) -> bool:
+    """At most 0 for all sizes: no positive coefficient or constant."""
+    high = _sf.upper_bound(form)
+    return high is not None and high <= 0
+
+
+def _fits_long_axis(form: PolyForm) -> bool:
     """At least 0 once the sizes are large enough, with no name subtracted.
 
     `M-1` qualifies (the "axis long enough" assumption `x[1:]` makes too);
     `M-N` does not (N may be the larger), nor does `-1`.
     """
-    if any(c < 0 for _, c in form.coeffs):
+    if _sf.lower_bound(form) is None:
         return False
-    return form.const >= 0 or any(c > 0 for _, c in form.coeffs)
+    return _sf.constant(form) >= 0 or any(mono for mono, _ in form.terms)
 
 
 class _FromEnd:
@@ -139,91 +146,70 @@ def _symbolic_slice(
     if stride not in ("missing", 1):
         return None
     whole = _resolve_dim(size)
-    if not isinstance(whole, _LinForm):
+    if whole is None:
         return None
 
-    def position(bound: object, missing: _LinForm) -> _LinForm | None:
+    def position(bound: object, missing: PolyForm) -> PolyForm | None:
         if bound == "missing":
             return missing
         if isinstance(bound, bool):
             return None
         if isinstance(bound, int):
-            return _LinForm((), bound) if bound >= 0 else _lin_add(whole, _LinForm((), bound))
+            return _sf.const(bound) if bound >= 0 else _sf.add(whole, _sf.const(bound))
         if isinstance(bound, Type):
-            form = _resolve_dim(bound)
-            return form if isinstance(form, _LinForm) else None
+            return _resolve_dim(bound)
         if isinstance(bound, _FromEnd):
             form = _resolve_dim(bound.dim)
-            if not isinstance(form, _LinForm) or not _form_has_unknown(form):
+            if form is None or not _form_has_unknown(form):
                 return None
-            return _lin_add(whole, _lin_scale(form, -1))
+            return _sf.sub(whole, form)
         return None
 
-    lo = position(begin, _LinForm((), 0))
+    lo = position(begin, _sf.ZERO)
     hi = position(end, whole)
     if lo is None or hi is None:
         return None
-    form = _lin_add(hi, _lin_scale(lo, -1))
+    form = _sf.sub(hi, lo)
     # An `int` variable in a bound (`x[i:i + 1]`, `R[s:s + len(z)]`, issue
     # 359) is assumed inside the axis, as for `x[m:]`, also where it
     # cancels out of the size. A constant width other than 1 is not:
     # `X[i:i + 32]` in a batching loop is clipped on the last batch, as
     # `X[:32]` may be, and only a 1 broadcasts where it is wrong.
     if not _form_has_unknown(form) and (_form_has_unknown(lo) or _form_has_unknown(hi)):
-        if not form.coeffs and form.const != 1:
+        if _sf.as_constant(form) not in (None, 1):
             return None
     elif not _form_has_unknown(form):
-        if not _fits_long_axis(lo) or (form.const <= 0 and all(c <= 0 for _, c in form.coeffs)):
+        if not _fits_long_axis(lo) or _never_positive(form):
             return None
     return _materialize_dim(ctx, "slice", dim, form)
 
 
-_Poly = dict[tuple[str, ...], int]
+def _bound_form(ctx: MethodContext | FunctionContext, expr: Expression | None, depth: int = 0) -> PolyForm | None:
+    """A slice bound as a form, products of sizes included, else None.
 
-
-def _bound_poly(ctx: MethodContext | FunctionContext, expr: Expression | None, depth: int = 0) -> _Poly | None:
-    """A slice bound as a sum of products of sizes, `{names: coefficient}`, else None.
-
-    `_int_expr_dim` reads a bound that is linear in its sizes; a bound
-    with a product of two (`k * m`, `(k + 1) * m`) is a sum of products,
-    which no size form holds, so it is read here term by term.
+    `_int_expr_dim` reads `+`, `-` and a literal factor; a bound with a
+    product of two sizes (`k * m`, `(k + 1) * m`) is read here, with each
+    operand read by `_int_expr_dim`.
     """
     from numty_plugin import _resolve_dim
 
     if expr is None or depth > 6:
         return None
     if isinstance(expr, OpExpr) and expr.op in ("+", "-", "*"):
-        left, right = _bound_poly(ctx, expr.left, depth + 1), _bound_poly(ctx, expr.right, depth + 1)
+        left, right = _bound_form(ctx, expr.left, depth + 1), _bound_form(ctx, expr.right, depth + 1)
         if left is None or right is None:
             return None
-        out: _Poly = {} if expr.op == "*" else dict(left)
         if expr.op == "*":
-            for ka, ca in left.items():
-                for kb, cb in right.items():
-                    key = tuple(sorted(ka + kb))
-                    out[key] = out.get(key, 0) + ca * cb
-        else:
-            for key, c in right.items():
-                out[key] = out.get(key, 0) + (c if expr.op == "+" else -c)
-        return {key: c for key, c in out.items() if c}
+            return _sf.mul(left, right)
+        return _sf.add(left, right) if expr.op == "+" else _sf.sub(left, right)
     if isinstance(expr, UnaryExpr) and expr.op == "-":
-        inner = _bound_poly(ctx, expr.expr, depth + 1)
-        return None if inner is None else {key: -c for key, c in inner.items()}
+        inner = _bound_form(ctx, expr.expr, depth + 1)
+        return None if inner is None else _sf.neg(inner)
     dim = _int_expr_dim(ctx, expr)
     if dim is None:
         rvalue = _single_rvalue_of(ctx, expr) if isinstance(expr, NameExpr) else None
-        return None if rvalue is None else _bound_poly(ctx, rvalue, depth + 1)
-    if isinstance(dim, int):
-        return {(): dim} if dim else {}
-    form = _resolve_dim(dim)
-    if isinstance(form, _LinForm):
-        terms: _Poly = {(name,): c for name, c in form.coeffs}
-        if form.const:
-            terms[()] = form.const
-        return terms
-    if isinstance(form, _MonoForm):
-        return {form.vars: form.coeff} if form.coeff else {}
-    return None
+        return None if rvalue is None else _bound_form(ctx, rvalue, depth + 1)
+    return _resolve_dim(dim)
 
 
 def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceExpr) -> int | Type | None:
@@ -240,29 +226,24 @@ def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceEx
 
     if expr.begin_index is None or expr.end_index is None or expr.stride is not None:
         return None
-    lo, hi = _bound_poly(ctx, expr.begin_index), _bound_poly(ctx, expr.end_index)
+    lo, hi = _bound_form(ctx, expr.begin_index), _bound_form(ctx, expr.end_index)
     if lo is None or hi is None:
         return None
-    if any(set(bound) == {()} and bound[()] < 0 for bound in (lo, hi)):
+    if any((_sf.as_constant(bound) or 0) < 0 for bound in (lo, hi)):
         return None
-    if not any(_is_unknown_fullname(name) for key in (*lo, *hi) for name in key):
+    if not any(_is_unknown_fullname(name) for name in (*_sf.names(lo), *_sf.names(hi))):
         return None
-    diff = dict(hi)
-    for key, c in lo.items():
-        diff[key] = diff.get(key, 0) - c
-    diff = {key: c for key, c in diff.items() if c}
-    if any(len(key) > 1 for key in diff):
-        if len(diff) != 1:
+    form = _sf.sub(hi, lo)
+    if _linear_coeffs(form) is None:
+        # A product left in the width (`m` times a size): one such term,
+        # with nothing subtracted.
+        if len(form.terms) != 1 or form.terms[0][1] < 0:
             return None
-        ((names, coeff),) = diff.items()
-        if coeff < 0:
-            return None
-        return _materialize_dim(ctx, "slice", dim, _coeff_vars_to_form(coeff, names))
-    form = _LinForm(tuple(sorted((key[0], c) for key, c in diff.items() if key)), diff.get((), 0))
-    if form.const <= 0 and all(c <= 0 for _, c in form.coeffs):
+        return _materialize_dim(ctx, "slice", dim, form)
+    if _never_positive(form):
         return None  # an end before the start
     if not _form_has_unknown(form):
-        if not form.coeffs and form.const != 1:
+        if _sf.as_constant(form) not in (None, 1):
             return None
         if not _never_negative(form):
             return None
@@ -281,15 +262,15 @@ def _strided_count(ctx: MethodContext | FunctionContext, dim: int, size: int | T
 
     whole, s = _resolve_dim(size), _resolve_dim(step)
     # A step of 0 raises, so a step over names is at least 1 where the call runs.
-    if not isinstance(s, _LinForm) or not _never_negative(s) or _form_has_unknown(s) or s == _LinForm((), 0):
+    if s is None or not _never_negative(s) or _form_has_unknown(s) or s == _sf.ZERO:
         return None
-    if not isinstance(whole, (_LinForm, _MonoForm)) or _form_has_unknown(whole):
+    if whole is None or _form_has_unknown(whole):
         return None
-    quotient = _canon_div(whole, s)
+    quotient = _sf.exact_div(whole, s)
     if quotient is not None:
         return _materialize_dim(ctx, "slice", dim, quotient)
-    less = _lin_add(s, _LinForm((), -1))
-    if _form_mul(less, less) == whole:
+    less = _sf.sub(s, _sf.const(1))
+    if _sf.mul(less, less) == whole:
         return _materialize_dim(ctx, "slice", dim, less)
     return None
 
