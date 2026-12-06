@@ -24,13 +24,13 @@ if TYPE_CHECKING:
     from mypy.nodes import FuncDef
     from mypy.types import Type, TypeVarId, TypeVarLikeType, TypeVarType
 
-    from ._forms import _DivForm, _LinForm, _MonoForm
+    from shaperules.forms import PolyForm
 
 
 @dataclass
 class NumtyState:
     # Region A - content-addressed, process-stable, never cleared.
-    expr_forms: dict[str, _LinForm | _DivForm | _MonoForm] = field(default_factory=dict)
+    expr_forms: dict[str, PolyForm] = field(default_factory=dict)
     expr_ids: dict[str, TypeVarId] = field(default_factory=dict)
     # Region B (Phase 1 #198): scope-bound, keyed (ns, fullname).
     # Outer expr key stays global (expr vars are namespace="").

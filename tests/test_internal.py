@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from mypy.nodes import ARG_NAMED, ARG_POS, Block, ClassDef, NameExpr, SymbolTable, TypeInfo
 from mypy.types import Instance, LiteralType, UnionType
+from shaperules import forms as sf
 
 import numty_codmod
 import numty_plugin
@@ -526,9 +527,9 @@ def test_rules_reduction_by_name() -> None:
 def test_rules_size_for_a_comparing_rule() -> None:
     # A form is itself, a constant form is its integer, and a size the
     # plugin draws no proof from is a name no other size has.
-    form = numty_plugin._LinForm((("mod.N", 1),), 1)
+    form = sf.add(sf.atom("mod.N"), sf.const(1))
     assert _compared(form) == form
-    assert _compared(numty_plugin._LinForm((), 4)) == 4
+    assert _compared(sf.const(4)) == 4
     first, second = _compared(None), _compared(None)
     assert first != second and not isinstance(first, int)
 
@@ -537,7 +538,7 @@ def test_reshape_asks_the_rule() -> None:
     from numty_plugin._reshape import _reshape_inferred, _reshape_never_fits
 
     # What -1 stands for, when the element count divides exactly.
-    assert _reshape_inferred([4, 3], [2, -1]) == numty_plugin._LinForm((), 6)
+    assert _reshape_inferred([4, 3], [2, -1]) == sf.const(6)
     assert _reshape_inferred([4, 3], [5, -1]) is None
     # Element counts that are never equal.
     assert _reshape_never_fits([6], [4])

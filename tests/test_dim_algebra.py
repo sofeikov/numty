@@ -1,18 +1,16 @@
-"""Properties of the symbolic dim algebra, for every size (issue #165 follow-up).
+"""Properties of numty's dim algebra, for every size (issue #165 follow-up).
 
-The differential oracle reaches the algebra only through the numpy
-expressions its generator happens to build, at four fixed sets of
-sizes. These tests call the form functions directly and state what
-must hold for *all* sizes:
+The arithmetic on sizes is `shaperules.forms`, tested in shaperules.
+What is numty's, and is tested here for *all* sizes:
 
-- arithmetic on forms is arithmetic on the numbers they stand for;
-- a form has one spelling, however it was built;
-- "provably unequal" is never claimed for two forms some sizes make
-  equal;
+- "provably unequal", with numty's rule that nothing is proven from a
+  site unknown, is never claimed for two forms some sizes make equal;
 - a form survives the incremental-cache round trip, and its printed
-  formula evaluates to the form's value.
+  formula evaluates to the form's value;
+- the `_dim_*` entry points compute what they say;
+- a string dim (`F64["2*N+1"]`) means what Python says it means.
 
-`value` is the reference: what a form means under an assignment of
+`evaluate` is the reference: what a form means under an assignment of
 sizes. Hypothesis generates the forms and shrinks any failure.
 
 The `_dim_*` entry points take a mypy context only to turn the
@@ -35,12 +33,11 @@ from typing import Any
 import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
+from shaperules import forms as sf
+from shaperules.forms import PolyForm, evaluate
 
 import numty_plugin as p
-from numty_plugin import _DivForm, _LinForm, _MonoForm
 from tests import differential as d
-
-Form = _LinForm | _DivForm | _MonoForm
 
 # Fullnames, as the plugin stores them; messages show the last segment.
 VARS = ("t.K", "t.M", "t.N")
@@ -63,59 +60,48 @@ settings.register_profile(
 settings.load_profile("numty")
 
 
-def value(form: Form | int, env: dict[str, int]) -> int:
-    """What a form means: the reference the plugin's algebra must match."""
-    if isinstance(form, int):
-        return form
-    if isinstance(form, _LinForm):
-        return sum(c * env[v] for v, c in form.coeffs) + form.const
-    if isinstance(form, _MonoForm):
-        return form.coeff * prod(env[v] for v in form.vars)
-    return value(form.inner, env) // form.div + form.plus
+def value(form: PolyForm | int, env: dict[str, int]) -> int:
+    """What a form means: the reference the plugin's answers must match."""
+    return form if isinstance(form, int) else evaluate(form, env)
 
 
-def same_function(a: Form | int, b: Form | int, envs: list[dict[str, int]] = SIZES) -> bool:
+def same_function(a: PolyForm | int, b: PolyForm | int, envs: list[dict[str, int]] = SIZES) -> bool:
     return all(value(a, env) == value(b, env) for env in envs)
 
 
-def is_canonical(form: Form | int) -> bool:
-    """One spelling per form: sorted, no zero terms, no degenerate kinds."""
-    if isinstance(form, int):
-        return True
-    if isinstance(form, _LinForm):
-        names = [v for v, _ in form.coeffs]
-        return names == sorted(set(names)) and all(c != 0 for _, c in form.coeffs)
-    if isinstance(form, _MonoForm):
-        return form.coeff != 0 and len(form.vars) >= 2 and list(form.vars) == sorted(form.vars)
-    return is_canonical(form.inner) and form.div > 0
+def linear(coeffs: dict[str, int], const: int) -> PolyForm:
+    out = sf.const(const)
+    for name, coeff in coeffs.items():
+        out = sf.add(out, sf.scale(sf.atom(name), coeff))
+    return out
+
+
+def product(coeff: int, names: list[str]) -> PolyForm:
+    return sf.scale(functools.reduce(sf.mul, map(sf.atom, names)), coeff)
 
 
 small = st.integers(-6, 6)
 nonzero = small.filter(bool)
 
-lins = st.builds(
-    lambda coeffs, const: _LinForm(tuple(sorted(coeffs.items())), const),
-    st.dictionaries(st.sampled_from(VARS), nonzero, max_size=len(VARS)),
+# A sum of names with coefficients (`2*N-M+3`).
+lins = st.builds(linear, st.dictionaries(st.sampled_from(VARS), nonzero, max_size=len(VARS)), small)
+# One product of names (`2*M*N`).
+monos = st.builds(product, nonzero, st.lists(st.sampled_from(VARS), min_size=2, max_size=4))
+# A floored division plus a constant (`(N+1)//2+3`).
+divs = st.builds(
+    lambda inner, div, plus: sf.add(sf.floor_div(inner, div), sf.const(plus)),
+    lins.filter(lambda f: sf.as_constant(f) is None),
+    st.integers(2, 5),
     small,
 )
-monos = st.builds(
-    lambda coeff, vars: _MonoForm(coeff, tuple(sorted(vars))),
-    nonzero,
-    st.lists(st.sampled_from(VARS), min_size=2, max_size=4),
-)
-# Pure products: what `_form_mul` and `_canon_div` are defined on.
-products = st.one_of(
-    monos,
-    st.builds(lambda c: _LinForm((), c), small),
-    st.builds(lambda v, c: _LinForm(((v, c),), 0), st.sampled_from(VARS), nonzero),
-)
-divs = st.builds(_DivForm, lins.filter(lambda f: bool(f.coeffs)), st.integers(2, 5), small)
-forms = st.one_of(lins, monos, divs)
+# A sum of products (`M*N+M+N+1`).
+polys = st.builds(sf.mul, lins, lins)
+forms = st.one_of(lins, monos, divs, polys)
 
 
 @st.composite
-def near_pairs(draw: st.DrawFn) -> tuple[Form, Form]:
-    """Two forms that differ in one number, or not at all.
+def near_pairs(draw: st.DrawFn) -> tuple[PolyForm, PolyForm]:
+    """Two forms that differ in one coefficient, or not at all.
 
     Independent forms almost never share their variables, so the
     inequality rules would never fire on them.
@@ -123,126 +109,20 @@ def near_pairs(draw: st.DrawFn) -> tuple[Form, Form]:
     a = draw(forms)
     which = draw(st.integers(0, 3))
     delta = draw(nonzero)
-    if isinstance(a, _LinForm):
-        if which == 0 or not a.coeffs:
-            return a, a._replace(const=a.const + delta)
-        if which == 1:
-            i = draw(st.integers(0, len(a.coeffs) - 1))
-            name, c = a.coeffs[i]
-            assume(c + delta != 0)
-            coeffs = a.coeffs[:i] + ((name, c + delta),) + a.coeffs[i + 1 :]
-            return a, a._replace(coeffs=coeffs)
-        return a, draw(forms) if which == 2 else a
-    if isinstance(a, _MonoForm):
-        if which == 0:
-            assume(a.coeff + delta != 0)
-            return a, a._replace(coeff=a.coeff + delta)
-        return a, draw(forms) if which == 2 else a
-    if which == 0:
-        return a, a._replace(plus=a.plus + delta)
+    if which == 0 or (which == 1 and not a.terms):
+        return a, sf.add(a, sf.const(delta))
     if which == 1:
-        return a, a._replace(inner=a.inner._replace(const=a.inner.const + delta))
+        mono, _ = a.terms[draw(st.integers(0, len(a.terms) - 1))]
+        return a, sf.add(a, PolyForm(((mono, delta),)))
     return a, draw(forms) if which == 2 else a
-
-
-# --------------------------------------------------------------------------
-# Arithmetic on forms is arithmetic on values
-
-
-@given(lins, lins)
-def test_lin_add_adds(a: _LinForm, b: _LinForm) -> None:
-    out = p._lin_add(a, b)
-    assert is_canonical(out)
-    assert all(value(out, env) == value(a, env) + value(b, env) for env in SIZES)
-    assert out == p._lin_add(b, a)
-
-
-@given(lins, lins, lins)
-def test_lin_add_is_associative(a: _LinForm, b: _LinForm, c: _LinForm) -> None:
-    assert p._lin_add(p._lin_add(a, b), c) == p._lin_add(a, p._lin_add(b, c))
-
-
-@given(lins, small)
-def test_lin_scale_scales(a: _LinForm, c: int) -> None:
-    out = p._lin_scale(a, c)
-    assert is_canonical(out)
-    assert all(value(out, env) == c * value(a, env) for env in SIZES)
-
-
-@given(lins, lins, small)
-def test_lin_scale_distributes(a: _LinForm, b: _LinForm, c: int) -> None:
-    left = p._lin_scale(p._lin_add(a, b), c)
-    assert left == p._lin_add(p._lin_scale(a, c), p._lin_scale(b, c))
-
-
-@given(lins)
-def test_equal_functions_have_one_spelling(a: _LinForm) -> None:
-    # Subtracting a form from itself is the constant 0, not `0*N`: the
-    # reason `_dim_eq` may compare canonical forms structurally.
-    assert p._lin_add(a, p._lin_scale(a, -1)) == _LinForm((), 0)
-    assert p._lin_add(a, a) == p._lin_scale(a, 2)
-
-
-@given(products, products)
-def test_form_mul_multiplies(a: _LinForm | _MonoForm, b: _LinForm | _MonoForm) -> None:
-    out = p._form_mul(a, b)
-    assert out is not None
-    assert is_canonical(out)
-    assert all(value(out, env) == value(a, env) * value(b, env) for env in SIZES)
-    assert out == p._form_mul(b, a)
-
-
-@given(products, products, products)
-def test_form_mul_is_associative(a: Any, b: Any, c: Any) -> None:
-    ab: Any = p._form_mul(a, b)
-    bc: Any = p._form_mul(b, c)
-    assert p._form_mul(ab, c) == p._form_mul(a, bc)
-
-
-@given(lins, lins)
-def test_form_mul_refuses_sums(a: _LinForm, b: _LinForm) -> None:
-    # A sum times anything is a polynomial the forms cannot spell.
-    is_sum = len(a.coeffs) > 1 or bool(a.coeffs and a.const)
-    assume(is_sum)
-    assert p._form_mul(a, b) is None
-    assert p._form_mul(b, a) is None
-
-
-@given(products)
-def test_product_view_round_trips(a: _LinForm | _MonoForm) -> None:
-    view = p._form_to_coeff_vars(a)
-    assert view is not None
-    assert p._coeff_vars_to_form(*view) == a
-
-
-@given(products, products)
-def test_canon_div_is_exact(numer: Any, denom: Any) -> None:
-    out = p._canon_div(numer, denom)
-    if out is None:
-        return
-    assert is_canonical(out)
-    assert all(value(out, env) * value(denom, env) == value(numer, env) for env in SIZES)
-
-
-@given(products, products)
-def test_canon_div_undoes_form_mul(a: Any, b: Any) -> None:
-    # A zero numerator is left alone: `0 / K` is 0 only while K is not
-    # 0, and reshape's `-1` cannot be inferred from an empty total.
-    assume(not same_function(a, 0) and not same_function(b, 0))
-    ab: Any = p._form_mul(a, b)
-    assert p._canon_div(ab, b) == a
 
 
 # --------------------------------------------------------------------------
 # Provably unequal means unequal at every size
 
 
-def unknown_free(*fs: Form) -> bool:
-    return not any(p._form_has_unknown(f) for f in fs)
-
-
 @given(near_pairs())
-def test_provably_ne_holds_at_every_size(pair: tuple[Form, Form]) -> None:
+def test_provably_ne_holds_at_every_size(pair: tuple[PolyForm, PolyForm]) -> None:
     a, b = pair
     if p._forms_provably_ne(a, b):
         clash = [env for env in SIZES if value(a, env) == value(b, env)]
@@ -250,7 +130,7 @@ def test_provably_ne_holds_at_every_size(pair: tuple[Form, Form]) -> None:
 
 
 @given(near_pairs())
-def test_provably_ne_nonzero_holds_off_empty_axes(pair: tuple[Form, Form]) -> None:
+def test_provably_ne_nonzero_holds_off_empty_axes(pair: tuple[PolyForm, PolyForm]) -> None:
     # Reshape's reading: sound once no size is 0, and never weaker than
     # the strict one.
     a, b = pair
@@ -262,7 +142,7 @@ def test_provably_ne_nonzero_holds_off_empty_axes(pair: tuple[Form, Form]) -> No
 
 
 @given(near_pairs(), st.booleans())
-def test_provably_ne_is_symmetric_and_irreflexive(pair: tuple[Form, Form], nz: bool) -> None:
+def test_provably_ne_is_symmetric_and_irreflexive(pair: tuple[PolyForm, PolyForm], nz: bool) -> None:
     a, b = pair
     assert p._forms_provably_ne(a, b, nz) == p._forms_provably_ne(b, a, nz)
     assert not p._forms_provably_ne(a, a, nz)
@@ -270,41 +150,30 @@ def test_provably_ne_is_symmetric_and_irreflexive(pair: tuple[Form, Form], nz: b
 
 def test_provably_ne_fires_where_it_should() -> None:
     # The soundness properties pass vacuously if the rules never fire.
-    n = _LinForm((("t.N", 1),), 0)
-    assert p._forms_provably_ne(n, n._replace(const=1))
-    assert p._forms_provably_ne(_DivForm(n, 2, 1), _DivForm(n, 2, 0))
-    double = _LinForm((("t.N", 2),), 0)
+    n, m = sf.atom("t.N"), sf.atom("t.M")
+    one = sf.const(1)
+    assert p._forms_provably_ne(n, sf.add(n, one))
+    assert p._forms_provably_ne(sf.add(sf.floor_div(n, 2), one), sf.floor_div(n, 2))
+    double = sf.scale(n, 2)
     assert not p._forms_provably_ne(n, double)  # equal on an empty axis
     assert p._forms_provably_ne(n, double, nonzero=True)
-    nm = _MonoForm(1, ("t.M", "t.N"))
-    assert not p._forms_provably_ne(nm, nm._replace(coeff=2))
-    assert p._forms_provably_ne(nm, nm._replace(coeff=2), nonzero=True)
-    assert not p._forms_provably_ne(n, _LinForm((("t.M", 1),), 0), nonzero=True)
-    unknown = _LinForm(((p._UNKNOWN_PREFIX + "x", 1),), 0)
-    assert not p._forms_provably_ne(unknown, unknown._replace(const=1))
+    nm = sf.mul(m, n)
+    assert not p._forms_provably_ne(nm, sf.scale(nm, 2))
+    assert p._forms_provably_ne(nm, sf.scale(nm, 2), nonzero=True)
+    assert p._forms_provably_ne(sf.mul(sf.add(m, one), sf.add(n, one)), nm)
+    assert not p._forms_provably_ne(n, m, nonzero=True)
+    unknown = sf.atom(p._UNKNOWN_PREFIX + "x")
+    assert not p._forms_provably_ne(unknown, sf.add(unknown, one))
     # Issue 328: a size a call chose, or one mask's count, is one size
     # like a name; minted in a loop or a comprehension it is not.
     from numty_plugin._forms import _REPEATS_MARK
 
     for key in ("ownsize_m_1_2_t.K", "maskcount_m::f::keep"):
-        own = _LinForm(((p._UNKNOWN_PREFIX + key, 1),), -1)
-        assert p._forms_provably_ne(own, own._replace(const=-2))
-        assert not p._forms_provably_ne(own, own._replace(coeffs=((own.coeffs[0][0], 2),)))
-        repeated = _LinForm(((own.coeffs[0][0] + _REPEATS_MARK, 1),), -1)
-        assert not p._forms_provably_ne(repeated, repeated._replace(const=-2))
-
-
-@given(forms)
-def test_never_a_size_means_negative_everywhere(form: Form) -> None:
-    # An annotation is refused on this, so it must not fire on a form
-    # that is a legal size for some assignment (`N-1`, `-N`).
-    if p._form_never_size(form):
-        assert all(value(form, env) < 0 for env in SIZES)
-    elif isinstance(form, _LinForm):
-        # Not refused, so some sizes make it a size: grow the variables
-        # that add, leave the ones that subtract at 0.
-        grown = {v: 0 for v in VARS} | {v: 99 for v, c in form.coeffs if c > 0}
-        assert value(form, grown) >= 0
+        own = sf.atom(p._UNKNOWN_PREFIX + key)
+        assert p._forms_provably_ne(sf.sub(own, one), sf.sub(own, sf.const(2)))
+        assert not p._forms_provably_ne(sf.sub(own, one), sf.sub(sf.scale(own, 2), one))
+        repeated = sf.atom(p._UNKNOWN_PREFIX + key + _REPEATS_MARK)
+        assert not p._forms_provably_ne(sf.sub(repeated, one), sf.sub(repeated, sf.const(2)))
 
 
 # --------------------------------------------------------------------------
@@ -312,9 +181,9 @@ def test_never_a_size_means_negative_everywhere(form: Form) -> None:
 
 
 @given(forms)
-def test_form_survives_the_cache_round_trip(form: Form) -> None:
+def test_form_survives_the_cache_round_trip(form: PolyForm) -> None:
     # An expr dim loaded from mypy's cache has only its fullname, which
-    # embeds `repr(form)` (issue #42).
+    # embeds `repr(form)` (issue #42). It reads back as the same form.
     assert p._eval_form(ast.parse(repr(form), mode="eval").body) == form
     fullname = p._EXPR_PREFIX + repr(form)
     try:
@@ -328,7 +197,7 @@ def sizes_for(env: dict[str, int]) -> dict[str, int]:
 
 
 @given(forms)
-def test_printed_formula_means_the_form(form: Form) -> None:
+def test_printed_formula_means_the_form(form: PolyForm) -> None:
     # The oracle reads numty's answer back from this text, and a user
     # reads it in every message.
     text = p._expr_str(form)
@@ -337,13 +206,13 @@ def test_printed_formula_means_the_form(form: Form) -> None:
 
 
 @given(forms)
-def test_printed_formula_is_tidy(form: Form) -> None:
+def test_printed_formula_is_tidy(form: PolyForm) -> None:
     text = p._expr_str(form)
     assert "+-" not in text and "--" not in text and " " not in text, text
 
 
 @given(forms, forms)
-def test_different_forms_print_differently(a: Form, b: Form) -> None:
+def test_different_forms_print_differently(a: PolyForm, b: PolyForm) -> None:
     # Two dims that are not the same must not read the same in an error
     # ("N+1 vs N+1").
     assume(not same_function(a, b))
@@ -356,6 +225,12 @@ def test_different_forms_print_differently(a: Form, b: Form) -> None:
 UNKNOWN = object()
 
 
+def as_dim(form: PolyForm) -> Any:
+    """A form as the solver holds it: a constant is a plain int."""
+    fixed = sf.as_constant(form)
+    return form if fixed is None else fixed
+
+
 def without_typevars(test: Any) -> Any:
     """Run a test with dims as forms: no TypeVars, so no mypy context.
 
@@ -363,13 +238,14 @@ def without_typevars(test: Any) -> Any:
     whole Hypothesis run of one test, and restores them after.
     """
 
-    def resolve(dim: object) -> Form | None:
+    def resolve(dim: object) -> PolyForm | None:
         if isinstance(dim, int):
-            return _LinForm((), dim)
-        return dim if isinstance(dim, (_LinForm, _DivForm, _MonoForm)) else None
+            return sf.const(dim)
+        return dim if isinstance(dim, PolyForm) else None
 
-    def materialize(_ctx: object, _op: str, _i: int, form: Form, prefer: object = None) -> object:
-        return form.const if isinstance(form, _LinForm) and not form.coeffs else form
+    def materialize(_ctx: object, _op: str, _i: int, form: PolyForm, prefer: object = None) -> object:
+        # As the real one: a constant is an int.
+        return as_dim(form)
 
     @functools.wraps(test)
     def run() -> None:
@@ -383,89 +259,62 @@ def without_typevars(test: Any) -> Any:
     return run
 
 
-def as_dim(form: Form) -> Any:
-    """A form as the solver holds it: a constant is a plain int."""
-    return form.const if isinstance(form, _LinForm) and not form.coeffs else form
-
-
 def call(fn: Any, *args: Any) -> Any:
     return fn(None, "op", 0, *args)
 
 
 @without_typevars
 @given(forms, small)
-def test_dim_add_const(a: Form, b: int) -> None:
+def test_dim_add_const(a: PolyForm, b: int) -> None:
     out = call(p._dim_add_const, as_dim(a), b)
-    if out is UNKNOWN:
-        assert not isinstance(a, _LinForm)
-        return
-    assert is_canonical(out)
+    assert out is not UNKNOWN
     assert all(value(out, env) == value(a, env) + b for env in SIZES)
 
 
 @without_typevars
 @given(forms, forms)
-def test_dim_add2(a: Form, b: Form) -> None:
+def test_dim_add2(a: PolyForm, b: PolyForm) -> None:
     out = call(p._dim_add2, as_dim(a), as_dim(b))
-    if out is UNKNOWN:
-        assert not (isinstance(a, _LinForm) and isinstance(b, _LinForm))
-        return
-    assert is_canonical(out)
+    assert out is not UNKNOWN
     assert all(value(out, env) == value(a, env) + value(b, env) for env in SIZES)
 
 
 @without_typevars
 @given(forms, small)
-def test_dim_mul_const(a: Form, c: int) -> None:
+def test_dim_mul_const(a: PolyForm, c: int) -> None:
     out = call(p._dim_mul_const, as_dim(a), c)
-    if out is UNKNOWN:
-        assert isinstance(a, _DivForm)
-        return
-    assert is_canonical(out)
+    assert out is not UNKNOWN
     assert all(value(out, env) == value(a, env) * c for env in SIZES)
 
 
 @without_typevars
 @given(forms, st.integers(0, 6), small)
-def test_dim_div(a: Form, div: int, plus: int) -> None:
+def test_dim_div(a: PolyForm, div: int, plus: int) -> None:
     out = call(p._dim_div, as_dim(a), div, plus)
     if out is UNKNOWN:
-        assert div == 0 or not isinstance(a, _LinForm)
+        assert div == 0
         return
-    assert is_canonical(out)
     assert all(value(out, env) == value(a, env) // div + plus for env in SIZES)
 
 
 @without_typevars
-@given(lins, st.integers(1, 6), small, small)
-def test_dim_div_has_one_spelling(a: _LinForm, div: int, plus: int, k: int) -> None:
+@given(forms, st.integers(1, 6), small, small)
+def test_dim_div_has_one_spelling(a: PolyForm, div: int, plus: int, k: int) -> None:
     # Whole multiples of div move out of the floor, so the same size
     # reached two ways is the same dim: `(N+3)//2` is `(N+1)//2+1`.
     out = call(p._dim_div, as_dim(a), div, plus)
-    shifted = a._replace(const=a.const + k * div)
+    shifted = sf.add(a, sf.const(k * div))
     assert call(p._dim_div, as_dim(shifted), div, plus - k) == out
-    if isinstance(out, _DivForm):
-        assert 0 <= out.inner.const < out.div
-        assert any(c % out.div for _, c in out.inner.coeffs)
 
 
 @without_typevars
 @given(st.lists(forms, max_size=4))
-def test_mul_dims(parts: list[Form]) -> None:
+def test_mul_dims(parts: list[PolyForm]) -> None:
+    # A product of sizes always has a form: it never degrades to an unknown.
     out = call(p._mul_dims, [as_dim(f) for f in parts])
-    if out is UNKNOWN:
-        return
-    assert is_canonical(out)
+    assert out is not UNKNOWN
     assert all(value(out, env) == prod(value(f, env) for f in parts) for env in SIZES)
     assert p._linear_product([as_dim(f) for f in parts]) == p._resolve_dim(out)
-
-
-@without_typevars
-@given(st.lists(products, min_size=1, max_size=4))
-def test_mul_dims_solves_every_pure_product(parts: list[Any]) -> None:
-    # Precision, not soundness: a product of names and ints is always
-    # spellable, so it must never degrade to an unknown.
-    assert call(p._mul_dims, [as_dim(f) for f in parts]) is not UNKNOWN
 
 
 # --------------------------------------------------------------------------

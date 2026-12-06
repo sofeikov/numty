@@ -12,7 +12,9 @@ from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAn
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _DTYPE_INFO
-from ._forms import _LinForm, _form_has_unknown, _lin_add
+from shaperules import forms as _sf
+
+from ._forms import _form_has_unknown
 from ._heads import _record_index_on
 
 from ._types import (
@@ -475,17 +477,9 @@ def _convolve_valid_size(
     fb = _resolve_dim(nb)
     if fa is None or fb is None:
         return _fresh_unknown(ctx, op, 0)
-    if not isinstance(fa, _LinForm) or not isinstance(fb, _LinForm):
-        return _fresh_unknown(ctx, op, 0)
-    coeffs: dict[str, int] = {}
-    for name, coeff in fa.coeffs:
-        coeffs[name] = coeffs.get(name, 0) + coeff
-    for name, coeff in fb.coeffs:
-        coeffs[name] = coeffs.get(name, 0) - coeff
-    const = fa.const - fb.const
-    coeffs = {name: coeff for name, coeff in coeffs.items() if coeff}
-    if not coeffs:
-        return abs(const) + 1
+    gap = _sf.as_constant(_sf.sub(fa, fb))
+    if gap is not None:
+        return abs(gap) + 1
     return _fresh_unknown(ctx, op, 0)
 
 
@@ -1212,10 +1206,10 @@ def _record_searchsorted(
         except Exception:
             _swallowed(ctx, "_record_searchsorted")
             return
-        if not isinstance(form, _LinForm) or _form_has_unknown(form):
+        if form is None or _form_has_unknown(form):
             return
         try:
-            recorded = _materialize_dim(ctx, "searchsorted", 0, _lin_add(form, _LinForm((), 1)))
+            recorded = _materialize_dim(ctx, "searchsorted", 0, _sf.add(form, _sf.const(1)))
         except Exception:
             _swallowed(ctx, "_record_searchsorted")
             return

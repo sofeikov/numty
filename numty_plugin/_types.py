@@ -26,9 +26,12 @@ if TYPE_CHECKING:
     from mypy.checker import TypeChecker
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
 from ._forms import (
-    _DivForm, _LinForm, _MonoForm, _coeff_vars_to_form, _form_has_clash, _form_has_unknown, _form_mul,
-    _form_has_site_unknown, _forms_provably_ne, _is_unknown_fullname, _lin_add, _lin_scale, _mono_normalize,
+    _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_provably_ne, _is_unknown_fullname,
+    _linear_coeffs,
 )
 from ._rules import Dim, _compared
 from ._exprs import (
@@ -349,7 +352,7 @@ def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
         # One size against itself plus a constant (`?K-1` and `?K-2`) is
         # not two names (issue 328): a mismatch, or `_unknown_offset`'s.
         fa, fb = _resolve_dim(a), _resolve_dim(b)
-        if isinstance(fa, _LinForm) and isinstance(fb, _LinForm) and fa.coeffs == fb.coeffs:
+        if fa is not None and fb is not None and _sf.as_constant(_sf.sub(fa, fb)) is not None:
             return False
         return True
     other: int | Type | None = None
@@ -428,11 +431,9 @@ def _unknown_offset(a: int | Type, b: int | Type) -> int:
         return 0
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
-    if not isinstance(fa, _LinForm) or not isinstance(fb, _LinForm):
+    if fa is None or fb is None or _sf.as_constant(fa) is not None or not _form_has_unknown(fa):
         return 0
-    if not fa.coeffs or fa.coeffs != fb.coeffs or not _form_has_unknown(fa):
-        return 0
-    return fa.const - fb.const
+    return _sf.as_constant(_sf.sub(fa, fb)) or 0
 
 
 def _dim_str(d: int | Type) -> str:
@@ -485,14 +486,14 @@ def _dims_fit_intp(ctx: FunctionContext | MethodContext, dims: list[int | Type])
 def _dim_add_const(
     ctx: FunctionContext | MethodContext, op: str, index: int, a: int | Type, b: int
 ) -> int | Type:
-    """a + b for a constant b: exact linear form, else a fresh unknown."""
+    """a + b for a constant b: its form, else a fresh unknown."""
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     if isinstance(a, int) and isinstance(b, int):
         return a + b
     fa = _resolve_dim(a)
-    if fa is None or isinstance(fa, (_DivForm, _MonoForm)):
+    if fa is None:
         return _fresh_unknown(ctx, op, index)
-    return _materialize_dim(ctx, op, index, _lin_add(fa, _LinForm((), b)), prefer=a)
+    return _materialize_dim(ctx, op, index, _sf.add(fa, _sf.const(b)), prefer=a)
 
 
 def _dim_add2(
@@ -502,26 +503,21 @@ def _dim_add2(
     a: int | Type,
     b: int | Type,
 ) -> int | Type:
-    """a + b: exact linear form, else a fresh unknown."""
+    """a + b: its form, else a fresh unknown."""
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     if isinstance(a, int) and isinstance(b, int):
         return a + b
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
-    if (
-        fa is None
-        or fb is None
-        or isinstance(fa, (_DivForm, _MonoForm))
-        or isinstance(fb, (_DivForm, _MonoForm))
-    ):
+    if fa is None or fb is None:
         return _fresh_unknown(ctx, op, index)
-    return _materialize_dim(ctx, op, index, _lin_add(fa, fb))
+    return _materialize_dim(ctx, op, index, _sf.add(fa, fb))
 
 
 def _dim_mul_const(
     ctx: FunctionContext | MethodContext, op: str, index: int, a: int | Type, c: int
 ) -> int | Type:
-    """a * c for a constant c: exact linear/monomial form, else unknown."""
+    """a * c for a constant c: its form, else unknown."""
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     if isinstance(a, int):
         return a * c
@@ -530,13 +526,9 @@ def _dim_mul_const(
     if c == 0:
         return 0
     fa = _resolve_dim(a)
-    if fa is None or isinstance(fa, _DivForm):
+    if fa is None:
         return _fresh_unknown(ctx, op, index)
-    if isinstance(fa, _MonoForm):
-        return _materialize_dim(
-            ctx, op, index, _mono_normalize(fa.coeff * c, fa.vars), prefer=a
-        )
-    return _materialize_dim(ctx, op, index, _lin_scale(fa, c))
+    return _materialize_dim(ctx, op, index, _sf.scale(fa, c))
 
 
 def _dim_div(
@@ -547,52 +539,34 @@ def _dim_div(
     div: int,
     plus: int,
 ) -> int | Type:
-    """a // div + plus: simplified to linear when exact, else a Div node."""
+    """a // div + plus: `forms.floor_div`, which keeps what divides exactly outside the floor.
+
+    `(2*N+1)//2` is `N` and `(N+3)//2` is `(N+1)//2+1`, so equal dims built
+    in different orders compare equal. A negative divisor is unknown.
+    """
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     if div == 0:
         return _fresh_unknown(ctx, op, index)
     fa = _resolve_dim(a)
-    if fa is None or isinstance(fa, _DivForm):
+    if fa is None:
         return _fresh_unknown(ctx, op, index)
-    if isinstance(fa, _MonoForm):
-        # Exact int division of a product keeps it exact (2*N*M//2);
-        # anything else (plus, inexact) bails — no Div-of-monomial.
-        if plus == 0 and fa.coeff % div == 0:
-            q = _coeff_vars_to_form(fa.coeff // div, fa.vars)
-            return _materialize_dim(ctx, op, index, q, prefer=a)
-        return _fresh_unknown(ctx, op, index)
-    if isinstance(fa, _LinForm) and not fa.coeffs:
-        return fa.const // div + plus
+    value = _sf.as_constant(fa)
+    if value is not None:
+        return value // div + plus
     if div < 0:
         return _fresh_unknown(ctx, op, index)
-    # Whole multiples of div leave the floor: (2*N+1)//2 is N and
-    # (N+3)//2 is (N+1)//2+1. Taking them out gives one spelling per
-    # function, so equal dims built in different orders compare equal.
-    if all(c % div == 0 for _, c in fa.coeffs):
-        base = _LinForm(tuple((n, c // div) for n, c in fa.coeffs), fa.const // div)
-        if plus:
-            base = _lin_add(base, _LinForm((), plus))
-        return _materialize_dim(ctx, op, index, base, prefer=a)
-    inner = _LinForm(fa.coeffs, fa.const % div)
-    return _materialize_dim(ctx, op, index, _DivForm(inner, div, plus + fa.const // div))
+    return _materialize_dim(ctx, op, index, _sf.add(_sf.floor_div(fa, div), _sf.const(plus)), prefer=a)
 
 
 def _mul_dims(
     ctx: FunctionContext | MethodContext, op: str, index: int, dims: list[int | Type]
 ) -> int | Type:
-    """Product of dims: exact linear/monomial form, else a fresh unknown."""
-    from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
-    acc: _LinForm | _MonoForm | None = _LinForm((), 1)
-    for d in dims:
-        f = _resolve_dim(d)
-        if acc is None or f is None or isinstance(f, _DivForm):
-            return _fresh_unknown(ctx, op, index)
-        assert isinstance(f, (_LinForm, _MonoForm))
-        acc = _form_mul(acc, f)
-        if acc is None:
-            return _fresh_unknown(ctx, op, index)
-    assert acc is not None
-    return _materialize_dim(ctx, op, index, acc)
+    """Product of dims: its form, else a fresh unknown."""
+    from numty_plugin import _materialize_dim, _fresh_unknown
+    total = _linear_product(dims)
+    if total is None:
+        return _fresh_unknown(ctx, op, index)
+    return _materialize_dim(ctx, op, index, total)
 
 
 def _is_bare_name_dim(d: int | Type) -> bool:
@@ -601,31 +575,22 @@ def _is_bare_name_dim(d: int | Type) -> bool:
     if isinstance(d, int):
         return True
     form = _resolve_dim(d)
-    return (
-        isinstance(form, _LinForm)
-        and form.const == 0
-        and len(form.coeffs) == 1
-        and form.coeffs[0][1] == 1
-        and not _form_has_unknown(form)
-    )
+    return form is not None and _sf.as_name(form) is not None and not _form_has_unknown(form)
 
 
-def _linear_product(dims: Sequence[int | Type]) -> _LinForm | _MonoForm | None:
-    """Canonical total product: linear or single monomial, else None."""
+def _linear_product(dims: Sequence[int | Type]) -> PolyForm | None:
+    """Canonical total product of the dims (a sum of products included), else None."""
     from numty_plugin import _resolve_dim
-    acc: _LinForm | _MonoForm | None = _LinForm((), 1)
+    acc = _sf.const(1)
     for d in dims:
         f = _resolve_dim(d)
-        if acc is None or f is None or isinstance(f, _DivForm):
+        if f is None:
             return None
-        assert isinstance(f, (_LinForm, _MonoForm))
-        acc = _form_mul(acc, f)
-        if acc is None:
-            return None
+        acc = _sf.mul(acc, f)
     return acc
 
 
-def _reshape_total_form(dims: Sequence[int | Type]) -> _LinForm | _DivForm | _MonoForm | None:
+def _reshape_total_form(dims: Sequence[int | Type]) -> PolyForm | None:
     """Total elements for reshape legality: single dim resolves directly
     (so N+1, N+2 sums are comparable), multi-dim uses the pure-product
     canonical form; None when unrepresentable (issue #63)."""
@@ -1484,8 +1449,7 @@ def _fold_dim_expr(
     `a.shape[0] * a.shape[1]`, `n + 1`, `2 * a.shape[0]`, `n // 2`:
     mypy types all of these `int`, which loses the size. The operands
     are read from their own types (a literal, or a shape variable) and
-    combined with the dim algebra; what the algebra cannot spell (a
-    sum times a sum) is a fresh unknown, which is still a size.
+    combined with the dim algebra (a sum times a sum multiplies out).
     """
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     value = _fold_int(expr)
@@ -1511,10 +1475,8 @@ def _fold_dim_expr(
             if isinstance(left, int):
                 return _dim_mul_const(ctx, op, index, right, left)
             fa, fb = _resolve_dim(left), _resolve_dim(right)
-            if isinstance(fa, (_LinForm, _MonoForm)) and isinstance(fb, (_LinForm, _MonoForm)):
-                product = _form_mul(fa, fb)
-                if product is not None:
-                    return _materialize_dim(ctx, op, index, product)
+            if fa is not None and fb is not None:
+                return _materialize_dim(ctx, op, index, _sf.mul(fa, fb))
             return _fresh_unknown(ctx, op, index)
         if not isinstance(right, int) or right <= 0:
             return None
@@ -1539,7 +1501,8 @@ def _fold_dim_expr(
         rvalue = _single_rvalue_of(ctx, expr)
         if rvalue is not None:
             folded = _fold_dim_expr(ctx, rvalue, index, depth + 1)
-            if folded is None or isinstance(folded, int) or isinstance(_resolve_dim(folded), _LinForm):
+            form = None if folded is None or isinstance(folded, int) else _resolve_dim(folded)
+            if form is None or _linear_coeffs(form) is not None:
                 return folded
     return None
 
@@ -1553,7 +1516,6 @@ def _int_expr_dim(ctx: MethodContext | FunctionContext, expr: Expression | None,
     `+`, `-` and a literal factor combine them. Anything else is None.
     """
     from numty_plugin import _materialize_dim, _resolve_dim
-    from ._forms import _lin_add, _lin_scale
     from ._unknowns import _fresh_int_symbol
 
     if expr is None or depth > 4:
@@ -1566,9 +1528,9 @@ def _int_expr_dim(ctx: MethodContext | FunctionContext, expr: Expression | None,
         if left is None or right is None:
             return None
         fl, fr = _resolve_dim(left), _resolve_dim(right)
-        if not isinstance(fl, _LinForm) or not isinstance(fr, _LinForm):
+        if fl is None or fr is None:
             return None
-        return _materialize_dim(ctx, "slice", 0, _lin_add(fl, _lin_scale(fr, sign)))
+        return _materialize_dim(ctx, "slice", 0, _sf.add(fl, _sf.scale(fr, sign)))
 
     if isinstance(expr, OpExpr) and expr.op in ("+", "-"):
         left = _int_expr_dim(ctx, expr.left, depth + 1)
@@ -1588,7 +1550,7 @@ def _int_expr_dim(ctx: MethodContext | FunctionContext, expr: Expression | None,
         return None
     tp = get_proper_type(ctx.api.get_expression_type(expr))
     if isinstance(tp, TypeVarType):
-        return tp if isinstance(_resolve_dim(tp), _LinForm) else None  # `x.shape[i]` of a named size
+        return tp  # `x.shape[i]`: a named size or a formula
     if not isinstance(expr, NameExpr) or not isinstance(tp, Instance) or tp.type.fullname != INT_FULLNAME:
         return None
     if tp.last_known_value is not None and isinstance(tp.last_known_value.value, int):

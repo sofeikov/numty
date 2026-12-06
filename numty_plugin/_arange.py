@@ -14,7 +14,9 @@ from mypy.types import Type, TypeVarType
 
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._heads import _record_index_on
-from ._forms import _LinForm, _form_has_unknown, _lin_add, _lin_scale
+from shaperules import forms as _sf
+
+from ._forms import _form_has_unknown
 from ._dtypes import _DTYPE_INFO, _WEAK_DEFAULT, _promote_many, _promote_weak
 from ._types import (
     _builder_dim_add_const, _builder_fold_dim_expr, _dim_eq, _dim_value, _int_expr_dim, _int_value, _ndarray_parts,
@@ -89,11 +91,12 @@ def _arange_int_bounds(
     if lo is None or hi is None:
         return None
     lo_form, hi_form = _resolve_dim(lo), _resolve_dim(hi)
-    if not isinstance(lo_form, _LinForm) or not isinstance(hi_form, _LinForm):
+    if lo_form is None or hi_form is None:
         return None
-    form = _lin_add(hi_form, _lin_scale(lo_form, -1))
-    if not form.coeffs:
-        return max(form.const, 0)
+    form = _sf.sub(hi_form, lo_form)
+    value = _sf.as_constant(form)
+    if value is not None:
+        return max(value, 0)
     if not _form_has_unknown(form):
         return None
     return _materialize_dim(ctx, "arange", 0, form)

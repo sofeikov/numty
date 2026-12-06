@@ -24,7 +24,10 @@ from mypy.types import (
 
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._unknowns import _fresh_own_size
-from ._forms import _LinForm, _form_has_unknown, _is_unknown_fullname
+from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+
+from ._forms import _form_has_unknown, _is_unknown_fullname, _scaled_name
 from ._exprs import (
     _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_of, _iter_tvarlikes,
     _lookup_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
@@ -500,7 +503,7 @@ def _callsite_formula_return(
 
 
 def _union_formula_formals(
-    sig: CallableType, bindings: dict[str, int | Type | _LinForm], ctx: FunctionSigContext | MethodSigContext
+    sig: CallableType, bindings: dict[str, int | Type | PolyForm], ctx: FunctionSigContext | MethodSigContext
 ) -> CallableType:
     """`sig` with the union formals that hold a formula put in the caller's terms (issue 415).
 
@@ -533,10 +536,10 @@ def _union_formula_formals(
         def bound_formula(tvar: TypeVarType) -> bool:
             form = _form_of(tvar)
             return (
-                isinstance(form, _LinForm)
+                form is not None
                 and tvar.id in own_ids
                 and tvar.id not in elsewhere
-                and all(name in bindings for name, _ in form.coeffs)
+                and all(name in bindings for name in _sf.names(form))
             )
 
         shapes: list[tuple[int, Instance, TupleType]] = []
@@ -567,7 +570,7 @@ def _union_formula_formals(
                 if form is None:
                     names = [tvar.fullname] if tvar.id in own_ids and tvar.fullname in bindings else []
                 elif bound_formula(tvar):
-                    names = [name for name, _ in form.coeffs] if isinstance(form, _LinForm) else []
+                    names = list(_sf.names(form))
                 else:
                     names = []
                 if not names:
@@ -599,7 +602,7 @@ def _union_formula_formals(
 
 
 def _loose_bindings(
-    sig: CallableType, bindings: dict[str, int | Type | _LinForm], ctx: FunctionSigContext | MethodSigContext
+    sig: CallableType, bindings: dict[str, int | Type | PolyForm], ctx: FunctionSigContext | MethodSigContext
 ) -> dict[str, Type]:
     """`Any` for each name of the callee that an array argument gives an `int` or `Any` size.
 
@@ -672,7 +675,7 @@ def _is_int_bound(tv: TypeVarType) -> bool:
 def _substitute_size(
     sig: CallableType,
     dim: TypeVarType,
-    bindings: dict[str, int | Type | _LinForm],
+    bindings: dict[str, int | Type | PolyForm],
     ctx: FunctionSigContext | MethodSigContext,
     seen: frozenset[TypeAliasType],
 ) -> Type | None:
@@ -711,7 +714,7 @@ def _enclosing_names(sig: CallableType, ctx: FunctionSigContext | MethodSigConte
     return _signature_names(scope, func) if func is not None else set()
 
 
-def _settle_any_bound(sig: CallableType, bindings: dict[str, int | Type | _LinForm]) -> CallableType:
+def _settle_any_bound(sig: CallableType, bindings: dict[str, int | Type | PolyForm]) -> CallableType:
     """`sig` with every size the call bound to `Any` written as `Any`.
 
     An argument of unknown rank binds the sizes of its formal to `Any`
@@ -744,7 +747,7 @@ def _callsite_expr_bindings(
     sig: CallableType,
     formals: list[tuple[int, list[tuple[int, TypeVarType]]]],
     ctx: FunctionSigContext | MethodSigContext,
-) -> dict[str, int | Type | _LinForm]:
+) -> dict[str, int | Type | PolyForm]:
     """Callee var fullname -> actual dim for expression returns (issue #32).
 
     Plain formal dims bind directly to the actual dim object (preserving the
@@ -756,7 +759,7 @@ def _callsite_expr_bindings(
     that need it unknown.
     """
     from numty_plugin import _resolve_dim
-    bindings: dict[str, int | Type | _LinForm] = {}
+    bindings: dict[str, int | Type | PolyForm] = {}
     own_ids = {v.id for v in sig.variables}
     for i, positions in formals:
         if i >= len(ctx.args):
@@ -798,42 +801,43 @@ def _callsite_expr_bindings(
                         bindings[tvar.fullname] = adim
                     continue
                 # Expr formal in one name, c*M + k: the actual A gives
-                # M = (A - k) / c whenever that is a whole linear form
+                # M = (A - k) / c whenever that divides exactly
                 # (M+1 vs K+1, M+1 vs 6, M+1 vs N+3, 2*M vs 2*N+4).
                 # Anything else leaves M unbound, and the return dims
                 # that need it become unknown.
-                if not isinstance(form_f, _LinForm) or len(form_f.coeffs) != 1:
+                named = _scaled_name(form_f)
+                if named is None:
                     continue
-                m_full, scale = form_f.coeffs[0]
+                m_full, scale = named
                 if scale <= 0 or m_full in bindings:
                     continue
                 fa = _resolve_dim(adim)
-                if fa is None or not isinstance(fa, _LinForm) or _form_has_unknown(fa):
+                if fa is None or _form_has_unknown(fa):
                     continue
-                rest = fa.const - form_f.const
-                whole = rest % scale == 0 and all(c % scale == 0 for _, c in fa.coeffs)
-                if not fa.coeffs:
-                    if not whole or rest < 0:
+                solved = _sf.exact_div(_sf.sub(fa, _sf.const(_sf.constant(form_f))), _sf.const(scale))
+                value = _sf.as_constant(fa)
+                if value is not None:
+                    fixed = None if solved is None else _sf.as_constant(solved)
+                    if fixed is None or fixed < 0:
                         # A fixed size no value of M can produce.
                         ctx.api.fail(
                             f"call-site shape conflict: no size '{_short_var(m_full)}' "
-                            f"makes {_expr_str(form_f)} equal {fa.const} "
+                            f"makes {_expr_str(form_f)} equal {value} "
                             f"({_arg_phrase(_formal_name(sig, i))}, axis {dim})",
                             ctx.context,
                             code=NUMTY_CALLSITE,
                         )
                         continue
-                    bindings[m_full] = rest // scale
+                    bindings[m_full] = fixed
                     continue
-                if not whole:
+                if solved is None:
                     continue
-                solved = _LinForm(tuple((n, c // scale) for n, c in fa.coeffs), rest // scale)
-                if solved != _LinForm(((solved.coeffs[0][0], 1),), 0):
+                a_full = _sf.as_name(solved)
+                if a_full is None:
                     bindings[m_full] = solved
                     continue
                 # M is one of the caller's own names: bind its object,
                 # so the result is that variable and not a lookalike.
-                a_full = solved.coeffs[0][0]
                 found: Type | None = None
                 if isinstance(adim, TypeVarType):
                     if adim.fullname == a_full:
@@ -962,7 +966,7 @@ def _parts_with_int(tp: Type) -> tuple[list[int | Type], Type] | None:
 
 def _substitute_return_exprs(
     sig: CallableType,
-    bindings: dict[str, int | Type | _LinForm],
+    bindings: dict[str, int | Type | PolyForm],
     ctx: FunctionSigContext | MethodSigContext,
     _seen: frozenset[TypeAliasType] = frozenset(),
 ) -> Type | None:
@@ -1014,13 +1018,8 @@ def _substitute_return_exprs(
         try:
             for tv in get_all_type_vars(formal):
                 form = _form_of(tv) if isinstance(tv, TypeVarType) else None
-                if isinstance(form, _LinForm):
-                    in_formula.update(name for name, _ in form.coeffs)
-                elif form is not None:
-                    in_formula.update(getattr(form, "vars", ()) or ())
-                    inner = getattr(form, "inner", None)
-                    if isinstance(inner, _LinForm):
-                        in_formula.update(name for name, _ in inner.coeffs)
+                if form is not None:
+                    in_formula.update(_sf.names(form))
         except Exception:
             _swallowed(ctx, "_substitute_return_exprs")
     try:
@@ -1238,7 +1237,7 @@ def _substitute_return_exprs(
                         new_args.append(LiteralType(b, int_fb, line=ap.line, column=ap.column))
                         changed_a = True
                         continue
-                    if isinstance(b, _LinForm):
+                    if isinstance(b, PolyForm):
                         new_args.append(AnyType(TypeOfAny.explicit))
                         changed_a = True
                         continue
@@ -1337,22 +1336,20 @@ def _substitute_return_exprs(
                         new_dims.append(_fresh_own_size(ctx, d.name, d.fullname))
                         changed = True
                     continue
-                if not isinstance(bound, _LinForm):
+                if not isinstance(bound, PolyForm):
                     # Plain return var: direct substitution preserves caller id.
                     new_dims.append(bound)
                     changed = True
                     continue
-                form_r = _LinForm(((d.fullname, 1),), 0)
+                form_r = _sf.atom(d.fullname)
             elif d.fullname in inferred:
                 # The dim is a formal dim as it stands (`x: F64["N+1"])
                 # -> F64["N+1"]`): mypy binds it from the argument.
                 new_dims.append(d)
                 continue
-            elif isinstance(form_early, _LinForm):
-                form_r = form_early
             else:
-                return None
-            for cfull, _ in form_r.coeffs:
+                form_r = form_early
+            for cfull in _sf.names(form_r):
                 if cfull not in bindings and cfull in receiver:
                     # A name of the receiver's class (`-> F64[N, "J-1"]`
                     # on `MN[N, Literal[4]]`): mypy puts the class's
@@ -1374,7 +1371,7 @@ def _substitute_return_exprs(
                     own = _fresh_own_size(ctx, cfull.rsplit(".", 1)[-1], cfull)
                     bindings = {**bindings, cfull: own}
                     obj_by_fullname[own.fullname] = own
-            if any(cfull not in bindings for cfull, _ in form_r.coeffs):
+            if any(cfull not in bindings for cfull in _sf.names(form_r)):
                 # A name the call did not bind: mypy's own answer if
                 # the whole dim is a formal dim, else nothing is known.
                 if d.fullname in inferred:
@@ -1383,41 +1380,32 @@ def _substitute_return_exprs(
                     new_dims.append(_fresh_unknown(ctx, "callsite-return", index))
                     changed = True
                 continue
-            merged: dict[str, int] = {}
-            const = form_r.const
-            abort = False
-            for cfull, coeff in form_r.coeffs:
+            values: dict[str, int | PolyForm] = {}
+            for cfull in _sf.names(form_r):
                 b = bindings[cfull]
-                if isinstance(b, int):
-                    const += coeff * b
-                    continue
-                fb = b if isinstance(b, _LinForm) else _resolve_dim(b)
-                if not isinstance(fb, _LinForm):
-                    abort = True
-                    break
-                for bfull, bcoeff in fb.coeffs:
-                    merged[bfull] = merged.get(bfull, 0) + coeff * bcoeff
-                const += coeff * fb.const
-            if abort:
+                fb = b if isinstance(b, (int, PolyForm)) else _resolve_dim(b)
+                if fb is not None:
+                    values[cfull] = fb
+            if len(values) < len(_sf.names(form_r)):
+                # A name bound to something that is no size.
                 new_dims.append(_fresh_unknown(ctx, "callsite-return", index))
                 changed = True
                 continue
-            merged = {k: v for k, v in merged.items() if v != 0}
-            if not merged:
-                new_dims.append(const)
+            new_form = _sf.substitute(form_r, values)
+            fixed = _sf.as_constant(new_form)
+            if fixed is not None:
+                new_dims.append(fixed)
                 changed = True
                 continue
-            if len(merged) == 1:
-                (only_full, only_coeff) = next(iter(merged.items()))
-                if only_coeff == 1 and const == 0:
-                    # Single var: the caller's object, or nothing.
-                    obj = obj_by_fullname.get(only_full)
-                    if obj is None:
-                        obj = _fresh_unknown(ctx, "callsite-return", index)
-                    new_dims.append(obj)
-                    changed = True
-                    continue
-            new_form = _LinForm(tuple(sorted(merged.items())), const)
+            only_full = _sf.as_name(new_form)
+            if only_full is not None:
+                # Single var: the caller's object, or nothing.
+                obj = obj_by_fullname.get(only_full)
+                if obj is None:
+                    obj = _fresh_unknown(ctx, "callsite-return", index)
+                new_dims.append(obj)
+                changed = True
+                continue
             new_fullname = f"__numty_expr__.{new_form!r}"
             vid = _expr_ids.get(new_fullname)
             if vid is None:
@@ -1440,7 +1428,7 @@ def _substitute_return_exprs(
             # Constituents for later diff() of this inferred expr.
             try:
                 const_map: dict[tuple[str, str], TypeVarType] = {}
-                for cfull in merged:
+                for cfull in _sf.names(new_form):
                     o = obj_by_fullname.get(cfull)
                     if o is not None:
                         const_map[(_ns_of_ctx(ctx), cfull)] = o
@@ -1514,7 +1502,7 @@ def _substitute_return_exprs(
                     # when the bound object carries one, else bail.
                     made: Type | None = None
                     for v in bindings.values():
-                        if isinstance(v, (int, _LinForm)):
+                        if isinstance(v, (int, PolyForm)):
                             continue
                         vp = get_proper_type(v)
                         if isinstance(vp, LiteralType):
