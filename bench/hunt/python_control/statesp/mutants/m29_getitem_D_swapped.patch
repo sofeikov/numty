@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -627,7 +628,7 @@
+@@ -624,7 +625,7 @@
  
          return StateSpace(
              self.A, self.B[:, inpdx], self.C[outdx, :],

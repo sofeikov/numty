@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -490,7 +491,7 @@
+@@ -487,7 +488,7 @@
  
          # Precompute F\D2 and F\C2 (E = inv(F))
          E_D2_C2 = solve(F, concatenate((D2, C2), axis=1))

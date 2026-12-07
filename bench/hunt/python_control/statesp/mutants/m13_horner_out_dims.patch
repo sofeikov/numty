@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -424,7 +425,7 @@
+@@ -421,7 +422,7 @@
              return out1
  
          # Preallocate

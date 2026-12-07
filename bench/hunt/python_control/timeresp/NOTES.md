@@ -72,8 +72,10 @@ Five `# type: ignore[assignment]` lines:
 - line 526, `_forced_response_arrays`: `U_chk.reshape(1, -1)` is declared
   `F64["n_inputs n_steps"]`. A 1-D `U` is only legal when `n_inputs == 1`
   (the `legal_shapes` list just above), so the `(1, n_steps)` row is
-  `(n_inputs, n_steps)`. numty refuses the literal 1 against the name; a
-  test on the value of a size does not narrow it.
+  `(n_inputs, n_steps)`. numty refuses the literal 1 against the name.
+  Since issue 404 a test that fixes a size at 1 narrows it where the test
+  holds, but here `n_inputs == 1` is only in the conditional expression
+  that builds `legal_shapes`, so the escape stays.
 
 - lines 682-683 (`step_response`) and 777-778 (`impulse_response`):
   `y: F64["n_outputs n_steps"] = y_c` and the same for `x`. The call

@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -662,7 +663,7 @@
+@@ -659,7 +660,7 @@
              if np.size(u_col) != self.ninputs:
                  raise ValueError("len(u) must be equal to number of inputs")
              return (self.C @ x_col).reshape((-1,)) \

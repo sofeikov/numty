@@ -41,6 +41,7 @@ from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_unknown_fullname, _scaled_name
+from ._guards import _one_there, _sizes_at_one
 from ._types import _OWN_NAME_OF, INT_FULLNAME, NDARRAY_FULLNAME
 from ._unknowns import _AST_REPEATED, _module_ast
 
@@ -1039,6 +1040,67 @@ def _name_born_array(
         return tp
 
 
+def _ones_as_declared(
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext, tp: Type
+) -> Type:
+    """`tp` with a 1 written as the declared name a test has fixed at 1 (issue 404).
+
+    After `if B.shape[1] != 1: raise`, with `B: F64[N, M]`, `M` is 1, so
+    `return u.reshape(1, -1)` of shape (1, K) is the declared (M, K).
+    Only at a returned value (directly, or through one unannotated local)
+    or the value of an annotated assignment, against the one declared
+    shape of its rank, and only on an axis that is the literal 1 where
+    the declaration has a name the test fixed.
+    """
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance) or proper.type.fullname != NDARRAY_FULLNAME or len(proper.args) != 2:
+        return tp
+    shape = get_proper_type(proper.args[0])
+    if not isinstance(shape, TupleType):
+        return tp
+    items = [get_proper_type(item) for item in shape.items]
+    if not any(_literal_value(item) == 1 for item in items):
+        return tp
+    try:
+        tree = getattr(ctx.api, "tree", None)
+        path = getattr(tree, "path", None)
+        line = getattr(ctx.context, "line", None)
+        col = getattr(ctx.context, "column", None)
+        if not isinstance(path, str) or not isinstance(line, int) or not isinstance(col, int):
+            return tp
+        sites = _return_sites_of(path)
+        if sites is None:
+            return tp
+        returns, assigns = sites
+        if any(ret.value is not None and _ast_directly_returns(ret.value, line, col) for ret, _ in returns) or (
+            _assigned_name_returned(returns, assigns, line, col) is not None
+        ):
+            wanted = _declared_return_shapes(ctx, len(items))
+        elif _is_annotated_value(path, line, col):
+            stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+            wanted = _array_shapes(stack[-1] if stack else None, len(items))
+        else:
+            return tp
+        if len(wanted) != 1:
+            return tp
+        want = wanted[0]
+        if not any(_literal_value(have) == 1 and isinstance(w, TypeVarType) for have, w in zip(items, want)):
+            return tp
+        ones = _sizes_at_one(ctx)
+        if not ones:
+            return tp
+        new_items: list[Type] = [
+            w if _literal_value(have) == 1 and _one_there(w, ones) else item
+            for have, w, item in zip(items, want, shape.items)
+        ]
+        if all(new is old for new, old in zip(new_items, shape.items)):
+            return tp
+        return proper.copy_modified(args=[shape.copy_modified(items=new_items), proper.args[1]])
+    except Exception:
+        _swallowed(ctx, "_ones_as_declared")
+        return tp
+
+
 def _return_any_for_dynamic(
     ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext, tp: Type
 ) -> Type:
@@ -1054,6 +1116,7 @@ def _return_any_for_dynamic(
     and formula TypeVars, unpacks and dtypes are untouched.
     """
     tp = _name_born_sizes(ctx, tp)
+    tp = _ones_as_declared(ctx, tp)
     proper = get_proper_type(tp)
     if isinstance(proper, UnionType):
         members = [_return_any_for_dynamic(ctx, item) for item in proper.items]

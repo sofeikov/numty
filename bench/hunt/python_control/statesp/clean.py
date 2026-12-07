@@ -413,12 +413,9 @@ class StateSpace(Generic[n_states, n_inputs, n_outputs]):
                 * np.ones_like(x, dtype=complex)
         elif self.nstates == 1:
             with np.errstate(divide='ignore', invalid='ignore'):
-                # NUMTY: in this branch n_states is 1, so (n_outputs, 1, n_freq)
-                # times (1, n_inputs, 1) broadcasts; the `nstates == 1` test
-                # does not tell numty that the n_states axis has length 1.
                 out1 = (self.C[:, :, np.newaxis]
                         / (x - self.A[0, 0])
-                        * self.B[:, :, np.newaxis]  # type: ignore[numty-names]
+                        * self.B[:, :, np.newaxis]
                         + self.D[:, :, np.newaxis])
             out1[np.isnan(out1)] = complex(np.inf, np.nan)
             return out1

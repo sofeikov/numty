@@ -954,8 +954,8 @@ def test_legacy_rand_takes_named_sizes() -> None:
     assert f"numpy.ndarray[tuple[N, M], {f64}" in got[15], result.stdout
     assert f"numpy.ndarray[tuple[N, Literal[3]], {f64}" in got[16], result.stdout
     assert f"numpy.ndarray[tuple[M, N], {f64}" in got[17], result.stdout
-    # A plain `int` size keeps the stubs' answer, as a sampler's size= does.
-    assert f"numpy.ndarray[tuple[Any, ...], {f64}" in got[18], result.stdout
+    # A plain `int` size is an `int` axis, as a sampler's size= gives (issue 412).
+    assert f"numpy.ndarray[tuple[N, int], {f64}" in got[18], result.stdout
     errors = _errors_by_line(result)
     assert "[return-value]" in errors[19][0], result.stdout
     assert _run_fixture("legacy_rand_names.py") == ["(2, 3) (4, 3)"]
@@ -2306,10 +2306,9 @@ def test_mixed_builders_keep_literals() -> None:
         mixed3,  # empty
         mixed3,  # full
         '"numpy.ndarray[tuple[int, Literal[4]], numpy.dtype[numpy.float64]]"',
-        # A sampler's mixed size= stays with the stubs: its answer is
-        # final, so a literal there could not be rebound to (n, d).
-        '"numpy.ndarray[tuple[Any, ...], numpy.dtype[numpy.float64]]"',
-        '"numpy.ndarray[tuple[Any, ...], numpy.dtype[numpy.signedinteger[_64Bit]]]"',
+        # A sampler's mixed size= keeps its literals too (issue 412).
+        mixed3,
+        '"numpy.ndarray[tuple[int, Literal[3]], numpy.dtype[numpy.signedinteger[_64Bit]]]"',
         # A dim read from .shape stays symbolic (this crashed before).
         '"numpy.ndarray[tuple[N, Literal[3]], numpy.dtype[numpy.float64]]"',
         # nothing provable: the stubs' answer
@@ -3243,6 +3242,34 @@ def test_linalg_norm_with_an_int_axis() -> None:
     assert got[15].endswith('"numpy.float64"'), result.stdout
 
 
+def test_linalg_solve_with_an_int_axis() -> None:
+    # Issue 406: `linalg.solve(ct, pmat)` with `ct: (N, int)` was `Any`,
+    # so python-control's `acker` returning the last column `(N, 1)` for
+    # `(1, N)` was silent. `a` has to be square, so the `int` is the size
+    # of the named axis.
+    result = run_mypy(FIXTURES / "linalg_solve_int_axis.py")
+    got = {
+        line: note.split("numpy.ndarray[")[1].split(", numpy.dtype")[0]
+        for line, note in reveals_by_line(result).items()
+    }
+    assert got == {
+        13: "tuple[N, N]",
+        14: "tuple[N]",
+        15: "tuple[N, M]",
+        16: "tuple[N, N]",
+        17: "tuple[int, int]",
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21, 22, 32], errors
+    for line in (21, 22):
+        assert errors[line][0].endswith("N and M are different names  [numty-names]"), errors
+    assert errors[32][0].endswith("[return-value]"), errors
+    # With numty-names off, b with another name on its rows is not reported.
+    off = _errors_by_line(run_mypy(FIXTURES / "linalg_solve_int_axis.py", flags=NAMES_OFF))
+    assert sorted(off) == [32], off
+    assert _run_fixture("linalg_solve_int_axis.py") == ["(3, 3) (1, 3) (3, 1)"]
+
+
 def test_reductions_of_an_intp_array() -> None:
     # Issue 421: `np.cumsum(lengths)` of an `Intp[K]` array was
     # `ndarray[Any, Any]`, so `np.split(X, np.cumsum(lengths))` was
@@ -3932,13 +3959,33 @@ def test_module_random_samplers_solve_as_randomstate() -> None:
         19: f'"{_ND}[tuple[K], {i64}]"',
         20: f'"{_ND}[tuple[N, K], {_F64}]"',
         21: f'"{_ND}[tuple[N], {intp}]"',
-        22: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        22: f'"{_ND}[tuple[int, Literal[3]], {_F64}]"',
         23: '"float"',
     }, result.stdout
     errors = _errors_by_line(result)
     assert list(errors) == [24], result.stdout
     assert "normal parameters cannot broadcast" in errors[24][0], result.stdout
     assert _run_fixture("module_random_samplers.py") == ["(4, 3) (3,)"]
+
+
+def test_random_sample_solves_its_size() -> None:
+    # Issue 412 (hmmlearn hunt): RandomState.random_sample was not among
+    # the samplers, so `rs.random_sample((k, m))` was `(Any, ...)` and a
+    # transposed draw was silent. np.random.sample and ranf are the same
+    # method.
+    result = run_mypy(FIXTURES / "random_sample_sizes.py")
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[K, M], {_F64}]"',
+        15: f'"{_ND}[tuple[K, Literal[3]], {_F64}]"',
+        16: f'"{_ND}[tuple[K, M], {_F64}]"',
+        17: f'"{_ND}[tuple[K], {_F64}]"',
+        18: f'"{_ND}[tuple[M, K], {_F64}]"',
+        19: '"float"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [20], result.stdout
+    assert "[return-value]" in errors[20][0], result.stdout
+    assert _run_fixture("random_sample_sizes.py") == ["(2, 3) (4,) (3, 2)"]
 
 
 def test_randint_solves_its_size() -> None:
@@ -3953,12 +4000,45 @@ def test_randint_solves_its_size() -> None:
     assert got[17] == f'"{_ND}[tuple[N], {i8}]"', result.stdout
     assert got[18] == f'"{_ND}[tuple[N], {intp}]"', result.stdout
     assert got[19] == '"int"', result.stdout
-    # A size= with a plain `int` stays with the stubs, as for the others.
-    assert got[20].startswith(f'"{_ND}[tuple[Any, ...]'), result.stdout
+    # A size= with a plain `int` has an `int` axis, as for the others (issue 412).
+    assert got[20] == f'"{_ND}[tuple[int, Literal[3]], {intp}]"', result.stdout
     errors = _errors_by_line(result)
     assert list(errors) == [21], result.stdout
     assert "randint parameters cannot broadcast" in errors[21][0], result.stdout
     assert _run_fixture("randint_sizes.py") == ["(4, 3) (3,)"]
+
+
+def test_sampler_int_size_member_is_an_int_axis() -> None:
+    # Issue 412: a size with a plain `int` member kept the stubs'
+    # `(Any, ...)`. It is an `int` axis there now, as np.zeros((m, t))
+    # gives, for size= and the positional forms, on RandomState and
+    # Generator. As the value of a name or attribute bound again it keeps
+    # the stubs' answer, so the rebindings at 35 and 44 stay accepted.
+    result = run_mypy(FIXTURES / "sampler_int_size.py")
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    m_int = f'"{_ND}[tuple[M, int], {_F64}]"'
+    int_m = f'"{_ND}[tuple[int, M], {_F64}]"'
+    assert reveals_by_line(result) == {
+        18: m_int,
+        19: m_int,
+        20: int_m,
+        21: m_int,
+        22: m_int,
+        23: f'"{_ND}[tuple[M, int], {intp}]"',
+        24: f'"{_ND}[tuple[M, int, Literal[4]], {_F64}]"',
+        25: m_int,
+        26: int_m,
+        27: f'"{_ND}[tuple[M, int], {i64}]"',
+        28: f'"{_ND}[tuple[M, int, Literal[3]], {_F64}]"',
+        29: m_int,
+        # No size among the members: the stubs' answer.
+        30: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [52], result.stdout
+    assert "[return-value]" in errors[52][0], result.stdout
+    assert _run_fixture("sampler_int_size.py") == ["(2, 5, 4) (2, 5) (2, 3) (2, 3)"]
 
 
 def test_window_functions_are_m_long() -> None:
@@ -7073,6 +7153,36 @@ def test_slice_lengths_come_from_shaperules() -> None:
     for line, length in lengths.items():
         assert notes[line].startswith(f'"numpy.ndarray[tuple[{length}], '), (line, notes[line])
     assert _run_fixture("slice_lengths_ok.py") == ["lengths hold"]
+
+
+def test_one_element_slice_of_a_named_axis_is_one() -> None:
+    # Issue 406: `K[-1:, :]` of `(n, n)` was `(?U, n)`, as `[:1]` and
+    # `[0:1]` were, while `[1:]` is `N-1`, which takes `N >= 1` already.
+    # On that reading the three are 1; other literal bounds keep the
+    # unknown, and so does an axis of unknown size (a mask's count).
+    result = run_mypy(FIXTURES / "one_element_slices.py")
+    got = {
+        line: note.split("numpy.ndarray[")[1].split(", numpy.dtype")[0]
+        for line, note in reveals_by_line(result).items()
+    }
+    assert got == {
+        13: "tuple[Literal[1], K]",
+        14: "tuple[Literal[1], K]",
+        15: "tuple[Literal[1], K]",
+        16: "tuple[Literal[1], K]",
+        17: "tuple[N, Literal[1]]",
+        18: "tuple[N, Literal[1]]",
+        19: "tuple[N, Literal[1]]",
+        20: "tuple[Literal[1]]",
+        21: "tuple[?U@21, K]",
+        22: "tuple[N, ?U@22]",
+        23: "tuple[?U@23]",
+        24: "tuple[?U@24b]",
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [28], errors
+    assert errors[28][0].endswith("[return-value]"), errors
+    assert _run_fixture("one_element_slices.py") == ["one element"]
 
 
 def test_three_arrays_promote_together() -> None:
@@ -12126,3 +12236,28 @@ def test_ts_batch_axes_from_builders_reshape_einsum_and_index_arrays() -> None:
     assert reveals_by_line(result) == {
         13: kk, 14: f'"{_ND}[tuple[*Ts], {_F64}]"', 15: k, 16: k, 17: k, 18: k, 19: kk, 20: k, 21: k, 22: kk,
     }, result.stdout
+
+
+def test_size_fixed_at_one_by_a_test() -> None:
+    # Issue 404: where a test has fixed a size at 1 (`if C.shape[1] ==
+    # 1:`, `assert B.shape[0] == 1`, `if B.shape[1] != 1: raise`, a
+    # parameter `n: N`, a local holding `a.shape[0]`, an attribute set
+    # from `A.shape[0]`, a property returning `B.shape[1]` declared after
+    # its use), a broadcast reads it as 1, two names fixed at 1 are one
+    # size, and a returned or annotated 1 is the declared name.
+    result = run_mypy(FIXTURES / "size_at_one_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {53: f'"{_ND}[tuple[M], {_F64}]"'}, result.stdout
+
+
+def test_size_test_that_does_not_hold_keeps_the_report() -> None:
+    # Issue 404: no test, the else branch, the code after the if-block,
+    # a name rebound after the test (or later in a loop the test is
+    # outside of), a branch that does not leave, another value, one side
+    # of an `or`, and a nested function: the report stays.
+    result = run_mypy(FIXTURES / "bad_size_at_one.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 22, 28, 34, 40, 47, 52, 57, 65, 71], result.stdout
+    for line, messages in errors.items():
+        code = "[return-value]" if line == 71 else "[numty-names]"
+        assert all(code in message for message in messages), result.stdout

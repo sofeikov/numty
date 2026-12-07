@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -430,7 +431,7 @@
+@@ -427,7 +428,7 @@
          for idx, x_idx in enumerate(x):
              try:
                  xr = solve(x_idx * eye(self.nstates) - self.A, self.B)

@@ -69,6 +69,11 @@ def _is_size_bound(bound: object) -> bool:
     return isinstance(bound, (Type, _FromEnd))
 
 
+# (start, stop) of the unit-step slices that take one element of any
+# non-empty axis: `[:1]`, `[0:1]`, `[-1:]`.
+_ONE_ELEMENT = frozenset({(None, 1), (0, 1), (-1, None)})
+
+
 def _sliced_size(
     ctx: FunctionContext | MethodContext, dim: int, size: int | Type, begin: object, end: object, stride: object
 ) -> int | Type | None:
@@ -84,7 +89,9 @@ def _sliced_size(
     the back (`N` by `1:-1` is `N-2`, issue #62): the reading a person
     means there. For a positive end or a start from the back it does
     not (`N` by `:3` is 3 only when `N` is at least 3), and the caller
-    mints an unknown.
+    mints an unknown, except for the one-element slices `:1`, `0:1` and
+    `-1:` of a named axis, which are 1 on the same reading that makes
+    `1:` `N-1` (issue 406).
 
     Returns:
         The length, or None when the plugin claims none.
@@ -104,7 +111,12 @@ def _sliced_size(
     answer = _sr.slice_length(axis, slice(*bounds))
     if isinstance(answer, Unknown):
         start, stop, step = bounds
-        meant = step in (None, 1) and (start is None or start >= 0) and (stop is None or stop < 0)
+        unit = step in (None, 1)
+        if unit and (start, stop) in _ONE_ELEMENT and not any("#" in name for name in _names(axis)):
+            # `[:1]`, `[0:1]`, `[-1:]` of a named axis: 1, on the reading
+            # that makes `[1:]` `N-1`, an axis of at least one (issue 406).
+            return 1
+        meant = unit and (start is None or start >= 0) and (stop is None or stop < 0)
         if not meant or not isinstance(answer.likely, Known):
             return None
         answer = answer.likely

@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -493,7 +494,7 @@
+@@ -490,7 +491,7 @@
          E_D2 = E_D2_C2[:, :other.ninputs]
          E_C2 = E_D2_C2[:, other.ninputs:]
  

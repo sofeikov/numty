@@ -14,6 +14,7 @@ from mypy.nodes import ListExpr, StarExpr, TupleExpr
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import Instance, Type, TypeVarType, UnionType, get_proper_type
 
+from ._bindings import _value_of_rebound_name, _value_of_rebound_target
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
 from ._types import (
     _dim_eq, _dim_str, _dim_value, _dims_provably_ne, _fold_int, _has_unpack, _int_value, _ndarray_parts,
@@ -28,7 +29,8 @@ from ._linalg import _kind_of
 from ._reductions import _display_operand
 
 
-RNG_FLOAT_OPS = frozenset({"normal", "random", "standard_normal", "uniform"})
+# random_sample is RandomState.random (np.random.sample and ranf name it too).
+RNG_FLOAT_OPS = frozenset({"normal", "random", "random_sample", "standard_normal", "uniform"})
 # Samplers whose result is `size` in float64 once a size is given: the
 # parameters only have to broadcast to it (issue 412).
 RNG_SIZED_FLOAT_OPS = frozenset({
@@ -54,7 +56,13 @@ RNG_METHODS = (
 
 
 def _parse_size_arg(ctx: FunctionContext | MethodContext) -> list[int | Type] | str | None:
-    """A sampler's size=: 'absent'/'none' as _parse_axis_arg, else builder dims."""
+    """A sampler's size=: 'absent'/'none' as _parse_axis_arg, else builder dims.
+
+    A plain `int` member next to a size is an `int` axis, as np.zeros
+    reads it: `size=(m, t)` with `t: int` is `(M, int)` (issue 412).
+    `_int_size_left` says when such a size gives None, the stubs'
+    answer.
+    """
     pair = _formal_pair(ctx, "size")
     if pair is None:
         return "absent"
@@ -63,14 +71,27 @@ def _parse_size_arg(ctx: FunctionContext | MethodContext) -> list[int | Type] | 
     dims = _builder_shape(ctx, *pair, ctx.default_return_type, shaped_stub=False)
     if dims is not None and not _dims_fit_intp(ctx, dims):
         return None
-    if dims is not None and any(_is_plain_int(d) for d in dims):
-        # A mixed size= stays with the stubs (tuple[Any, ...]). Unlike
-        # np.zeros, whose overloads take the shape from the assignment's
-        # type context, a sampler's answer is final, so x =
-        # rng.standard_normal((n, d, 4)) could not rebind a name first
-        # bound to (n, 3, 4).
+    if dims is not None and _int_size_left(ctx, dims):
         return None
     return dims
+
+
+def _int_size_left(ctx: FunctionContext | MethodContext, dims: list[int | Type]) -> bool:
+    """Whether a size with a plain `int` member is left to the stubs (`tuple[Any, ...]`).
+
+    It is when every member is a plain `int` (`size=t`), and when the
+    call is the whole value of a name, attribute or global bound
+    elsewhere too: mypy types a name from its first binding, so `x =
+    rng.standard_normal((n, 3, 4))` then `x = rng.standard_normal((n, d,
+    4))` with `d: int` would refuse the second, an `int` where the first
+    has `Literal[3]`. np.array keeps the stubs' answer there the same
+    way (issue 360).
+    """
+    if not any(_is_plain_int(d) for d in dims):
+        return False
+    if all(_is_plain_int(d) for d in dims):
+        return True
+    return _value_of_rebound_name(ctx, ctx.context) or _value_of_rebound_target(ctx, ctx.context)
 
 
 def _on_generator(ctx: FunctionContext | MethodContext) -> bool:
@@ -333,7 +354,7 @@ def rng_method_hook(ctx: FunctionContext | MethodContext, op: str) -> Type:
         if isinstance(size, str):
             # size=None (or omitted) means a single sample.
             size = []
-        if any(not isinstance(d, (int, TypeVarType)) for d in size):
+        if any(not isinstance(d, (int, TypeVarType)) and not _is_plain_int(d) for d in size):
             return ctx.default_return_type
         value = _fold_int(first_expr) if first_expr is not None else None
         if value is None:
@@ -452,8 +473,9 @@ def legacy_rand_hook(ctx: FunctionContext | MethodContext) -> Type:
     No args is a scalar (stubs own it). Each positional is a size as
     np.zeros reads one (a negative int is an error): an int, a size TypeVar, a `.shape`
     entry (hmmlearn's `rand(n_components, n_features)`), or one item of a
-    starred shape (`randn(*x.shape)`). A plain `int` stays with the stubs,
-    as for a sampler's size= (_parse_size_arg).
+    starred shape (`randn(*x.shape)`). A plain `int` is an `int` axis
+    next to a size, as for a sampler's size= (_parse_size_arg,
+    _int_size_left).
     """
     pairs = _all_positionals_expanded(ctx)
     if not pairs:
@@ -474,10 +496,10 @@ def legacy_rand_hook(ctx: FunctionContext | MethodContext) -> Type:
             dims.append(size)
             continue
         one = _builder_shape(ctx, tp, expr, ctx.default_return_type, shaped_stub=False)
-        if one is None or len(one) != 1 or _is_plain_int(one[0]):
+        if one is None or len(one) != 1:
             return ctx.default_return_type
         dims.append(one[0])
-    if not _dims_fit_intp(ctx, dims):
+    if not _dims_fit_intp(ctx, dims) or _int_size_left(ctx, dims):
         return ctx.default_return_type
     dtype = _construct_dtype(ctx, "numpy.float64")
     if dtype is None:

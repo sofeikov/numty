@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -534,7 +535,7 @@
+@@ -531,7 +532,7 @@
          C2 = self.C[self.noutputs - ny:, :]
          D11 = self.D[:self.noutputs - ny, :self.ninputs - nu]
          D12 = self.D[:self.noutputs - ny, self.ninputs - nu:]

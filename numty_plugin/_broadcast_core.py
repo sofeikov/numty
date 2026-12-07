@@ -23,6 +23,7 @@ from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
 from ._forms import _forms_provably_ne
+from ._guards import _one_there, _sizes_at_one
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import _NO_LOOP, _promote_many, _promote_strong, _promote_weak, _ufunc_dtype
 from ._types import (
@@ -153,8 +154,13 @@ def _settle_broadcast(
             continue
         if isinstance(part.likely, Refused):
             # Never equal (N vs N-1 from np.diff, issue #32): they fit
-            # only when one of them is 1, and that is an error to show.
-            return None, _broadcast_clash(a, b, k)
+            # only when one of them is 1, and that is an error to show,
+            # unless a test has fixed one of them at 1 (issue 404).
+            one = _side_at_one(ctx, a[-k - 1], b[-k - 1])
+            if one is None:
+                return None, _broadcast_clash(a, b, k)
+            out[-k - 1] = one
+            continue
         if ctx is None:
             return None, None
         out[-k - 1] = _doubtful_axis(ctx, a[-k - 1], b[-k - 1], k, a, b)
@@ -175,8 +181,13 @@ def _doubtful_axis(
     Two different names are the `[numty-names]` report. A name against
     a size nothing is known of is the name (issue 333). Anything else,
     a literal against a name among them (issue #138), is a fresh unknown.
+    Where a test has fixed one side at 1 (`if C.shape[1] == 1:`, issue
+    404), the axis is the other side.
     """
     from numty_plugin import _fresh_unknown
+    one = _side_at_one(ctx, x, y)
+    if one is not None:
+        return one
     shown = listing if listing is not None else f"{_dims_str(a)} vs {_dims_str(b)}"
     where = f"broadcast at trailing axis {k} (shapes {shown})"
     _report_names(ctx, x, y, where)
@@ -186,6 +197,18 @@ def _doubtful_axis(
         return kept
     clash = _named_sizes_differ(x, y) or _clash_dim(x) or _clash_dim(y)
     return _fresh_unknown(ctx, "clash" if clash else "bcast", k)
+
+
+def _side_at_one(ctx: FunctionContext | MethodContext | None, x: int | Type, y: int | Type) -> int | Type | None:
+    """The other side of a broadcast pair where a test fixes one side at 1 (issue 404), else None."""
+    if ctx is None:
+        return None
+    ones = _sizes_at_one(ctx)
+    if _one_there(x, ones):
+        return y
+    if _one_there(y, ones):
+        return x
+    return None
 
 
 def _run_place(shape: Sequence[int | Type], run: Run) -> int | None:
@@ -312,11 +335,17 @@ def _broadcast_columns(
         if not isinstance(part, Doubt):
             out[-k - 1] = _rule_dim(part, held)
             continue
-        if isinstance(part.likely, Refused):
-            clash(k, part.likely.refusal.sizes)
-            return None
         column = [shape[-k - 1] for shape in shapes if len(shape) > k]
         column = [d for d in column if not (isinstance(d, int) and d == 1)]
+        if isinstance(part.likely, Refused):
+            # Sizes a test fixed at 1 (issue 404) leave the others.
+            ones = _sizes_at_one(ctx)
+            rest = [d for d in column if not _one_there(d, ones)]
+            if len(rest) == len(column) or any(not _dim_eq(rest[0], d) for d in rest[1:]):
+                clash(k, part.likely.refusal.sizes)
+                return None
+            out[-k - 1] = rest[0] if rest else column[0]
+            continue
         settled = column[0]
         for other in column[1:]:
             if _dim_eq(settled, other) or _same_own_size(settled, other):

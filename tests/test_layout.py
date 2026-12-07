@@ -533,6 +533,7 @@ _LAYERS = (
     "_rules",
     "_unknowns",
     "_exprs",
+    "_guards",
     "_bindings",
     "_types",
     "_repairs",

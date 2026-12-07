@@ -173,8 +173,8 @@ def _linalg_solve(ctx: FunctionContext) -> Type:
 def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
     """linalg.solve(a, b) for one type of each."""
     from numty_plugin import _broadcast_result
-    part_a = _ndarray_parts(a)
-    part_b = _ndarray_parts(b)
+    part_a = _int_axis_parts(a)
+    part_b = _int_axis_parts(b)
     if part_a is None or part_b is None:
         return ctx.default_return_type
     dims_a, dtype_a = part_a
@@ -192,7 +192,10 @@ def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
     # square; whenever the call runs its two sizes and b's rows are one
     # number, so the first of them free of unknowns is the size.
     unknown_square = _unknown_square(dims_a[-1], dims_a[-2])
-    if not unknown_square and not _check_dim_eq(
+    # Issue 406: an `int` on one of the two axes is the other's size, as
+    # `a` has to be square for the call to run: `(N, int)` is `(N, N)`.
+    loose = _is_plain_int(dims_a[-1]) or _is_plain_int(dims_a[-2])
+    if not loose and not unknown_square and not _check_dim_eq(
         ctx,
         dims_a[-1],
         dims_a[-2],
@@ -200,7 +203,7 @@ def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
         f"{_dims_str(dims_a)}",
     ):
         return ctx.default_return_type
-    size = dims_a[-1]
+    size = dims_a[-2] if _is_plain_int(dims_a[-1]) else dims_a[-1]
     if not dims_b:
         ctx.api.fail(
             "linalg.solve: b has 0 dimensions "
@@ -236,6 +239,16 @@ def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
     if dtype is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, [*batch, *core], dtype)
+
+
+def _int_axis_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
+    """(dims, dtype) of an operand whose sizes are literals, names or `int`; `Any` and `*Ts` bail."""
+    parts = _ndarray_parts(tp) or _known_rank_parts(tp)
+    if parts is None or _has_unpack(parts[0]):
+        return None
+    if any(isinstance(get_proper_type(d), AnyType) for d in parts[0] if not isinstance(d, int)):
+        return None
+    return parts
 
 
 def _unknown_square(x: int | Type, y: int | Type) -> bool:

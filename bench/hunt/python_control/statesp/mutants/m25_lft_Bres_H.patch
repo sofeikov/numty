@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -577,7 +578,7 @@
+@@ -574,7 +575,7 @@
          )
  
          Bres = np.block([

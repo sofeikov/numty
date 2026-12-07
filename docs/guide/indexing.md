@@ -24,8 +24,12 @@ literals keeps its count of `True` (`a[[True, False, True]]` on `(3, 4)` is
 `(2, 4)`, and `a[[True, False]]` is the mismatch error), and a `list[bool]`
 gives a fresh unknown shared by its uses, as a mask array does. A full slice on a
 symbolic axis keeps the TypeVar (`a[:, :]` on `(N, K)` stays `(N, K)`);
-a slice bounded by a literal on one (`a[:, :3]`) bails out, since numpy
-clips a bound past the end. Indexing every axis
+a slice bounded by a literal on one (`a[:, :3]`, `a[-2:]`) bails out, since numpy
+clips a bound past the end. The one-element slices `[:1]`, `[0:1]` and
+`[-1:]` are the exception: they are 1 (`a[-1:, :]` on `(N, K)` is `(1, K)`),
+on the reading that makes `a[1:]` `N-1`, an axis of at least one
+(issue 406, `tests/fixtures/one_element_slices.py`). On an axis of unknown
+size, such as a mask's count, they stay unknown. Indexing every axis
 with integers yields a scalar, which the plugin leaves to the stubs; with
 an ellipsis in the index numpy returns a 0-d array instead, so `z[...]`
 on a 0-d array and `m[0, 1, ...]` on a 2-D one are `tuple[()]` arrays.

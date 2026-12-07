@@ -185,12 +185,17 @@ quiet, where it is approximate, and what to write instead.
     directly returned value (or in an unannotated local it is returned
     through) is `Any` there instead, so it fits a declared named size
     (issues #269/#271); annotated locals, attribute or destructured
-    targets, and `yield`ed values keep the precise type and still check. A `Generator` sampler's
-    mixed `size=` keeps the stubs' `tuple[Any, ...]`: its answer is final
-    (no overload takes the shape from the assignment), so a name first
-    bound to `(n, 3, 4)` could not be rebound to `size=(n, d, 4)`. A
+    targets, and `yield`ed values keep the precise type and still check. A sampler's
+    mixed `size=` is mixed the same way (`size=(m, t)` is `(M, int)`),
+    except as the whole value of a name, attribute or global bound more
+    than once: there it keeps the stubs' `tuple[Any, ...]`, so a name
+    first bound to `(n, 3, 4)` can be rebound to `size=(n, d, 4)`. A
+    draw inside a larger expression (`x = rng.normal(size=(n, d)) * 2`)
+    is still `(N, int)`, so it cannot rebind such a name. The builders
+    have no such exception: `x = np.zeros((n, 3, 4))` then `x =
+    np.zeros((n, d, 4))` with `d: int` is refused. A
     `reshape` from an input with no literal axis (`x.ravel().reshape(n,
-    d)`) makes its `int` sizes unknown for the same reason; named target
+    d)`) makes its `int` sizes unknown so that such a rebinding fits; named target
     sizes stay (with `n: N`, `h: H` it is `(N, H)`, issue 333). Most of the
     solver does not read `int` dims. The exceptions: `reshape` keeps the literal sizes
     it is asked for whenever one of them is a plain `int` or the input's
@@ -344,6 +349,16 @@ quiet, where it is approximate, and what to write instead.
     [#327](https://github.com/sofeikov/numty/issues/327), reports them
     inside a generic body as a likely mistake, not a proof; with it off
     they meet silently (see [Error codes](../reference/error-codes.md)).
+- A test on a size's value narrows it only where the test is `E == 1`
+    (or `E != 1` with the branch that leaves) and certainly holds: the
+    branch of an `if`, the code after an `assert`, the rest of the block
+    after `if E != 1: raise`
+    ([#404](https://github.com/sofeikov/numty/issues/404), see
+    [Error codes](../reference/error-codes.md#a-size-a-test-has-fixed-at-1)).
+    Other values (`n == 2`), comparisons (`n > 1`), a test reached only
+    through a value it built (`[(1, k)] if n == 1 else [(n, k)]`), and a
+    `while` condition are not read. A call between the test and the use
+    that changes the tested attribute (`self.reset()`) is not seen.
 - Index *positions* are tracked through `Index[P, N]`, which records
     that an int array's values index size P. A recorded size above the
     indexed axis errors as `[numty-axis]` when the overrun is certain

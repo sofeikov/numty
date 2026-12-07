@@ -60,17 +60,19 @@ upstream's `NotImplemented`.
 
 ## NUMTY escapes
 
-Two `# type: ignore` lines:
+One `# type: ignore` line:
 
 - line 180, `remove_useless_states` return (`[return-value]`): each
   `np.delete(..., useless, axis)` gives its own unknown size, and the
   declared `n_kept` on all three results cannot be proven. The first
   result's first axis takes the name; the others are refused.
-- line 421, `horner` (`[numty-names]`): the one-state fast path
-  multiplies `(n_outputs, n_states, n_freq)` by `(n_states, n_inputs, 1)`,
-  which broadcasts because the branch is guarded by `self.nstates == 1`.
-  numty reports the two names; a test on the value of a size does not
-  narrow it. After the ignore the result is `Any`.
+
+The `horner` one-state fast path multiplies `(n_outputs, n_states,
+n_freq)` by `(n_states, n_inputs, 1)`. It carried a
+`# type: ignore[numty-names]` until issue 404: the branch is guarded by
+`self.nstates == 1`, and numty now reads `n_states` as 1 there, so the
+product is `(n_outputs, n_inputs, n_freq)` with no ignore. The mutant
+patches were rebuilt against the edited clean.py.
 
 ## Imprecision probes (reveal_type on every assignment)
 
@@ -156,7 +158,7 @@ Runtime is the harness outcome. No mutant came out `same`.
 | m34_remove_useless_axis | crash | - | hidden_by_ignore (the error is on the `return` line that carries the `np.delete` escape) |
 
 
-Totals: 34 real bugs, 23 caught. With `numty-names` turned off: 16 (with the names check off clean.py itself has one error, at the `horner` return behind the escape).
+Totals: 34 real bugs, 23 caught. With `numty-names` turned off: 16 (with the names check off clean.py itself had one error, at the `horner` return behind the escape; since issue 404 it has none, and the mutants were not scored again).
 4 are silent, and 2 of those are caught. 5 are uncatchable (2 value-only,
 3 data-dependent). 3 are numty false negatives, 2 have `int` arguments
 where upstream has them, and 1 is hidden by an escape.

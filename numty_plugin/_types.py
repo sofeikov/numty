@@ -38,6 +38,7 @@ from ._exprs import (
     _expr_constituents, _expr_str, _form_of, _seen_vars,
 )
 from ._bindings import _mask_var_key, _single_rvalue_of
+from ._guards import _equal_there, _sizes_at_one
 from ._unknowns import _is_single_site
 
 NDARRAY_FULLNAME = "numpy.ndarray"
@@ -251,8 +252,11 @@ def _report_names(
     of a disabled code as a failure of the overload it is checking, so
     `v + w` would get mypy's own `[operator]` error. The result of the
     check is the same either way.
+
+    Two names a test has fixed at 1 (`if n == 1 and m == 1:`, issue
+    404) are one size there and are not reported.
     """
-    if _names_enabled(ctx) and _named_sizes_differ(a, b):
+    if _names_enabled(ctx) and _named_sizes_differ(a, b) and not _equal_there(a, b, _sizes_at_one(ctx)):
         sa, sb = _dim_str(a), _dim_str(b)
         ctx.api.fail(
             f"{where}: {sa} and {sb} are {_differ_as(sa, sb)}",
