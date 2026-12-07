@@ -3242,6 +3242,34 @@ def test_linalg_norm_with_an_int_axis() -> None:
     assert got[15].endswith('"numpy.float64"'), result.stdout
 
 
+def test_linalg_solve_with_an_int_axis() -> None:
+    # Issue 406: `linalg.solve(ct, pmat)` with `ct: (N, int)` was `Any`,
+    # so python-control's `acker` returning the last column `(N, 1)` for
+    # `(1, N)` was silent. `a` has to be square, so the `int` is the size
+    # of the named axis.
+    result = run_mypy(FIXTURES / "linalg_solve_int_axis.py")
+    got = {
+        line: note.split("numpy.ndarray[")[1].split(", numpy.dtype")[0]
+        for line, note in reveals_by_line(result).items()
+    }
+    assert got == {
+        13: "tuple[N, N]",
+        14: "tuple[N]",
+        15: "tuple[N, M]",
+        16: "tuple[N, N]",
+        17: "tuple[int, int]",
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21, 22, 32], errors
+    for line in (21, 22):
+        assert errors[line][0].endswith("N and M are different names  [numty-names]"), errors
+    assert errors[32][0].endswith("[return-value]"), errors
+    # With numty-names off, b with another name on its rows is not reported.
+    off = _errors_by_line(run_mypy(FIXTURES / "linalg_solve_int_axis.py", flags=NAMES_OFF))
+    assert sorted(off) == [32], off
+    assert _run_fixture("linalg_solve_int_axis.py") == ["(3, 3) (1, 3) (3, 1)"]
+
+
 def test_reductions_of_an_intp_array() -> None:
     # Issue 421: `np.cumsum(lengths)` of an `Intp[K]` array was
     # `ndarray[Any, Any]`, so `np.split(X, np.cumsum(lengths))` was

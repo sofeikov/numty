@@ -260,7 +260,10 @@ shape; a union `b` is solved per member (`F64[N, 1] | F64[N, P]` gives
 of an `np.block`, `(?U, M)` for R of a reduced `qr`) cannot be proven square
 or not square; whenever `solve` runs, its two sizes and b's rows are one
 number, so the result takes the first of them free of unknowns (`M` for R)
-or else b's rows. One unknown on both sides of a contraction (`q @ r` of one
+or else b's rows. An `int` on one of the two sizes is the other one, as `a`
+has to be square: `solve(ct, pmat)` with `ct: (N, int)` and `pmat: (N, N)`
+is `(N, N)`, and a `b` with another name on its rows is the `[numty-names]`
+report (issue 406, `tests/fixtures/linalg_solve_int_axis.py`). One unknown on both sides of a contraction (`q @ r` of one
 `np.linalg.qr`, `u @ vt` of one `svd`) is one size when the call that
 made it is not in a loop or a comprehension, so `q @ r` is `(M, N)`.
 
