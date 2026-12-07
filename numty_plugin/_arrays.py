@@ -8,17 +8,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from mypy.subtypes import is_subtype
+
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._dtypes import _promote_strong as _promote_strong_names
 from ._dtypes import (
     _WEAK_DEFAULT,
 )
 from ._forms import _form_has_unknown
-from ._bindings import _value_of_rebound_name, _value_of_rebound_target
+from ._bindings import _value_of_local_bound_once, _value_of_rebound_name, _value_of_rebound_target
 from ._types import (
     DTYPE_FULLNAME, _dim_eq, _dim_mul_const, _distribute_solve, _fold_dim_expr,
     _fold_int, _has_unpack, _ndarray_parts, _ndarray_type,
-    _parts_or_unpack,
+    _parts_or_unpack, _scalar_union_members,
 )
 from ._sequences import _comprehension_length
 from ._reshape import (
@@ -231,22 +233,30 @@ def _apply_ndmin(
     return [1] * (value - len(dims)) + list(dims)
 
 
-def _asarray_array_type(
-    ctx: FunctionContext | MethodContext, tp: Type, named: Type | None
-) -> Type:
+def _asarray_array_type(ctx: FunctionContext, tp: Type, named: Type | None, scalars: bool = True) -> Type:
     """asarray over one array operand: same shape, optional new dtype.
 
-    A scalar member of a union (`float | F64[n]`) keeps the stubs'
-    answer: such code tests `w.shape == ()` and rebinds `w`, which numty
-    does not follow (statsmodels' WLS).
+    With `scalars`, a scalar member of a union (`float | F64[n]`) is a
+    0-d array (issue 414), so that a test on `.ndim` narrows the union;
+    else it keeps the stubs' answer.
     """
     part = _parts_or_unpack(tp)
     if part is None:
-        return ctx.default_return_type
+        scalar = _scalar_array(ctx, tp, None, named) if scalars else None
+        return scalar if scalar is not None else ctx.default_return_type
     dims = _apply_ndmin(ctx, part[0])
     if dims is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, dims, named if named is not None else part[1])
+
+
+def _fits_context(ctx: FunctionContext, tp: Type) -> bool:
+    """Whether `tp` fits the type mypy expects of the call (a declared target, a parameter), if any."""
+    stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+    context = stack[-1] if stack else None
+    if context is None or isinstance(get_proper_type(context), AnyType):
+        return True
+    return is_subtype(tp, context)
 
 
 def _solve_asarray(ctx: FunctionContext) -> Type:
@@ -259,6 +269,15 @@ def _solve_asarray(ctx: FunctionContext) -> Type:
     dist = _distribute_solve(
         [pairs[0][0]], lambda t: _asarray_array_type(ctx, t, named)
     )
+    if dist is not None and _scalar_union_members(pairs[0][0]) is not None and (
+        not _value_of_local_bound_once(ctx, ctx.context) or not _fits_context(ctx, dist)
+    ):
+        # Only the value of a local bound once (`c_a = np.asarray(c)`)
+        # has its 0-d member: elsewhere the member would stay where the
+        # stubs' answer took any later shape (`w = np.array(weights)`,
+        # then `w = np.repeat(w, n)` under `if w.shape == ():`, which
+        # mypy narrows in its own branch only; statsmodels' WLS).
+        dist = _distribute_solve([pairs[0][0]], lambda t: _asarray_array_type(ctx, t, named, scalars=False))
     if dist is not None:
         return dist
     part = _parts_or_unpack(pairs[0][0])

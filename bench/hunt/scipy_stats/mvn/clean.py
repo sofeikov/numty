@@ -253,7 +253,7 @@ class CovViaPrecision(Covariance[dim]):
 
 def _dot_diag(x: F64[dim] | F64[n_pts, dim], d: F64[dim]) -> F64[dim] | F64[n_pts, dim]:
     """``x @ diag(d)`` for one point or a 2-D array of points."""
-    return x * d if x.ndim < 2 else x * np.expand_dims(d, -2)  # type: ignore[return-value]  # NUMTY: a test on .ndim does not narrow the union, so the 1-D member reaches the 2-D branch and gives (1, dim)
+    return x * d if x.ndim < 2 else x * np.expand_dims(d, -2)  # type: ignore[return-value]  # NUMTY: the ordering test x.ndim < 2 does not narrow the union, so the 1-D member reaches the 2-D branch and gives (1, dim)
 
 
 class CovViaDiagonal(Covariance[dim]):
@@ -440,7 +440,7 @@ def mvn_process_parameters_psd(
     elif cov_a.ndim > 2:
         raise ValueError(f"Array 'cov' must be at most two-dimensional, but cov.ndim = {cov_a.ndim}")
     else:
-        cov2 = cov_a  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D and 0-d members reach the 1-D branch
+        cov2 = cov_a  # type: ignore[assignment]  # NUMTY: cov_a is bound again under d == 1, so the float member keeps the stubs' array of unknown rank, which no .ndim test drops
 
     return d, mean, cov2
 
@@ -492,14 +492,14 @@ def mvn_process_quantiles(x: F64[dim] | F64[n_pts, dim], d: int) -> F64[1, dim] 
     x = np.asarray(x, dtype=float)
 
     if x.ndim == 0:
-        x = x[np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, and there is no 0-d member to lift
+        x = x[np.newaxis]  # type: ignore[assignment]  # NUMTY: no member is 0-d, so x.ndim == 0 does not narrow the union and every member is lifted
     elif x.ndim == 1:
         if d == 1:
-            x = x[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, and (n, 1) for dim == 1 has no spelling next to (1, dim)
+            x = x[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: x is the parameter, declared as the union, and (n, 1) for dim == 1 has no spelling next to (1, dim)
         else:
-            x = x[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D member is lifted too
+            x = x[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: x is the parameter, declared as the union: the lifted (1, dim) is not one of its members
 
-    return x  # type: ignore[return-value]  # NUMTY: the lifted (1, dim) member is not tracked through the rebinding under the .ndim test
+    return x  # type: ignore[return-value]  # NUMTY: the refused assignments above leave x as declared, with its 1-D member
 
 
 def mvn_logpdf_core(x: F64[n_pts, dim], mean: F64[dim], cov_object: Covariance[dim]) -> F64[n_pts]:

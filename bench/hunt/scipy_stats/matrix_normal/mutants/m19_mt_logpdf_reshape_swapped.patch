@@ -12,5 +12,5 @@
 -        X3 = X.reshape(-1, m, n)
 +        X3 = X.reshape(-1, n, m)
      else:
-         X3 = X  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-4 member reaches the rank-3 branch
+         X3 = X  # type: ignore[assignment]  # NUMTY: the ordering test X.ndim > 3 does not narrow the union, so the rank-4 member reaches the rank-3 branch
      X_centered = X3 - mean[np.newaxis, ...]

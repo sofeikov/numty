@@ -53,14 +53,14 @@ Code changes that are mypy-isms, not numty: locals rebound to a new shape got ne
 
 | line | code | why |
 | --- | --- | --- |
-| 162, 183, 329, 349 | `assignment` | scalar covariance: `np.asarray(cov) * np.identity(1)` is `Any` (the `float` member of the union becomes `ndarray[(Any, ...), Any]` under `np.asarray`), and a `(1, 1)` result cannot be declared for the name that the scalar case fixes at 1 |
-| 166, 187, 333, 353 | `assignment` | a test on `.ndim` does not narrow the union, so the 2-D and 0-d members reach the 1-D branch |
-| 222, 399 | `assignment` | same: the rank-3 member is lifted with `X[np.newaxis, :]` too |
-| 225, 402 | `return-value` | the lifted `(1, n_rows, n_cols)` member is not tracked through the rebinding under the `.ndim` test |
-| 444 | `assignment` | same: the rank-4 member reaches the rank-3 branch of `mt_logpdf_core` |
+| 162, 183, 329, 349 | `assignment` | scalar covariance: `np.asarray(cov) * np.identity(1)` is `(1, 1)`, which cannot be declared for the name that the scalar case fixes at 1 |
+| 222, 399 | `assignment` | `X` is the parameter, declared as the union: the lifted `(1, n_rows, n_cols)` is not one of its members |
+| 225, 402 | `return-value` | the refused assignment above leaves `X` as declared, with its 2-D member |
+| 444 | `assignment` | the ordering test `X.ndim > 3` does not narrow the union, so the rank-4 member reaches the rank-3 branch of `mt_logpdf_core` |
 
-All 13 come from one cause: `x.ndim == k` does not narrow a union of ranks (documented in
-`docs/guide/unions.md`).
+The ignores at 166, 187, 333 and 353 are gone (issues 354, 414): `x.ndim == k` narrows a union of
+ranks (see `docs/guide/unions.md`), and `np.asarray` of the `float` member, held in a local bound
+once, is a 0-d array.
 
 ## Imprecision probes (reveal_type on clean.py intermediates)
 
@@ -79,7 +79,7 @@ Lost:
   the total cannot be proven equal) and `retval.reshape(X_shape[:-2])` are `ndarray[Any, Any]`.
 - `random_state.normal(size=(n_draws, n_tril))` with `n_tril` an `int` is `(Any, ...)`.
 - `X.reshape(-1, m, n)` of rank 4 prints `(batch*batch2, m, n)` as a union with the rank-3 member,
-  since the `.ndim` test above it did not narrow.
+  since the ordering test `X.ndim > 3` above it does not narrow.
 - `np.tril_indices(d, k=-1)` items are `(int,)`.
 
 ## Upstream observations (scipy 1.18.1)
@@ -108,7 +108,7 @@ caught by any shape checker, and 10 are numty false negatives.
 | m04_mn_params_rowcov_identity | wrong_builder_dim | crash | yes | yes | caught |
 | m05_mn_params_mean_zeros_swapped | wrong_builder_dim | crash | yes | yes | caught |
 | m06_mn_params_dims_swapped | swapped_operands | crash | yes | yes | caught |
-| m07_mn_quantiles_newaxis_place | missing_newaxis_or_keepdims | crash | - | - | numty_false_negative (masked by the line-222 ignore, which the `.ndim` test forces) |
+| m07_mn_quantiles_newaxis_place | missing_newaxis_or_keepdims | crash | - | - | numty_false_negative (masked by the line-222 ignore: `X` is lifted in place, and its declared union refuses the lift) |
 | m08_mn_logpdf_moveaxis_swapped | wrong_axis | crash | yes | yes | caught |
 | m09_mn_logpdf_dot_swapped | swapped_operands | crash | yes | yes | caught |
 | m10_mn_logpdf_row_for_col | wrong_index | crash | yes | yes | caught |
@@ -145,7 +145,7 @@ What the misses come from:
 - Random draws with an `int` in the size tuple are `(Any, ...)` (m27).
 - The call-site binding check skips a name whose other occurrences are in union formals (m18).
 - Calls to overloaded functions are not checked (m25).
-- The `.ndim` ignores hide one mutant (m07).
+- The lift in place of the parameter `X` needs an ignore, which hides one mutant (m07).
 
 Message quality: the numty-names messages name both shapes and the two sizes (m04, m08-m10, m13,
 m14). m02 is reported at the assignment as `(?U@116, dim)` against `(dim, int)`: the boolean row

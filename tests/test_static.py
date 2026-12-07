@@ -12386,3 +12386,29 @@ def test_ndim_test_that_does_not_narrow_keeps_the_report() -> None:
     for line, messages in errors.items():
         assert all(codes.get(line, "[return-value]") in message for message in messages), result.stdout
 
+
+def test_asarray_scalar_member_is_zero_d_in_a_local() -> None:
+    # Issue 414: np.asarray of a union with a scalar member, as the value
+    # of a local bound once, gives the scalar member as a 0-d array, so a
+    # test on `.ndim` dispatches over 0-d, 1-D and 2-D. A local bound
+    # again (`w = np.array(weights)`, then `w = np.repeat(w, n)` under
+    # `if w.shape == ():`) and an argument whose parameter refuses the
+    # 0-d member keep the stubs' answer for it.
+    result = run_mypy(FIXTURES / "asarray_scalar_member_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N], {_F64}] | {_ND}[tuple[()], {_F64}]"',
+        44: f'"{_ND}[tuple[N], {_F64}] | {_ND}[tuple[Any, ...], numpy.dtype[Any]]"',
+    }, result.stdout
+
+
+def test_asarray_scalar_member_is_checked_in_its_branch() -> None:
+    # Issue 414: the 0-d member returned where (N,) is declared, a
+    # matrix lifted with the point axis first, and an index into the
+    # 0-d member are reported.
+    result = run_mypy(FIXTURES / "bad_asarray_scalar_member.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 25, 34], result.stdout
+    codes = {15: "[return-value]", 25: "[assignment]", 34: "[numty-axis]"}
+    for line, messages in errors.items():
+        assert all(codes[line] in message for message in messages), result.stdout

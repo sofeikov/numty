@@ -344,7 +344,12 @@ quiet, where it is approximate, and what to write instead.
     narrow. A parameter lifted in place (`x = x[np.newaxis, :]`) keeps
     its declared union, so the assignment is refused and the lift is not
     checked. `np.atleast_1d/2d/3d` of a union or of a list of arrays keep
-    the stubs' answer.
+    the stubs' answer. `np.asarray` of a union with a scalar member gives
+    a 0-d member only as the value of a local bound once
+    ([#414](https://github.com/sofeikov/numty/issues/414)); `np.array([v])`
+    of a union `v` keeps the stubs' answer, as code that tests the
+    result's `.ndim` also uses the union `v` was computed from, which
+    that test does not narrow.
 - Union-typed array inputs (`(N, K, M) | (N, 1, M)`) distribute per
     member: each member solves with the full solver and the results
     union. Members pair index-wise (exact for co-derived unions);

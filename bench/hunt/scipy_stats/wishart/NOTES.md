@@ -46,12 +46,11 @@ a fixed seed for an integer size, a 1-tuple and a `(2, 6)` size, and the error b
 
 | line | code | why |
 | --- | --- | --- |
-| 118 | `assignment` | scalar scale: `scale_a[np.newaxis, np.newaxis]`; a test on `.ndim` does not narrow the union, and the `(1, 1)` result cannot be declared for the name the scalar case fixes at 1 |
-| 128 | `assignment` | same test: the 1-D and 0-d members reach the 2-D branch |
-| 150 | `assignment` | same: the 2-D member is broadcast to `(dim, dim, dim)` and the 0-d member is `Any` |
-| 153 | `assignment` | same: every member is lifted |
-| 161 | `numty-axis, assignment` | same: the 1-D member is indexed with two slices, which numty reports as an axis error on a member the branch excludes |
-| 168 | `assignment` | same: every member reaches the 3-D branch |
+| 118 | `assignment` | scalar scale: `scale_a[np.newaxis, np.newaxis]` is `(1, 1)`, which cannot be declared for the name the scalar case fixes at 1 |
+| 153 | `assignment` | `dim` is 1 by the test `d == 1`, which numty reads at a return or an annotated assignment only: `(1, 1, dim)` is refused |
+
+The ignores at 128, 150, 155, 161 and 168 are gone (issues 354, 414): `x_a.ndim == k` narrows the
+union of ranks, and `np.asarray` of the `float` member, held in a local bound once, is a 0-d array.
 
 ## Imprecision probes (reveal_type on clean.py intermediates)
 
@@ -83,15 +82,15 @@ and the transpose (mutants m13-m15 remove one of the three).
 
 28 mutants, each with one bug in a function body, written before numty was run on any of them.
 Scored with `bench/hunt/score.py`: clean.py has 0 errors in both modes, all 28 mutants change
-behaviour on the harness (21 crash, 7 silent). numty catches 11 (both modes; numty-names is on by
-default) and none of the 7 silent ones. 9 cannot be caught by any shape checker, and 8 are numty
+behaviour on the harness (21 crash, 7 silent). numty catches 13 (both modes; numty-names is on by
+default) and none of the 7 silent ones. 9 cannot be caught by any shape checker, and 6 are numty
 false negatives.
 
 | file | bug kind | runtime | default | names | class |
 | --- | --- | --- | --- | --- | --- |
 | m01_quantiles_scalar_newaxis | missing_newaxis_or_keepdims | crash | yes | yes | caught |
-| m02_quantiles_diag_newaxis | missing_newaxis_or_keepdims | crash | - | - | numty_false_negative (`np.diag` of a union is `Any`) |
-| m03_quantiles_2d_newaxis | missing_newaxis_or_keepdims | crash | - | - | numty_false_negative (masked by the line-161 ignore, which the `.ndim` test forces) |
+| m02_quantiles_diag_newaxis | missing_newaxis_or_keepdims | crash | yes | yes | caught (since issues 354, 414: the `.ndim` branch sees one member) |
+| m03_quantiles_2d_newaxis | missing_newaxis_or_keepdims | crash | yes | yes | caught (since issues 354, 414: the line-161 ignore is gone) |
 | m04_quantiles_shape_check | wrong_index | crash | - | - | uncatchable_data_dependent (a runtime comparison of shape tuples) |
 | m05_w_logpdf_logdet_len | wrong_builder_dim | crash | yes | yes | caught |
 | m06_w_logpdf_buffer_reversed | wrong_builder_dim | crash | yes | yes | caught |
@@ -126,7 +125,6 @@ What the misses come from:
 - `np.r_[[...]]`, reshape to a tuple built with `+`, and an index tuple built at run time: the whole
   `w_standard_rvs` body is `Any` up to the return (m12, m14, m17).
 - `np.ndindex` items (m19).
-- `np.diag` of a union (m02); the `.ndim` ignores hide one mutant (m03).
 
 Message quality: the numty-names messages name both shapes and the two sizes. m11 reads
 `broadcast at trailing axis 0 (shapes (dim, dim) vs (dim, dim*dim)): dim and dim*dim are different

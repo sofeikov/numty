@@ -69,6 +69,31 @@ fine. Code that lifts a parameter in place (`x = x[np.newaxis, :]` under
 `(1, N)` is not one of its members. A new name for the lifted value
 (`x2 = x[np.newaxis, :]`) is checked.
 
+`np.asarray` of a union with a scalar member, held in a local bound
+once, gives that member as a 0-d array, so the test dispatches over a
+scalar too ([#414](https://github.com/sofeikov/numty/issues/414)):
+
+```python
+def scale_matrix(scale: F64[N, N] | F64[N] | float, n: N) -> F64[N, N]:
+    scale_a = np.asarray(scale, dtype=float)  # (N, N) | (N,) | ()
+    if scale_a.ndim == 0:
+        return scale_a * np.eye(n)
+    if scale_a.ndim == 1:
+        return np.diag(scale_a)
+    return scale_a
+```
+
+A local bound again (`w = np.array(weights)`, then `if w.shape == ():
+w = np.repeat(w, n)`) keeps the stubs' answer for the scalar member:
+mypy narrows on `w.shape == ()` in the branch where it holds only, so
+the 0-d member would stay after the `if`. So does a call whose expected
+type refuses the 0-d member (an argument, a declared target).
+`np.array([v])` of a union `v` keeps the stubs' answer: per member it
+would be `(1, N) | (1, N, P)`, and code that then tests the result's
+`.ndim` uses the union `v` was computed from in the branch (`x` after
+`xk = np.array([1 - np.sum(x, 0)])` in scipy.stats' `multinomial`),
+which a test on `xk.ndim` does not narrow.
+
 `np.atleast_1d` / `atleast_2d` / `atleast_3d` of a union, and of a
 `list[F64[Z]]`, keep the stubs' answer. Lifting each member would make
 code that is correct fail where the test it relies on is not one numty
@@ -80,8 +105,10 @@ where a declared name takes it (`self.sigmas_h = np.atleast_2d(sigmas_h)`
 with `self.sigmas_h: F64[n_sig, n_z]`): a fresh unknown size does not
 fit a declared name in a later assignment.
 
-The fixtures are `tests/fixtures/ndim_narrowing_ok.py` and
-`tests/fixtures/bad_ndim_narrowing.py`.
+The fixtures are `tests/fixtures/ndim_narrowing_ok.py`,
+`tests/fixtures/bad_ndim_narrowing.py`,
+`tests/fixtures/asarray_scalar_member_ok.py` and
+`tests/fixtures/bad_asarray_scalar_member.py`.
 
 ## Optional and scalar members
 

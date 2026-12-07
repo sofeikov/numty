@@ -12,5 +12,5 @@
 -            rowcov2 = rowcov_a * np.identity(meanshape[0])
 +            rowcov2 = rowcov_a * np.identity(meanshape[1])
          else:
-             rowcov2 = rowcov_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: a 0-d array times identity(1) is Any, and the (1, 1) result cannot be declared for the name the scalar case fixes at 1
+             rowcov2 = rowcov_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: the scalar case gives (1, 1), which cannot be declared for the name that case fixes at 1
      elif rowcov_a.ndim == 1:
