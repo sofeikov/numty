@@ -80,7 +80,7 @@ def _carry(dims: Sequence[int | Type]) -> tuple[Shape, dict[object, int | Type]]
     Returns:
         The shape for the rule, and the object behind each name.
     """
-    shape: list[Dim] = []
+    shape: list[Dim | Run] = []
     held: dict[object, int | Type] = {}
     for position, size in enumerate(dims):
         if isinstance(size, int) and size >= 0:

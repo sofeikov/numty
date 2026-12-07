@@ -27,7 +27,7 @@ from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAn
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _WEAK_DEFAULT
-from ._rules import AnyDim, Known, _names, _sr
+from ._rules import AnyDim, Known, Run, _names, _sr
 from ._types import (
     NDARRAY_FULLNAME, _dim_add2, _dim_add_const, _dim_div, _dim_eq, _dim_mul_const, _dim_value, _dims_fit_intp,
     _dims_provably_ne, _dims_str, _distribute_solve, _has_unpack, _in_loop_body, _int_shape_from_arg, _int_value,
@@ -724,7 +724,10 @@ def _bytes_for_bits(ctx: FunctionContext, op: str, index: int, size: int | Type)
     from numty_plugin import _materialize_dim
     if isinstance(size, int):
         return -(-size // 8)
-    answer = _sr.slice_length(_rule_size(size, {}), slice(None, None, 8))
+    axis = _rule_size(size, {})
+    if isinstance(axis, Run):
+        return None
+    answer = _sr.slice_length(axis, slice(None, None, 8))
     if not isinstance(answer, Known):
         return None
     length = answer.value

@@ -25,7 +25,7 @@ from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _linear_coeffs
 from ._rules import (
-    AnyDim, Known, Outcome, Refusal, Refused, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
+    AnyDim, Dim, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
     _normalized_axis, _rule_dims, _sr,
 )
 from ._exprs import _expr_str
@@ -602,7 +602,12 @@ def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -
     """shaperules' answer for a reshape of the plugin's sizes; -1 stays -1."""
     held: dict[object, int | Type] = {}
     operand = tuple(_rule_size(d, held) for d in dims_old)
-    asked = [d if isinstance(d, int) and d == -1 else _rule_size(d, held) for d in raw]
+    asked: list[Dim] = []
+    for d in raw:
+        size = d if isinstance(d, int) and d == -1 else _rule_size(d, held)
+        if isinstance(size, Run):
+            return Unknown("reshape does not take a run of axes")
+        asked.append(size)
     return _sr.reshape(operand, asked)
 
 
@@ -626,7 +631,7 @@ def _reshape_inferred(
     size = answer.value[list(raw).index(-1)]
     if isinstance(size, int):
         return _sf.const(size)
-    if isinstance(size, AnyDim) or any("#" in name for name in _names(size)):
+    if isinstance(size, (AnyDim, Run)) or any("#" in name for name in _names(size)):
         # No exact quotient, or one over a size nothing is known of.
         return None
     return size

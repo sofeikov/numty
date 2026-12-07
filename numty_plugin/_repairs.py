@@ -22,7 +22,7 @@ from mypy.nodes import CallExpr, ComparisonExpr, Expression, ListExpr, MemberExp
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import Type, UnpackType
 
-from ._rules import _sr
+from ._rules import Dim, Run, _sr
 from ._types import _dims_str, _named_size, _parts_or_unpack, _rule_size
 
 
@@ -99,7 +99,7 @@ def _edited(text: str, edit: _sr.Edit) -> str:
     return f"{text}.squeeze({axes[0]})"
 
 
-def _expected_size(d: int | Type, held: dict[object, int | Type]) -> object:
+def _expected_size(d: int | Type, held: dict[object, int | Type]) -> Dim | Run:
     """A size of the declared shape for `repairs`: what is not a literal or a name fits anything."""
     if isinstance(d, (int, UnpackType)) or _named_size(d):
         return _rule_size(d, held)
@@ -137,7 +137,7 @@ def _repair_note(
     rule: str,
     dims: Sequence[Sequence[int | Type]],
     exprs: list[Expression] | None,
-    before: int,
+    before: tuple[int, ...],
     axis: int | None = 0,
 ) -> None:
     """Add the repair note under a report made since `before` (see the module docstring).
@@ -179,4 +179,5 @@ def _repair_note(
         change = " and ".join(f"{new} in place of {old}" for new, old in zip(edited, written) if new != old)
     # The note takes the report's code, so a `# type: ignore[code]` that
     # silences the report silences the note too.
-    ctx.api.note(f"{change} gives {_dims_str(list(declared[0]))}, the declared shape", ctx.context, code=report.code)
+    shape = _dims_str(list(declared[0]))
+    ctx.api.msg.note(f"{change} gives {shape}, the declared shape", ctx.context, code=report.code)

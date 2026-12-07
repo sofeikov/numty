@@ -21,6 +21,8 @@ from mypy.types import (
 
 from ._dtypes import _WEAK_DEFAULT
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _quiet_type, _swallowed
+from shaperules.forms import PolyForm
+
 from ._rules import Known, Refused, _sr
 from ._repairs import _item_exprs, _message_count, _repair_note
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
@@ -587,10 +589,16 @@ def _join_run(
         return ctx.default_return_type
     if not isinstance(answer, Known):
         return ctx.default_return_type
-    out = [
-        size if isinstance(size, int) else held.get(size) or _materialize_dim(ctx, op, i, size)
-        for i, size in enumerate(answer.value)
-    ]
+    out: list[int | Type] = []
+    for i, size in enumerate(answer.value):
+        if isinstance(size, int):
+            out.append(size)
+        elif size in held:
+            out.append(held[size])
+        elif isinstance(size, PolyForm):
+            out.append(_materialize_dim(ctx, op, i, size))
+        else:
+            return ctx.default_return_type
     return _ndarray_type(ctx, out, dtype)
 
 

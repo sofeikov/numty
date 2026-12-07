@@ -33,7 +33,7 @@ from ._forms import (
     _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_provably_ne, _is_unknown_fullname,
     _linear_coeffs,
 )
-from ._rules import Dim, _compared, _run
+from ._rules import Dim, Run, _compared, _run
 from ._exprs import (
     _expr_constituents, _expr_str, _form_of, _seen_vars,
 )
@@ -304,7 +304,7 @@ def _same_own_size(a: int | Type, b: int | Type) -> bool:
     return a.fullname == b.fullname and _is_single_site(a)
 
 
-def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim:
+def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim | Run:
     """A dim of the plugin's as a size for a shaperules rule that compares sizes.
 
     A literal is itself and a named size or a formula over names is its
