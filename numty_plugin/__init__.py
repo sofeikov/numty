@@ -76,10 +76,10 @@ from ._arrays import (  # noqa: F401
     _apply_ndmin, _asarray_array_type, _display_element_kind, _solve_asarray, asarray_function_hook,
 )
 from ._broadcast import (  # noqa: F401
-    _broadcast_dims, _broadcast_dims_unpack, _broadcast_result,
+    _broadcast_dims, _broadcast_result,
     _broadcast_shapes, _broadcast_to_compatible, _broadcast_to_types, _clip_types, _combine_specs,
     _compare_types, _is_bool_operand, _is_builtin_int, _is_plain_bool,
-    _logical_types, _merge_shape_lists, _operand_spec,
+    _logical_types, _operand_spec,
     _solve_broadcast_to, _solve_clip, _solve_round, _solve_truediv_pair, _solve_ufunc,
     _solve_ufunc_binary, _solve_where, _specs_dtype, _truediv_types,
     _ufunc_binary_types, _ufunc_call_solve, _ufunc_name, _ufunc_types,
@@ -125,13 +125,13 @@ from ._builders import (  # noqa: F401
     _builder_single_dim, linspace_function_hook,
     tri_function_hook,
     _comprehension_parts, _sequence_parts, _is_dynamic_sequence, _is_empty_sequence, _concat_axis,
-    _single_axis_value, _element_expr_type, _dynamic_sequence_element, concatenate_function_hook,
+    _single_axis_value, _element_expr_type, _dynamic_sequence_element,
     _stack_promote, _concat_merge, _stack_solve, vstack_function_hook, hstack_function_hook,
     dstack_function_hook, column_stack_function_hook, _dynamic_explicit_dtype, _concat_dynamic,
-    _stack_dynamic, stack_function_hook, _SHAPE_KEEPERS, _BUILTIN_DTYPE, _DTYPE_STRINGS,
+    _stack_dynamic, _SHAPE_KEEPERS, _BUILTIN_DTYPE, _DTYPE_STRINGS,
 )
 from ._matmul import (  # noqa: F401
-    _matmul_inner, _matmul_result, _matmul_unpack_dims, _matmul_promoted, _operand_parts,
+    _matmul_inner, _matmul_result, _matmul_promoted, _operand_parts,
     _solve_matmul, _positional_actuals, _matmul_has_dims, matmul_hook, _two_arrays, _contract_pair,
     _promoted_scalar, dot_function_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
     imatmul_method_hook, inner_function_hook, _total_size, kron_function_hook,
@@ -182,7 +182,7 @@ from ._reshape import (  # noqa: F401
 )
 from ._reductions import (  # noqa: F401
     _reduction_out_dtype, _solve_reduction, _reduction_inputs_bool, _reduction_bool_types,
-    allany_method_hook, allany_function_hook, _solve_reduction_unpack, _reduction_inputs,
+    allany_method_hook, allany_function_hook, _solve_reduction_run, _reduction_inputs,
     _reduction_dtype_only, _reduction_types, reduction_method_hook, _ufunc_reduce_types,
     _ufunc_reduce_inputs, _ufunc_accumulate_types, _ufunc_accumulate_inputs, _ufunc_outer_shape,
     _ufunc_outer_types, _ufunc_outer_inputs, _ufunc_any_dtype, _reduceat_length,
@@ -197,8 +197,8 @@ from ._reductions import (  # noqa: F401
 )
 from ._random import _parse_size_arg, legacy_rand_hook, rng_method_hook, RNG_FLOAT_OPS  # noqa: F401
 from ._broadcast_core import (  # noqa: F401
-    _broadcast_types, _merge_known_pair, _merge_unpack_dims, _same_unpack, _solve_broadcast,
-    _solve_broadcast_scalar, _solve_broadcast_unpack,
+    _broadcast_types, _solve_broadcast,
+    _solve_broadcast_scalar,
 )
 from ._frames import (  # noqa: F401
     POLARS_FRAME_TO_NUMPY, POLARS_SERIES_TO_NUMPY, frame_to_numpy_hook

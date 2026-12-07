@@ -9,7 +9,9 @@ from functools import partial
 
 from mypy.nodes import ARG_POS, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, OpExpr, TupleExpr, Var
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
-from mypy.types import AnyType, CallableType, FunctionLike, Type, TypeOfAny, TypeVarType, UnionType, get_proper_type
+from mypy.types import (
+    AnyType, CallableType, FunctionLike, Type, TypeOfAny, TypeVarType, UnionType, UnpackType, get_proper_type,
+)
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _quiet_type, _swallowed
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname
@@ -37,10 +39,10 @@ from ._linalg import (
 )
 from ._types import (
     _mask_counts_differ, _named_sizes_differ, _names_enabled, _report_mask_names, _report_names,
-    _union_members, _union_results, _unknown_offset, _unpack_shape,
+    _parts_or_unpack, _split_flat, _union_members, _union_results, _unknown_offset, _unpack_shape,
 )
 from ._broadcast_core import (
-    _broadcast_clash, _merge_unpack_dims, _same_unpack, _settle_broadcast, _solve_broadcast,
+    _broadcast_clash, _report_run_doubts, _settle_broadcast, _solve_broadcast,
 )
 from ._rules import Known, Refused, _sr
 from ._types import _rule_dim, _rule_size, _same_own_size
@@ -66,10 +68,19 @@ def _matmul_inner(x: int | Type, y: int | Type) -> tuple[bool, str | None]:
 def _contracted_pair(
     a: list[int | Type], b: list[int | Type]
 ) -> tuple[int | Type, int | Type] | None:
-    """The (left, right) dims a matmul contracts, None for a 0-d operand."""
+    """The (left, right) dims a matmul contracts, None for a 0-d operand or a `*Ts` in their place."""
     if not a or not b:
         return None
-    return a[-1], (b[0] if len(b) == 1 else b[-2])
+    pair = a[-1], (b[0] if len(b) == 1 else b[-2])
+    return None if any(isinstance(d, UnpackType) for d in pair) else pair
+
+
+def _contraction_parts(
+    left: Type, right: Type
+) -> tuple[tuple[list[int | Type], Type] | None, tuple[list[int | Type], Type] | None]:
+    """`_operand_parts`, with a `*Ts` shape read as itself (issue 411)."""
+    parts_a, parts_b = _operand_parts(left, right)
+    return parts_a or _parts_or_unpack(left), parts_b or _parts_or_unpack(right)
 
 
 def _names_contracted(x: int | Type, y: int | Type) -> bool:
@@ -166,6 +177,12 @@ def _matmul_result(
     pair = _contracted_pair(a, b)
     if pair is None:
         return None, None
+    for dims in (a, b):
+        split = _split_flat(dims)
+        if split is not None and len(split[2]) < 2:
+            # Over `*Ts` the operand is a stack of matrices only when its
+            # last two axes come after it.
+            return None, None
     x, y = pair
     if _is_same_unknown(x, y) and not _is_one_size_unknown(x):
         return None, None
@@ -182,6 +199,8 @@ def _matmul_result(
         right[inner] = left[-1]
     batch_a, batch_b = a[:-2], b[:-2]
     for back in range(1, min(len(batch_a), len(batch_b)) + 1):
+        if isinstance(batch_a[-back], UnpackType) or isinstance(batch_b[-back], UnpackType):
+            break
         if _same_own_size(batch_a[-back], batch_b[-back]):
             right[len(batch_b) - back] = left[len(batch_a) - back]
     answer = _sr.matmul(tuple(left), tuple(right))
@@ -194,8 +213,19 @@ def _matmul_result(
         if refusal.kind == "matmul-batch" and refusal.axis is not None:
             cause = _broadcast_clash(batch_a, batch_b, -refusal.axis - 1)
             return None, _matmul_batch_clash(batch_a, batch_b, cause)
+        if refusal.kind == "matmul-batch":
+            # Two stacks over one `*Ts` that disagree before it.
+            sx, sy = (_rule_dim(size, held) for size in refusal.sizes)
+            cause = f"broadcast shapes disagree before the batch axes: {_dim_str(sx)} vs {_dim_str(sy)}"
+            return None, _matmul_batch_clash(batch_a, batch_b, cause)
         return None, None
-    assert answer.partial is not None
+    if answer.partial is None:
+        # Stacks over `*Ts` met at other axes: no rank for the result.
+        if ctx is not None:
+            batch_doubts = [doubt for doubt in answer.doubts if doubt.kind != "matmul-core"]
+            listing = f"{_dims_str(batch_a)} vs {_dims_str(batch_b)}"
+            _report_run_doubts(ctx, batch_doubts, [batch_a, batch_b], held, listing)
+        return None, None
     if any(doubt.kind == "matmul-core" for doubt in answer.doubts):
         _report_contracted(
             ctx, x, y, f"matmul inner dimensions (shapes {_dims_str(a)} vs {_dims_str(b)})"
@@ -214,78 +244,6 @@ def _matmul_result(
 
 def _matmul_batch_clash(batch_a: list[int | Type], batch_b: list[int | Type], cause: str) -> str:
     return f"matmul batch dimensions disagree: {_dims_str(batch_a)} vs {_dims_str(batch_b)} ({cause})"
-
-
-def _matmul_unpack_dims(
-    left: Type, right: Type
-) -> tuple[list[int | Type] | None, str | None, Type | None, Type | None]:
-    """Batch-broadcast matmul dims when at least one side carries *Ts.
-
-    Returns (dims, message, dtype_a, dtype_b); (None, None, None, None)
-    to bail, (None, msg, None, None) on a provable inner/batch clash.
-    Both unpack sides must share one TypeVarTuple and expose two known
-    trailing dims; a lone concrete 1-D/2-D operand contributes an empty
-    batch. Vectors over *Ts, mixed unpacks, and concrete batches against
-    *Ts stay out of scope and bail.
-    """
-    sa = _unpack_shape(left)
-    sb = _unpack_shape(right)
-    if sa is None and sb is None:
-        return None, None, None, None
-    if sa is not None and sb is not None:
-        (p1, u1, s1), dtype_a = sa
-        (p2, u2, s2), dtype_b = sb
-        if not _same_unpack(u1, u2) or len(s1) < 2 or len(s2) < 2:
-            return None, None, None, None
-        matched, message = _matmul_inner(s1[-1], s2[-2])
-        if message is not None:
-            return None, message, None, None
-        if not matched:
-            return None, None, None, None
-        batch, cause = _merge_unpack_dims(p1, u1, s1[:-2], p2, u2, s2[:-2])
-        if cause is not None:
-            return None, (
-                f"matmul batch dimensions disagree: "
-                f"{_dims_str(p1 + [u1] + s1[:-2])} vs {_dims_str(p2 + [u2] + s2[:-2])} "
-                f"({cause})"
-            ), None, None
-        if batch is None:
-            return None, None, None, None
-        return [*batch, s1[-2], s2[-1]], None, dtype_a, dtype_b
-    sel, other = (sa, right) if sa is not None else (sb, left)
-    assert sel is not None
-    (prefix, unpack, suffix), dtype_u = sel
-    if len(suffix) < 2:
-        return None, None, None, None
-    ob = _ndarray_parts(other)
-    if ob is None or len(ob[0]) > 2:
-        return None, None, None, None
-    dims_o, dtype_o = ob
-    if len(dims_o) == 2:
-        pair = (suffix[-1], dims_o[-2]) if sa is not None else (dims_o[-1], suffix[-2])
-        matched, message = _matmul_inner(*pair)
-        if message is not None:
-            return None, message, None, None
-        if not matched:
-            return None, None, None, None
-        if sa is not None:
-            dims = [*prefix, unpack, *suffix[:-2], suffix[-2], dims_o[-1]]
-            return dims, None, dtype_u, dtype_o
-        dims = [*prefix, unpack, *suffix[:-2], dims_o[-2], suffix[-1]]
-        return dims, None, dtype_o, dtype_u
-    if len(dims_o) == 1:
-        pair = (suffix[-1], dims_o[0]) if sa is not None else (dims_o[0], suffix[-2])
-        matched, message = _matmul_inner(*pair)
-        if message is not None:
-            return None, message, None, None
-        if not matched:
-            return None, None, None, None
-        tail = [suffix[-2]] if sa is not None else [suffix[-1]]
-        dims = [*prefix, unpack, *suffix[:-2], *tail]
-        if sa is not None:
-            return dims, None, dtype_u, dtype_o
-        return dims, None, dtype_o, dtype_u
-    return None, None, None, None
 
 
 def _matmul_promoted(
@@ -353,11 +311,15 @@ def _solve_matmul(ctx: FunctionContext | MethodContext, left: Type, right: Type)
             # 1-D @ 1-D is a scalar, like dot/inner/vdot (issue #62).
             return _promoted_scalar(ctx, dtype_a, dtype_b)
         return _mixed_result(_matmul_promoted(ctx, dims, dtype_a, dtype_b), left, right)
-    dims, message, dtype_a, dtype_b = _matmul_unpack_dims(left, right)
+    parts_a, parts_b = _contraction_parts(left, right)
+    if parts_a is None or parts_b is None:
+        return ctx.default_return_type
+    (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
+    dims, message = _matmul_result(dims_a, dims_b, ctx)
     if message is not None:
         ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
-    if dims is None or dtype_a is None or dtype_b is None:
+    if dims is None:
         return ctx.default_return_type
     return _matmul_promoted(ctx, dims, dtype_a, dtype_b)
 
@@ -537,16 +499,16 @@ def _contraction_clash(left: Type, right: Type, op: str) -> str | None:
     scalars and 0-d operands multiply, and an operand of rank above 2
     has no batch: only the contracted pair can clash.
     """
-    parts_a, parts_b = _operand_parts(left, right)
-    if parts_a is not None and parts_b is not None:
-        dims_a, dims_b = list(parts_a[0]), list(parts_b[0])
-        if op == "dot" and (not dims_a or not dims_b):
-            return None
-        if op == "dot" and max(len(dims_a), len(dims_b)) > 2:
-            pair = _contracted_pair(dims_a, dims_b)
-            return None if pair is None else _contract_pair("dot", *pair)[1]
-        return _matmul_result(dims_a, dims_b, None)[1]
-    return _matmul_unpack_dims(left, right)[1]
+    parts_a, parts_b = _contraction_parts(left, right)
+    if parts_a is None or parts_b is None:
+        return None
+    dims_a, dims_b = list(parts_a[0]), list(parts_b[0])
+    if op == "dot" and (not dims_a or not dims_b):
+        return None
+    if op == "dot" and (max(len(dims_a), len(dims_b)) > 2 or _has_unpack(dims_a) or _has_unpack(dims_b)):
+        pair = _contracted_pair(dims_a, dims_b)
+        return None if pair is None else _contract_pair("dot", *pair)[1]
+    return _matmul_result(dims_a, dims_b, None)[1]
 
 
 def _union_contraction_verdict(left: Type, right: Type, op: str) -> str | None:

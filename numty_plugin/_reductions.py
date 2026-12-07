@@ -9,8 +9,7 @@ from collections.abc import Callable, Sequence
 from mypy.nodes import AssignmentStmt, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, StarExpr, TupleExpr, Var
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import (
-    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnpackType,
-    get_proper_type,
+    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type,
 )
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
@@ -22,11 +21,11 @@ from ._rules import (
 
 from ._types import (
     _int_value, _dim_eq, _dim_add_const, _dim_add2, _mul_dims, _fold_int, _ndarray_parts,
-    _parts_or_unpack, _has_unpack, _distribute_solve, _split_flat, _ndarray_type, _int_shape_from_arg,
+    _parts_or_unpack, _has_unpack, _distribute_solve, _ndarray_type, _int_shape_from_arg,
     _dims_provably_ne, _optional_members, _report_names, _union_results, NDARRAY_FULLNAME,
 )
 from ._reshape import (
-    _check_axis, _fail_axis_refusal, _fail_duplicate_axis, _validate_axes,
+    _check_axis, _fail_axis_refusal, _validate_axes,
     REDUCTION_DTYPES, _all_positionals, _all_positionals_expanded, _construct_datetime_dtype,
     _datetime_kind, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
     _is_none_type, _known_rank_parts, _normalize_axis, _parse_axis_arg,
@@ -248,10 +247,7 @@ def _reduction_bool_types(
         return ctx.default_return_type
     dims, _ = parts
     if _has_unpack(dims):
-        split = _split_flat(dims)
-        if split is None:
-            return ctx.default_return_type
-        return _solve_reduction_unpack(ctx, *split, dtype, axis, keepdims, has_dtype, dtype, op)
+        return _solve_reduction_run(ctx, dims, dtype, axis, keepdims, has_dtype, dtype, op)
     if axis == "absent":
         # An omitted axis reduces every axis, exactly like axis=None.
         axis = "none"
@@ -276,11 +272,9 @@ def allany_function_hook(ctx: FunctionContext, op: str) -> Type:
     return _reduction_inputs_bool(ctx, _display_operand(ctx, pairs[0]), op)
 
 
-def _solve_reduction_unpack(
+def _solve_reduction_run(
     ctx: FunctionContext | MethodContext,
-    prefix: list[int | Type],
-    unpack: UnpackType,
-    suffix: list[int | Type],
+    dims: list[int | Type],
     dtype: Type,
     axis: list[int] | None | str,
     keepdims: bool | None,
@@ -288,44 +282,27 @@ def _solve_reduction_unpack(
     force_dtype: Type | None = None,
     op: str = "sum",
 ) -> Type:
-    """Reduce a (*prefix, *Ts, *suffix) shape along provable axes.
+    """Reduce a shape over `*Ts` (issue 411).
 
-    Only axes that resolve to a known dim reduce: non-negative axes
-    into the prefix, negative axes into the suffix. Anything reaching
-    into *Ts bails out, as do absent/None axes, exactly like the
-    fixed-rank path.
+    The rule answers where the reduced axes are outside `*Ts`: a
+    negative axis among the sizes after it, a non-negative one among
+    those before it, or every axis. Anything else is Any, not the
+    stubs' answer: for `*Ts` shapes the stubs keep the input shape
+    (`var` keeps `(*Ts, P)`), a wrong exact claim (issue #185).
     """
-    # Bailing here must not return the stubs' answer: for *Ts shapes the
-    # stubs preserve the input shape (e.g. `var` keeps (*Ts, P)), which
-    # is a wrong exact claim when an axis actually reduces. Return Any
-    # so the shape stays unchecked instead of wrong (issue #185).
-    if not isinstance(axis, list) or keepdims is None or has_dtype:
-        return AnyType(TypeOfAny.from_omitted_generics)
-    if force_dtype is None and not _family_keeps_dtype(dtype):
-        return AnyType(TypeOfAny.from_omitted_generics)
+    unchecked = AnyType(TypeOfAny.from_omitted_generics)
+    if keepdims is None or has_dtype or (force_dtype is None and not _family_keeps_dtype(dtype)):
+        return unchecked
     out_dtype = force_dtype if force_dtype is not None else dtype
-    flat = prefix + [unpack] + suffix
-    chosen: set[int] = set()
-    for ax in axis:
-        if isinstance(ax, bool) or not isinstance(ax, int):
-            return AnyType(TypeOfAny.from_omitted_generics)
-        if ax < 0:
-            if -ax > len(suffix):
-                return AnyType(TypeOfAny.from_omitted_generics)
-            pos = len(flat) + ax
-        else:
-            if ax >= len(prefix):
-                return AnyType(TypeOfAny.from_omitted_generics)
-            pos = ax
-        if pos in chosen:
-            _fail_duplicate_axis(ctx, op, ax, axis, prefix + [unpack] + suffix)
-            return ctx.default_return_type
-        chosen.add(pos)
+    wanted = None if axis in ("absent", "none") else axis
+    if wanted is not None and not isinstance(wanted, list):
+        return unchecked
+    out = _reduced_dims(ctx, op, dims, wanted, keepdims)
+    if out is None:
+        return unchecked
     if keepdims:
-        out = [1 if i in chosen else d for i, d in enumerate(flat)]
-    else:
-        out = [d for i, d in enumerate(flat) if i not in chosen]
-    return _ndarray_type(ctx, out, out_dtype)
+        return _ndarray_type(ctx, out, out_dtype)
+    return _maybe_scalar(ctx, out, out_dtype)
 
 
 def _reduction_inputs(
@@ -408,17 +385,12 @@ def _reduction_types(
     stand_in = dtype if has_dtype and not datetime_mean else None
     has_dtype = False
     if _has_unpack(dims):
-        split = _split_flat(dims)
-        if split is None:
-            return ctx.default_return_type
         out_dtype = _reduction_out_dtype(ctx, op, dtype) or stand_in
         if out_dtype is None:
             if datetime_mean:
                 return AnyType(TypeOfAny.explicit)
             return AnyType(TypeOfAny.from_omitted_generics)
-        return _solve_reduction_unpack(
-            ctx, *split, dtype, axis, keepdims, has_dtype, out_dtype, op=op
-        )
+        return _solve_reduction_run(ctx, dims, dtype, axis, keepdims, has_dtype, out_dtype, op=named)
     # Issue #183: validate a literal axis before the dtype bail, so a
     # known-rank axis error fails even when the dtype is unsolved
     # (median before its dtype table, datetime mean, ...).
@@ -473,14 +445,7 @@ def _ufunc_reduce_types(
     dims, operand_dtype = parts
     dtype = _ufunc_method_dtype(ctx, operand_dtype)
     if _has_unpack(dims):
-        if axis == "none":
-            return ctx.default_return_type
-        split = _split_flat(dims)
-        if split is None:
-            return ctx.default_return_type
-        return _solve_reduction_unpack(
-            ctx, *split, dtype, axis, keepdims, False, dtype, op=op
-        )
+        return _solve_reduction_run(ctx, dims, dtype, axis, keepdims, False, dtype, op=op)
     if axis == "none":
         if keepdims is None:
             return ctx.default_return_type
@@ -942,8 +907,9 @@ def _solve_argdrop(
     """
     keep_pair = _formal_pair(ctx, "keepdims")
     keepdims = False if keep_pair is None else _fold_flag(keep_pair)
+    run = _has_unpack(dims)
     if not isinstance(axis, list):
-        if axis in ("absent", "none"):
+        if axis in ("absent", "none") and not run:
             if _reduced_dims(ctx, op, dims, None, bool(keepdims)) is None:
                 return ctx.default_return_type
             if keepdims is None:
@@ -959,7 +925,7 @@ def _solve_argdrop(
     left = _reduced_dims(ctx, op, dims, axis, keepdims)
     if left is None:
         return ctx.default_return_type
-    single = _normalized_axis(axis[0], len(dims)) if len(axis) == 1 and dims else None
+    single = _normalized_axis(axis[0], len(dims)) if len(axis) == 1 and dims and not run else None
     _record_single_axis_positions(ctx, dims, single, left)
     return _ndarray_type(ctx, left, _default_dtype(ctx))
 
@@ -1065,6 +1031,9 @@ ARG_SAME = frozenset({"sort", "partition"})
 
 def _arg_inputs(ctx: FunctionContext | MethodContext, array: Type, op: str) -> Type:
     parts = _ndarray_parts(array) or _known_rank_parts(array)
+    if parts is None and op in ARG_DROP:
+        # `np.argmax(p, axis=-1)` on `(*Ts, K)` is `(*Ts,)` (issue 411).
+        parts = _parts_or_unpack(array)
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts

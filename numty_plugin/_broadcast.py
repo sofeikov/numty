@@ -17,12 +17,12 @@ from ._dtypes import (
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
 from ._rules import Known, Refused, _sr
-from ._types import _rule_dim, _rule_size
+from ._types import _dim_str, _rule_dim, _rule_size
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
     _fold_int, _has_unpack, _int_value, _ndarray_parts, _ndarray_type,
     _parts_or_unpack, _report_names, _same_own_size, _scalar_union_members, _shape_from_arg,
-    _split_flat, _target_is_union, _union_members,
+    _target_is_union, _union_members,
 )
 from ._reshape import (
     _all_positionals, _all_positionals_expanded, _bool_value, _datetime_kind, _dims_str,
@@ -51,7 +51,7 @@ from mypy.nodes import Expression, ListExpr, OpExpr, StarExpr, TupleExpr
 from mypy.copytype import copy_type
 from mypy.types import (
     AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UninhabitedType, UnionType,
-    get_proper_type,
+    UnpackType, get_proper_type,
 )
 from ._reshape import (
     _construct_dtype,
@@ -59,16 +59,13 @@ from ._reshape import (
 from ._linalg import (
     _maybe_scalar, _scalar_of_dtype,
 )
-from ._types import (
-    _unpack_shape,
-)
 from ._reshape import _is_numpy_scalar
 from ._linalg import (
     _dtype_base, _dtype_family, _kind_of,
 )
 from ._broadcast_core import (
     _datetime_scalar_dtype, _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name,
-    _merge_unpack_dims, _report_shifted_unpack, _unpack_dims,
+    _broadcast_operand, _rank_in_doubt_dims, _report_run_doubts,
     _solve_broadcast, _whole_shape_operands, _whole_shape_type, _whole_shape_var,
     _broadcast_clash, _broadcast_columns, _settle_broadcast,
 )
@@ -96,6 +93,8 @@ def _broadcast_result(
     left = [_rule_size(d, held) for d in a]
     right = [_rule_size(d, held) for d in b]
     for back in range(1, min(len(a), len(b)) + 1):
+        if isinstance(a[-back], UnpackType) or isinstance(b[-back], UnpackType):
+            break
         if _same_own_size(a[-back], b[-back]):
             # One selection count, or one size a call chose, on both
             # sides: the result keeps it (no proof is drawn from it).
@@ -104,10 +103,20 @@ def _broadcast_result(
     if isinstance(answer, Known):
         return [_rule_dim(size, held) for size in answer.value], None
     if isinstance(answer, Refused):
-        axis = answer.refusal.axis
-        assert axis is not None
-        return None, _broadcast_clash(a, b, -axis - 1)
-    assert answer.partial is not None
+        refusal = answer.refusal
+        if refusal.axis is None:
+            # Two shapes over one `*Ts` that disagree before it.
+            x, y = (_rule_dim(size, held) for size in refusal.sizes)
+            return None, (
+                f"broadcast shapes disagree before the batch axes: {_dim_str(x)} vs {_dim_str(y)} "
+                f"(shapes {_dims_str(a)} vs {_dims_str(b)})"
+            )
+        return None, _broadcast_clash(a, b, -refusal.axis - 1)
+    if answer.partial is None:
+        # A `*Ts` met at other axes: the rank of the result is not known.
+        if ctx is not None:
+            _report_run_doubts(ctx, answer.doubts, [a, b], held, f"{_dims_str(a)} vs {_dims_str(b)}")
+        return None, None
     return _settle_broadcast(ctx, answer.partial, a, b, held)
 
 
@@ -316,11 +325,8 @@ def inplace_method_hook(ctx: MethodContext) -> Type:
     args = _positional_actuals(ctx, 1)
     if args is None:
         return ctx.default_return_type
-    lhs_ts, rhs_ts = _unpack_dims(ctx.type), _unpack_dims(args[0])
-    if lhs_ts is not None and rhs_ts is not None and _report_shifted_unpack(ctx, lhs_ts, rhs_ts):
-        return _checked_stub_type(ctx)
     # Issue 329: a target with an `int` axis keeps its known axes checked.
-    lhs = _ndarray_parts(ctx.type) or _known_rank_parts(ctx.type)
+    lhs = _broadcast_operand(ctx.type)
     if lhs is None:
         return ctx.default_return_type
     lhs_dims, _ = lhs
@@ -351,7 +357,7 @@ def inplace_method_hook(ctx: MethodContext) -> Type:
         if first is not None:
             ctx.api.fail(first, ctx.context, code=NUMTY_BROADCAST)
         return _checked_stub_type(ctx) if first is not None or checked_all else ctx.default_return_type
-    rhs = _ndarray_parts(args[0]) or _known_rank_parts(args[0])
+    rhs = _broadcast_operand(args[0])
     if rhs is None:
         return ctx.default_return_type
     checked, message = _inplace_check(lhs_dims, rhs[0], ctx)
@@ -381,7 +387,15 @@ def _inplace_check(
     dims, message = _broadcast_result(lhs_dims, rhs_dims, ctx)
     if message is not None:
         return True, message
-    if len(rhs_dims) <= len(lhs_dims) and _inplace_never_fits(lhs_dims, rhs_dims):
+    if dims is None and _rank_in_doubt_dims(lhs_dims, rhs_dims):
+        # `p += s` with `(*Ts, K)` and `(*Ts,)`: reported by the rule's
+        # caller under `[numty-names]` (issue 411).
+        return True, None
+    if (
+        len(rhs_dims) <= len(lhs_dims)
+        and not _has_unpack(lhs_dims) and not _has_unpack(rhs_dims)
+        and _inplace_never_fits(lhs_dims, rhs_dims)
+    ):
         shown = [
             *lhs_dims[: len(lhs_dims) - len(rhs_dims)],
             *(_inplace_shown_dim(l, r) for l, r in zip(lhs_dims[len(lhs_dims) - len(rhs_dims):], rhs_dims)),
@@ -404,61 +418,22 @@ def _inplace_check(
     return True, None
 
 
-def _broadcast_dims_unpack(
-    ctx: FunctionContext | MethodContext,
-    left: Type,
-    right: Type,
-    a: tuple[list[int | Type], Type] | None,
-    b: tuple[list[int | Type], Type] | None,
+def _broadcast_dims(
+    ctx: FunctionContext | MethodContext, left: Type, right: Type
 ) -> list[int | Type] | None:
-    """Dims-only broadcast where _ndarray_parts bailed on a side."""
-    sa = _unpack_shape(left) if a is None else None
-    sb = _unpack_shape(right) if b is None else None
-    if sa is None and sb is None:
-        if a is None:
+    """Broadcast output dims for two operands, else None to bail or fail."""
+    from numty_plugin import _broadcast_result
+    a = _broadcast_operand(left)
+    b = _broadcast_operand(right)
+    if a is None or b is None:
+        if a is None or b is not None:
             return None
         # A numpy scalar of any width is a scalar too (issue #302):
         # `u >= u[i]` on float32 data, `t == x` with `x: np.floating`.
         if _scalar_key(right) is None and not _is_numpy_scalar(right):
             return None
         return a[0]
-    if sa is not None and sb is not None:
-        (p1, u1, s1), _ = sa
-        (p2, u2, s2), _ = sb
-        dims, message = _merge_unpack_dims(p1, u1, s1, p2, u2, s2)
-        if message is not None:
-            ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST)
-            return None
-        if dims is None:
-            _report_shifted_unpack(ctx, p1 + [u1] + s1, p2 + [u2] + s2)
-        return dims
-    sel, other = (sa, right) if sa is not None else (sb, left)
-    assert sel is not None
-    (prefix, unpack, suffix), _ = sel
-    if _scalar_key(other) is not None or _is_numpy_scalar(other):
-        return prefix + [unpack] + suffix
-    parts = _ndarray_parts(other)
-    if parts is not None and parts[0] == []:
-        return prefix + [unpack] + suffix
-    return None
-
-
-def _broadcast_dims(
-    ctx: FunctionContext | MethodContext, left: Type, right: Type
-) -> list[int | Type] | None:
-    """Broadcast output dims for two operands, else None to bail or fail."""
-    from numty_plugin import _broadcast_result
-    a = _ndarray_parts(left)
-    b = _ndarray_parts(right)
-    if a is None:
-        a = _known_rank_parts(left)
-    if b is None:
-        b = _known_rank_parts(right)
-    if a is None or b is None:
-        return _broadcast_dims_unpack(ctx, left, right, a, b)
-    dims_a, _ = a
-    dims_b, _ = b
-    dims, message = _broadcast_result(dims_a, dims_b, ctx)
+    dims, message = _broadcast_result(a[0], b[0], ctx)
     if message is not None:
         ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST)
         return None
@@ -664,105 +639,24 @@ def _shapes_for_broadcast(types: list[Type]) -> list[list[int | Type]] | None:
     return shapes
 
 
-def _merge_shape_lists(
-    a: list[int | Type], b: list[int | Type]
-) -> tuple[list[int | Type] | None, str | None]:
-    """Pairwise merge where at least one side carries *Ts.
-
-    Both unpacks merge through _merge_unpack_dims; a concrete empty
-    shape (0-d, neutral in broadcasting) yields the other side;
-    anything else against *Ts is unknowable and bails out silently.
-    """
-    sa = _split_flat(a) if _has_unpack(a) else None
-    sb = _split_flat(b) if _has_unpack(b) else None
-    if sa is None or sb is None:
-        if sa is not None and b == []:
-            return sa[0] + [sa[1]] + sa[2], None
-        if sb is not None and a == []:
-            return sb[0] + [sb[1]] + sb[2], None
-        return None, None
-    (p1, u1, s1), (p2, u2, s2) = sa, sb
-    return _merge_unpack_dims(p1, u1, s1, p2, u2, s2)
-
-
 def _broadcast_shapes(
     ctx: FunctionContext | MethodContext, shapes: list[list[int | Type]], op: str
 ) -> list[int | Type] | None:
-    """Broadcast known shapes; None (after failing) on conflict.
+    """Broadcast known shapes; None (after failing) on conflict, or when the rule has no answer.
 
-    Three or more shapes of known rank are read column by column
-    (`_broadcast_columns`). Two shapes, and shapes with `*Ts`, are merged
-    pairwise.
+    Three or more shapes are read column by column (`_broadcast_columns`),
+    so two literals that never fit are found whatever names sit between
+    them (issue #183).
     """
     from numty_plugin import _broadcast_result
-    if len(shapes) >= 3 and not any(_has_unpack(shape) for shape in shapes):
+    if len(shapes) >= 3:
         return _broadcast_columns(ctx, shapes, op)
-    # Issue #183: check literal clashes across *all* shapes first. Pairwise
-    # merging mints an unknown for an unprovable mismatch (P vs 2, where P
-    # could be 2) and loses the literal, hiding a later hard clash (2 vs 3
-    # from two other operands). Two literals that are both not 1 and differ
-    # at the same trailing position can never broadcast, whatever the
-    # TypeVars do.
-    if shapes:
-        max_rank = max(len(s) for s in shapes)
-        for k in range(max_rank):
-            seen: dict[int, list[int]] = {}
-            for idx, s in enumerate(shapes):
-                if k < len(s):
-                    d = s[len(s) - 1 - k]
-                    if isinstance(d, int) and d != 1:
-                        seen.setdefault(d, []).append(idx)
-            if len(seen) > 1:
-                # Report the first two differing literals in shape order,
-                # matching the pairwise message style ("trailing axis 0:
-                # 3 vs 2") so existing expectations keep passing.
-                first: int | None = None
-                second: int | None = None
-                for s in shapes:
-                    if k < len(s):
-                        d = s[len(s) - 1 - k]
-                        if isinstance(d, int) and d != 1:
-                            if first is None:
-                                first = d
-                            elif d != first:
-                                second = d
-                                break
-                assert first is not None and second is not None
-                if len(shapes) == 2:
-                    shape_part = f"{_dims_str(shapes[0])} vs {_dims_str(shapes[1])}"
-                else:
-                    shape_part = ", ".join(_dims_str(s) for s in shapes)
-                ctx.api.fail(
-                    f"{op} shapes disagree: broadcast shapes disagree at trailing axis {k}: "
-                    f"{first} vs {second} (shapes {shape_part})",
-                    ctx.context,
-                    code=NUMTY_BROADCAST,
-                )
-                return None
-    dims: list[int | Type] = []
-    first = True
-    for other in shapes:
-        if first:
-            dims = list(other)
-            first = False
-            continue
-        if not _has_unpack(dims) and not _has_unpack(other):
-            out, cause = _broadcast_result(dims, other, ctx)
-            if cause is not None:
-                ctx.api.fail(f"{op} shapes disagree: {cause}", ctx.context, code=NUMTY_BROADCAST)
-                return None
-            if out is None:
-                return None
-            dims = out
-            continue
-        merged, message = _merge_shape_lists(dims, other)
-        if message is not None:
-            ctx.api.fail(f"{op} shapes disagree: {message}", ctx.context, code=NUMTY_BROADCAST)
-            return None
-        if merged is None:
-            _report_shifted_unpack(ctx, dims, other)
-            return None
-        dims = merged
+    if len(shapes) < 2:
+        return list(shapes[0]) if shapes else []
+    dims, cause = _broadcast_result(shapes[0], shapes[1], ctx)
+    if cause is not None:
+        ctx.api.fail(f"{op} shapes disagree: {cause}", ctx.context, code=NUMTY_BROADCAST)
+        return None
     return dims
 
 

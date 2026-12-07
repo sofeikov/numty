@@ -11947,6 +11947,42 @@ def test_ts_batch_axes_shifted_against_themselves_are_reported() -> None:
     assert off.returncode == 0, off.stdout
 
 
+def test_ts_batch_axes_through_the_rules() -> None:
+    # Issue 411, shaperules 0.7: `*Ts` goes into the rules as a run of
+    # axes, so broadcast, matmul, argmax, the axis movers and the joins
+    # answer for every length of the batch. `x.swapaxes(-1, -2)` was
+    # `(*Ts, N, K)`, the stubs' unmoved shape.
+    result = run_mypy(FIXTURES / "ts_rules_ok.py")
+    assert result.returncode == 0, result.stdout
+    k, nm, kn = (f'"{_ND}[tuple[*Ts, {tail}], {_F64}]"' for tail in ("K", "N, M", "K, N"))
+    reveals = reveals_by_line(result)
+    assert reveals[17].startswith(f'"{_ND}[tuple[*Ts], numpy.dtype[numpy.signedinteger'), result.stdout
+    del reveals[17]
+    assert reveals == {
+        15: k, 16: nm, 18: kn, 19: kn, 20: kn,
+        21: f'"{_ND}[tuple[*Ts, K, Literal[1]], {_F64}]"',
+        22: f'"{_ND}[tuple[*Ts, K, Literal[2]], {_F64}]"',
+        23: f'"{_ND}[tuple[*Ts, 2*K], {_F64}]"',
+    }, result.stdout
+
+
+def test_ts_batch_axes_refused_by_the_rules() -> None:
+    # Issue 411, shaperules 0.7: a settled axis after `*Ts` that never
+    # fits is the broadcast error; an axis of `*Ts` against a name is
+    # the names report, as two names are; the moved axes are checked
+    # against the declared return.
+    result = run_mypy(FIXTURES / "bad_ts_rules.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 16, 20, 24], result.stdout
+    assert [e.split("): ")[-1] for e in errors[15]] == [
+        "K and M are different names  [numty-names]",
+        "the last axis of *Ts and K are different names  [numty-names]",
+    ], result.stdout
+    assert "disagree at trailing axis 0: 2 vs 3 (shapes (*Ts, 2) vs (2, 3))  [numty-broadcast]" in errors[16][0]
+    assert '"ndarray[tuple[*Ts, K, N], dtype[float64]]"' in errors[20][0], result.stdout
+    assert "K and the last axis of *Ts are different names  [numty-names]" in errors[24][0], result.stdout
+
+
 def test_ts_batch_axes_from_builders_reshape_einsum_and_index_arrays() -> None:
     # Issue 411: a bare `shape: tuple[*Ts]` fits the builders and reshape
     # with no `[type-var]` or `[arg-type]`; einsum reads `*Ts` inside

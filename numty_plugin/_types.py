@@ -33,7 +33,7 @@ from ._forms import (
     _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_provably_ne, _is_unknown_fullname,
     _linear_coeffs,
 )
-from ._rules import Dim, _compared
+from ._rules import Dim, _compared, _run
 from ._exprs import (
     _expr_constituents, _expr_str, _form_of, _seen_vars,
 )
@@ -311,12 +311,17 @@ def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim:
     canonical form, so the rule proves what the plugin's own algebra
     proves (`N` is `N`, `N+1` is never `N`). An unknown minted at a call
     site, a plain `int` and `Any` each go in as a name of their own:
-    nothing is proven from them. `held` remembers the object behind each
-    size, for `_rule_dim` to bring the answer back.
+    nothing is proven from them. A `*Ts` is its run of axes. `held`
+    remembers the object behind each size, for `_rule_dim` to bring the
+    answer back.
     """
     from numty_plugin import _resolve_dim
     if isinstance(d, int) and d >= 0:
         return d
+    if isinstance(d, UnpackType):
+        run = _run(d)
+        held[run] = d
+        return run
     # A negative literal is no size (see `_carry`): a name of its own.
     form = _resolve_dim(d) if isinstance(d, TypeVarType) else None
     if form is not None and _form_has_site_unknown(form):

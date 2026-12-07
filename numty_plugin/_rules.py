@@ -11,7 +11,9 @@ This module is the carrier. The plugin keeps what is its own: reading a
 shape and an axis out of mypy's types, the wording of an error and its
 code, and what to do when a rule has no certain answer.
 
-No mypy import at run time.
+A `*Ts` in a shape goes into a rule as a run of axes (`_run`): one run
+per TypeVarTuple, so `(*Ts, K)` and `(*Ts, 1)` line up axis by axis, and
+the rule's answer holds for every length of the batch.
 """
 from __future__ import annotations
 
@@ -19,7 +21,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import shaperules as _sr
-from shaperules import Doubt, Known, Refusal, Refused, Unknown  # noqa: F401 (Doubt: for the solvers)
+from mypy.types import TypeVarTupleType, UnpackType, get_proper_type
+from shaperules import Doubt, Known, Refusal, Refused, Run, Unknown  # noqa: F401 (Doubt: for the solvers)
 from shaperules.dims import normalize as _normalize
 
 from shaperules import AnyDim, Dim, Form, Outcome, Shape  # noqa: F401 (for the solvers)
@@ -49,6 +52,20 @@ def _axis_argument(axis: Sequence[int] | None) -> int | tuple[int, ...] | None:
     return axis[0]
 
 
+def _run(unpack: UnpackType) -> Run:
+    """The run of axes a `*Ts` stands for.
+
+    One run per TypeVarTuple, named by its declaration, so two shapes
+    over one `*Ts` share their leading axes. An unpacked `tuple[int,
+    ...]` is `ANY_RUN`: nothing is known of it, not even that it equals
+    itself.
+    """
+    inner = get_proper_type(unpack.type)
+    if isinstance(inner, TypeVarTupleType):
+        return Run(inner.fullname)
+    return _sr.ANY_RUN
+
+
 def _carry(dims: Sequence[int | Type]) -> tuple[Shape, dict[object, int | Type]]:
     """A shape of the plugin's for a rule that never compares two sizes.
 
@@ -58,7 +75,7 @@ def _carry(dims: Sequence[int | Type]) -> tuple[Shape, dict[object, int | Type]]
     size, a formula, an unknown, a plain `int`, `Any`. The rule moves it
     or drops it, and `_back` turns each name into the object it stands
     for. Nothing about the size is told to the rule, so the rule can
-    prove nothing from it.
+    prove nothing from it. A `*Ts` goes in as its run (`_run`).
 
     Returns:
         The shape for the rule, and the object behind each name.
@@ -68,6 +85,11 @@ def _carry(dims: Sequence[int | Type]) -> tuple[Shape, dict[object, int | Type]]
     for position, size in enumerate(dims):
         if isinstance(size, int) and size >= 0:
             shape.append(size)
+            continue
+        if isinstance(size, UnpackType):
+            run = _run(size)
+            held[run] = size
+            shape.append(run)
             continue
         # Also a negative literal: the stubs' type for a call the plugin
         # reported (`reshape(2, -1, n)` that cannot work) reads as a

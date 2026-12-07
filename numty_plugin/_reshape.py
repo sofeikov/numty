@@ -37,7 +37,7 @@ from ._types import (
     INT_FULLNAME, DTYPE_FULLNAME, STR_FULLNAME, TUPLE_FULLNAME,
 )
 from ._types import (
-    _rule_size, _unpack_shape,
+    _has_unpack, _parts_or_unpack, _rule_size, _unpack_shape,
 )
 from ._dtypes import (
     _DTYPE_BASE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
@@ -1401,7 +1401,7 @@ def swapaxes_function_hook(ctx: FunctionContext) -> Type:
             a2_pair = pairs[2]
         if arr_pair is None:
             return ctx.default_return_type
-        parts = _ndarray_parts(arr_pair[0]) or _unknown_axis_parts(arr_pair[0])
+        parts = _parts_or_unpack(arr_pair[0]) or _unknown_axis_parts(arr_pair[0])
         if parts is None:
             return ctx.default_return_type
         dims, dtype = parts
@@ -1411,7 +1411,7 @@ def swapaxes_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
         assert isinstance(ax1, int) and isinstance(ax2, int)
         return _swapaxes_solve(ctx, dims, dtype, ax1, ax2)
-    parts = _ndarray_parts(pairs[0][0])
+    parts = _parts_or_unpack(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -1424,7 +1424,7 @@ def swapaxes_function_hook(ctx: FunctionContext) -> Type:
 
 
 def swapaxes_method_hook(ctx: MethodContext) -> Type:
-    parts = _ndarray_parts(ctx.type) or _unknown_axis_parts(ctx.type)
+    parts = _parts_or_unpack(ctx.type) or _unknown_axis_parts(ctx.type)
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -1449,7 +1449,7 @@ def moveaxis_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
+    parts = _parts_or_unpack(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -1540,26 +1540,25 @@ def rollaxis_function_hook(ctx: FunctionContext) -> Type:
 def _matrix_transpose_solve(
     ctx: FunctionContext | MethodContext | AttributeContext, dims: list[int | Type], dtype: Type
 ) -> Type:
-    ndim = len(dims)
-    if ndim < 2:
+    default = ctx.default_attr_type if isinstance(ctx, AttributeContext) else ctx.default_return_type
+    if len(dims) < 2 and not _has_unpack(dims):
         ctx.api.fail(
             f"matrix_transpose requires rank >= 2, got shape {_dims_str(dims)}",
             ctx.context,
             code=NUMTY_SHAPE,
         )
-        if isinstance(ctx, AttributeContext):
-            return ctx.default_attr_type
-        return ctx.default_return_type
-    out = list(dims)
-    out[-2], out[-1] = out[-1], out[-2]
-    return _ndarray_type(ctx, out, dtype)
+        return default
+    # The last two axes swapped, also after a `*Ts` (issue 411).
+    shape, held = _carry(dims)
+    out = _rule_dims(_sr.swapaxes(shape, -2, -1), held)
+    return _ndarray_type(ctx, out, dtype) if isinstance(out, list) else default
 
 
 def matrix_transpose_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
+    parts = _parts_or_unpack(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -1567,7 +1566,7 @@ def matrix_transpose_function_hook(ctx: FunctionContext) -> Type:
 
 
 def mt_attribute_hook(ctx: AttributeContext) -> Type:
-    parts = _movable_parts(ctx.type)
+    parts = _movable_parts(ctx.type) or _parts_or_unpack(ctx.type)
     if parts is None:
         return ctx.default_attr_type
     dims, dtype = parts
@@ -1627,7 +1626,7 @@ def expand_dims_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0])
+    parts = _parts_or_unpack(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts

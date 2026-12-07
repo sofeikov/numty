@@ -42,7 +42,10 @@ reductions, `squeeze`, `expand_dims`, `transpose`, `swapaxes` and
 [numty_plugin/_rules.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_rules.py)
 carries a shape into the rule and its answer back. A literal size goes
 in as itself and every other size as a name of its own, since these
-rules move sizes and never compare two of them. The plugin reads the
+rules move sizes and never compare two of them. A `*Ts` goes in as a
+shaperules run of axes, one per TypeVarTuple (`_run`), so every rule
+that takes runs answers for `*Ts` shapes too, and the plugin has no
+`*Ts` logic of its own for them. The plugin reads the
 shape and the axis out of mypy's types, and writes the error message and
 its code from what the rule refused.
 
