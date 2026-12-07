@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -603,7 +604,7 @@
+@@ -600,7 +601,7 @@
          p = self.noutputs + other.noutputs
          A = zeros((n, n))
          B = zeros((n, m))

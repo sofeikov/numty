@@ -520,8 +520,8 @@ def _forced_response_arrays(
                                  transpose=transpose)
     # convert 1D array to 2D array with only one row
     # NUMTY: a 1-D U is only legal when n_inputs == 1 (see legal_shapes), so
-    # the (1, n_steps) row is (n_inputs, n_steps); a test on the value of a
-    # size does not tell numty that the n_inputs axis has length 1.
+    # the (1, n_steps) row is (n_inputs, n_steps); no test of n_inputs == 1
+    # holds at this line, so numty does not read n_inputs as 1 here.
     U_arr: F64["n_inputs n_steps"] = (
         U_chk.reshape(1, -1) if U_chk.ndim == 1 else U_chk)  # type: ignore[assignment]
 

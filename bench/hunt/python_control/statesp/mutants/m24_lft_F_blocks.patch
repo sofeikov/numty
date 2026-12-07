@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -549,7 +550,7 @@
+@@ -546,7 +547,7 @@
          Dbar22 = other.D[nu:, ny:]
  
          # well-posed check

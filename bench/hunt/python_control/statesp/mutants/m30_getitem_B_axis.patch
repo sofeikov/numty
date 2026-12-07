@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -626,7 +627,7 @@
+@@ -623,7 +624,7 @@
          inpdx = _process_subsys_index(key[1])
  
          return StateSpace(

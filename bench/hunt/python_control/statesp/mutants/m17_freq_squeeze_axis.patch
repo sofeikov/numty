@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -674,7 +675,7 @@
+@@ -671,7 +672,7 @@
      """Apply the squeeze rules of ``sys(x)`` (control/lti.py)."""
      if np.asarray(omega).ndim < 1:
          # received a scalar x, squeeze down the array along last dim

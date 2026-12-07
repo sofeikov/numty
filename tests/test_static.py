@@ -12236,3 +12236,28 @@ def test_ts_batch_axes_from_builders_reshape_einsum_and_index_arrays() -> None:
     assert reveals_by_line(result) == {
         13: kk, 14: f'"{_ND}[tuple[*Ts], {_F64}]"', 15: k, 16: k, 17: k, 18: k, 19: kk, 20: k, 21: k, 22: kk,
     }, result.stdout
+
+
+def test_size_fixed_at_one_by_a_test() -> None:
+    # Issue 404: where a test has fixed a size at 1 (`if C.shape[1] ==
+    # 1:`, `assert B.shape[0] == 1`, `if B.shape[1] != 1: raise`, a
+    # parameter `n: N`, a local holding `a.shape[0]`, an attribute set
+    # from `A.shape[0]`, a property returning `B.shape[1]` declared after
+    # its use), a broadcast reads it as 1, two names fixed at 1 are one
+    # size, and a returned or annotated 1 is the declared name.
+    result = run_mypy(FIXTURES / "size_at_one_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {53: f'"{_ND}[tuple[M], {_F64}]"'}, result.stdout
+
+
+def test_size_test_that_does_not_hold_keeps_the_report() -> None:
+    # Issue 404: no test, the else branch, the code after the if-block,
+    # a name rebound after the test (or later in a loop the test is
+    # outside of), a branch that does not leave, another value, one side
+    # of an `or`, and a nested function: the report stays.
+    result = run_mypy(FIXTURES / "bad_size_at_one.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 22, 28, 34, 40, 47, 52, 57, 65, 71], result.stdout
+    for line, messages in errors.items():
+        code = "[return-value]" if line == 71 else "[numty-names]"
+        assert all(code in message for message in messages), result.stdout

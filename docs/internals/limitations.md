@@ -349,6 +349,16 @@ quiet, where it is approximate, and what to write instead.
     [#327](https://github.com/sofeikov/numty/issues/327), reports them
     inside a generic body as a likely mistake, not a proof; with it off
     they meet silently (see [Error codes](../reference/error-codes.md)).
+- A test on a size's value narrows it only where the test is `E == 1`
+    (or `E != 1` with the branch that leaves) and certainly holds: the
+    branch of an `if`, the code after an `assert`, the rest of the block
+    after `if E != 1: raise`
+    ([#404](https://github.com/sofeikov/numty/issues/404), see
+    [Error codes](../reference/error-codes.md#a-size-a-test-has-fixed-at-1)).
+    Other values (`n == 2`), comparisons (`n > 1`), a test reached only
+    through a value it built (`[(1, k)] if n == 1 else [(n, k)]`), and a
+    `while` condition are not read. A call between the test and the use
+    that changes the tested attribute (`self.reset()`) is not seen.
 - Index *positions* are tracked through `Index[P, N]`, which records
     that an int array's values index size P. A recorded size above the
     indexed axis errors as `[numty-axis]` when the overrun is certain

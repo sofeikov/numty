@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -429,7 +430,7 @@
+@@ -426,7 +427,7 @@
  
          for idx, x_idx in enumerate(x):
              try:

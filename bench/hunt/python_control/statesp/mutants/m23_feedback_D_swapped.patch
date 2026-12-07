@@ -5,7 +5,7 @@
  """MIMO state-space systems, extracted from python-control.
  
  Upstream: python-control main (commit bfe9380), file ``control/statesp.py``:
-@@ -506,7 +507,7 @@
+@@ -503,7 +504,7 @@
              axis=0)
          B = concatenate((B1 @ T2, B2 @ D1 @ T2), axis=0)
          C = concatenate((T1 @ C1, sign * D1 @ E_C2), axis=1)
