@@ -17,8 +17,9 @@ Usage::
     python bench/hunt/score.py --static-only AREA      # skip the runtime part
     python bench/hunt/score.py --jobs 4 AREA...        # 4 areas at once (default: CPU count)
 
-Areas are scored in parallel, one process each, and printed in the order
-given, so two runs diff line for line (``compare.py`` diffs them per
+Areas are scored in parallel, one process each (two mypy runs side by
+side, one per mode), and printed in the order given, so two runs diff
+line for line (``compare.py`` diffs them per
 mutant). Arguments without a ``clean.py`` (such as ``_results/*.txt``
 from ``bench/hunt/*/*``) are skipped.
 
@@ -42,7 +43,7 @@ import sys
 import tempfile
 import time
 import traceback
-from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
@@ -181,7 +182,9 @@ def score(area: Path, static_only: bool, timeout: float) -> dict:
     # change, so mypy's cache still holds for them.
     mutants = unpack(area, cache / "mutants")
     result: dict = {"area": str(area), "clean": {}, "mutants": []}
-    per_mode = {mode: mypy([clean, *mutants], mode, cache) for mode in MODES}
+    # Each mode has its own cache directory, so the two run side by side.
+    with ThreadPoolExecutor(len(MODES)) as ex:
+        per_mode = dict(zip(MODES, ex.map(lambda mode: mypy([clean, *mutants], mode, cache), MODES)))
     for mode in MODES:
         result["clean"][mode] = per_mode[mode].get(str(clean), [])
     clean_run = None
@@ -235,13 +238,19 @@ def report(area: Path, r: dict) -> str:
     return "\n".join(lines)
 
 
+def size(area: Path) -> int:
+    """Roughly how long an area takes: the length of clean.py times the number of files checked."""
+    return len((area / "clean.py").read_bytes()) * (1 + len(list((area / "mutants").glob("*.patch"))))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("areas", nargs="+", type=Path)
     ap.add_argument("--static-only", action="store_true")
     ap.add_argument("--timeout", type=float, default=120)
     ap.add_argument("--jobs", "-j", type=int, default=os.process_cpu_count() or 1,
-                    help="areas scored at once, one process each (default: the CPU count)")
+                    help="areas scored at once, one process each (default: the CPU count); "
+                         "each area runs its two mypy modes side by side")
     a = ap.parse_args()
     areas: list[Path] = []
     for area in a.areas:
@@ -281,12 +290,14 @@ def main() -> None:
 
         pool = ProcessPoolExecutor(max_workers=min(a.jobs, len(areas)))
         try:
-            futures = [pool.submit(score, area.resolve(), a.static_only, a.timeout) for area in areas]
-            for area, fut in zip(areas, futures):
-                fut.add_done_callback(partial(progress, area))
+            # The largest areas start first, so a big one does not run alone at the end.
+            futures: dict[Path, Future] = {}
+            for area in sorted(areas, key=size, reverse=True):
+                futures[area] = pool.submit(score, area.resolve(), a.static_only, a.timeout)
+                futures[area].add_done_callback(partial(progress, area))
             # Printed in the order given, each area as soon as it and those before it are done.
-            for area, fut in zip(areas, futures):
-                show(area, fut.result)
+            for area in areas:
+                show(area, futures[area].result)
         finally:
             # On Ctrl-C, drop the areas not started yet instead of waiting for them.
             pool.shutdown(cancel_futures=True)
