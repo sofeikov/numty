@@ -770,7 +770,7 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "numpy", specifier = ">=2.5" },
-    { name = "shaperules", specifier = ">=0.6,<0.7" },
+    { name = "shaperules", specifier = ">=0.7,<0.8" },
 ]
 
 [package.metadata.requires-dev]
@@ -982,11 +982,11 @@ wheels = [
 
 [[package]]
 name = "shaperules"
-version = "0.6.0"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/32/81/495c8b56d8bfafa8af073969bbc3103e47a03e6eb68392cb0478e0e47eb4/shaperules-0.6.0.tar.gz", hash = "sha256:b5ed4e0548b2a946671e7ba8223583c7ff03a5557208c335e38aee7f630b5114", size = 254482, upload-time = "2026-12-04T22:07:03.533Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/83/99/f885dbbacd2825f927927b094e5b91d8629b4ae2c9ddfb62672510315a27/shaperules-0.7.0.tar.gz", hash = "sha256:9ee33db1675ff2a68c0378fb265d6c68b5cc69b2beb6494b8ab1395e97d19e36", size = 319744, upload-time = "2026-12-07T14:18:03.435Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/79/97/63e393de302cd9144837f2b7abdd04d361f7be3dfe20b3025788873ac449/shaperules-0.6.0-py3-none-any.whl", hash = "sha256:a2e9d9be6de9ecca5cd5a8b574597b16ab77636fce0883c33ba86d10e6b77d16", size = 78084, upload-time = "2026-12-04T22:07:02.401Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/36/7691c5a9b3cd82df50e811c6fb13dba25fce6b4e351497b2e7aed09b3aff/shaperules-0.7.0-py3-none-any.whl", hash = "sha256:f424630cd223148a590f0605d5154d9dcbc017e72b51147346eeadcf8714f2d8", size = 108933, upload-time = "2026-12-07T14:18:02.301Z" },
 ]
 
 [[package]]
