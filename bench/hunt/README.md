@@ -44,7 +44,9 @@ uv run python bench/hunt/score.py --static-only bench/hunt/*/* > after.txt  # al
 Areas are scored in parallel, one process per area; `--jobs N` sets how
 many run at once (default: the CPU count, `--jobs 1` runs them one after
 another). Within an area the two mypy modes run side by side, and the
-largest areas start first. The output is printed in the order the areas were given, so two
+largest areas start first. With an empty cache, all 21 areas take about
+19 minutes on a 10-core laptop (94 minutes of CPU time, about what
+`--jobs 1` takes); `filterpy/kalman` alone takes 16 of them. The output is printed in the order the areas were given, so two
 runs diff line for line. Paths without a `clean.py`, such as the
 `_results/` files that `bench/hunt/*/*` also matches, are skipped. Each
 area keeps a mypy cache under the temp directory, in

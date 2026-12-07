@@ -70,7 +70,9 @@ jobs:
     name: score ${{ matrix.area }}
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The slowest area, filterpy/kalman, takes about 16 minutes on a laptop
+    # (both modes side by side); a runner is slower and here scores two refs.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
