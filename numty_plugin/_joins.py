@@ -559,18 +559,17 @@ def concatenate_function_hook(ctx: FunctionContext) -> Type:
 def _join_run(
     ctx: FunctionContext,
     op: str,
-    pairs: list[tuple[Type, Expression | None]],
+    axis: int | str | None,
     items: list[tuple[list[int | Type], Type]],
     dtype: Type,
 ) -> Type:
-    """np.stack or np.concatenate of items over `*Ts` (issue 411).
+    """np.stack, np.concatenate or np.append of items over `*Ts` (issue 411).
 
     The rule answers when the joined axis is outside `*Ts`: among the
     sizes after it for a negative axis, before it for a non-negative
     one. Anything else is the stubs' answer.
     """
     from numty_plugin import _materialize_dim
-    axis = _concat_axis(ctx, pairs)
     if not isinstance(axis, int) or isinstance(axis, bool):
         return ctx.default_return_type
     held: dict[object, int | Type] = {}
@@ -611,12 +610,10 @@ def _concatenate_items(
     dtype = _join_dtype(ctx, items)
     if dtype is None:
         return ctx.default_return_type
-    if any(_has_unpack(dims) for dims, _ in items):
-        return _join_run(ctx, "concatenate", pairs, items, dtype)
     axis = _concat_axis(ctx, pairs)
-    if axis is None:
-        return ctx.default_return_type
-    if axis == "none":
+    if isinstance(axis, int) and not isinstance(axis, bool):
+        return _join_along(ctx, "concatenate", items, dtype, axis)
+    if axis == "none" and not any(_has_unpack(dims) for dims, _ in items):
         # Flattened size is the sum of each input's size (0-d counts as
         # 1, the empty product); symbolic sizes add/multiply exactly
         # (issue #46), never the product of every dim.
@@ -630,22 +627,28 @@ def _concatenate_items(
                 _mul_dims(ctx, "concatenate", 0, list(dims)),
             )
         return _ndarray_type(ctx, [total], dtype)
-    if not isinstance(axis, int):
-        return ctx.default_return_type
-    ranks = {len(dims) for dims, _ in items}
-    if len(ranks) != 1:
+    return ctx.default_return_type
+
+
+def _join_along(
+    ctx: FunctionContext, op: str, items: list[tuple[list[int | Type], Type]], dtype: Type, axis: int
+) -> Type:
+    """np.concatenate of known items along `axis`, or np.append with an axis, which is one.
+
+    One rank, every other axis one size (the rule's, `_concat_merge`);
+    items over `*Ts` go to `_join_run`.
+    """
+    if any(_has_unpack(dims) for dims, _ in items):
+        return _join_run(ctx, op, axis, items, dtype)
+    if len({len(dims) for dims, _ in items}) != 1:
         ctx.api.fail(
-            "concatenate ranks differ: "
-            + ", ".join(_dims_str(dims) for dims, _ in items),
-            ctx.context,
-            code=NUMTY_SHAPE,
+            f"{op} ranks differ: " + ", ".join(_dims_str(dims) for dims, _ in items), ctx.context, code=NUMTY_SHAPE
         )
         return ctx.default_return_type
-    ndim = len(items[0][0])
-    norm = _check_axis(ctx, "concatenate axis", axis, items[0][0], ndim)
+    norm = _check_axis(ctx, f"{op} axis", axis, items[0][0], len(items[0][0]))
     if norm is None:
         return ctx.default_return_type
-    return _concat_merge(ctx, "concatenate", items, dtype, norm)
+    return _concat_merge(ctx, op, items, dtype, norm)
 
 
 def stack_function_hook(ctx: FunctionContext) -> Type:
@@ -690,7 +693,7 @@ def _stack_new_axis(
     if dtype is None:
         return ctx.default_return_type
     if any(_has_unpack(dims) for dims, _ in items):
-        return _join_run(ctx, "stack", pairs, items, dtype)
+        return _join_run(ctx, "stack", _concat_axis(ctx, pairs), items, dtype)
     axis = _concat_axis(ctx, pairs)
     if axis is None or axis == "none":
         return ctx.default_return_type

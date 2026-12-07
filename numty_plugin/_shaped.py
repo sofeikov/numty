@@ -31,7 +31,7 @@ from ._rules import AnyDim, Known, Run, _names, _sr
 from ._types import (
     NDARRAY_FULLNAME, _dim_add2, _dim_add_const, _dim_div, _dim_eq, _dim_mul_const, _dim_value, _dims_fit_intp,
     _dims_provably_ne, _dims_str, _distribute_solve, _has_unpack, _in_loop_body, _int_shape_from_arg, _int_value,
-    _is_scalar_member, _mul_dims, _ndarray_parts, _ndarray_type, _rule_size, shape_attribute_hook,
+    _is_scalar_member, _mul_dims, _ndarray_parts, _ndarray_type, _parts_or_unpack, _rule_size, shape_attribute_hook,
 )
 from ._reshape import (
     _all_positionals, _all_positionals_expanded, _check_axis, _construct_dtype, _dtype_fullname, _dtype_kind_size,
@@ -39,6 +39,7 @@ from ._reshape import (
     _promote_all,
 )
 from ._builders import _builder_shape, _display_list_dtype, _named_dtype, _scalar_spec
+from ._joins import _join_along
 from ._linalg import _dtype_base, _kind_of, _string_value
 from ._reductions import _display_operand, _flatten_total_dim, _kth_in_bounds
 from ._ops import _is_single_index, _search_values_dims
@@ -1072,8 +1073,8 @@ def _whole_arg_type(ctx: FunctionContext, tp: Type, expr: Expression | None) -> 
 
 
 def _append_parts(ctx: FunctionContext, tp: Type) -> tuple[list[int | Type], Type] | None:
-    """An array's (dims, dtype); a scalar is a 0-d array of its default dtype (numpy: asarray)."""
-    parts = _ndarray_parts(tp)
+    """An array's (dims, dtype), also over `*Ts`; a scalar is a 0-d array of its default dtype (numpy: asarray)."""
+    parts = _parts_or_unpack(tp)
     if parts is not None:
         return list(parts[0]), parts[1]
     spec = _scalar_spec(tp)
@@ -1104,33 +1105,10 @@ def _append_types(
     if axis_val == "bail":
         return ctx.default_return_type
     assert isinstance(axis_val, int)
-    # With an axis numpy concatenates: one rank, the other axes equal.
-    if len(dims_a) != len(dims_b):
-        if not _has_unpack(dims_a) and not _has_unpack(dims_b):
-            with _past_overload_trial(ctx):
-                ctx.api.fail(
-                    f"append ranks differ: {_dims_str(dims_a)}, {_dims_str(dims_b)}", ctx.context, code=NUMTY_SHAPE
-                )
-        return ctx.default_return_type
-    norm = _check_axis(ctx, "append axis", axis_val, dims_a)
-    if norm is None:
-        return ctx.default_return_type
-    out = list(dims_a)
-    for i, (da, db) in enumerate(zip(dims_a, dims_b)):
-        if i == norm:
-            continue
-        if not _dim_eq(da, db):
-            if isinstance(da, int) and isinstance(db, int):
-                ctx.api.fail(
-                    f"append dimension {i} differs: {da} vs {db} "
-                    f"(shapes {_dims_str(dims_a)} vs {_dims_str(dims_b)})",
-                    ctx.context,
-                    code=NUMTY_SHAPE,
-                )
-                return ctx.default_return_type
-            return ctx.default_return_type
-    out[norm] = _dim_add2(ctx, "append", norm, dims_a[norm], dims_b[norm])
-    return _ndarray_type(ctx, out, dtype)
+    # With an axis numpy concatenates the two (past the overload trial:
+    # a report fails each of the stubs' overloads).
+    with _past_overload_trial(ctx):
+        return _join_along(ctx, "append", [(dims_a, dtype), (dims_b, dtype)], dtype, axis_val)
 
 
 def _insert_count(ctx: FunctionContext, ndim: int) -> int | Type | None:
