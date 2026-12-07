@@ -9603,6 +9603,39 @@ def test_bad_names_messages() -> None:
     assert _run_fixture("bad_names_messages.py") == ["(2,)"]
 
 
+def test_overload_no_match_is_one_error() -> None:
+    # Issue 416: `cov.colorize(x)` with x (D, P) matches neither (D,) nor
+    # (P, D). mypy's [arg-type] names the first item, and the call took
+    # that item's return type, so `mean + ...` and the return echoed it
+    # ([operator] with the same type on both sides, [return-value]). The
+    # call is Any now; a note names the item of the argument's rank.
+    result = run_mypy(FIXTURES / "bad_overload_no_match.py")
+    assert _messages_by_line(result) == {
+        29: [
+            'Argument 1 to "colorize" of "Cov" has incompatible type '
+            '"ndarray[tuple[D, P], dtype[float64]]"; expected "ndarray[tuple[D], dtype[float64]]"  [arg-type]'
+        ]
+    }, result.stdout
+    notes = [line.split(": note: ", 1)[1] for line in result.stdout.splitlines() if ": note: " in line]
+    assert notes == [
+        'the overload of "colorize" of "Cov" that takes rank 2 declares parameter "x" with shape (P, D); '
+        "the argument has shape (D, P)"
+    ], result.stdout
+    assert _run_fixture("bad_overload_no_match.py") == ["(3, 2)"]
+
+
+def test_overload_match_keeps_its_type() -> None:
+    # Issue 416: only a call that matches no item is Any.
+    result = run_mypy(FIXTURES / "overload_match_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        35: f'"{_ND}[tuple[P, D], {_F64}]"',
+        36: f'"{_ND}[tuple[D], {_F64}]"',
+        37: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+    }, result.stdout
+    assert _run_fixture("overload_match_ok.py") == ["(2, 3)"]
+
+
 def test_dtype_generic_shapes() -> None:
     # Issue 362: `Floating` and `Arr[PT, ...]` with `PT` bound by
     # `np.inexact` keep their shapes through linalg (qr, inv), joins,
