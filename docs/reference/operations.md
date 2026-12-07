@@ -381,11 +381,12 @@ of `(N, K)` is `(N, K+1)`, values of shape `(2, 4)` on axis 0 add two
 rows, and values whose other axes are neither 1 nor the array's are an
 error; a list of indices gives `?U`; for either, a literal index out of
 range of a literal size is an error, the end itself allowed for
-`insert`), `split` returns a list of equal parts (`?U` for
-uneven index splits), and `vsplit`, `hsplit` and `dsplit` split along
-axis 0, 1 (0 for a vector) and 2, from rank 2, 1 and 3 (a lower rank is
-an error); negative counts and uneven divisions
-error. `np.packbits(b, axis=1)` of `(N, K)` is `(N, (K+7)//8)` uint8, the
+`insert`), `split` into a number of sections returns a list of equal
+parts (`N//3`; `?U` for a count that is not a literal), a split at
+indices has `int` on the split axis (each piece has its own size), and
+`vsplit`, `hsplit` and `dsplit` split along axis 0, 1 (0 for a vector)
+and 2, from rank 2, 1 and 3 (a lower rank is an error); negative counts
+and uneven divisions error. `np.packbits(b, axis=1)` of `(N, K)` is `(N, (K+7)//8)` uint8, the
 size `b[:, ::8]` has, and `np.unpackbits(u, axis=1)` is `(N, 8*K)`, or
 `count` bits (`count=-3` drops three: `8*K-3`; `count=b.shape[1]` is
 `K`). Without `axis` both flatten first. Other dtypes than numpy takes
@@ -457,8 +458,12 @@ of `D` 1-D arrays); the edges are a list, so its item has one length only
 when every count is the same. Arrays of edges keep the stubs' answer.
 An `x` or `y` that is not 1-D, a sample array of 3 or more dimensions,
 and a display holding an array of 2 or more are errors, as numpy raises
-for them (`tests/fixtures/bad_histogram_rank.py`). `split` and `array_split` at a 1-D array of positions
-return a list of pieces with a `?U` size on the axis. `bincount(x,
+for them (`tests/fixtures/bad_histogram_rank.py`). `split` and `array_split` at a 1-D array of positions,
+or at a list or tuple of literal positions, return a list of pieces with
+`int` on the split axis: `np.split(X, np.cumsum(lengths))` of `(N, M)` is
+`list[ndarray[(int, M)]]`, which a `list[F64[int, M]]` annotation takes.
+The pieces have different sizes, so they share no `?U`: `a + b` of two
+of them is not taken as equal sizes. `bincount(x,
 weights=w)` needs one weight per entry of `x`: provably different
 lengths are an error, two different names a `[numty-names]` report.
 An `x` or `weights` of a known rank other than 1 and a negative literal

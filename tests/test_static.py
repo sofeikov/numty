@@ -3258,7 +3258,31 @@ def test_reductions_of_an_intp_array() -> None:
     assert "numpy.ndarray[tuple[K], numpy.dtype[numpy.signedinteger[" in got[19], result.stdout
     assert "numpy.ndarray[tuple[K], numpy.dtype[numpy.float64]]" in got[20], result.stdout
     for line in (21, 22):
-        assert f"list[numpy.ndarray[tuple[?U@{line}, M], numpy.dtype[numpy.float64]]]" in got[line], result.stdout
+        assert "list[numpy.ndarray[tuple[int, M], numpy.dtype[numpy.float64]]]" in got[line], result.stdout
+
+
+def test_split_at_indices_has_int_on_the_axis() -> None:
+    # Issue 421: the pieces of a split at indices (a list or tuple of
+    # literals, or a 1-D index array) have `int` on the split axis, where
+    # they shared one `?U`. Each piece has its own size, so a `list[F64[int,
+    # M]]` return or annotation takes them, and `a + b` of two pieces gives
+    # a new unknown on that axis (the broadcast of two `int` sizes) instead
+    # of the pieces' shared size. Nothing is reported for `a + b`, with or
+    # without numty-names: an `int` size is not checked. A split into equal
+    # sections keeps its size (`N//3`), and `c + d` of two of them too.
+    fixture = FIXTURES / "split_at_indices.py"
+    result = run_mypy(fixture)
+    assert result.returncode == 0, result.stdout
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    for line in (14, 15, 16, 17):
+        assert got[line].endswith(f'"list[numpy.ndarray[tuple[int, M], {f64}]"'), result.stdout
+    assert got[18].endswith(f'"list[numpy.ndarray[tuple[N, int], {f64}]"'), result.stdout
+    assert got[19].endswith(f'"list[numpy.ndarray[tuple[N//3, M], {f64}]"'), result.stdout
+    assert got[28].endswith(f'"numpy.ndarray[tuple[?U@28, M], {f64}"'), result.stdout
+    assert got[30].endswith(f'"numpy.ndarray[tuple[N//2, M], {f64}"'), result.stdout
+    on = run_mypy(fixture, flags=("--enable-error-code", "numty-names"))
+    assert on.returncode == 0, on.stdout
 
 
 def test_provable_linear_mismatch() -> None:
@@ -4833,7 +4857,8 @@ def test_vsplit_hsplit_dsplit_are_split_along_a_fixed_axis() -> None:
         14: f'"list[{_ND}[tuple[N//2, K], {_F64}]]"',
         15: f'"list[{_ND}[tuple[N, K//2], {_F64}]]"',
         16: f'"list[{_ND}[tuple[K//2], {_F64}]]"',
-        17: f'"list[{_ND}[tuple[N, K, ?U@17], {f32}]]"',
+        # Split at indices: each piece has its own size (issue 421).
+        17: f'"list[{_ND}[tuple[N, K, int], {f32}]]"',
         18: f'"list[{_ND}[tuple[Literal[2], Literal[6]], {_F64}]]"',
         19: f'"list[{_ND}[tuple[Literal[4], Literal[2]], {_F64}]]"',
         20: f'"list[{_ND}[tuple[Literal[4], Literal[6], Literal[2]], {_F64}]]"',
@@ -9186,8 +9211,9 @@ def test_coverage_batch() -> None:
         18: f'"{_ND}[tuple[Literal[2], N], {_F64}]"',
         19: f'"{_ND}[tuple[int, N], {_F64}]"',
         20: f'"{_ND}[tuple[int, int], {_F64}]"',
-        21: f'"list[{_ND}[tuple[?U@21b], {_I64}]]"',
-        22: f'"list[{_ND}[tuple[?U@22], {_I64}]]"',
+        # Split at an index array: `int` on the axis (issue 421).
+        21: f'"list[{_ND}[tuple[int], {_I64}]]"',
+        22: f'"list[{_ND}[tuple[int], {_I64}]]"',
         # one entry per True of `alive`: the count minted on line 21
         23: f'"{_ND}[tuple[?U@21], {_F32}]"',
         24: f'"{_ND}[tuple[N], {_F32}]"',
