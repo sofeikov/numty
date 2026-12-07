@@ -1,10 +1,15 @@
-"""Widened mixed-shape results stay assignable where the literal was (#34).
+"""Mixed-shape results stay assignable where the literal was (#34).
 
-Ops the stubs answer with the input's shape (diff, pad, clip with array
-bounds) lose a mixed shape's Literal dims, since the stubs could leave
-them on the wrong axis. They become unknown (Any), not int: unknown is
-not an error, so returning or rebinding the result as the input's type
+Ops left to the stubs lose a mixed shape's Literal dims, since the
+stubs could leave them on the wrong axis (np.resize, see
+mixed_rebind_ok.py). They become unknown (Any), not int: unknown is not
+an error, so returning or rebinding the result as the input's type
 stays accepted, as it was before builders kept literals.
+
+clip with array bounds, and diff and pad along the dynamic axis, give
+the exact shape (#187), which fits the input's type. np.pad(b, 1) pads
+the literal axis too: (n + 2, 5) does not fit b's first binding, so
+that rebinding needs allow_redefinition.
 """
 from typing import Literal
 

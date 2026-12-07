@@ -31,12 +31,12 @@ from ._reshape import (
 from ._linalg import (
     _linalg_tuple, _maybe_scalar,
 )
-from ._reductions import _reduction_out_dtype
+from ._reductions import _opaque_dim, _reduction_out_dtype
 from ._matmul import (
     _matmul_promoted,
 )
 from ._reshape import (
-    _construct_dtype, _is_plain_int, _known_rank_parts, _mixed_parts,
+    _construct_dtype, _is_plain_int, _known_rank_parts, _mixed_parts, _unknown_axis_parts,
 )
 from ._reshape import (
     _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only,
@@ -353,7 +353,7 @@ def rot90_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0])
+    parts = _ndarray_parts(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -953,7 +953,7 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
     from numty_plugin import _fresh_unknown
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0])
+    parts = _ndarray_parts(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -983,7 +983,11 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        if isinstance(before, int) and isinstance(after, int):
+        if _opaque_dim(d):
+            # A dynamic size padded stays dynamic, an unknown one unknown;
+            # the literal sizes beside it are padded in place (issue #187).
+            out.append(d)
+        elif isinstance(before, int) and isinstance(after, int):
             out.append(_dim_add_const(ctx, "pad", i, d, before + after))
         elif before is not None and after is not None:
             # A width that is a size adds, as a concatenation does.

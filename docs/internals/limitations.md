@@ -232,7 +232,13 @@ quiet, where it is approximate, and what to write instead.
     is `tuple[Any, Any]`). Next to named dims it is the same rule:
     `(N, int) @ (int, H)` is `(N, H)` and `(int, N) @ (N, M)` is `(int, M)`
     (issue 333, `tests/fixtures/matmul_int_dim_ok.py`); `linalg.svd` and
-    `linalg.qr` read an `int` dim as a size too; transposes move the literal with its axis;
+    `linalg.qr` read an `int` dim as a size too; `.T`, `transpose`,
+    `swapaxes`, `moveaxis`, `rollaxis`, `matrix_transpose` and `rot90`
+    move the literal with its axis, `pad` and `diff` change it in place
+    and leave an `int` axis `int`, and a `keepdims` reduction leaves 1 on
+    its axis (`np.swapaxes(x, 0, 1)` of `(int, 3)` is `(3, int)`,
+    `x.sum(axis=1, keepdims=True)` is `(int, 1)`, issue
+    [#187](https://github.com/sofeikov/numty/issues/187));
     arithmetic, comparisons, `&`, `|` and `^` between two arrays keep the
     rank, make each `int` axis unknown and still check the named axes
     (`a[:, 1:] | a` with `a: Bool[int, N]` is `N-1 vs N`);
@@ -241,20 +247,27 @@ quiet, where it is approximate, and what to write instead.
     Other ops on such an array (or on one annotated that way) use numpy's
     stubs. Shape-keeping ones (arithmetic, `astype`, `copy`, `flip`, sorts
     along an axis, ...) keep the literal. For the rest the stubs' answer turns
-    unknown (`Any`) at its literal dims, because the stubs would leave
-    them on the wrong axis after `swapaxes`, `pad` or `diff`, and at its
-    `int` dims on axes where an operand had a literal (`np.resize(x,
-    x.shape)` is `tuple[int, Any]`, not `tuple[int, int]`). Unknown still
-    fits where the literal was expected, so `x = np.diff(x, axis=0)` keeps
-    type checking, as does every rebinding in
-    `tests/fixtures/mixed_rebind_ok.py`. Later stub ops on such a result
-    may answer `ndarray[Any, Any]`, losing the dtype as well. Since a
-    transpose moves the literal, so rebinding a name to its own transpose
-    (`e = np.zeros((n, 3))` then `e = e.T`) is an `[assignment]` error
-    under default mypy, as it already was for all-literal shapes. With
-    the recommended `allow_redefinition = True` it checks clean (see
-    `tests/fixtures/rebind_allow_ok.py`); otherwise bind the transpose
-    to a new name.
+    unknown (`Any`) at its literal dims, because the stubs could leave
+    them on the wrong axis, and at its `int` dims on axes where an
+    operand had a literal (`np.resize(x, x.shape)` is `tuple[int, Any]`,
+    not `tuple[int, int]`). Unknown still fits where the literal was
+    expected, so every rebinding in `tests/fixtures/mixed_rebind_ok.py`
+    type checks. Later stub ops on such a result may answer
+    `ndarray[Any, Any]`, losing the dtype as well. Since the ops above
+    give the exact shape, rebinding a name to a result of another shape
+    (`e = np.zeros((n, 3))` then `e = e.T`, `e = np.moveaxis(e, 0, 1)` or
+    `e = np.pad(e, 1)`) is an `[assignment]` error under default mypy, as
+    it already was for all-literal shapes. With the recommended
+    `allow_redefinition = True` it checks clean, in a loop too (see
+    `tests/fixtures/rebind_allow_ok.py`); otherwise bind the result to a
+    new name. The stubs type `moveaxis` and `rollaxis` as returning their
+    argument's type, and mypy infers that type from the expected result
+    first: a nested call (`np.moveaxis(np.moveaxis(x, 0, -1), -1, 0)`)
+    and an annotated target (`y: F64[5, 3] = np.moveaxis(t, 0, -1)` with
+    `t: F64[3, 5]`) are reported as an `[arg-type]` error although the
+    shapes are right, for literal shapes as well
+    (`tests/fixtures/bad_mixed_axis_moves.py`). Assign each call to a
+    new, unannotated name instead.
     Written inline as an argument whose expected literal differs, a
     builder falls through to numpy's catch-all overload and goes
     unchecked, as before. Assign it to a name first to have it checked.

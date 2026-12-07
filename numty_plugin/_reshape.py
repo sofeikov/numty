@@ -1781,21 +1781,15 @@ def _known_rank_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
 
 
 def _unknown_axis_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
-    """(dims, dtype) of a shape with an axis of unknown size (`Any`).
+    """(dims, dtype) of a shape with an axis of unknown (`Any`) or dynamic (`int`) size.
 
-    For ops that drop or move axes without reading a size. The stubs'
-    answer there is wrong: Self for swapaxes and moveaxis (the shape
-    unmoved), a signed dtype for `sum` of uint8. Mixed shapes (a
-    literal next to a plain `int`) keep their own rule, see #34.
+    For ops that drop or move axes, or shift one axis's size, without
+    reading the others. The stubs' answer there is wrong: Self for
+    swapaxes and moveaxis (the shape unmoved), a signed dtype for `sum`
+    of uint8, and on a mixed shape (int, 3) a literal left on the wrong
+    axis. Each dim moves with its axis (issue #187), as for `.T`.
     """
-    if _mixed_parts(tp) is not None:
-        return None
-    parts = _movable_parts(tp)
-    if parts is None or any(_is_plain_int(d) for d in parts[0]):
-        # A widened mixed shape, (int, Any): moving its axes would stop
-        # `x = np.moveaxis(x, 0, 1)` from fitting x again.
-        return None
-    return parts
+    return _movable_parts(tp)
 
 
 def _mixed_parts(tp: Type, partner: bool = False) -> tuple[list[int | Type], Type] | None:
