@@ -130,7 +130,10 @@ annotation can spell its reversal), `squeeze`, `expand_dims`; bad
 permutations, repeated axes and non-1 squeeze axes error.
 `np.transpose` of a list or tuple display of arrays of one shape
 transposes the array numpy makes of it: `np.transpose([xs, ys])` of two
-`(N,)` arrays is `(N, 2)` (`tests/fixtures/transpose_list_display.py`). `squeeze`
+`(N,)` arrays is `(N, 2)` (`tests/fixtures/transpose_list_display.py`).
+A `list[...]` of arrays held in a variable is read as `np.array` reads
+it: `np.transpose(rows)` of `list[F64[N]]` is `(N, ?U)`, as
+`np.array(rows).T` is (`tests/fixtures/transpose_list_of_arrays.py`). `squeeze`
 without `axis=` drops the literal 1s and keeps the names (a size name
 is taken not to be 1, as for `np.cov`): `(n, 1)` is `(n,)`. An `int` or
 unknown axis may be 1, so the rank is open there: `ndarray[tuple[Any,
@@ -332,6 +335,8 @@ among several as alone),
 is not a Python float keeps the stubs' answer; a 0-d `p` and an axis
 out of range are errors), `i0` keeps the shape (float
 dtypes stay, integer and bool input gives float64, as for `sinc`),
+`real_if_close` keeps the shape (a real input keeps its dtype; a complex
+input's dtype is left open, since numpy picks it from the values),
 `convolve`/`correlate`
 compute full/valid/same lengths (empty operands error). The fft family tracks complex dtypes — `rfft` halves (`N//2+1`),
 `ihfft` has `rfft`'s shape and dtype and `hfft` `irfft`'s (`n`, or
@@ -583,6 +588,9 @@ array of the same shape.
 
 `np.add.at(a, idx, b)` is checked as the write `a[idx] += b`: the index
 is solved against `a`, and `b` has to broadcast into the selection.
+The same holds for `.at` of the other two-input ufuncs (`np.subtract.at`,
+`np.multiply.at`, `np.maximum.at`, ...). The one-input form
+(`np.negative.at(a, idx)`) checks the index only.
 
 `reduce` drops the axis, `accumulate` keeps the shape, `outer` joins the
 two shapes, and `reduceat` has one entry per index, whatever kind of size
