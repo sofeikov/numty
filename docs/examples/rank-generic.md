@@ -34,7 +34,8 @@ shape. So broadcasts (`(*Ts, K)` with `(K,)` or `(*Ts, 1)` is
 `matrix_transpose` and `expand_dims` (`x.swapaxes(-1, -2)` on
 `(*Ts, N, K)` is `(*Ts, K, N)`), and `stack` and `concatenate` along an
 axis outside `*Ts` (`(*Ts, 2*K)` for two `(*Ts, K)` along -1) all keep
-`*Ts`. Ellipsis indexing (`v[..., 0]` on `(*Ts, 2)` is `(*Ts,)`, and
+`*Ts`; `stack` or `concatenate` of `(*Ts, K)` with `(*Ts,)` is an error,
+since the ranks differ at every length of `*Ts`. Ellipsis indexing (`v[..., 0]` on `(*Ts, 2)` is `(*Ts,)`, and
 out-of-range indices still error against the known suffix), unary
 ufuncs, `astype`/`asarray`, `.shape`, `where`/`clip` and comparisons do
 too, and so does leading `None`/slice indexing without an ellipsis

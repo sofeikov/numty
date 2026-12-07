@@ -1654,6 +1654,13 @@ def _stack_solve(
     return _stack_items(ctx, items, kind, axis)
 
 
+def _ranks_differ(ctx: FunctionContext | MethodContext, op: str, shapes: Sequence[Sequence[int | Type]]) -> Type:
+    """Report a join whose items have different ranks, and return the stubs' answer."""
+    listed = ", ".join(_dims_str(list(dims)) for dims in shapes)
+    ctx.api.fail(f"{op} ranks differ: {listed}", ctx.context, code=NUMTY_SHAPE)
+    return ctx.default_return_type
+
+
 def _stack_items(
     ctx: FunctionContext,
     items: list[tuple[list[int | Type], Type]],
@@ -1665,15 +1672,8 @@ def _stack_items(
     if dtype is None:
         return ctx.default_return_type
     promoted = [_stack_promote(dims, kind) for dims, _ in items]
-    ranks = {len(dims) for dims in promoted}
-    if len(ranks) != 1:
-        ctx.api.fail(
-            f"{kind} ranks differ: "
-            + ", ".join(_dims_str(dims) for dims in promoted),
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
+    if len({len(dims) for dims in promoted}) != 1:
+        return _ranks_differ(ctx, kind, promoted)
     norm = axis
     if kind == "hstack":
         norm = 0 if len(promoted[0]) == 1 else 1

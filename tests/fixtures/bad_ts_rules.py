@@ -22,3 +22,8 @@ def swapped(x: F64[*Ts, N, K]) -> F64[*Ts, N, K]:
 
 def ratio(a: F64[*Ts, K], s: F64[*Ts]) -> F64[*Ts, K]:
     return a / s  # E: the last axis of *Ts; note: s[..., None] in place of s
+
+
+def joined(a: F64[*Ts, K], b: F64[*Ts]) -> None:
+    np.concatenate([a, b], axis=-1)  # E: ranks differ at every length of *Ts
+    np.stack([a, b], axis=-1)  # E: ranks differ at every length of *Ts

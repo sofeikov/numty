@@ -37,7 +37,7 @@ from ._reshape import (
 from ._builders import (
     _builder_single_dim, _concat_axis, _concat_dynamic, _concat_merge, _concatenate_array, _default_dtype,
     _dynamic_sequence_element, _is_dynamic_sequence, _is_empty_sequence, _join_clash, _join_dtype,
-    _scalar_ret_name, _sequence_parts, _sequence_variants, _stack_dynamic, _stack_promote,
+    _ranks_differ, _scalar_ret_name, _sequence_parts, _sequence_variants, _stack_dynamic, _stack_promote,
 )
 
 Item = tuple[list[int | Type], Type]
@@ -187,12 +187,7 @@ def c_getitem_hook(ctx: MethodContext) -> Type:
         dtype = _default_dtype(ctx)
     promoted = [_stack_promote(dims, "column_stack") for dims, _ in items]
     if len({len(dims) for dims in promoted}) != 1:
-        ctx.api.fail(
-            "c_ ranks differ: " + ", ".join(_dims_str(dims) for dims in promoted),
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
+        return _ranks_differ(ctx, "c_", promoted)
     return _concat_merge(
         ctx, "c_", [(dims, dtype) for dims in promoted], dtype, len(promoted[0]) - 1
     )
@@ -567,7 +562,9 @@ def _join_run(
 
     The rule answers when the joined axis is outside `*Ts`: among the
     sizes after it for a negative axis, before it for a non-negative
-    one. Anything else is the stubs' answer.
+    one. Items that hold `*Ts` beside different numbers of other axes
+    differ in rank at every length of it (shaperules 0.8.1). Anything
+    else is the stubs' answer.
     """
     from numty_plugin import _materialize_dim
     if not isinstance(axis, int) or isinstance(axis, bool):
@@ -577,6 +574,8 @@ def _join_run(
     answer = (_sr.stack if op == "stack" else _sr.concatenate)(shapes, axis)
     if isinstance(answer, Refused):
         refusal = answer.refusal
+        if refusal.axis is None and refusal.kind in ("join-rank", "stack-mismatch"):
+            return _ranks_differ(ctx, op, [dims for dims, _ in items])
         if refusal.axis is not None and len(refusal.sizes) == 2:
             x, y = (_rule_dim(size, held) for size in refusal.sizes)
             ctx.api.fail(
@@ -641,10 +640,7 @@ def _join_along(
     if any(_has_unpack(dims) for dims, _ in items):
         return _join_run(ctx, op, axis, items, dtype)
     if len({len(dims) for dims, _ in items}) != 1:
-        ctx.api.fail(
-            f"{op} ranks differ: " + ", ".join(_dims_str(dims) for dims, _ in items), ctx.context, code=NUMTY_SHAPE
-        )
-        return ctx.default_return_type
+        return _ranks_differ(ctx, op, [dims for dims, _ in items])
     norm = _check_axis(ctx, f"{op} axis", axis, items[0][0], len(items[0][0]))
     if norm is None:
         return ctx.default_return_type
@@ -706,32 +702,25 @@ def _stack_new_axis(
         # of a `Bool[int, int]`, whose arrays share it).
         return _dim_eq(x, y) or (_is_same_unknown(x, y) and _is_one_size_unknown(x))
 
-    if len({len(dims) for dims, _ in items}) == 1:
-        # The rule is shaperules' `stack`: the items must all have one
-        # shape. Sizes that never agree are the error, whichever items
-        # hold them (issue #251: a provable difference comes before the
-        # dynamic sizes of another axis). The stack axis is not in the
-        # message (issue #266): it has no effect on this error.
-        held: dict[object, int | Type] = {}
-        shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
-        answer = _sr.stack(shapes)
-        if isinstance(answer, Refused):
-            clash = _join_clash("stack", answer.refusal, shapes, [dims for dims, _ in items])
-            if clash is not None:
-                ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
-                return ctx.default_return_type
-        elif _join_pins_twice(ctx, "stack", shapes, held, None, [dims for dims, _ in items]):
+    if len({len(dims) for dims, _ in items}) != 1:
+        return _ranks_differ(ctx, "stack", [dims for dims, _ in items])
+    # The rule is shaperules' `stack`: the items must all have one
+    # shape. Sizes that never agree are the error, whichever items
+    # hold them (issue #251: a provable difference comes before the
+    # dynamic sizes of another axis). The stack axis is not in the
+    # message (issue #266): it has no effect on this error.
+    held: dict[object, int | Type] = {}
+    shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
+    answer = _sr.stack(shapes)
+    if isinstance(answer, Refused):
+        clash = _join_clash("stack", answer.refusal, shapes, [dims for dims, _ in items])
+        if clash is not None:
+            ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
             return ctx.default_return_type
+    elif _join_pins_twice(ctx, "stack", shapes, held, None, [dims for dims, _ in items]):
+        return ctx.default_return_type
     for dims, _ in items[1:]:
-        if len(dims) != len(first) or not all(same(x, y) for x, y in zip(first, dims)):
-            if len(dims) != len(first):
-                ctx.api.fail(
-                    "stack ranks differ: "
-                    + ", ".join(_dims_str(dims) for dims, _ in items),
-                    ctx.context,
-                    code=NUMTY_SHAPE,
-                )
-                return ctx.default_return_type
+        if not all(same(x, y) for x, y in zip(first, dims)):
             # Same rank and no sizes that never agree: the first axis
             # the plugin cannot prove equal is the one in doubt.
             diff_at: int | None = None
