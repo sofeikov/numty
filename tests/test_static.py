@@ -3334,10 +3334,11 @@ def test_reshape_symbolic_total_mismatch() -> None:
 
 
 def test_reshape_total_sums_monos_divs() -> None:
-    # Issue #137: (N+1)*M vs N*M and 2*N*M vs N*M always raise;
-    # N//2+1 vs N (rfft, N=1,2 legal) bails to Any instead of
-    # tracking a precise impossible (N,). Since shaperules 0.6 the total
-    # of (N+1, M) is the polynomial M*N+M, and the message gives totals.
+    # Issue #137: (N+1)*M vs N*M and 2*N*M vs N*M always raise. Since
+    # shaperules 0.6 the total of (N+1, M) is the polynomial M*N+M, and
+    # the message gives totals. N//2+1 vs N (rfft, N=1,2 legal) is not
+    # provably different, so the result is the requested (N,) (issue
+    # 413; #137 gave Any here).
     result = run_mypy(FIXTURES / "bad_reshape_total_137.py")
     assert result.returncode == 1, result.stdout
     errors = [line for line in result.stdout.splitlines() if ": error:" in line]
@@ -3347,8 +3348,34 @@ def test_reshape_total_sums_monos_divs() -> None:
     assert "reshape changes total size: M*N -> 2*M*N" in errors[1], result.stdout
     assert "(N, M) vs (2*N, M)" in errors[1], result.stdout
     assert reveals_by_line(result) == {
-        29: '"numpy.ndarray[Any, Any]"',
+        29: '"numpy.ndarray[tuple[N], numpy.dtype[numpy.complex128]]"',
     }, result.stdout
+
+
+def test_reshape_to_a_written_target_takes_it() -> None:
+    # Issue 413: a target spelled in literals, the function's size names,
+    # `other.shape` or a sliced or reversed `.shape` is the result when
+    # the totals are not proven equal (B*N*M into N*M holds for B == 1):
+    # numpy returns that shape or raises. This reverses #137, which gave
+    # the stubs' answer or Any. The draw reshaped to the reversed shape
+    # of the mean is (M, N), refused where (N, M) is declared.
+    result = run_mypy(FIXTURES / "bad_reshape_written_target.py")
+    nd, f64 = "numpy.ndarray", "numpy.dtype[numpy.float64]"
+    nm = f'"{nd}[tuple[N, M], {f64}]"'
+    assert reveals_by_line(result) == {
+        21: f'"{nd}[tuple[Literal[1], Literal[1]], {f64}]"',
+        22: f'"{nd}[tuple[Literal[1]], {f64}]"',
+        23: nm, 24: nm, 25: nm, 26: nm, 27: nm,
+        28: f'"{nd}[tuple[B, N], {f64}]"',
+    }, result.stdout
+    errors = _messages_by_line(result)
+    assert errors == {
+        32: [
+            'Incompatible return value type (got "ndarray[tuple[M, N], dtype[float64]]", '
+            'expected "ndarray[tuple[N, M], dtype[float64]]")  [return-value]'
+        ],
+    }, errors
+    assert _run_fixture("bad_reshape_written_target.py") == ["(1, 1)", "(1,)"] + ["(1, 1)"] * 6 + ["(3, 2)"]
 
 
 def test_no_crash_ok_clean() -> None:

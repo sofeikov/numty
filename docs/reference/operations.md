@@ -102,8 +102,13 @@ unknowns: two block rows of `int` heights are `?U+?U'` tall (issue 405).
 ## Reshape
 
 Conserves the total with symbolic sizes and infers `-1`
-(`(N, 10, 2)` to `(N, 20)` is fine, `(N, 10, 2)` to `(N, 21)` errors,
-`(N, 10)` to `(M, 10)` bails). Over `*Ts` the spelled target is the
+(`(N, 10, 2)` to `(N, 20)` is fine, `(N, 10, 2)` to `(N, 21)` errors).
+A target with no `-1` whose total is not proven different from the
+input's is the result, since numpy returns that shape or raises:
+`(N, 10)` to `(M, 10)` is `(M, 10)`, `(B, N, M)` to `(N, M)` or to
+`mean.shape[::-1]` of an `(N, M)` mean is `(N, M)` or `(M, N)`, and
+`(N, N)` to `(1, 1)` is `(1, 1)` (issue 413). A total that never
+matches (`(N+1, M)` or `(2*N, M)` to `(N, M)`) is an error. Over `*Ts` the spelled target is the
 whole new shape (`(*Ts, 2, 3)` to `(6,)`; a `-1` that would absorb
 `*Ts`, or a total no `*Ts` can absorb, bails or errors respectively).
 A target spelled in literals and names, with no `-1`, is the result

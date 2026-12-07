@@ -23,7 +23,7 @@ from ._dtypes import (
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
-from ._forms import _form_has_unknown, _linear_coeffs
+from ._forms import _form_has_unknown
 from ._rules import (
     AnyDim, Dim, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
     _normalized_axis, _rule_dims, _sr,
@@ -428,8 +428,8 @@ def _solve_reshape(
             code=NUMTY_SHAPE,
         )
         return ctx.default_return_type
-    # Conservation with symbolic sizes: int products must match and the
-    # TypeVar multisets must agree; anything else bails out.
+    # Conservation with symbolic sizes: totals proven different are an
+    # error; any other target is the result.
     old_ints = [d for d in dims_old if isinstance(d, int)]
     old_vars = sorted(d.fullname for d in dims_old if isinstance(d, TypeVarType))
     if len(old_ints) + len(old_vars) != len(dims_old):
@@ -569,31 +569,11 @@ def _solve_reshape(
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        totals_equal = forms_equal or (
-            old_total is not None and new_total is not None and old_total == new_total
-        )
-        if not totals_equal and old_vars != new_vars:
-            # Totals with a product or a division that are not proven
-            # equal (issue #137): the request might be impossible
-            # (N//2+1 vs N, (N+1)*M vs N*M when the per-dim proof misses)
-            # but we cannot prove it, so bail to Any instead of tracking
-            # a precise impossible shape. Linear totals (N vs M) keep
-            # tracking — they hold by construction when legal. Verified
-            # equal totals (forms_equal) also keep tracking.
-            nonlin = any(
-                form is None or _linear_coeffs(form) is None
-                for form in (old_form, new_form, old_total, new_total)
-            )
-            # An input with an unknown size (`p[k:k + 3]`, issue 333) can
-            # be any total, so nothing makes the request impossible.
-            if nonlin and not _has_unknown_dim(dims_old):
-                return ctx.default_return_type
-        if old_vars != new_vars:
-            # Same int total but different symbolic factors (N vs M): the
-            # equality is unprovable, but the requested shape holds by
-            # construction when it is legal at all, so track it instead
-            # of bailing. Legality itself stays unchecked, never an error.
-            return _ndarray_type(ctx, list(raw), dtype)
+        # Totals the rule cannot prove equal or never equal (N vs M,
+        # B*N*M vs N*M, N//2+1 vs N): numpy returns the requested shape
+        # or raises, so the result is the requested shape (issue 413;
+        # issue 137 gave up here when a total was not linear). Whether
+        # the call is legal stays unchecked, never an error.
         dims_new = raw
     return _ndarray_type(ctx, dims_new, dtype)
 

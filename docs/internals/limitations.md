@@ -157,6 +157,11 @@ quiet, where it is approximate, and what to write instead.
     `reshape`: `2*M` and `M` are equal at `M == 0`, so `np.vdot` of
     `(2, M)` and `(M,)` is not an error. `reshape` reads totals up to a
     zero factor (`(2*N,)` to `(3, N)` is an error).
+- A `reshape` whose totals are neither proven equal nor proven
+    different is not reported, and its result is the requested shape
+    (issue 413): `(B, N, M)` to `(N, M)` is `(N, M)`, though it runs
+    only when `B` is 1. For other sizes numpy raises, so the code after
+    the call never sees another shape.
 - At a call, a formula parameter is solved when the argument gives a
     whole linear answer: `"N+1"` given `M+3` binds `N` to `M+2`, and
     `"2*N"` given `2*M+4` binds it to `M+2`. `"2*N"` given `M` does
