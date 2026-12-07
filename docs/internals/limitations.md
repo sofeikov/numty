@@ -82,9 +82,18 @@ quiet, where it is approximate, and what to write instead.
 - A formula as a type argument of a base class (`class AR(Model[N,
     "N-1"])`) is also read by mypy as a runtime expression, where a string
     that is not a type is `Invalid type comment or annotation
-    [valid-type]`. numty still gives the base its formula; silence that
-    line with `# type: ignore[valid-type]`. In an annotation the formula
-    needs nothing (issue 358).
+    [valid-type]`. mypy analyzes each argument of that expression on its
+    own, so the hook that reads `Model[...]` does not see the string,
+    and no hook runs for a lone string. numty still gives the base its
+    formula; silence that line with `# type: ignore[valid-type]`. In an
+    annotation the formula needs nothing (issue 358).
+- A name of a user-class return that no parameter binds (`def ar(y:
+    F64[N]) -> Model[N, W]`) does not take a size with a parameter's name
+    in it: `return Model(y, y[1:])` is `got "Model[N, N-1]", expected
+    "Model[N, W]" [return-value]`, as `return y[1:]` under `-> F64[W]`
+    is. Such a name takes a size born in the body (`y[y > 0]`); a size
+    the parameters fix is written as the formula, `-> Model[N, "N-1"]`
+    (issue 358).
 - An overload implementation whose parameter is a union with two
     members of one rank, one of them naming a size the others do not
     (`x: F64[K] | F64["K-1"] | F64[K, N]`, or `F64[K] | F64[M]`), gets
@@ -94,16 +103,27 @@ quiet, where it is approximate, and what to write instead.
     Calls of the overloads are checked as usual; silence the
     implementation line with `# type: ignore[misc]` (issue 415).
 - A `Protocol` member that returns a formula over the protocol's names
-    does not match a class that returns the same formula over its own:
-    mypy compares the two methods without putting the type arguments into
-    a formula (`2*X+1` against `2*N+1`). Declare the protocol's formula
-    position with `int` (issue 358).
+    matches a class that returns the same formula over its own only at a
+    call. There the signature hook compares the members itself, with the
+    class's formulas written over the protocol's names, and accepts
+    `via(m, x)` (`m: Merwe[Literal[4]]`, `p: Pts[X]`). An annotated local
+    (`p: Pts[Literal[4]] = m`) and a `return m` under `-> Pts[N]` stay
+    mypy's `[assignment]` and `[return-value]` errors: mypy compares the
+    two methods in its own subtype check, without putting the type
+    arguments into a formula (`2*X+1` against `2*N+1`), and no plugin hook
+    runs there. The hook that reads the annotation `Pts[Literal[4]]` does
+    not see the value assigned. Declare the protocol's formula position
+    with `int` there (issue 358).
 - A user generic class is invariant in its size parameters, as mypy
     declares it: `Sys[N]` where `Sys[int]` is declared is accepted at a
     call (issue 279) but not at a `return` or an annotated local, which
     stay mypy's `[return-value]` and `[assignment]` errors (issue 358).
-    numty does not make the parameters covariant: mypy would then refuse
-    every method that takes the bare name (`def resize(self, n: N)`).
+    Both run in mypy's own subtype check, where no plugin hook runs. The
+    hook that reads the annotation could only write `Sys[int]` as
+    `Sys[Any]` at every use, parameters and returns included, which
+    changes what every caller gets from it, so numty does not. Nor does
+    numty make the parameters covariant: mypy would then refuse every
+    method that takes the bare name (`def resize(self, n: N)`).
     Where the class never takes the name in a method, declare the
     variable `covariant=True` yourself.
 
