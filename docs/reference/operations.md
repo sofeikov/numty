@@ -69,8 +69,10 @@ and `as_strided`) is an error, as numpy refuses it.
 `concatenate` (and `concat`, its array-API name) adds dims on the axis, `stack` adds the
 stacked axis, `vstack`/`hstack`/`dstack`/`column_stack` promote then
 concatenate — including enum-driven stacks; mismatches error. `append`
-with an axis is `concatenate` of the two, and two ranks are an error as
-there; without one it ravels both, so
+with an axis is `concatenate` of the two, by the same rule: two ranks,
+or two sizes on another axis that never agree, are an error as there,
+two names there are the `[numty-names]` report, and `*Ts` is kept.
+Without an axis it ravels both, so
 `np.append(v, 0.0)` of `(N,)` is `(N+1,)`, and a Python scalar counts as
 an array of its default dtype (`np.append(w, 0.0)` of float32 is float64,
 as numpy has it). `unstack`

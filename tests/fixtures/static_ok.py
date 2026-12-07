@@ -578,7 +578,7 @@ def ts_poly_stays_precise() -> None:
 def ts_bail_stays_silent(
     v: FlexArray[tuple[Unpack[Ts], Literal[2]], np.dtype[np.float64]],  # type: ignore[type-var]
 ) -> None:
-    _ = v + np.zeros((2, 3))  # unprovable against *Ts: silent, not an error
+    _ = v + np.zeros((3, 1))  # *Ts against a literal: silent, not an error
     _ = v.sum(axis=0)  # empty prefix: silent
     _ = v[0]  # no ellipsis to align with: silent
 

@@ -289,9 +289,14 @@ quiet, where it is approximate, and what to write instead.
     inferred dim would absorb the `*Ts` product. A non-ellipsis index that reaches
     past the known prefix bails — rank-generic bodies spell the ellipsis
     (`a[:, ..., None, :]`); a `1` that aligns against `*Ts` from the
-    wrong side bails for the same reason. `matmul` needs one shared
-    `Ts` and two known trailing dims per unpack side; vectors over
-    `*Ts`, mixed unpacks, and concrete batches against `*Ts` bail.
+    wrong side bails for the same reason. The rules that take `*Ts`
+    (shaperules' runs of axes) are broadcasting, `matmul`, the
+    reductions, `swapaxes`, `moveaxis`, `expand_dims`, `stack` and
+    `concatenate`; each answers only where its axes come before `*Ts`
+    or after it. `matmul` needs two known trailing dims on each operand
+    over `*Ts`; a vector over `*Ts` bails. `squeeze`, `tile`, `repeat`,
+    `pad`, `diff` and the other products (`dot`, `tensordot`) keep the
+    stubs' answer over `*Ts`.
 
 ## Unions and unpacking
 

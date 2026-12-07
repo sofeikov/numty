@@ -36,8 +36,8 @@ from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
     _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _report_names,
-    _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _has_unpack,
-    _dims_fit_intp, NDARRAY_FULLNAME, INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
+    _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _dims_fit_intp,
+    NDARRAY_FULLNAME, INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
 from ._returns import _return_any_for_dynamic
 from ._bindings import _is_conditional_branch
@@ -50,7 +50,6 @@ from ._types import (
     _enum_member_count,
 )
 from ._sequences import _comprehension_length, _union_item_parts
-from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._reshape import (
     _construct_dtype, _is_mixed_shape, _is_numpy_scalar, _is_plain_int, _literal_positions, _ndarrays_in,
     _scalar_of_dtype, _widen_literal_dims,
@@ -720,8 +719,6 @@ def _instance_fullname(tp: Type) -> str | None:
     return None
 
 
-
-
 def _scalar_ret_name(ret: Type) -> str | None:
     """Concrete dtype name of a scalar type (np.float32() is floating[_32Bit]), else None."""
     proper = get_proper_type(ret)
@@ -1157,13 +1154,17 @@ def _comprehension_parts(
 
 
 def _sequence_parts(
-    ctx: FunctionContext | MethodContext, tp: Type, expr: Expression | None
+    ctx: FunctionContext | MethodContext, tp: Type, expr: Expression | None, runs: bool = False
 ) -> list[tuple[list[int | Type], Type]] | None:
     """Per-array (dims, dtype) of a tuple display, else None to bail.
 
     List displays arrive already joined against the ArrayLike formal, so
-    each item's type is re-read from its own expression instead.
+    each item's type is re-read from its own expression instead. With
+    `runs`, an item over `*Ts` is read too (issue 411).
     """
+    def read(item: Type) -> tuple[list[int | Type], Type] | None:
+        return _ndarray_parts(item) or _known_rank_parts(item) or (_parts_or_unpack(item) if runs else None)
+
     comp = _comprehension_parts(ctx, expr) if expr is not None else None
     if comp is not None:
         return comp
@@ -1177,7 +1178,7 @@ def _sequence_parts(
         if isinstance(expr, TupleExpr) and len(expr.items) == len(proper.items):
             expr_items = list(expr.items)
         for idx, item in enumerate(proper.items):
-            parts = _ndarray_parts(item) or _known_rank_parts(item)
+            parts = read(item)
             if parts is None:
                 item_expr = expr_items[idx] if expr_items is not None else None
                 if isinstance(item_expr, ListExpr) and item_expr.items:
@@ -1196,7 +1197,7 @@ def _sequence_parts(
             item_tp = ctx.api.get_expression_type(item_expr)
             if item_tp is None:
                 return None
-            parts = _ndarray_parts(item_tp) or _known_rank_parts(item_tp)
+            parts = read(item_tp)
             if parts is None:
                 # Plain Python lists (e.g. [0] in
                 # concatenate([[0], cumsum(lengths)]), the N+1 offsets
@@ -1418,40 +1419,6 @@ def _dynamic_sequence_element(
     return _ndarray_parts(item) or _known_rank_parts(item) or _union_item_parts(ctx, item)
 
 
-def concatenate_function_hook(ctx: FunctionContext) -> Type:
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    variants = _sequence_variants(ctx, pairs[0][0], pairs[0][1])
-    if variants is not None:
-        return _union_results([_concatenate_items(ctx, pairs, items) for items in variants])
-    items = _sequence_parts(ctx, pairs[0][0], pairs[0][1])
-    if items is None:
-        whole = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
-        if whole is not None and not _has_unpack(whole[0]):
-            return _concatenate_array(ctx, pairs, list(whole[0]), whole[1])
-        if _is_empty_sequence(pairs[0][0], pairs[0][1]):
-            ctx.api.fail(
-                "concatenate needs at least one array (got an empty sequence)",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
-        if _is_dynamic_sequence(pairs[0][0], pairs[0][1]):
-            elem = _dynamic_sequence_element(ctx, pairs[0][0], pairs[0][1])
-            if elem is not None:
-                return _concat_dynamic(ctx, pairs, elem)
-            ctx.api.fail(
-                "concatenate: the items have no known shape; "
-                "annotate the items or ignore",
-                ctx.context,
-                code=NUMTY_BAIL,
-            )
-            return AnyType(TypeOfAny.from_error)
-        return ctx.default_return_type
-    return _concatenate_items(ctx, pairs, items)
-
-
 def _concatenate_array(
     ctx: FunctionContext,
     pairs: list[tuple[Type, Expression | None]],
@@ -1521,56 +1488,18 @@ def _items_may_be_arrays(dtype: Type) -> bool:
     )
 
 
-def _concatenate_items(
-    ctx: FunctionContext,
-    pairs: list[tuple[Type, Expression | None]],
-    items: list[tuple[list[int | Type], Type]],
-) -> Type:
-    """np.concatenate of known (dims, dtype) items."""
+def _join_dtype(ctx: FunctionContext, items: list[tuple[list[int | Type], Type]]) -> Type | None:
+    """The dtype of a join of arrays: `dtype=` when given, else the items' promoted."""
     if _explicit_dtype(ctx):
-        dtype = _named_dtype(ctx)
-        if dtype is None:
-            return ctx.default_return_type
-    else:
-        dtype = _promote_all(ctx, [dtype for _, dtype in items])
-        if dtype is None:
-            # Issue #232: dtype[Any] items have no promotable dtype but the
-            # shapes are known. Keep the stub dtype (Any) and continue with
-            # rank/shape checks instead of bailing silently.
-            dtype = _one_dtype([dtype for _, dtype in items]) or _default_dtype(ctx)
-    axis = _concat_axis(ctx, pairs)
-    if axis is None:
-        return ctx.default_return_type
-    if axis == "none":
-        # Flattened size is the sum of each input's size (0-d counts as
-        # 1, the empty product); symbolic sizes add/multiply exactly
-        # (issue #46), never the product of every dim.
-        total: int | Type = 0
-        for dims, _ in items:
-            total = _dim_add2(
-                ctx,
-                "concatenate",
-                0,
-                total,
-                _mul_dims(ctx, "concatenate", 0, list(dims)),
-            )
-        return _ndarray_type(ctx, [total], dtype)
-    if not isinstance(axis, int):
-        return ctx.default_return_type
-    ranks = {len(dims) for dims, _ in items}
-    if len(ranks) != 1:
-        ctx.api.fail(
-            "concatenate ranks differ: "
-            + ", ".join(_dims_str(dims) for dims, _ in items),
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    ndim = len(items[0][0])
-    norm = _check_axis(ctx, "concatenate axis", axis, items[0][0], ndim)
-    if norm is None:
-        return ctx.default_return_type
-    return _concat_merge(ctx, "concatenate", items, dtype, norm)
+        return _named_dtype(ctx)
+    # Issue #232: dtype[Any] items have no promotable dtype but the
+    # shapes are known. Keep the stub dtype (Any) and continue with
+    # rank/shape checks instead of bailing silently.
+    return (
+        _promote_all(ctx, [dtype for _, dtype in items])
+        or _one_dtype([dtype for _, dtype in items])
+        or _default_dtype(ctx)
+    )
 
 
 def _stack_promote(dims: list[int | Type], kind: str) -> list[int | Type]:
@@ -1732,17 +1661,9 @@ def _stack_items(
     axis: int,
 ) -> Type:
     """vstack/hstack/dstack/column_stack of known (dims, dtype) items."""
-    if _explicit_dtype(ctx):
-        dtype = _named_dtype(ctx)
-        if dtype is None:
-            return ctx.default_return_type
-    else:
-        dtype = _promote_all(ctx, [dtype for _, dtype in items])
-        if dtype is None:
-            # Issue #232: dtype[Any] items have no promotable dtype but the
-            # shapes are known. Keep the stub dtype (Any) and continue with
-            # rank/shape checks instead of bailing silently.
-            dtype = _one_dtype([dtype for _, dtype in items]) or _default_dtype(ctx)
+    dtype = _join_dtype(ctx, items)
+    if dtype is None:
+        return ctx.default_return_type
     promoted = [_stack_promote(dims, kind) for dims, _ in items]
     ranks = {len(dims) for dims in promoted}
     if len(ranks) != 1:
@@ -1855,130 +1776,3 @@ def _stack_dynamic(
     return _ndarray_type(ctx, out, dtype)
 
 
-def stack_function_hook(ctx: FunctionContext) -> Type:
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    variants = _sequence_variants(ctx, pairs[0][0], pairs[0][1])
-    if variants is not None:
-        # A union item distributes per member (issue 331).
-        return _union_results([_stack_new_axis(ctx, pairs, items) for items in variants])
-    items = _sequence_parts(ctx, pairs[0][0], pairs[0][1])
-    if items is None:
-        if _is_empty_sequence(pairs[0][0], pairs[0][1]):
-            ctx.api.fail(
-                "stack needs at least one array (got an empty sequence)",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
-        if _is_dynamic_sequence(pairs[0][0], pairs[0][1]):
-            elem = _dynamic_sequence_element(ctx, pairs[0][0], pairs[0][1])
-            if elem is not None:
-                return _stack_dynamic(ctx, pairs, elem)
-            ctx.api.fail(
-                "stack: the items have no known shape; "
-                "annotate the items or ignore",
-                ctx.context,
-                code=NUMTY_BAIL,
-            )
-            return AnyType(TypeOfAny.from_error)
-        return ctx.default_return_type
-    return _stack_new_axis(ctx, pairs, items)
-
-
-def _stack_new_axis(
-    ctx: FunctionContext,
-    pairs: list[tuple[Type, Expression | None]],
-    items: list[tuple[list[int | Type], Type]],
-) -> Type:
-    """np.stack of known (dims, dtype) items."""
-    if _explicit_dtype(ctx):
-        dtype = _named_dtype(ctx)
-        if dtype is None:
-            return ctx.default_return_type
-    else:
-        dtype = _promote_all(ctx, [dtype for _, dtype in items])
-        if dtype is None:
-            # Issue #232: dtype[Any] items have no promotable dtype but the
-            # shapes are known. Keep the stub dtype (Any) and continue with
-            # rank/shape checks instead of bailing silently.
-            dtype = _one_dtype([dtype for _, dtype in items]) or _default_dtype(ctx)
-    axis = _concat_axis(ctx, pairs)
-    if axis is None or axis == "none":
-        return ctx.default_return_type
-    if not isinstance(axis, int):
-        return ctx.default_return_type
-    first = list(items[0][0])
-
-    def same(x: int | Type, y: int | Type) -> bool:
-        # One unknown minted once is one size (`np.stack(np.nonzero(m))`
-        # of a `Bool[int, int]`, whose arrays share it).
-        return _dim_eq(x, y) or (_is_same_unknown(x, y) and _is_one_size_unknown(x))
-
-    if len({len(dims) for dims, _ in items}) == 1:
-        # The rule is shaperules' `stack`: the items must all have one
-        # shape. Sizes that never agree are the error, whichever items
-        # hold them (issue #251: a provable difference comes before the
-        # dynamic sizes of another axis). The stack axis is not in the
-        # message (issue #266): it has no effect on this error.
-        held: dict[object, int | Type] = {}
-        shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
-        answer = _sr.stack(shapes)
-        if isinstance(answer, Refused):
-            clash = _join_clash("stack", answer.refusal, shapes, [dims for dims, _ in items])
-            if clash is not None:
-                ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
-                return ctx.default_return_type
-        elif _join_pins_twice(ctx, "stack", shapes, held, None, [dims for dims, _ in items]):
-            return ctx.default_return_type
-    for dims, _ in items[1:]:
-        if len(dims) != len(first) or not all(same(x, y) for x, y in zip(first, dims)):
-            if len(dims) != len(first):
-                ctx.api.fail(
-                    "stack ranks differ: "
-                    + ", ".join(_dims_str(dims) for dims, _ in items),
-                    ctx.context,
-                    code=NUMTY_SHAPE,
-                )
-                return ctx.default_return_type
-            # Same rank and no sizes that never agree: the first axis
-            # the plugin cannot prove equal is the one in doubt.
-            diff_at: int | None = None
-            for i, (x, y) in enumerate(zip(first, dims)):
-                if not _dim_eq(x, y):
-                    diff_at = i
-                    break
-            # Issue #227: plain-int (dynamic) axes never prove equal but
-            # the rank is known. Mint ?U for the differing axes instead
-            # of bailing to Any. Issue #259: the same for an `Any` axis.
-            if diff_at is not None:
-                from numty_plugin import _fresh_unknown
-
-                def _dynamic(d: int | Type) -> bool:
-                    return not isinstance(d, int) and (
-                        _is_plain_int(d) or isinstance(get_proper_type(d), AnyType)
-                    )
-
-                minted = False
-                for i, (x, y) in enumerate(zip(first, dims)):
-                    if not _dim_eq(x, y) and (_dynamic(x) or _dynamic(y)):
-                        first[i] = _fresh_unknown(ctx, "stack", i)
-                        minted = True
-                if minted:
-                    continue
-                _report_names(
-                    ctx,
-                    first[diff_at],
-                    dims[diff_at],
-                    f"stack dimension {diff_at} (shapes {_dims_str(first)} vs {_dims_str(dims)})",
-                )
-            return ctx.default_return_type
-    ndim = len(first)
-    norm = axis + ndim + 1 if axis < 0 else axis
-    if not 0 <= norm <= ndim:
-        _fail_axis(ctx, "stack axis", axis, first, ndim)
-        return ctx.default_return_type
-    out = list(first)
-    out.insert(norm, len(items))
-    return _ndarray_type(ctx, out, dtype)

@@ -53,7 +53,7 @@ from ._callbind import (
 from ._builders import _display_list_dtype, _guard_mixed, _named_dtype
 from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
 from ._matmul import (
-    _matmul_names_report, _matmul_result, _matmul_unpack_dims, _operand_parts, matmul_hook,
+    _contraction_parts, _matmul_names_report, _matmul_result, matmul_hook,
     contraction_signature_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
     imatmul_method_hook,
 )
@@ -90,7 +90,7 @@ from ._heads import (
 from ._exprs import _iter_tvarlikes
 from ._reshape import _known_rank_parts, _movable_parts
 from ._linalg import _dtype_base
-from ._broadcast_core import _shifted_unpack_pair
+from ._broadcast_core import _rank_in_doubt
 from ._types import (
     _mask_pair_in, _named_pair_in, _names_enabled, _unpack_shape,
 )
@@ -1301,7 +1301,7 @@ def _broadcast_signature_hook(ctx: MethodSigContext) -> FunctionLike:
             sides = [call.left, call.right] if isinstance(call, OpExpr) else []
             if isinstance(call, CallExpr):
                 sides = call.args[:1]
-            if any(_shifted_unpack_pair(ctx.type, _quiet_type(ctx, side)) for side in sides):
+            if any(_rank_in_doubt(ctx.type, _quiet_type(ctx, side)) for side in sides):
                 return sig.copy_modified(arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types])
         part_a = _ndarray_parts(ctx.type)
         if part_a is None:
@@ -1504,16 +1504,13 @@ def _matmul_signature_hook(ctx: MethodSigContext) -> FunctionLike:
                 return sig.copy_modified(
                     arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types]
                 )
-        parts_a, parts_b = _operand_parts(left_tp, right_tp)
-        if parts_a is not None and parts_b is not None:
-            (dims_a, _), (dims_b, _) = parts_a, parts_b
-            _, message = _matmul_result(dims_a, dims_b, None)
-            if message is None and not _matmul_names_report(ctx, dims_a, dims_b):
-                return ctx.default_signature
-        else:
-            _, message, _, _ = _matmul_unpack_dims(left_tp, right_tp)
-            if message is None:
-                return ctx.default_signature
+        parts_a, parts_b = _contraction_parts(left_tp, right_tp)
+        if parts_a is None or parts_b is None:
+            return ctx.default_signature
+        (dims_a, _), (dims_b, _) = parts_a, parts_b
+        _, message = _matmul_result(dims_a, dims_b, None)
+        if message is None and not _matmul_names_report(ctx, dims_a, dims_b):
+            return ctx.default_signature
         return sig.copy_modified(
             arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types]
         )

@@ -20,7 +20,7 @@ from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_coeffs
-from ._rules import AnyDim, Known, Unknown, _names, _sr
+from ._rules import AnyDim, Known, Run, Unknown, _names, _sr
 from ._types import _int_expr_dim, _rule_size
 
 if TYPE_CHECKING:
@@ -99,6 +99,8 @@ def _sliced_size(
         bounds.append(bound if isinstance(bound, int) else None)
     held: dict[object, int | Type] = {}
     axis = _rule_size(size, held)
+    if isinstance(axis, Run):
+        return None
     answer = _sr.slice_length(axis, slice(*bounds))
     if isinstance(answer, Unknown):
         start, stop, step = bounds

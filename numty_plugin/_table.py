@@ -18,11 +18,13 @@ from ._reshape import (
     transpose_function_hook,
 )
 from ._builders import (
-    ascontiguousarray_function_hook, column_stack_function_hook, concatenate_function_hook, copy_function_hook,
+    ascontiguousarray_function_hook, column_stack_function_hook, copy_function_hook,
     dstack_function_hook, full_function_hook, hstack_function_hook, like_function_hook,
-    stack_function_hook, tri_function_hook, vstack_function_hook, zeros_like_hook,
+    tri_function_hook, vstack_function_hook, zeros_like_hook,
 )
-from ._joins import block_function_hook, ix_function_hook, set_op_function_hook
+from ._joins import (
+    block_function_hook, concatenate_function_hook, ix_function_hook, set_op_function_hook, stack_function_hook,
+)
 from ._arange import arange_function_hook, linspace_hook
 from ._einsum import einsum_function_hook
 from ._linalg import (

@@ -15,8 +15,8 @@ from mypy.types import AnyType, Type, get_proper_type
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _quiet_type, _swallowed
 from ._types import _has_unpack, _parts_or_unpack, _scalar_union_members, _union_members, _union_results
 from ._reshape import _movable_parts
-from ._matmul import _matmul_result, _matmul_unpack_dims, _operand_parts
-from ._broadcast import _inplace_check, _merge_shape_lists
+from ._matmul import _contraction_parts, _matmul_result
+from ._broadcast import _inplace_check
 from ._index_sources import _augmented_target
 
 
@@ -61,16 +61,14 @@ def _shape_clash(left: Type, right: Type, matmul: bool) -> str | None:
     """
     from numty_plugin import _broadcast_result
     if matmul:
-        parts_a, parts_b = _operand_parts(left, right)
-        if parts_a is not None and parts_b is not None:
-            return _matmul_result(list(parts_a[0]), list(parts_b[0]), None)[1]
-        return _matmul_unpack_dims(left, right)[1]
+        parts_a, parts_b = _contraction_parts(left, right)
+        if parts_a is None or parts_b is None:
+            return None
+        return _matmul_result(list(parts_a[0]), list(parts_b[0]), None)[1]
     a = _parts_or_unpack(left) or _movable_parts(left)
     b = _parts_or_unpack(right) or _movable_parts(right)
     if a is None or b is None:
         return None
-    if _has_unpack(a[0]) or _has_unpack(b[0]):
-        return _merge_shape_lists(list(a[0]), list(b[0]))[1]
     return _broadcast_result(list(a[0]), list(b[0]), None)[1]
 
 
