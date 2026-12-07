@@ -954,8 +954,8 @@ def test_legacy_rand_takes_named_sizes() -> None:
     assert f"numpy.ndarray[tuple[N, M], {f64}" in got[15], result.stdout
     assert f"numpy.ndarray[tuple[N, Literal[3]], {f64}" in got[16], result.stdout
     assert f"numpy.ndarray[tuple[M, N], {f64}" in got[17], result.stdout
-    # A plain `int` size keeps the stubs' answer, as a sampler's size= does.
-    assert f"numpy.ndarray[tuple[Any, ...], {f64}" in got[18], result.stdout
+    # A plain `int` size is an `int` axis, as a sampler's size= gives (issue 412).
+    assert f"numpy.ndarray[tuple[N, int], {f64}" in got[18], result.stdout
     errors = _errors_by_line(result)
     assert "[return-value]" in errors[19][0], result.stdout
     assert _run_fixture("legacy_rand_names.py") == ["(2, 3) (4, 3)"]
@@ -2306,10 +2306,9 @@ def test_mixed_builders_keep_literals() -> None:
         mixed3,  # empty
         mixed3,  # full
         '"numpy.ndarray[tuple[int, Literal[4]], numpy.dtype[numpy.float64]]"',
-        # A sampler's mixed size= stays with the stubs: its answer is
-        # final, so a literal there could not be rebound to (n, d).
-        '"numpy.ndarray[tuple[Any, ...], numpy.dtype[numpy.float64]]"',
-        '"numpy.ndarray[tuple[Any, ...], numpy.dtype[numpy.signedinteger[_64Bit]]]"',
+        # A sampler's mixed size= keeps its literals too (issue 412).
+        mixed3,
+        '"numpy.ndarray[tuple[int, Literal[3]], numpy.dtype[numpy.signedinteger[_64Bit]]]"',
         # A dim read from .shape stays symbolic (this crashed before).
         '"numpy.ndarray[tuple[N, Literal[3]], numpy.dtype[numpy.float64]]"',
         # nothing provable: the stubs' answer
@@ -3932,7 +3931,7 @@ def test_module_random_samplers_solve_as_randomstate() -> None:
         19: f'"{_ND}[tuple[K], {i64}]"',
         20: f'"{_ND}[tuple[N, K], {_F64}]"',
         21: f'"{_ND}[tuple[N], {intp}]"',
-        22: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        22: f'"{_ND}[tuple[int, Literal[3]], {_F64}]"',
         23: '"float"',
     }, result.stdout
     errors = _errors_by_line(result)
@@ -3973,12 +3972,45 @@ def test_randint_solves_its_size() -> None:
     assert got[17] == f'"{_ND}[tuple[N], {i8}]"', result.stdout
     assert got[18] == f'"{_ND}[tuple[N], {intp}]"', result.stdout
     assert got[19] == '"int"', result.stdout
-    # A size= with a plain `int` stays with the stubs, as for the others.
-    assert got[20].startswith(f'"{_ND}[tuple[Any, ...]'), result.stdout
+    # A size= with a plain `int` has an `int` axis, as for the others (issue 412).
+    assert got[20] == f'"{_ND}[tuple[int, Literal[3]], {intp}]"', result.stdout
     errors = _errors_by_line(result)
     assert list(errors) == [21], result.stdout
     assert "randint parameters cannot broadcast" in errors[21][0], result.stdout
     assert _run_fixture("randint_sizes.py") == ["(4, 3) (3,)"]
+
+
+def test_sampler_int_size_member_is_an_int_axis() -> None:
+    # Issue 412: a size with a plain `int` member kept the stubs'
+    # `(Any, ...)`. It is an `int` axis there now, as np.zeros((m, t))
+    # gives, for size= and the positional forms, on RandomState and
+    # Generator. As the value of a name or attribute bound again it keeps
+    # the stubs' answer, so the rebindings at 35 and 44 stay accepted.
+    result = run_mypy(FIXTURES / "sampler_int_size.py")
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]"
+    m_int = f'"{_ND}[tuple[M, int], {_F64}]"'
+    int_m = f'"{_ND}[tuple[int, M], {_F64}]"'
+    assert reveals_by_line(result) == {
+        18: m_int,
+        19: m_int,
+        20: int_m,
+        21: m_int,
+        22: m_int,
+        23: f'"{_ND}[tuple[M, int], {intp}]"',
+        24: f'"{_ND}[tuple[M, int, Literal[4]], {_F64}]"',
+        25: m_int,
+        26: int_m,
+        27: f'"{_ND}[tuple[M, int], {i64}]"',
+        28: f'"{_ND}[tuple[M, int, Literal[3]], {_F64}]"',
+        29: m_int,
+        # No size among the members: the stubs' answer.
+        30: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [52], result.stdout
+    assert "[return-value]" in errors[52][0], result.stdout
+    assert _run_fixture("sampler_int_size.py") == ["(2, 5, 4) (2, 5) (2, 3) (2, 3)"]
 
 
 def test_window_functions_are_m_long() -> None:

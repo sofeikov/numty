@@ -744,7 +744,14 @@ module functions bound to the global `RandomState` (`np.random.normal`,
 `np.random.choice`, ...), solve from `size=` (`RandomState.random_sample`,
 `np.random.sample` and `np.random.ranf` as `Generator.random`); the integer
 samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
-`negative_binomial`, `zipf`, `logseries`, and `RandomState.randint`) keep the stubs' dtype. With no `size=`, a sampler
+`negative_binomial`, `zipf`, `logseries`, and `RandomState.randint`) keep the stubs' dtype. A plain `int`
+member of `size=` next to a size is an `int` axis there: `size=(m, t)`
+with `m: M`, `t: int` is `(M, int)`, as `np.zeros((m, t))` is. As the
+whole value of a name, attribute or global bound more than once (`x =
+rng.standard_normal((n, 3, 4))`, then `x = rng.standard_normal((n, d,
+4))`), such a draw keeps the stubs' `tuple[Any, ...]`, since mypy types
+the name from its first binding; a `size=` of plain `int`s alone keeps it
+too. With no `size=`, a sampler
 draws one value per element of its parameters' broadcast shape
 (`rng.normal(mu, 1.0)` with `mu: F64[K]` is `(K,)`); parameters that
 cannot broadcast are an error. `dirichlet`, `multinomial` and
@@ -755,8 +762,9 @@ size; an `alpha` or `mean` that is not 1-D is an error, and so are
 `randn(...)` (module and `RandomState`) take each positional as a size,
 as `np.zeros` does: `rs.rand(n, m)` with `n: N`, `m: M` is `(N, M)`, and
 a starred shape spreads its sizes (`np.random.randn(*x.shape)` is `x`'s
-shape); a plain `int` size, or a star of a tuple of unknown length, keeps
-the stubs' answer, as in `size=`. The
+shape); a plain `int` size next to a size is an `int` axis, as in
+`size=`, while plain `int` sizes alone, or a star of a tuple of unknown
+length, keep the stubs' answer. The
 `permutation` method (and `np.random.permutation`) reads a scalar count
 the same way: `rng.permutation(n)` is `(N,)` int64, and
 `rng.permutation(x.shape[1])` is the size of that axis. `rng.permuted(x,

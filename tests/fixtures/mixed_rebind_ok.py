@@ -648,8 +648,9 @@ def no_literal_axis(n: int, d: int, x0: npt.NDArray[np.float64]) -> list[Shape]:
 
     A 1-D source has no literal axis for a plain `int` size to line up
     with, so the size is unknown; a sampler's mixed size= keeps the
-    stubs' answer; np.transpose of an unknown shape stays unknown rather
-    than taking the assignment's shape and reversing it.
+    stubs' answer as the value of a name bound again; np.transpose of an
+    unknown shape stays unknown rather than taking the assignment's shape
+    and reversing it.
     """
     rng = np.random.default_rng(0)
     x = np.zeros((n, 3))
