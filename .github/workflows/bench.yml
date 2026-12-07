@@ -1,0 +1,166 @@
+name: Bug-hunt bench
+
+# On demand only, never on push or pull_request: scores the bug-hunt areas
+# (bench/hunt) statically on the ref the run is dispatched on and on a base
+# ref, one job per area, then writes the mutants whose result changed to
+# the job summary. See bench/hunt/README.md.
+#
+#   gh workflow run bench.yml --ref my-branch
+#   gh workflow run bench.yml --ref my-branch -f areas="filterpy statsmodels/var" -f ref=main
+on:
+  workflow_dispatch:
+    inputs:
+      areas:
+        description: "Areas under bench/hunt, space-separated: a target (filterpy) or one area (filterpy/kalman). Empty: all."
+        required: false
+        default: ""
+        type: string
+      ref:
+        description: "Branch, tag or commit to compare against"
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: list areas, resolve base
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.areas.outputs.matrix }}
+      base: ${{ steps.base.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: base
+        name: Resolve the base ref to a commit
+        # Once, so every area job checks out the same commit even if the
+        # branch moves during the run.
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          sha=$(git rev-parse --verify --quiet "origin/$REF^{commit}" || git rev-parse --verify "$REF^{commit}")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - id: areas
+        name: List the areas
+        env:
+          AREAS: ${{ inputs.areas }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+          from pathlib import Path
+
+          root = Path("bench/hunt")
+          every = sorted(p.parent.relative_to(root).as_posix() for p in root.glob("*/*/clean.py"))
+          picked = []
+          for want in os.environ["AREAS"].replace(",", " ").split() or [""]:
+              want = want.strip("/").removeprefix("bench/hunt/")
+              hits = [a for a in every if not want or a == want or a.startswith(want + "/")]
+              if not hits:
+                  sys.exit(f"no area matches {want!r}; the areas are: {' '.join(every)}")
+              picked += [a for a in hits if a not in picked]
+          include = [{"area": a, "name": a.replace("/", "-")} for a in picked]
+          print("matrix=" + json.dumps({"include": include}))
+          EOF
+
+  score:
+    name: score ${{ matrix.area }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: head
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.base }}
+          path: base
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - name: Score the area on both refs
+        # Each checkout runs with its own environment, so with its own numty.
+        # The two run side by side; an area missing on a ref gives no output.
+        env:
+          AREA: ${{ matrix.area }}
+          NAME: ${{ matrix.name }}
+        run: |
+          mkdir -p out
+          score() {
+            if [ ! -f "$1/bench/hunt/$AREA/clean.py" ]; then
+              echo "$AREA is not on the $1 ref"
+              return 0
+            fi
+            (cd "$1" && uv run python bench/hunt/score.py --static-only "bench/hunt/$AREA") > "out/$1-$NAME.txt"
+          }
+          score head & head_pid=$!
+          score base & base_pid=$!
+          status=0
+          wait $head_pid || status=1
+          wait $base_pid || status=1
+          cat out/*.txt
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: hunt-${{ matrix.name }}
+          path: out/
+          if-no-files-found: warn
+
+  diff:
+    name: per-mutant diff
+    needs: [plan, score]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: bench/hunt/compare.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hunt-*
+          path: out
+          merge-multiple: true
+      - name: Diff per mutant
+        env:
+          REF: ${{ inputs.ref }}
+          BASE_SHA: ${{ needs.plan.outputs.base }}
+          SCORE_RESULT: ${{ needs.score.result }}
+        run: |
+          shopt -s nullglob
+          cat /dev/null out/base-*.txt > base.txt
+          cat /dev/null out/head-*.txt > head.txt
+          python bench/hunt/compare.py base.txt head.txt | tee diff.txt
+          {
+            echo "### Bug-hunt bench: \`$REF\` (${BASE_SHA:0:7}) to \`$GITHUB_REF_NAME\` (${GITHUB_SHA:0:7})"
+            echo
+            if [ "$SCORE_RESULT" != success ]; then
+              echo "Some area jobs did not succeed ($SCORE_RESULT); their areas are missing below."
+              echo
+            fi
+            echo '```text'
+            cat diff.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-diff
+          path: |
+            base.txt
+            head.txt
+            diff.txt

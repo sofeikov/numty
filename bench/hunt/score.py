@@ -15,6 +15,12 @@ Usage::
 
     python bench/hunt/score.py bench/hunt/filterpy/kalman [more areas...]
     python bench/hunt/score.py --static-only AREA      # skip the runtime part
+    python bench/hunt/score.py --jobs 4 AREA...        # 4 areas at once (default: CPU count)
+
+Areas are scored in parallel, one process each, and printed in the order
+given, so two runs diff line for line (``compare.py`` diffs them per
+mutant). Arguments without a ``clean.py`` (such as ``_results/*.txt``
+from ``bench/hunt/*/*``) are skipped.
 
 For each area it writes ``score.json`` and prints a summary. A mutant is
 *caught* in a mode when mypy reports an error on it in that mode that the
@@ -34,6 +40,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import traceback
+from concurrent.futures import Future, ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -213,21 +223,76 @@ def score(area: Path, static_only: bool, timeout: float) -> dict:
     return result
 
 
+def report(area: Path, r: dict) -> str:
+    """The lines printed for one area: its summary, then one line per mutant."""
+    s = r["summary"]
+    lines = [f"{area}: clean errors {s['clean_errors']}; real bugs {s['real_bugs']}/{s['mutants']} mutants; "
+             f"caught default {s['caught_default']}, +names {s['caught_names_extra']}; "
+             f"silent {s['silent']} (caught {s['silent_caught_any']})"]
+    for rec in r["mutants"]:
+        flag = "D" if rec["default"]["caught"] else ("N" if rec["names"]["caught"] else "-")
+        lines.append(f"  [{flag}] {rec.get('runtime', '?'):7} {rec['file']}: {rec['desc']}")
+    return "\n".join(lines)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("areas", nargs="+", type=Path)
     ap.add_argument("--static-only", action="store_true")
     ap.add_argument("--timeout", type=float, default=120)
+    ap.add_argument("--jobs", "-j", type=int, default=os.process_cpu_count() or 1,
+                    help="areas scored at once, one process each (default: the CPU count)")
     a = ap.parse_args()
+    areas: list[Path] = []
     for area in a.areas:
-        r = score(area.resolve(), a.static_only, a.timeout)
-        s = r["summary"]
-        print(f"{area}: clean errors {s['clean_errors']}; real bugs {s['real_bugs']}/{s['mutants']} mutants; "
-              f"caught default {s['caught_default']}, +names {s['caught_names_extra']}; "
-              f"silent {s['silent']} (caught {s['silent_caught_any']})")
-        for rec in r["mutants"]:
-            flag = "D" if rec["default"]["caught"] else ("N" if rec["names"]["caught"] else "-")
-            print(f"  [{flag}] {rec.get('runtime', '?'):7} {rec['file']}: {rec['desc']}")
+        if (area / "clean.py").is_file():
+            areas.append(area)
+        elif area.exists():
+            print(f"skip {area}: no clean.py", file=sys.stderr)
+        else:
+            ap.error(f"{area} does not exist")
+    if not areas:
+        ap.error("no areas to score")
+
+    start = time.monotonic()
+    failed: list[Path] = []
+
+    def show(area: Path, get) -> None:
+        try:
+            print(report(area, get()), flush=True)
+        except Exception:
+            failed.append(area)
+            print(f"{area}: scoring failed", file=sys.stderr)
+            traceback.print_exc()
+
+    if a.jobs <= 1 or len(areas) == 1:
+        for area in areas:
+            show(area, partial(score, area.resolve(), a.static_only, a.timeout))
+    else:
+        done = 0
+
+        def progress(area: Path, fut: Future) -> None:
+            nonlocal done
+            if fut.cancelled():
+                return
+            done += 1
+            state = "failed" if fut.exception() else "done"
+            print(f"[{done}/{len(areas)} {time.monotonic() - start:.0f}s] {state} {area}", file=sys.stderr, flush=True)
+
+        pool = ProcessPoolExecutor(max_workers=min(a.jobs, len(areas)))
+        try:
+            futures = [pool.submit(score, area.resolve(), a.static_only, a.timeout) for area in areas]
+            for area, fut in zip(areas, futures):
+                fut.add_done_callback(partial(progress, area))
+            # Printed in the order given, each area as soon as it and those before it are done.
+            for area, fut in zip(areas, futures):
+                show(area, fut.result)
+        finally:
+            # On Ctrl-C, drop the areas not started yet instead of waiting for them.
+            pool.shutdown(cancel_futures=True)
+    print(f"{len(areas) - len(failed)} areas scored in {time.monotonic() - start:.0f}s", file=sys.stderr)
+    if failed:
+        sys.exit(f"failed: {' '.join(map(str, failed))}")
 
 
 if __name__ == "__main__":

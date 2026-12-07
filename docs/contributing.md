@@ -86,6 +86,10 @@ uv pip install --reinstall ../shaperules/dist/shaperules-*.whl
 - [bench/](https://github.com/sofeikov/numty/tree/main/bench) — realistic benchmark (MLP training,
   math library, 17 of 18 seeded mistakes caught), with its own scorecard in
   [bench/README.md](https://github.com/sofeikov/numty/tree/main/bench/README.md).
+- [bench/hunt/](https://github.com/sofeikov/numty/tree/main/bench/hunt) — the bug-hunt bench: code
+  extracted from six libraries with 674 seeded shape bugs. It is scored on demand, locally with
+  `score.py --jobs N` or with the `Bug-hunt bench` workflow, and is not part of CI; see
+  [bench/hunt/README.md](https://github.com/sofeikov/numty/tree/main/bench/hunt/README.md).
 - [tests/test_runtime.py](https://github.com/sofeikov/numty/tree/main/tests/test_runtime.py) —
   shapes, values, narrowing accept/reject (also under `python -O`),
   `isinstance` against heads.
