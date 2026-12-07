@@ -418,6 +418,9 @@ def _numpy_function_hooks() -> dict[str, Callable[[FunctionContext], Type]]:
         "numpy.random.mtrand": {
             "rand": legacy_rand_hook,
             "randn": legacy_rand_hook,
+            # np.random.sample and ranf are random_sample by other names.
+            "sample": partial(rng_method_hook, op="random_sample"),
+            "ranf": partial(rng_method_hook, op="random_sample"),
             # np.random.normal & co are the global RandomState's methods
             # (`integers` and `permuted` are Generator's alone).
             **{op: partial(rng_method_hook, op=op) for op in sorted(RNG_METHODS - {"integers", "permuted"})},

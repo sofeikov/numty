@@ -741,7 +741,8 @@ with a `c` of more than one dimension, and an `x` that is not an array,
 keep the stubs' answer; a `c` with no coefficients is an error.
 `Generator` and `RandomState` random methods, and the
 module functions bound to the global `RandomState` (`np.random.normal`,
-`np.random.choice`, ...), solve from `size=`; the integer
+`np.random.choice`, ...), solve from `size=` (`RandomState.random_sample`,
+`np.random.sample` and `np.random.ranf` as `Generator.random`); the integer
 samplers (`poisson`, `binomial`, `geometric`, `hypergeometric`,
 `negative_binomial`, `zipf`, `logseries`, and `RandomState.randint`) keep the stubs' dtype. With no `size=`, a sampler
 draws one value per element of its parameters' broadcast shape

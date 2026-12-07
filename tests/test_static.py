@@ -3941,6 +3941,26 @@ def test_module_random_samplers_solve_as_randomstate() -> None:
     assert _run_fixture("module_random_samplers.py") == ["(4, 3) (3,)"]
 
 
+def test_random_sample_solves_its_size() -> None:
+    # Issue 412 (hmmlearn hunt): RandomState.random_sample was not among
+    # the samplers, so `rs.random_sample((k, m))` was `(Any, ...)` and a
+    # transposed draw was silent. np.random.sample and ranf are the same
+    # method.
+    result = run_mypy(FIXTURES / "random_sample_sizes.py")
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[K, M], {_F64}]"',
+        15: f'"{_ND}[tuple[K, Literal[3]], {_F64}]"',
+        16: f'"{_ND}[tuple[K, M], {_F64}]"',
+        17: f'"{_ND}[tuple[K], {_F64}]"',
+        18: f'"{_ND}[tuple[M, K], {_F64}]"',
+        19: '"float"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert list(errors) == [20], result.stdout
+    assert "[return-value]" in errors[20][0], result.stdout
+    assert _run_fixture("random_sample_sizes.py") == ["(2, 3) (4,) (3, 2)"]
+
+
 def test_randint_solves_its_size() -> None:
     # randint was not among the samplers (`(Any, ...) | Any`): it is now
     # one of the integer samplers, which keep the stubs' dtype.

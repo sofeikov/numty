@@ -28,7 +28,8 @@ from ._linalg import _kind_of
 from ._reductions import _display_operand
 
 
-RNG_FLOAT_OPS = frozenset({"normal", "random", "standard_normal", "uniform"})
+# random_sample is RandomState.random (np.random.sample and ranf name it too).
+RNG_FLOAT_OPS = frozenset({"normal", "random", "random_sample", "standard_normal", "uniform"})
 # Samplers whose result is `size` in float64 once a size is given: the
 # parameters only have to broadcast to it (issue 412).
 RNG_SIZED_FLOAT_OPS = frozenset({
