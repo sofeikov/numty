@@ -7127,6 +7127,36 @@ def test_slice_lengths_come_from_shaperules() -> None:
     assert _run_fixture("slice_lengths_ok.py") == ["lengths hold"]
 
 
+def test_one_element_slice_of_a_named_axis_is_one() -> None:
+    # Issue 406: `K[-1:, :]` of `(n, n)` was `(?U, n)`, as `[:1]` and
+    # `[0:1]` were, while `[1:]` is `N-1`, which takes `N >= 1` already.
+    # On that reading the three are 1; other literal bounds keep the
+    # unknown, and so does an axis of unknown size (a mask's count).
+    result = run_mypy(FIXTURES / "one_element_slices.py")
+    got = {
+        line: note.split("numpy.ndarray[")[1].split(", numpy.dtype")[0]
+        for line, note in reveals_by_line(result).items()
+    }
+    assert got == {
+        13: "tuple[Literal[1], K]",
+        14: "tuple[Literal[1], K]",
+        15: "tuple[Literal[1], K]",
+        16: "tuple[Literal[1], K]",
+        17: "tuple[N, Literal[1]]",
+        18: "tuple[N, Literal[1]]",
+        19: "tuple[N, Literal[1]]",
+        20: "tuple[Literal[1]]",
+        21: "tuple[?U@21, K]",
+        22: "tuple[N, ?U@22]",
+        23: "tuple[?U@23]",
+        24: "tuple[?U@24b]",
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [28], errors
+    assert errors[28][0].endswith("[return-value]"), errors
+    assert _run_fixture("one_element_slices.py") == ["one element"]
+
+
 def test_three_arrays_promote_together() -> None:
     # numpy promotes the items of a join all at once. A fold over pairs is
     # wider for some mixes and depends on the order: int8 with uint8 is
