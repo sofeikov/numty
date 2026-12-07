@@ -5,7 +5,7 @@
  """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
  
  Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
-@@ -743,7 +744,7 @@
+@@ -741,7 +742,7 @@
          D_Kinv = np.linalg.pinv(D_K)
  
          sigxsig = np.kron(self.sigma_u, self.sigma_u)

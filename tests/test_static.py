@@ -12355,3 +12355,34 @@ def test_size_test_that_does_not_hold_keeps_the_report() -> None:
     for line, messages in errors.items():
         code = "[return-value]" if line == 71 else "[numty-names]"
         assert all(code in message for message in messages), result.stdout
+
+
+def test_ndim_test_narrows_a_union_of_ranks() -> None:
+    # Issues 354, 414: `x.ndim == c` and `x.ndim != c` narrow a union of
+    # arrays of several ranks (as mypy narrows a tagged union): in an
+    # if/else, after an assert or an early exit, in a ternary, and for a
+    # numpy scalar member (rank 0). `len(x.shape) == c` narrows by the
+    # length of the shape tuple. A local holding `x.ndim` stays `int`.
+    # An array of unknown rank stays in every branch, and so does a
+    # member that mypy finds overlaps it.
+    result = run_mypy(FIXTURES / "ndim_narrowing_ok.py")
+    assert result.returncode == 0, result.stdout
+    both = f'"{_ND}[tuple[N], {_F64}] | {_ND}[Any, {_F64}]"'
+    assert reveals_by_line(result) == {59: both, 61: both}, result.stdout
+
+
+def test_ndim_test_that_does_not_narrow_keeps_the_report() -> None:
+    # Issues 354, 414: a lift in the wrong place, or in the wrong branch,
+    # is checked against the one member the branch has. An ordering test
+    # (`x.ndim < 2`), a test on a local holding `x.ndim`, a test on
+    # another name, and a name bound again after the test do not narrow.
+    # A test against a rank a non-union array does not have leaves the
+    # branch checked. A parameter lifted in place keeps its declared
+    # union: the assignment is refused.
+    result = run_mypy(FIXTURES / "bad_ndim_narrowing.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [14, 20, 21, 27, 34, 40, 47, 52, 58, 59], result.stdout
+    codes = {52: "[numty-axis]", 58: "[assignment]"}
+    for line, messages in errors.items():
+        assert all(codes.get(line, "[return-value]") in message for message in messages), result.stdout
+

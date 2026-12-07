@@ -104,7 +104,7 @@ from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with
 from ._types import shape_attribute_hook
 from ._returns import _holder_key, _return_sig_for_dynamic
 from ._unknowns import _fresh_own_size
-from ._sequences import len_function_hook, rows_function_hook, size_attribute_hook
+from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
 from ._frames import POLARS_FRAME_TO_NUMPY, POLARS_SERIES_TO_NUMPY, frame_to_numpy_hook
 from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hook
 from ._aliases import masked_function_hook, masked_method_hook
@@ -939,6 +939,8 @@ class NumtyPlugin(Plugin):
             return shape_attribute_hook
         if fullname == "numpy.ndarray.size":
             return size_attribute_hook
+        if fullname == "numpy.ndarray.ndim":
+            return ndim_attribute_hook
         # T lives on the shared _ArrayOrScalarCommon base in the stubs.
         if fullname == "numpy._ArrayOrScalarCommon.T":
             return t_attribute_hook

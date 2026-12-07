@@ -476,11 +476,9 @@ class VARProcess(Generic[k_ar, neqs]):
         if self.k_trend > 0:
             assert coefs_exog is not None
             if coefs_exog.ndim == 2:
-                # NUMTY: no narrowing on .ndim: the 1-D member is indexed too
-                self.intercept = coefs_exog[:, 0]  # type: ignore[index, numty-axis]
+                self.intercept = coefs_exog[:, 0]
             else:
-                # NUMTY: no narrowing on .ndim: the 2-D member is assigned too
-                self.intercept = coefs_exog  # type: ignore[assignment]
+                self.intercept = coefs_exog
         else:
             self.intercept = np.zeros(self.neqs)
 

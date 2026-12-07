@@ -336,6 +336,15 @@ quiet, where it is approximate, and what to write instead.
 
 ## Unions and unpacking
 
+- A test on `.ndim` narrows a union of ranks only as `x.ndim == c` or
+    `x.ndim != c` (and `len(x.shape) == c`), where mypy narrows
+    ([#354](https://github.com/sofeikov/numty/issues/354), see
+    [Unions](../guide/unions.md#narrowing-on-ndim)). Ordering tests
+    (`x.ndim < 2`), `np.ndim(x)`, and a local holding the rank do not
+    narrow. A parameter lifted in place (`x = x[np.newaxis, :]`) keeps
+    its declared union, so the assignment is refused and the lift is not
+    checked. `np.atleast_1d/2d/3d` of a union or of a list of arrays keep
+    the stubs' answer.
 - Union-typed array inputs (`(N, K, M) | (N, 1, M)`) distribute per
     member: each member solves with the full solver and the results
     union. Members pair index-wise (exact for co-derived unions);

@@ -5,7 +5,7 @@
  """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
  
  Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
-@@ -689,7 +690,7 @@
+@@ -687,7 +688,7 @@
      @cached_property
      def resid(self) -> F64["n_totobs-k_ar", neqs]:
          # NUMTY: endog[k_ar:] is ?U, not n_totobs-k_ar (slice start of a size type)

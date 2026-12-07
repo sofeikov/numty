@@ -5,7 +5,7 @@
  """VAR(p) estimation, MA representation, forecasts and ACF from statsmodels.
  
  Extracted from statsmodels v0.15.0 (commit 278ff99), numpy only:
-@@ -661,7 +662,7 @@
+@@ -659,7 +660,7 @@
          # Need to transpose each coefficient matrix
          coefs = lagged.swapaxes(1, 2).copy()
  

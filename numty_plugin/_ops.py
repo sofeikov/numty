@@ -1744,9 +1744,13 @@ def _atleast_lift(ctx: FunctionContext, tp: Type, rank: int) -> Type:
 def atleast_function_hook(ctx: FunctionContext, rank: int) -> Type:
     """np.atleast_1d/2d/3d of one array operand.
 
-    A union of arrays keeps the stubs' answer: code that lifts one
-    (`num = np.atleast_2d(b)` with `b: F64[N] | F64[R, N]`) narrows on
-    `.ndim` afterwards, which numty does not follow (issue 354).
+    A union of arrays keeps the stubs' answer (issue 354). A test on
+    `.ndim` narrows a union now, but code that lifts one (`num =
+    np.atleast_2d(b)` with `b: F64[N] | F64[R, N]`) relies on tests
+    numty does not read: the lifted union assigned before the test, an
+    ordering test (`if z.ndim > 1:`), or `(n, 1)` against a declared
+    `(n, n_inputs)` that holds because `n_inputs` is 1 for 1-D input
+    (scipy.signal's lti_conversion and ltisys in the bench).
     """
     pairs = _all_positionals(ctx)
     if len(pairs) != 1:

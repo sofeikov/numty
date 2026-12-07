@@ -57,13 +57,11 @@ k_ar=2, n_totobs=60, steps=5, k_exog_user=2.
 | 174 | return-value | `column_stack([trendarr (int,int), x (n,m)])` gives `(?U, ?U)`; n lost | f07 (+ f16: vander/arange with dtype= give int rows) |
 | 296 | return-value | `np.array([... for i in range(p)])` has p items; numty mints `?U` | f06 |
 | 402 | arg-type | `np.sqrt(_forecast_vars(steps, ...))` rows become `Any`, then `?U` after broadcasting with `(n_steps, neqs)` | f02 |
-| 480 | index, numty-axis | no narrowing on `.ndim == 2` for a union of 2-D and 1-D | f08 |
-| 483 | assignment | same, the else branch | f08 |
-| 572 | numty-bail | `column_stack` over `list[F64[S] \| Integer[S] \| F64[S, X]]` bails | f05 |
-| 618 | arg-type | as 402, method form | f02 |
-| 692 | return-value | `endog[self.k_ar:]` is `(?U, neqs)`; with a size-TypeVar start the result is `?U` too | f01 |
-| 949 | assignment | rebinding `z` from one `?U`-rowed array to another of the same rank is refused | f04 |
-| 980 | return-value | `VARResults(...)` built from `endog[offset:]` is `VARResults[-?offset+n_totobs, ...]`, refused against `VARResults[int, ...]` | f03 (variant of #224). A `covariant=True` TypeVar for the class parameter makes it pass (f03b), kept as ignore since plain mypy accepts the invariant form via return-context inference |
+| 570 | numty-bail | `column_stack` over `list[F64[S] \| Integer[S] \| F64[S, X]]` bails | f05 |
+| 616 | arg-type | as 402, method form | f02 |
+| 690 | return-value | `endog[self.k_ar:]` is `(?U, neqs)`; with a size-TypeVar start the result is `?U` too | f01 |
+| 947 | assignment | rebinding `z` from one `?U`-rowed array to another of the same rank is refused | f04 |
+| 978 | return-value | `VARResults(...)` built from `endog[offset:]` is `VARResults[-?offset+n_totobs, ...]`, refused against `VARResults[int, ...]` | f03 (variant of #224). A `covariant=True` TypeVar for the class parameter makes it pass (f03b), kept as ignore since plain mypy accepts the invariant form via return-context inference |
 
 ## Imprecision probes (scratch probe/reveal.py)
 
