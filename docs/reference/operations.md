@@ -102,8 +102,13 @@ unknowns: two block rows of `int` heights are `?U+?U'` tall (issue 405).
 ## Reshape
 
 Conserves the total with symbolic sizes and infers `-1`
-(`(N, 10, 2)` to `(N, 20)` is fine, `(N, 10, 2)` to `(N, 21)` errors,
-`(N, 10)` to `(M, 10)` bails). Over `*Ts` the spelled target is the
+(`(N, 10, 2)` to `(N, 20)` is fine, `(N, 10, 2)` to `(N, 21)` errors).
+A target with no `-1` whose total is not proven different from the
+input's is the result, since numpy returns that shape or raises:
+`(N, 10)` to `(M, 10)` is `(M, 10)`, `(B, N, M)` to `(N, M)` or to
+`mean.shape[::-1]` of an `(N, M)` mean is `(N, M)` or `(M, N)`, and
+`(N, N)` to `(1, 1)` is `(1, 1)` (issue 413). A total that never
+matches (`(N+1, M)` or `(2*N, M)` to `(N, M)`) is an error. Over `*Ts` the spelled target is the
 whole new shape (`(*Ts, 2, 3)` to `(6,)`; a `-1` that would absorb
 `*Ts`, or a total no `*Ts` can absorb, bails or errors respectively).
 A target spelled in literals and names, with no `-1`, is the result
@@ -130,7 +135,10 @@ annotation can spell its reversal), `squeeze`, `expand_dims`; bad
 permutations, repeated axes and non-1 squeeze axes error.
 `np.transpose` of a list or tuple display of arrays of one shape
 transposes the array numpy makes of it: `np.transpose([xs, ys])` of two
-`(N,)` arrays is `(N, 2)` (`tests/fixtures/transpose_list_display.py`). `squeeze`
+`(N,)` arrays is `(N, 2)` (`tests/fixtures/transpose_list_display.py`).
+A `list[...]` of arrays held in a variable is read as `np.array` reads
+it: `np.transpose(rows)` of `list[F64[N]]` is `(N, ?U)`, as
+`np.array(rows).T` is (`tests/fixtures/transpose_list_of_arrays.py`). `squeeze`
 without `axis=` drops the literal 1s and keeps the names (a size name
 is taken not to be 1, as for `np.cov`): `(n, 1)` is `(n,)`. An `int` or
 unknown axis may be 1, so the rank is open there: `ndarray[tuple[Any,
@@ -332,6 +340,8 @@ among several as alone),
 is not a Python float keeps the stubs' answer; a 0-d `p` and an axis
 out of range are errors), `i0` keeps the shape (float
 dtypes stay, integer and bool input gives float64, as for `sinc`),
+`real_if_close` keeps the shape (a real input keeps its dtype; a complex
+input's dtype is left open, since numpy picks it from the values),
 `convolve`/`correlate`
 compute full/valid/same lengths (empty operands error). The fft family tracks complex dtypes — `rfft` halves (`N//2+1`),
 `ihfft` has `rfft`'s shape and dtype and `hfft` `irfft`'s (`n`, or
@@ -376,11 +386,12 @@ of `(N, K)` is `(N, K+1)`, values of shape `(2, 4)` on axis 0 add two
 rows, and values whose other axes are neither 1 nor the array's are an
 error; a list of indices gives `?U`; for either, a literal index out of
 range of a literal size is an error, the end itself allowed for
-`insert`), `split` returns a list of equal parts (`?U` for
-uneven index splits), and `vsplit`, `hsplit` and `dsplit` split along
-axis 0, 1 (0 for a vector) and 2, from rank 2, 1 and 3 (a lower rank is
-an error); negative counts and uneven divisions
-error. `np.packbits(b, axis=1)` of `(N, K)` is `(N, (K+7)//8)` uint8, the
+`insert`), `split` into a number of sections returns a list of equal
+parts (`N//3`; `?U` for a count that is not a literal), a split at
+indices has `int` on the split axis (each piece has its own size), and
+`vsplit`, `hsplit` and `dsplit` split along axis 0, 1 (0 for a vector)
+and 2, from rank 2, 1 and 3 (a lower rank is an error); negative counts
+and uneven divisions error. `np.packbits(b, axis=1)` of `(N, K)` is `(N, (K+7)//8)` uint8, the
 size `b[:, ::8]` has, and `np.unpackbits(u, axis=1)` is `(N, 8*K)`, or
 `count` bits (`count=-3` drops three: `8*K-3`; `count=b.shape[1]` is
 `K`). Without `axis` both flatten first. Other dtypes than numpy takes
@@ -452,8 +463,12 @@ of `D` 1-D arrays); the edges are a list, so its item has one length only
 when every count is the same. Arrays of edges keep the stubs' answer.
 An `x` or `y` that is not 1-D, a sample array of 3 or more dimensions,
 and a display holding an array of 2 or more are errors, as numpy raises
-for them (`tests/fixtures/bad_histogram_rank.py`). `split` and `array_split` at a 1-D array of positions
-return a list of pieces with a `?U` size on the axis. `bincount(x,
+for them (`tests/fixtures/bad_histogram_rank.py`). `split` and `array_split` at a 1-D array of positions,
+or at a list or tuple of literal positions, return a list of pieces with
+`int` on the split axis: `np.split(X, np.cumsum(lengths))` of `(N, M)` is
+`list[ndarray[(int, M)]]`, which a `list[F64[int, M]]` annotation takes.
+The pieces have different sizes, so they share no `?U`: `a + b` of two
+of them is not taken as equal sizes. `bincount(x,
 weights=w)` needs one weight per entry of `x`: provably different
 lengths are an error, two different names a `[numty-names]` report.
 An `x` or `weights` of a known rank other than 1 and a negative literal
@@ -583,6 +598,9 @@ array of the same shape.
 
 `np.add.at(a, idx, b)` is checked as the write `a[idx] += b`: the index
 is solved against `a`, and `b` has to broadcast into the selection.
+The same holds for `.at` of the other two-input ufuncs (`np.subtract.at`,
+`np.multiply.at`, `np.maximum.at`, ...). The one-input form
+(`np.negative.at(a, idx)`) checks the index only.
 
 `reduce` drops the axis, `accumulate` keeps the shape, `outer` joins the
 two shapes, and `reduceat` has one entry per index, whatever kind of size
@@ -634,7 +652,9 @@ across all operands, `linalg.solve` maps ints to `float64` and rejects
 `float16`, `np.angle` is `arctan2(0, z)` (`angle(int8)` is `float16`,
 `angle(bool)` is `float64`, `angle(complex64)` is `float32`), and
 reductions keep NumPy dtypes (`sum` of ints is `int64`, `mean` is
-`float64`, complex `std` is real).
+`float64`, complex `std` is real; `np.intp` reads as int64, so `np.sum`,
+`np.cumsum`, `np.cumprod` and `.cumsum()` of an `Intp[K]` array are
+int64 with the shape the reduction gives).
 A list or tuple display as an operand of an operator or a ufunc call is
 the array numpy makes of it: a flat display of Python numbers is `(len,)`
 in int64 or float64, not weak like a scalar (`x32 * [1.0, 2.0]` is

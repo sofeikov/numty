@@ -99,7 +99,7 @@ from ._unions import (
     _union_signature_clash,
 )
 from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_index_call_site, minmax_function_hook
-from ._callsite import _overloaded_method
+from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
 from ._types import shape_attribute_hook
 from ._returns import _holder_key, _return_sig_for_dynamic
 from ._unknowns import _fresh_own_size
@@ -306,6 +306,8 @@ class NumtyPlugin(Plugin):
         return self.callsite_signature_hook
 
     def callsite_signature_hook(self, ctx: FunctionSigContext) -> FunctionLike:
+        if isinstance(ctx.context, CallExpr) and overloaded_with_arrays(getattr(ctx.context.callee, "node", None)):
+            record_overload_start(ctx)
         try:
             sig = self._callsite_check(ctx)
         except Exception:
@@ -517,6 +519,8 @@ class NumtyPlugin(Plugin):
         # An overloaded method reached through its receiver: no reports
         # either, its signature is still put in the caller's terms.
         quiet = overloaded or _overloaded_method(ctx, fullname)
+        if quiet:
+            record_overload_start(ctx)
         try:
             if isinstance(sig, CallableType) and not quiet:
                 # A union actual is checked per member (issue 331).
@@ -839,7 +843,8 @@ class NumtyPlugin(Plugin):
         hook = masked_function_hook(fullname, self._function_hook(fullname))
         if hook is not None and fullname in _DISPLAY_FUNCTIONS:
             hook = displays_as_arrays_hook(hook, reports=_DISPLAY_FUNCTIONS[fullname])
-        return _guard_mixed(fullname, hook) or held_call_hook(fullname, _NUMPY_FUNCTION_HOOKS)
+        hook = _guard_mixed(fullname, hook) or held_call_hook(fullname, _NUMPY_FUNCTION_HOOKS)
+        return self._failed_overload_hook(fullname, hook)
 
     def get_attribute_hook(
         self, fullname: str
@@ -861,7 +866,33 @@ class NumtyPlugin(Plugin):
         if hook is not None and short in _UNION_PAIR_METHODS:
             # Issue #265: one error for an operator on a union of arrays.
             hook = partial(_union_pair_hook, hook=hook, name=short)
-        return _guard_mixed(fullname, hook)
+        return self._failed_overload_hook(fullname, _guard_mixed(fullname, hook), method=True)
+
+    def _failed_overload_hook(
+        self, fullname: str, hook: Callable[..., Type] | None, *, method: bool = False
+    ) -> Callable[..., Type] | None:
+        """`hook`, made Any for a call that matches no overload item (issue 416).
+
+        Only for overloaded definitions outside numpy and numty with an
+        ndarray in an item; see failed_overload_hook.
+        """
+        if fullname.startswith(("numpy.", "numty.", "builtins.")):
+            return hook
+        try:
+            if method:
+                owner, _, name = fullname.rpartition(".")
+                sym = self.lookup_fully_qualified(owner)
+                info = sym.node if sym is not None else None
+                node = info.get_method(name) if isinstance(info, TypeInfo) else None
+            else:
+                sym = self.lookup_fully_qualified(fullname)
+                node = sym.node if sym is not None else None
+        except Exception:
+            _swallowed(None, "_failed_overload_hook")
+            return hook
+        if not isinstance(node, OverloadedFuncDef) or not overloaded_with_arrays(node):
+            return hook
+        return partial(failed_overload_hook, node=node, hook=hook)
 
     def _function_hook(self, fullname: str) -> Callable[..., Type] | None:
         if fullname == "builtins.len":

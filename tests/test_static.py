@@ -3243,6 +3243,48 @@ def test_linalg_norm_with_an_int_axis() -> None:
     assert got[15].endswith('"numpy.float64"'), result.stdout
 
 
+def test_reductions_of_an_intp_array() -> None:
+    # Issue 421: `np.cumsum(lengths)` of an `Intp[K]` array was
+    # `ndarray[Any, Any]`, so `np.split(X, np.cumsum(lengths))` was
+    # `list[Any]`. `np.intp` has no one width; it reads as int64 (issue 223).
+    result = run_mypy(FIXTURES / "intp_reductions.py")
+    assert result.returncode == 0, result.stdout
+    got = reveals_by_line(result)
+    i64 = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._64Bit]]]"
+    for line in (14, 15, 16):
+        assert f"numpy.ndarray[tuple[K], {i64}" in got[line], result.stdout
+    assert got[17].endswith('"numpy.signedinteger[numpy._typing._nbit_base._64Bit]"'), result.stdout
+    assert f"numpy.ndarray[tuple[M], {i64}" in got[18], result.stdout
+    assert "numpy.ndarray[tuple[K], numpy.dtype[numpy.signedinteger[" in got[19], result.stdout
+    assert "numpy.ndarray[tuple[K], numpy.dtype[numpy.float64]]" in got[20], result.stdout
+    for line in (21, 22):
+        assert "list[numpy.ndarray[tuple[int, M], numpy.dtype[numpy.float64]]]" in got[line], result.stdout
+
+
+def test_split_at_indices_has_int_on_the_axis() -> None:
+    # Issue 421: the pieces of a split at indices (a list or tuple of
+    # literals, or a 1-D index array) have `int` on the split axis, where
+    # they shared one `?U`. Each piece has its own size, so a `list[F64[int,
+    # M]]` return or annotation takes them, and `a + b` of two pieces gives
+    # a new unknown on that axis (the broadcast of two `int` sizes) instead
+    # of the pieces' shared size. Nothing is reported for `a + b`, with or
+    # without numty-names: an `int` size is not checked. A split into equal
+    # sections keeps its size (`N//3`), and `c + d` of two of them too.
+    fixture = FIXTURES / "split_at_indices.py"
+    result = run_mypy(fixture)
+    assert result.returncode == 0, result.stdout
+    got = reveals_by_line(result)
+    f64 = "numpy.dtype[numpy.float64]]"
+    for line in (14, 15, 16, 17):
+        assert got[line].endswith(f'"list[numpy.ndarray[tuple[int, M], {f64}]"'), result.stdout
+    assert got[18].endswith(f'"list[numpy.ndarray[tuple[N, int], {f64}]"'), result.stdout
+    assert got[19].endswith(f'"list[numpy.ndarray[tuple[N//3, M], {f64}]"'), result.stdout
+    assert got[28].endswith(f'"numpy.ndarray[tuple[?U@28, M], {f64}"'), result.stdout
+    assert got[30].endswith(f'"numpy.ndarray[tuple[N//2, M], {f64}"'), result.stdout
+    on = run_mypy(fixture, flags=("--enable-error-code", "numty-names"))
+    assert on.returncode == 0, on.stdout
+
+
 def test_provable_linear_mismatch() -> None:
     # Issue #32: same-var different-const dims (N vs N-1 from np.diff,
     # N vs N+2 from np.pad) are provably unequal, so broadcast/matmul/
@@ -3292,10 +3334,11 @@ def test_reshape_symbolic_total_mismatch() -> None:
 
 
 def test_reshape_total_sums_monos_divs() -> None:
-    # Issue #137: (N+1)*M vs N*M and 2*N*M vs N*M always raise;
-    # N//2+1 vs N (rfft, N=1,2 legal) bails to Any instead of
-    # tracking a precise impossible (N,). Since shaperules 0.6 the total
-    # of (N+1, M) is the polynomial M*N+M, and the message gives totals.
+    # Issue #137: (N+1)*M vs N*M and 2*N*M vs N*M always raise. Since
+    # shaperules 0.6 the total of (N+1, M) is the polynomial M*N+M, and
+    # the message gives totals. N//2+1 vs N (rfft, N=1,2 legal) is not
+    # provably different, so the result is the requested (N,) (issue
+    # 413; #137 gave Any here).
     result = run_mypy(FIXTURES / "bad_reshape_total_137.py")
     assert result.returncode == 1, result.stdout
     errors = [line for line in result.stdout.splitlines() if ": error:" in line]
@@ -3305,8 +3348,34 @@ def test_reshape_total_sums_monos_divs() -> None:
     assert "reshape changes total size: M*N -> 2*M*N" in errors[1], result.stdout
     assert "(N, M) vs (2*N, M)" in errors[1], result.stdout
     assert reveals_by_line(result) == {
-        29: '"numpy.ndarray[Any, Any]"',
+        29: '"numpy.ndarray[tuple[N], numpy.dtype[numpy.complex128]]"',
     }, result.stdout
+
+
+def test_reshape_to_a_written_target_takes_it() -> None:
+    # Issue 413: a target spelled in literals, the function's size names,
+    # `other.shape` or a sliced or reversed `.shape` is the result when
+    # the totals are not proven equal (B*N*M into N*M holds for B == 1):
+    # numpy returns that shape or raises. This reverses #137, which gave
+    # the stubs' answer or Any. The draw reshaped to the reversed shape
+    # of the mean is (M, N), refused where (N, M) is declared.
+    result = run_mypy(FIXTURES / "bad_reshape_written_target.py")
+    nd, f64 = "numpy.ndarray", "numpy.dtype[numpy.float64]"
+    nm = f'"{nd}[tuple[N, M], {f64}]"'
+    assert reveals_by_line(result) == {
+        21: f'"{nd}[tuple[Literal[1], Literal[1]], {f64}]"',
+        22: f'"{nd}[tuple[Literal[1]], {f64}]"',
+        23: nm, 24: nm, 25: nm, 26: nm, 27: nm,
+        28: f'"{nd}[tuple[B, N], {f64}]"',
+    }, result.stdout
+    errors = _messages_by_line(result)
+    assert errors == {
+        32: [
+            'Incompatible return value type (got "ndarray[tuple[M, N], dtype[float64]]", '
+            'expected "ndarray[tuple[N, M], dtype[float64]]")  [return-value]'
+        ],
+    }, errors
+    assert _run_fixture("bad_reshape_written_target.py") == ["(1, 1)", "(1,)"] + ["(1, 1)"] * 6 + ["(3, 2)"]
 
 
 def test_no_crash_ok_clean() -> None:
@@ -4815,7 +4884,8 @@ def test_vsplit_hsplit_dsplit_are_split_along_a_fixed_axis() -> None:
         14: f'"list[{_ND}[tuple[N//2, K], {_F64}]]"',
         15: f'"list[{_ND}[tuple[N, K//2], {_F64}]]"',
         16: f'"list[{_ND}[tuple[K//2], {_F64}]]"',
-        17: f'"list[{_ND}[tuple[N, K, ?U@17], {f32}]]"',
+        # Split at indices: each piece has its own size (issue 421).
+        17: f'"list[{_ND}[tuple[N, K, int], {f32}]]"',
         18: f'"list[{_ND}[tuple[Literal[2], Literal[6]], {_F64}]]"',
         19: f'"list[{_ND}[tuple[Literal[4], Literal[2]], {_F64}]]"',
         20: f'"list[{_ND}[tuple[Literal[4], Literal[6], Literal[2]], {_F64}]]"',
@@ -9168,8 +9238,9 @@ def test_coverage_batch() -> None:
         18: f'"{_ND}[tuple[Literal[2], N], {_F64}]"',
         19: f'"{_ND}[tuple[int, N], {_F64}]"',
         20: f'"{_ND}[tuple[int, int], {_F64}]"',
-        21: f'"list[{_ND}[tuple[?U@21b], {_I64}]]"',
-        22: f'"list[{_ND}[tuple[?U@22], {_I64}]]"',
+        # Split at an index array: `int` on the axis (issue 421).
+        21: f'"list[{_ND}[tuple[int], {_I64}]]"',
+        22: f'"list[{_ND}[tuple[int], {_I64}]]"',
         # one entry per True of `alive`: the count minted on line 21
         23: f'"{_ND}[tuple[?U@21], {_F32}]"',
         24: f'"{_ND}[tuple[N], {_F32}]"',
@@ -9530,6 +9601,39 @@ def test_bad_names_messages() -> None:
             "matmul inner dimensions (shapes (S, S) vs (I,)): S and I are different names  [numty-names]"
         ], result.stdout
     assert _run_fixture("bad_names_messages.py") == ["(2,)"]
+
+
+def test_overload_no_match_is_one_error() -> None:
+    # Issue 416: `cov.colorize(x)` with x (D, P) matches neither (D,) nor
+    # (P, D). mypy's [arg-type] names the first item, and the call took
+    # that item's return type, so `mean + ...` and the return echoed it
+    # ([operator] with the same type on both sides, [return-value]). The
+    # call is Any now; a note names the item of the argument's rank.
+    result = run_mypy(FIXTURES / "bad_overload_no_match.py")
+    assert _messages_by_line(result) == {
+        29: [
+            'Argument 1 to "colorize" of "Cov" has incompatible type '
+            '"ndarray[tuple[D, P], dtype[float64]]"; expected "ndarray[tuple[D], dtype[float64]]"  [arg-type]'
+        ]
+    }, result.stdout
+    notes = [line.split(": note: ", 1)[1] for line in result.stdout.splitlines() if ": note: " in line]
+    assert notes == [
+        'the overload of "colorize" of "Cov" that takes rank 2 declares parameter "x" with shape (P, D); '
+        "the argument has shape (D, P)"
+    ], result.stdout
+    assert _run_fixture("bad_overload_no_match.py") == ["(3, 2)"]
+
+
+def test_overload_match_keeps_its_type() -> None:
+    # Issue 416: only a call that matches no item is Any.
+    result = run_mypy(FIXTURES / "overload_match_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        35: f'"{_ND}[tuple[P, D], {_F64}]"',
+        36: f'"{_ND}[tuple[D], {_F64}]"',
+        37: f'"{_ND}[tuple[Literal[2], Literal[3]], {_F64}]"',
+    }, result.stdout
+    assert _run_fixture("overload_match_ok.py") == ["(2, 3)"]
 
 
 def test_dtype_generic_shapes() -> None:

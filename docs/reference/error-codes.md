@@ -61,6 +61,38 @@ then asks for the narrower code (`Unused "type: ignore" comment, use
 narrower [numty-shape] instead of [misc] code`), so switch those
 comments to the `numty-*` code when upgrading.
 
+## A call that matches no overload
+
+When a call to an overloaded function or method with an array in its
+items matches no item, mypy reports the argument against the first
+item that fits by erased types and gives the call that item's return
+type, so an operator or a `return` around the call would fail on it as
+well. numty makes the call's type `Any` instead: mypy's error is the
+only one, and a note names the item whose parameter has
+the argument's rank when that item declares another shape (issue 416,
+`tests/fixtures/bad_overload_no_match.py`):
+
+```python
+class Cov(Generic[D]):
+    @overload
+    def colorize(self, x: F64[D]) -> F64[D]: ...
+    @overload
+    def colorize(self, x: F64[P, D]) -> F64[P, D]: ...
+
+
+def rvs(mean: F64[D], cov: Cov[D], x: F64[D, P]) -> F64[P, D]:
+    return mean + cov.colorize(x)
+```
+
+```text
+error: Argument 1 to "colorize" of "Cov" has incompatible type "ndarray[tuple[D, P], dtype[float64]]"; expected "ndarray[tuple[D], dtype[float64]]"  [arg-type]
+note: the overload of "colorize" of "Cov" that takes rank 2 declares parameter "x" with shape (P, D); the argument has shape (D, P)
+```
+
+The note shares the error's code. A call that matches an item keeps
+that item's return type, and numpy's own overloads are left as they
+are.
+
 ## Different names: the `numty-names` code
 
 !!! note "Behaviour change: on by default"

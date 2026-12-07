@@ -4,14 +4,22 @@ to earlier layers only (order in tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING, cast
+
+from mypy.argmap import map_actuals_to_formals
+from mypy.errorcodes import ARG_TYPE
 from mypy.expandtype import expand_type_by_instance
 from mypy.maptype import map_instance_to_supertype
-from mypy.nodes import ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, CallExpr, NameExpr, OverloadedFuncDef
-from mypy.plugin import FunctionContext, FunctionSigContext, MethodSigContext
+from mypy.nodes import (
+    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, CallExpr, Context, NameExpr, OverloadedFuncDef,
+)
+from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
+from mypy.subtypes import is_same_type
 from mypy.typeops import make_simplified_union
 from mypy.types import (
-    AnyType, CallableType, Instance, TupleType, Type, TypeOfAny, TypeType, TypeVarType, UnionType, UnpackType,
-    get_proper_type,
+    AnyType, CallableType, Instance, Overloaded, TupleType, Type, TypeOfAny, TypeType, TypeVarType, UnionType,
+    UnpackType, get_proper_type,
 )
 
 from ._errors import NUMTY_CALLSITE, NUMTY_NAMES, _swallowed
@@ -22,9 +30,9 @@ from shaperules.forms import PolyForm
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
 from ._indexing import _recorded_for_operand
 from ._types import (
-    INT_FULLNAME, NDARRAY_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _has_unpack,
-    _info_mentions_array, _names_enabled, _ndarray_parts, _parts_or_unpack,
-    _report_mask_names, _report_names,
+    INT_FULLNAME, NDARRAY_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _fixed_shape, _has_unpack,
+    _info_mentions_array, _mentions_ndarray, _names_enabled, _ndarray_parts, _parts_or_unpack,
+    _report_mask_names, _report_names, _shape_note_str,
 )
 from ._callbind import (
     ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _ranked_member, _shape_tvar_formals,
@@ -32,6 +40,9 @@ from ._callbind import (
 )
 from ._reshape import _is_plain_int, _known_rank_parts, _scalar_key
 from ._reshape import _is_numpy_scalar
+
+if TYPE_CHECKING:
+    from mypy.checker import TypeChecker
 
 
 def _is_int_instance(tp: Type) -> bool:
@@ -547,3 +558,190 @@ def _overloaded_method(ctx: MethodSigContext, fullname: str) -> bool:
     if not isinstance(proper, Instance):
         return False
     return isinstance(proper.type.get_method(fullname.rpartition(".")[2]), OverloadedFuncDef)
+
+
+# Issue 416: a call to an overloaded function or method that matches no
+# item. mypy then checks the call once more against the first item whose
+# erased form fits, reports that item's [arg-type] error and gives the
+# call that item's return type. The operator or return around the call
+# fails on that type too, so one mistake printed as three errors. The
+# call's type is Any instead: mypy's own error stands, the echoes go.
+#
+# mypy tries each item inside an error filter (ErrorWatcher) of its own
+# and runs that last check outside them, so a return hook that sees the
+# same filters as the signature hook did (which runs once per evaluation
+# of the call, before any item is tried) is that last check. Keyed by the
+# CallExpr: (the call, the filters then, the errors recorded then, whether
+# the innermost filter had seen an error then). Only the file being checked
+# is kept, so a daemon does not hold every call it has seen.
+_OVERLOAD_STARTS: dict[int, tuple[CallExpr, tuple[object, ...], int, bool]] = {}
+_OVERLOAD_STARTS_FILE: list[str | None] = [None]
+
+
+def overloaded_with_arrays(node: object) -> bool:
+    """Whether `node` is an overloaded definition with an ndarray in an item."""
+    if not isinstance(node, OverloadedFuncDef):
+        return False
+    tp = get_proper_type(node.type)
+    if not isinstance(tp, Overloaded):
+        return False
+    return any(_mentions_ndarray(t) for item in tp.items for t in [*item.arg_types, item.ret_type])
+
+
+def _watchers(ctx: FunctionSigContext | MethodSigContext | FunctionContext | MethodContext) -> tuple[object, ...]:
+    return tuple(ctx.api.msg.errors._watchers)
+
+
+def _recorded_errors(ctx: FunctionSigContext | MethodSigContext | FunctionContext | MethodContext) -> int:
+    """Errors (not notes) recorded so far in the file being checked."""
+    errors = ctx.api.msg.errors
+    return sum(1 for info in errors.error_info_map.get(errors.file, ()) if info.severity == "error")
+
+
+def record_overload_start(ctx: FunctionSigContext | MethodSigContext) -> None:
+    """Remember the error state as a call to an overloaded callee starts."""
+    try:
+        call = ctx.context
+        if isinstance(call, CallExpr):
+            file = ctx.api.msg.errors.file
+            if _OVERLOAD_STARTS_FILE[0] != file:
+                _OVERLOAD_STARTS.clear()
+                _OVERLOAD_STARTS_FILE[0] = file
+            watchers = _watchers(ctx)
+            flagged = bool(watchers) and ctx.api.msg.errors._watchers[-1].has_new_errors()
+            _OVERLOAD_STARTS[id(call)] = (call, watchers, _recorded_errors(ctx), flagged)
+    except Exception:
+        _swallowed(ctx, "record_overload_start")
+
+
+def _failed_overload_call(ctx: FunctionContext | MethodContext) -> bool:
+    """Whether this is mypy's last check of a call that matched no item, with an error."""
+    start = _OVERLOAD_STARTS.get(id(ctx.context))
+    if start is None or start[0] is not ctx.context:
+        return False
+    _, watchers, recorded, flagged = start
+    now = ctx.api.msg.errors._watchers
+    if len(now) != len(watchers) or any(a is not b for a, b in zip(now, watchers)):
+        return False
+    if now and not flagged and now[-1].has_new_errors():
+        return True
+    return _recorded_errors(ctx) > recorded
+
+
+def failed_overload_hook(
+    ctx: FunctionContext | MethodContext,
+    *,
+    node: OverloadedFuncDef,
+    hook: Callable[..., Type] | None = None,
+) -> Type:
+    """Any for a call that matched no overload item and got an error (issue 416)."""
+    try:
+        if _failed_overload_call(ctx):
+            _note_closest_overload(ctx, node)
+            return AnyType(TypeOfAny.from_error)
+    except Exception:
+        _swallowed(ctx, "failed_overload_hook")
+    return hook(ctx) if hook is not None else ctx.default_return_type
+
+
+def _overload_items(ctx: FunctionContext | MethodContext, node: OverloadedFuncDef) -> list[CallableType]:
+    """The items of `node` as the call sees them: no self, the receiver's type arguments in."""
+    tp = get_proper_type(node.type)
+    if not isinstance(tp, Overloaded):
+        return []
+    items = list(tp.items)
+    if not isinstance(ctx, MethodContext) or node.is_static:
+        return items
+    receiver = get_proper_type(ctx.type)
+    if isinstance(receiver, TypeType):
+        receiver = get_proper_type(receiver.item)
+    if not isinstance(receiver, Instance) or node.info is None or not node.info.fullname:
+        return []
+    mapped = map_instance_to_supertype(receiver, node.info)
+    out: list[CallableType] = []
+    for item in items:
+        if not item.arg_types:
+            return []
+        bound = expand_type_by_instance(
+            item.copy_modified(
+                arg_types=item.arg_types[1:], arg_kinds=item.arg_kinds[1:], arg_names=item.arg_names[1:]
+            ),
+            mapped,
+        )
+        if not isinstance(bound, CallableType):
+            return []
+        out.append(bound)
+    return out
+
+
+def _shape_fits(actual: TupleType, formal: TupleType, own: set[object]) -> bool:
+    """Whether `actual` fits `formal`, the item's own type variables bound as they go."""
+    bound: dict[object, Type] = {}
+    for a, f in zip(actual.items, formal.items):
+        proper = get_proper_type(f)
+        if isinstance(proper, TypeVarType) and proper.id in own:
+            if proper.id in bound and not is_same_type(bound[proper.id], a):
+                return False
+            bound.setdefault(proper.id, a)
+        elif not is_same_type(a, f):
+            return False
+    return True
+
+
+def _note_closest_overload(ctx: FunctionContext | MethodContext, node: OverloadedFuncDef) -> None:
+    """Note the one item whose parameter has the argument's rank, when its shape differs.
+
+    mypy's error names the first item that fits by erased types; the item
+    with the argument's rank is the one the call is closest to. Only an
+    array argument of fixed rank, passed by position or keyword, and only
+    when exactly one item takes that rank there.
+    """
+    call = ctx.context
+    if not isinstance(call, CallExpr):
+        return
+    items = _overload_items(ctx, node)
+    if not items:
+        return
+    types = {id(e): t for exprs, ts in zip(ctx.args, ctx.arg_types) for e, t in zip(exprs, ts)}
+    if any(id(e) not in types for e in call.args):
+        return
+    mapped = [
+        map_actuals_to_formals(
+            call.arg_kinds, call.arg_names, item.arg_kinds, item.arg_names, lambda i: types[id(call.args[i])]
+        )
+        for item in items
+    ]
+    name = f'"{node.name}"'
+    if isinstance(ctx, MethodContext) and node.info is not None and node.info.fullname:
+        name += f' of "{node.info.name}"'
+    for i, arg in enumerate(call.args):
+        if call.arg_kinds[i] not in (ARG_POS, ARG_NAMED):
+            continue
+        actual = _fixed_shape(types[id(arg)])
+        if actual is None:
+            continue
+        same_rank: list[tuple[CallableType, int, TupleType]] = []
+        for item, formal_to_actual in zip(items, mapped):
+            formal = next((k for k, actuals in enumerate(formal_to_actual) if i in actuals), None)
+            if formal is None:
+                continue
+            declared = _fixed_shape(item.arg_types[formal])
+            if declared is not None and len(declared.items) == len(actual.items):
+                same_rank.append((item, formal, declared))
+        if len(same_rank) != 1:
+            continue
+        item, formal, declared = same_rank[0]
+        if _shape_fits(actual, declared, {v.id for v in item.variables}):
+            continue
+        param = item.arg_names[formal]
+        where = f'parameter "{param}"' if param else f"parameter {formal + 1}"
+        message = (
+            f"the overload of {name} that takes rank {len(actual.items)} declares {where} with shape "
+            f"{_shape_note_str(declared)}; the argument has shape {_shape_note_str(actual)}"
+        )
+        at = Context()
+        if arg.end_line == arg.line and arg.end_column is not None:
+            at.set_line(arg.line, arg.end_column)
+        else:
+            at.set_line(arg.line, arg.column + 1)
+        cast("TypeChecker", ctx.api).note(message, at, code=ARG_TYPE)

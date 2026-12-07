@@ -32,7 +32,7 @@ from ._reshape import (
     _promote_all, _promote_dtypes, _scalar_key, _weak_name,
 )
 from ._builders import (
-    _apply_out_dtype, _default_dtype, _named_dtype,
+    _apply_out_dtype, _default_dtype, _loose_dtype_name, _named_dtype,
     _scalar_spec, _sequence_parts,
 )
 from ._heads import _record_index_on
@@ -49,6 +49,7 @@ from ._linalg import (
     _maybe_scalar, _scalar_of_dtype,
 )
 
+
 def _reduction_out_dtype(
     ctx: FunctionContext | MethodContext, op: str, dtype: Type
 ) -> Type | None:
@@ -59,7 +60,7 @@ def _reduction_out_dtype(
     max/min/median keep the input dtype (median of ints promotes like
     mean). Anything else bails.
     """
-    name = _dtype_fullname(dtype)
+    name = _loose_dtype_name(dtype)
     if name is None:
         return _family_reduction_dtype(op, dtype)
     kind = _kind_of(name)
@@ -1398,7 +1399,7 @@ def _cumsum_solve(
     # bool/signed -> int64, unsigned -> uint64, float/complex keep).
     # Solving from the input keeps every overload candidate identical,
     # which keeps mypy's overload resolution from discarding it.
-    name = _dtype_fullname(dtype)
+    name = _loose_dtype_name(dtype)
     if name in ("numpy.bool", "numpy.int8", "numpy.int16", "numpy.int32", "numpy.int64"):
         promoted = _construct_dtype(ctx, "numpy.int64")
     elif name in ("numpy.uint8", "numpy.uint16", "numpy.uint32", "numpy.uint64"):

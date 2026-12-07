@@ -43,7 +43,7 @@ from ._returns import _return_any_for_dynamic
 from ._bindings import _is_conditional_branch
 from ._reshape import (
     _check_axis, _fail_axis,
-    _all_positionals, _construct_datetime_dtype, _dims_str, _fold_flag, _formal_pair, _is_none_type,
+    _all_positionals, _construct_datetime_dtype, _dims_str, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
     _join_pins_twice, _known_rank_parts, _nbit_bits, _promote_all, _scalar_key,
 )
 from ._types import (
@@ -738,6 +738,21 @@ def _scalar_ret_name(ret: Type) -> str | None:
     # likewise): the platform union maps to the 64-bit entry (linux x64 CI).
     bits = _nbit_bits(proper.args[0], union=True)
     return None if bits is None else _kind_bits_name(kind, parts * bits)
+
+
+def _loose_dtype_name(dtype: Type) -> str | None:
+    """Canonical dtype name; np.intp reads as its 64-bit member (issue #223)."""
+    name = _dtype_fullname(dtype)
+    if name is not None:
+        return name
+    proper = get_proper_type(dtype)
+    if (
+        isinstance(proper, Instance)
+        and proper.type.fullname == DTYPE_FULLNAME
+        and proper.args
+    ):
+        return _scalar_ret_name(proper.args[0])
+    return None
 
 
 def _scalar_spec(tp: Type) -> tuple[str, str] | None:

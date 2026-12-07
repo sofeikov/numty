@@ -993,6 +993,16 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
     return _ndarray_type(ctx, out, dtype)
 
 
+def _split_point_size(ctx: FunctionContext) -> Type:
+    """The split axis of each piece of a split at indices: `int` (issue 421).
+
+    Split points (a list or tuple of literals, or a 1-D index array)
+    give pieces of different sizes, so one unknown shared by every piece
+    would take `a + b` of two pieces as equal sizes.
+    """
+    return ctx.api.named_generic_type("builtins.int", [])
+
+
 def split_function_hook(ctx: FunctionContext, op: str = "split") -> Type:
     """np.split, and vsplit/hsplit/dsplit: split along axis 0, 1 (0 for 1-D) and 2, from rank 2, 1 and 3."""
     pairs = _all_positionals(ctx)
@@ -1065,13 +1075,12 @@ def split_function_hook(ctx: FunctionContext, op: str = "split") -> Type:
             ) or isinstance(proper, TypeVarType):
                 out[target] = _fresh_unknown(ctx, op, target)
             elif index_array is not None and len(index_array[0]) == 1:
-                # A 1-D array of split points, like a list of them
-                # (issue 283): each piece has an unknown size on the axis.
-                out[target] = _fresh_unknown(ctx, op, target)
+                # A 1-D array of split points, like a list of them (issue 283).
+                out[target] = _split_point_size(ctx)
             else:
                 return ctx.default_return_type
         else:
-            out[target] = _fresh_unknown(ctx, op, target)
+            out[target] = _split_point_size(ctx)
     else:
         return ctx.default_return_type
     element = _ndarray_type(ctx, out, dtype)
@@ -1135,11 +1144,11 @@ def array_split_function_hook(ctx: FunctionContext) -> Type:
             ) or isinstance(proper, TypeVarType):
                 out[target] = _fresh_unknown(ctx, "array_split", target)
             elif index_array is not None and len(index_array[0]) == 1:
-                out[target] = _fresh_unknown(ctx, "array_split", target)
+                out[target] = _split_point_size(ctx)
             else:
                 return ctx.default_return_type
         else:
-            out[target] = _fresh_unknown(ctx, "array_split", target)
+            out[target] = _split_point_size(ctx)
     else:
         return ctx.default_return_type
     element = _ndarray_type(ctx, out, dtype)
