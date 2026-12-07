@@ -9692,6 +9692,39 @@ def test_bad_generic_class_sizes() -> None:
     assert _run_fixture("bad_generic_class_sizes.py") == ["(2, 2)"]
 
 
+def test_protocol_class_formulas() -> None:
+    # Issue 358: at a call, a user class matches a protocol whose members
+    # spell the class's formulas over the protocol's names (`2*X+1` for
+    # `2*N+1`), with a literal or a name for the size, through a method,
+    # a subclass, a property, a literal formal and two names.
+    fixture = "protocol_class_formulas_ok.py"
+    result = run_mypy(FIXTURES / fixture)
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    nine_four = f'"numpy.ndarray[tuple[Literal[9], Literal[4]], {_F64}]"'
+    for line in (77, 78, 81, 82):
+        assert notes[line] == nine_four, result.stdout
+    assert notes[79] == f'"numpy.ndarray[tuple[2*N+1, N], {_F64}]"', result.stdout
+    assert notes[80] == f'"numpy.ndarray[tuple[2*N+1, N], {_F64}]"', result.stdout
+    assert notes[83] == f'"numpy.ndarray[tuple[Literal[5], Literal[2], Literal[3]], {_F64}]"', result.stdout
+    assert _run_fixture(fixture) == ["(9, 4) (9, 4) (5, 2, 3) (9,)"]
+
+
+def test_bad_protocol_class_formulas() -> None:
+    # Issue 358: a member whose formula differs from the protocol's is
+    # still refused, and so is a size the other arguments do not give
+    # (mypy's `Cannot infer value of type parameter`). Those lines, the
+    # return and the annotated local are held by ignores under
+    # --warn-unused-ignores.
+    result = run_mypy(FIXTURES / "bad_protocol_class_formulas.py", flags=("--warn-unused-ignores",))
+    errors = _messages_by_line(result)
+    assert sorted(errors) == [62, 63], result.stdout
+    for line in errors:
+        assert len(errors[line]) == 1, result.stdout
+    assert errors[62][0].startswith('Argument 1 to "even" has incompatible type "Merwe[Literal[4]]"'), result.stdout
+    assert errors[63][0].startswith('Argument 1 to "skew" has incompatible type'), result.stdout
+
+
 def test_bad_names_messages() -> None:
     # Issue 363: a `Callable` parameter binds no name at a call, so a
     # mismatched argument is mypy's `[arg-type]` alone (it was also a

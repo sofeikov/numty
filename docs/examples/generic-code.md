@@ -74,11 +74,20 @@ Model[N, "N+1"])` given a `Model[K, K]` is `call-site shape conflict for
 type argument 1)` (`tests/fixtures/bad_generic_class_sizes.py`).
 
 A `Protocol` member that returns a formula over the protocol's names
-(`def sigmas(self, x: F64[X]) -> F64["2*X+1", X]`) is not matched by a
-class that declares it over its own names: mypy compares the two
-methods itself and does not put the type arguments into a formula, so
-`Merwe[Literal[4]]` against `Pts[X]` is an `[arg-type]` error. Declare
-the protocol's formula position with `int`.
+(`def sigmas(self, x: F64[X]) -> F64["2*X+1", X]`) matches a class that
+declares it over its own names (`-> F64["2*N+1", N]`) at a call. The
+class's names are paired with the protocol's where a member has them
+bare, each formula of the class is written over the protocol's names,
+and every member must then agree: `via(m, x)` with `m:
+Merwe[Literal[4]]` against `p: Pts[X]` is accepted and gives `(9, 4)`,
+and so is a `Merwe[N]` against `Pts[N]`. A member whose formula differs
+(`-> F64["2*X", X]`) is still an `[arg-type]` error, and a size the
+other arguments do not give is `Cannot infer value of type parameter`
+(`tests/fixtures/protocol_class_formulas_ok.py`,
+`tests/fixtures/bad_protocol_class_formulas.py`). Outside a call
+(`p: Pts[Literal[4]] = m`, `return m` under `-> Pts[N]`) the comparison
+is mypy's, which refuses it; there declare the protocol's formula
+position with `int` (see the [limitations](../internals/limitations.md)).
 
 A size that only the return of a property or of a method names (`def
 rows(self) -> I64[E]` in a class that is not generic in `E`) is unknown
