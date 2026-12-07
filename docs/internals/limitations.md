@@ -260,14 +260,7 @@ quiet, where it is approximate, and what to write instead.
     it already was for all-literal shapes. With the recommended
     `allow_redefinition = True` it checks clean, in a loop too (see
     `tests/fixtures/rebind_allow_ok.py`); otherwise bind the result to a
-    new name. The stubs type `moveaxis` and `rollaxis` as returning their
-    argument's type, and mypy infers that type from the expected result
-    first: a nested call (`np.moveaxis(np.moveaxis(x, 0, -1), -1, 0)`)
-    and an annotated target (`y: F64[5, 3] = np.moveaxis(t, 0, -1)` with
-    `t: F64[3, 5]`) are reported as an `[arg-type]` error although the
-    shapes are right, for literal shapes as well
-    (`tests/fixtures/bad_mixed_axis_moves.py`). Assign each call to a
-    new, unannotated name instead.
+    new name.
     Written inline as an argument whose expected literal differs, a
     builder falls through to numpy's catch-all overload and goes
     unchecked, as before. Assign it to a name first to have it checked.

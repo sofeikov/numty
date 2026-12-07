@@ -1,11 +1,7 @@
 """Shape errors after an axis-moving op on a mixed shape (#187).
 
 The literal used to widen to unknown (Any) after these ops, so each
-mismatch below went unreported. The last function is a false error:
-the stubs type moveaxis as returning its argument's type, mypy infers
-the inner call's type from what the outer call expects, and then
-rejects an argument of the other shape. It does the same for literal
-shapes and for an unannotated new name.
+mismatch below went unreported.
 """
 from typing import Any, Literal
 
@@ -24,14 +20,13 @@ def after_moves(a: A, b: B) -> None:
     a.any(axis=1, keepdims=True) @ np.zeros((2, 2), dtype=bool)
 
 
-def nested_round_trip(n: int) -> tuple[int, ...]:
-    x = np.zeros((n, 3))
-    x = np.moveaxis(np.moveaxis(x, 0, -1), -1, 0)
-    return x.shape
+def unmoved_target(a: A) -> A:
+    moved: A = np.moveaxis(a, 0, -1)
+    return moved
 
 
 if __name__ == "__main__":
-    # numpy raises for each of the first five, at runtime sizes (5, 3).
+    # numpy raises for each, at runtime sizes (5, 3).
     a: Any = np.zeros((5, 3))
     b: Any = np.zeros((5, 3, 4))
     calls = (
@@ -46,4 +41,3 @@ if __name__ == "__main__":
             call()
         except ValueError:
             print("ValueError")
-    print(nested_round_trip(5))

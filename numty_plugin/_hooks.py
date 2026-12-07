@@ -74,7 +74,7 @@ from ._indexing import (
     compress_method_hook, getitem_method_hook, iter_method_hook, setitem_method_hook, take_method_hook,
     ufunc_at_method_hook,
 )
-from ._apply import apply_along_axis_signature_hook
+from ._apply import apply_along_axis_signature_hook, axis_move_signature_hook
 from ._shaped import inplace_sort_method_hook, item_method_hook, put_method_hook, view_method_hook
 from ._poly import series_val_method_hook
 from ._broadcast import (
@@ -293,6 +293,8 @@ class NumtyPlugin(Plugin):
             return _einsum_signature_hook
         if fullname == "numpy.lib._shape_base_impl.apply_along_axis":
             return apply_along_axis_signature_hook
+        if fullname in ("numpy._core.numeric.moveaxis", "numpy._core.numeric.rollaxis"):
+            return axis_move_signature_hook
         if fullname == "numpy.linalg._linalg.cross":
             return _linalg_cross_signature_hook
         if fullname == "numpy.linalg._linalg.multi_dot":

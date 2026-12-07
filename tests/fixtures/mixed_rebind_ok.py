@@ -8,11 +8,6 @@ Ops the plugin solves keep the literal (reshape(-1, 3), dot with a
 (3, 3) matrix, keepdims reductions, and since #187 swapaxes, pad and
 diff, which move or change the literal with its axis); the rest answer
 unknown (Any) where the literal was.
-
-np.moveaxis(np.moveaxis(x, 0, -1), -1, 0) is not here: mypy infers the
-inner call's type from what the outer one expects and rejects its
-argument, for any known shape, literal ones too.
-bad_mixed_axis_moves.py pins it.
 """
 from typing import Literal, reveal_type
 
@@ -233,6 +228,9 @@ def n3(n: int, P: np.ndarray[tuple[Literal[3], Literal[3]], F]) -> list[Shape]:
     x = np.cross(x, y)
     out.append(x.shape)
     x = np.zeros((n, 3))
+    x = np.moveaxis(np.moveaxis(x, 0, -1), -1, 0)
+    out.append(x.shape)
+    x = np.zeros((n, 3))
     x = np.array_split(x, 2)[0]
     out.append(x.shape)
     x = np.zeros((n, 3))
@@ -418,6 +416,9 @@ def three_n(n: int, P: np.ndarray[tuple[int, int], F]) -> list[Shape]:
     x = np.einsum('ij,jk->ik', x, R)
     out.append(x.shape)
     x = np.zeros((3, n))
+    x = np.moveaxis(np.moveaxis(x, 0, -1), -1, 0)
+    out.append(x.shape)
+    x = np.zeros((3, n))
     x = np.resize(x, x.shape)
     out.append(x.shape)
     x = np.zeros((3, n))
@@ -589,6 +590,9 @@ def n34(n: int, P: np.ndarray[tuple[Literal[4], Literal[4]], F]) -> list[Shape]:
     out.append(x.shape)
     x = np.zeros((n, 3, 4))
     x = x @ P
+    out.append(x.shape)
+    x = np.zeros((n, 3, 4))
+    x = np.moveaxis(np.moveaxis(x, 0, -1), -1, 0)
     out.append(x.shape)
     x = np.zeros((n, 3, 4))
     x = np.array_split(x, 2)[0]

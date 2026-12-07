@@ -2356,8 +2356,7 @@ def test_mixed_rebinding_to_own_op_stays_accepted() -> None:
     # rebinding it to a fitting op on itself was accepted when builders
     # answered tuple[int, int] and must stay so. reshape and dot/matmul
     # now solve to the literal; the stubs' int dims where the literal
-    # was turn unknown. The nested moveaxis round trip moved to
-    # bad_mixed_axis_moves.py (#187).
+    # was turn unknown.
     result = run_mypy(FIXTURES / "mixed_rebind_ok.py")
     assert result.returncode == 0, result.stdout
     notes = [
@@ -2374,9 +2373,9 @@ def test_mixed_rebinding_to_own_op_stays_accepted() -> None:
         "[(5, 3), (5, 3), (5, 3), (5, 3), (5, 3), (5, 3), (5, 3), (5, 3)]",
         "[(5, 3), (3, 5), (5, 3, 4), (5, 3), (5, 3), (5, 3), (5, 3), (5, 3)]",
         "[(5, 3), (5, 3, 4), (5, 3, 4), (5, 3)]",
-        "n3 64",
-        "three_n 58",
-        "n34 55",
+        "n3 65",
+        "three_n 59",
+        "n34 56",
     ]
 
 
@@ -2384,20 +2383,24 @@ def test_mixed_axis_moves_carry_the_literal() -> None:
     # #187: swapaxes, moveaxis, rollaxis, matrix_transpose, rot90, pad,
     # diff and keepdims reductions on (int, 3) give the exact shape, the
     # literal moved or changed with its axis, instead of (int, Any).
+    # moveaxis/rollaxis nested or assigned to an annotated target of the
+    # moved shape are accepted (their ArrayT is the argument's type).
     result = run_mypy(FIXTURES / "mixed_axis_moves_ok.py")
     assert result.returncode == 0, result.stdout
     f64 = "numpy.dtype[numpy.float64]"
     assert reveals_by_line(result) == {
-        20: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
-        21: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
-        22: f'"numpy.ndarray[tuple[Literal[3], Literal[4], int], {f64}]"',
-        23: f'"numpy.ndarray[tuple[Literal[4], int, Literal[3]], {f64}]"',
-        24: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
-        25: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
-        26: f'"numpy.ndarray[tuple[int, Literal[6]], {f64}]"',
-        27: f'"numpy.ndarray[tuple[int, Literal[2]], {f64}]"',
-        28: f'"numpy.ndarray[tuple[int, Literal[1]], {f64}]"',
-        29: '"numpy.ndarray[tuple[int, Literal[1]], numpy.dtype[numpy.bool[bool]]]"',
+        27: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
+        28: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
+        29: f'"numpy.ndarray[tuple[Literal[3], Literal[4], int], {f64}]"',
+        30: f'"numpy.ndarray[tuple[Literal[4], int, Literal[3]], {f64}]"',
+        31: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
+        32: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
+        33: f'"numpy.ndarray[tuple[int, Literal[6]], {f64}]"',
+        34: f'"numpy.ndarray[tuple[int, Literal[2]], {f64}]"',
+        35: f'"numpy.ndarray[tuple[int, Literal[1]], {f64}]"',
+        36: '"numpy.ndarray[tuple[int, Literal[1]], numpy.dtype[numpy.bool[bool]]]"',
+        48: f'"numpy.ndarray[tuple[Literal[3], Literal[5]], {f64}]"',
+        49: f'"numpy.ndarray[tuple[int, Literal[3]], {f64}]"',
     }, result.stdout
     assert _run_fixture("mixed_axis_moves_ok.py") == [
         "(3, 5)",
@@ -2410,25 +2413,25 @@ def test_mixed_axis_moves_carry_the_literal() -> None:
         "(5, 2)",
         "(5, 1)",
         "(5, 1)",
+        "[(3, 5), (5, 3), (5, 3), (5, 3), (3, 5), (5, 3)]",
     ]
 
 
 def test_mixed_axis_moves_report_later_errors() -> None:
     # #187: with the literal kept, a mismatch after the op is reported
-    # (it was unknown before). The nested moveaxis is a false error from
-    # mypy's context inference over the stubs' ArrayT, the same for
-    # literal shapes on main; pinned until that is handled.
+    # (it was unknown before), and so is a target of the unmoved shape.
     result = run_mypy(FIXTURES / "bad_mixed_axis_moves.py")
     assert result.returncode == 1, result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [20, 21, 22, 23, 24, 29], result.stdout
-    assert "disagree at trailing axis 1: 3 vs 4 (shapes (3, ?) vs (4, 1))" in errors[20][0]
-    assert "disagree at trailing axis 2: 3 vs 4 (shapes (3, 4, ?) vs (4, 1, 1))" in errors[21][0]
-    assert "disagree at trailing axis 0: 5 vs 3 (shapes (?, 5) vs (3,))" in errors[22][0]
-    assert "matmul inner dimensions disagree: 2 vs 3" in errors[23][0]
-    assert "matmul inner dimensions disagree: 1 vs 2" in errors[24][0]
-    assert 'Argument 1 to "moveaxis"' in errors[29][0] and errors[29][0].endswith("[arg-type]")
-    assert _run_fixture("bad_mixed_axis_moves.py") == ["ValueError"] * 5 + ["(5, 3)"]
+    assert sorted(errors) == [16, 17, 18, 19, 20, 24], result.stdout
+    assert "disagree at trailing axis 1: 3 vs 4 (shapes (3, ?) vs (4, 1))" in errors[16][0]
+    assert "disagree at trailing axis 2: 3 vs 4 (shapes (3, 4, ?) vs (4, 1, 1))" in errors[17][0]
+    assert "disagree at trailing axis 0: 5 vs 3 (shapes (?, 5) vs (3,))" in errors[18][0]
+    assert "matmul inner dimensions disagree: 2 vs 3" in errors[19][0]
+    assert "matmul inner dimensions disagree: 1 vs 2" in errors[20][0]
+    assert errors[24][0].endswith("[assignment]"), result.stdout
+    assert 'expression has type "ndarray[tuple[Literal[3], int]' in errors[24][0], result.stdout
+    assert _run_fixture("bad_mixed_axis_moves.py") == ["ValueError"] * 5
 
 
 def test_recursive_alias_operands_do_not_crash() -> None:

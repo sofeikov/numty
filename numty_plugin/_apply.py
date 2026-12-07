@@ -1,4 +1,5 @@
-"""_apply.py — np.apply_along_axis (issue 412).
+"""_apply.py — np.apply_along_axis (issue 412), and the signatures of
+np.moveaxis and np.rollaxis with their array argument's type put in.
 
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
 _LAYERS).
@@ -6,13 +7,14 @@ _LAYERS).
 from __future__ import annotations
 
 from mypy.erasetype import erase_typevars
+from mypy.expandtype import expand_type
 from mypy.nodes import ARG_NAMED, ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Expression, RefExpr, TempNode
 from mypy.plugin import FunctionContext, FunctionSigContext
-from mypy.types import AnyType, CallableType, FunctionLike, Type, TypeOfAny
+from mypy.types import AnyType, CallableType, FunctionLike, Instance, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._errors import _quiet_type, _swallowed
 from ._dtypes import _WEAK_DEFAULT
-from ._types import _ndarray_parts, _ndarray_type
+from ._types import NDARRAY_FULLNAME, _ndarray_parts, _ndarray_type
 from ._reshape import _construct_dtype, _fail_axis, _formal_pair, _normalize_axis, _parse_axis_arg, _weak_name
 from ._reshape import _is_numpy_scalar
 
@@ -119,3 +121,33 @@ def apply_along_axis_function_hook(ctx: FunctionContext) -> Type:
     if out is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, dims[:ax] + out[0] + dims[ax + 1 :], out[1])
+
+
+def axis_move_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
+    """np.moveaxis and np.rollaxis typed for the array actually passed (issue #187).
+
+    The stubs return the argument's own type (`ArrayT`). mypy infers
+    `ArrayT` from the expected result first, the moved shape, and then
+    rejects the argument: a nested `np.moveaxis(np.moveaxis(t, 0, -1),
+    -1, 0)` and `y: F64[5, 3] = np.moveaxis(t, 0, -1)` were errors.
+    With the argument's type put in for `ArrayT` nothing is inferred
+    from the context; the function hook moves the axes, and keeps that
+    type where it cannot.
+    """
+    sig = ctx.default_signature
+    try:
+        if not isinstance(sig, CallableType) or len(sig.variables) != 1 or not ctx.args or len(ctx.args[0]) != 1:
+            return sig
+        var = sig.variables[0]
+        formal = get_proper_type(sig.arg_types[0])
+        if not isinstance(var, TypeVarType) or not isinstance(formal, TypeVarType) or formal.id != var.id:
+            return sig
+        actual = get_proper_type(_quiet_type(ctx, ctx.args[0][0]))
+        if not (isinstance(actual, Instance) and actual.type.has_base(NDARRAY_FULLNAME)):
+            return sig
+        expanded = expand_type(sig, {var.id: actual})
+        assert isinstance(expanded, CallableType)
+        return expanded.copy_modified(variables=[])
+    except Exception:
+        _swallowed(ctx, "axis_move_signature_hook")
+        return sig
