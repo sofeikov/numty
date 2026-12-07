@@ -7,10 +7,10 @@
  Upstream: scipy v1.18.1 (commit e4e854eaa8f18d807cd3496028e257e36caa93cc)
 @@ -497,7 +498,7 @@
          if d == 1:
-             x = x[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, and (n, 1) for dim == 1 has no spelling next to (1, dim)
+             x = x[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: x is the parameter, declared as the union, and (n, 1) for dim == 1 has no spelling next to (1, dim)
          else:
--            x = x[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D member is lifted too
-+            x = x[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D member is lifted too
+-            x = x[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: x is the parameter, declared as the union: the lifted (1, dim) is not one of its members
++            x = x[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: x is the parameter, declared as the union: the lifted (1, dim) is not one of its members
  
-     return x  # type: ignore[return-value]  # NUMTY: the lifted (1, dim) member is not tracked through the rebinding under the .ndim test
+     return x  # type: ignore[return-value]  # NUMTY: the refused assignments above leave x as declared, with its 1-D member
  

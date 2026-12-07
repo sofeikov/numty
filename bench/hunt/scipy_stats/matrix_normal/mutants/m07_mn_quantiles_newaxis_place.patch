@@ -9,8 +9,8 @@
      """Make the last two axes label the components of each data point."""
      X = np.asarray(X, dtype=float)
      if X.ndim == 2:
--        X = X[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-3 member is lifted too
-+        X = X[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-3 member is lifted too
+-        X = X[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: X is the parameter, declared as the union: the lifted (1, n_rows, n_cols) is not one of its members
++        X = X[:, np.newaxis]  # type: ignore[assignment]  # NUMTY: X is the parameter, declared as the union: the lifted (1, n_rows, n_cols) is not one of its members
      if X.shape[-2:] != dims:
          raise ValueError("The shape of array `X` is not compatible with the distribution parameters.")
-     return X  # type: ignore[return-value]  # NUMTY: the lifted (1, n_rows, n_cols) member is not tracked through the rebinding under the .ndim test
+     return X  # type: ignore[return-value]  # NUMTY: the refused assignment above leaves X as declared, with its 2-D member

@@ -82,9 +82,18 @@ quiet, where it is approximate, and what to write instead.
 - A formula as a type argument of a base class (`class AR(Model[N,
     "N-1"])`) is also read by mypy as a runtime expression, where a string
     that is not a type is `Invalid type comment or annotation
-    [valid-type]`. numty still gives the base its formula; silence that
-    line with `# type: ignore[valid-type]`. In an annotation the formula
-    needs nothing (issue 358).
+    [valid-type]`. mypy analyzes each argument of that expression on its
+    own, so the hook that reads `Model[...]` does not see the string,
+    and no hook runs for a lone string. numty still gives the base its
+    formula; silence that line with `# type: ignore[valid-type]`. In an
+    annotation the formula needs nothing (issue 358).
+- A name of a user-class return that no parameter binds (`def ar(y:
+    F64[N]) -> Model[N, W]`) does not take a size with a parameter's name
+    in it: `return Model(y, y[1:])` is `got "Model[N, N-1]", expected
+    "Model[N, W]" [return-value]`, as `return y[1:]` under `-> F64[W]`
+    is. Such a name takes a size born in the body (`y[y > 0]`); a size
+    the parameters fix is written as the formula, `-> Model[N, "N-1"]`
+    (issue 358).
 - An overload implementation whose parameter is a union with two
     members of one rank, one of them naming a size the others do not
     (`x: F64[K] | F64["K-1"] | F64[K, N]`, or `F64[K] | F64[M]`), gets
@@ -94,16 +103,27 @@ quiet, where it is approximate, and what to write instead.
     Calls of the overloads are checked as usual; silence the
     implementation line with `# type: ignore[misc]` (issue 415).
 - A `Protocol` member that returns a formula over the protocol's names
-    does not match a class that returns the same formula over its own:
-    mypy compares the two methods without putting the type arguments into
-    a formula (`2*X+1` against `2*N+1`). Declare the protocol's formula
-    position with `int` (issue 358).
+    matches a class that returns the same formula over its own only at a
+    call. There the signature hook compares the members itself, with the
+    class's formulas written over the protocol's names, and accepts
+    `via(m, x)` (`m: Merwe[Literal[4]]`, `p: Pts[X]`). An annotated local
+    (`p: Pts[Literal[4]] = m`) and a `return m` under `-> Pts[N]` stay
+    mypy's `[assignment]` and `[return-value]` errors: mypy compares the
+    two methods in its own subtype check, without putting the type
+    arguments into a formula (`2*X+1` against `2*N+1`), and no plugin hook
+    runs there. The hook that reads the annotation `Pts[Literal[4]]` does
+    not see the value assigned. Declare the protocol's formula position
+    with `int` there (issue 358).
 - A user generic class is invariant in its size parameters, as mypy
     declares it: `Sys[N]` where `Sys[int]` is declared is accepted at a
     call (issue 279) but not at a `return` or an annotated local, which
     stay mypy's `[return-value]` and `[assignment]` errors (issue 358).
-    numty does not make the parameters covariant: mypy would then refuse
-    every method that takes the bare name (`def resize(self, n: N)`).
+    Both run in mypy's own subtype check, where no plugin hook runs. The
+    hook that reads the annotation could only write `Sys[int]` as
+    `Sys[Any]` at every use, parameters and returns included, which
+    changes what every caller gets from it, so numty does not. Nor does
+    numty make the parameters covariant: mypy would then refuse every
+    method that takes the bare name (`def resize(self, n: N)`).
     Where the class never takes the name in a method, declare the
     variable `covariant=True` yourself.
 
@@ -212,7 +232,13 @@ quiet, where it is approximate, and what to write instead.
     is `tuple[Any, Any]`). Next to named dims it is the same rule:
     `(N, int) @ (int, H)` is `(N, H)` and `(int, N) @ (N, M)` is `(int, M)`
     (issue 333, `tests/fixtures/matmul_int_dim_ok.py`); `linalg.svd` and
-    `linalg.qr` read an `int` dim as a size too; transposes move the literal with its axis;
+    `linalg.qr` read an `int` dim as a size too; `.T`, `transpose`,
+    `swapaxes`, `moveaxis`, `rollaxis`, `matrix_transpose` and `rot90`
+    move the literal with its axis, `pad` and `diff` change it in place
+    and leave an `int` axis `int`, and a `keepdims` reduction leaves 1 on
+    its axis (`np.swapaxes(x, 0, 1)` of `(int, 3)` is `(3, int)`,
+    `x.sum(axis=1, keepdims=True)` is `(int, 1)`, issue
+    [#187](https://github.com/sofeikov/numty/issues/187));
     arithmetic, comparisons, `&`, `|` and `^` between two arrays keep the
     rank, make each `int` axis unknown and still check the named axes
     (`a[:, 1:] | a` with `a: Bool[int, N]` is `N-1 vs N`);
@@ -221,20 +247,20 @@ quiet, where it is approximate, and what to write instead.
     Other ops on such an array (or on one annotated that way) use numpy's
     stubs. Shape-keeping ones (arithmetic, `astype`, `copy`, `flip`, sorts
     along an axis, ...) keep the literal. For the rest the stubs' answer turns
-    unknown (`Any`) at its literal dims, because the stubs would leave
-    them on the wrong axis after `swapaxes`, `pad` or `diff`, and at its
-    `int` dims on axes where an operand had a literal (`np.resize(x,
-    x.shape)` is `tuple[int, Any]`, not `tuple[int, int]`). Unknown still
-    fits where the literal was expected, so `x = np.diff(x, axis=0)` keeps
-    type checking, as does every rebinding in
-    `tests/fixtures/mixed_rebind_ok.py`. Later stub ops on such a result
-    may answer `ndarray[Any, Any]`, losing the dtype as well. Since a
-    transpose moves the literal, so rebinding a name to its own transpose
-    (`e = np.zeros((n, 3))` then `e = e.T`) is an `[assignment]` error
-    under default mypy, as it already was for all-literal shapes. With
-    the recommended `allow_redefinition = True` it checks clean (see
-    `tests/fixtures/rebind_allow_ok.py`); otherwise bind the transpose
-    to a new name.
+    unknown (`Any`) at its literal dims, because the stubs could leave
+    them on the wrong axis, and at its `int` dims on axes where an
+    operand had a literal (`np.resize(x, x.shape)` is `tuple[int, Any]`,
+    not `tuple[int, int]`). Unknown still fits where the literal was
+    expected, so every rebinding in `tests/fixtures/mixed_rebind_ok.py`
+    type checks. Later stub ops on such a result may answer
+    `ndarray[Any, Any]`, losing the dtype as well. Since the ops above
+    give the exact shape, rebinding a name to a result of another shape
+    (`e = np.zeros((n, 3))` then `e = e.T`, `e = np.moveaxis(e, 0, 1)` or
+    `e = np.pad(e, 1)`) is an `[assignment]` error under default mypy, as
+    it already was for all-literal shapes. With the recommended
+    `allow_redefinition = True` it checks clean, in a loop too (see
+    `tests/fixtures/rebind_allow_ok.py`); otherwise bind the result to a
+    new name.
     Written inline as an argument whose expected literal differs, a
     builder falls through to numpy's catch-all overload and goes
     unchecked, as before. Assign it to a name first to have it checked.
@@ -310,6 +336,20 @@ quiet, where it is approximate, and what to write instead.
 
 ## Unions and unpacking
 
+- A test on `.ndim` narrows a union of ranks only as `x.ndim == c` or
+    `x.ndim != c` (and `len(x.shape) == c`), where mypy narrows
+    ([#354](https://github.com/sofeikov/numty/issues/354), see
+    [Unions](../guide/unions.md#narrowing-on-ndim)). Ordering tests
+    (`x.ndim < 2`), `np.ndim(x)`, and a local holding the rank do not
+    narrow. A parameter lifted in place (`x = x[np.newaxis, :]`) keeps
+    its declared union, so the assignment is refused and the lift is not
+    checked. `np.atleast_1d/2d/3d` of a union or of a list of arrays keep
+    the stubs' answer. `np.asarray` of a union with a scalar member gives
+    a 0-d member only as the value of a local bound once
+    ([#414](https://github.com/sofeikov/numty/issues/414)); `np.array([v])`
+    of a union `v` keeps the stubs' answer, as code that tests the
+    result's `.ndim` also uses the union `v` was computed from, which
+    that test does not narrow.
 - Union-typed array inputs (`(N, K, M) | (N, 1, M)`) distribute per
     member: each member solves with the full solver and the results
     union. Members pair index-wise (exact for co-derived unions);

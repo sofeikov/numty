@@ -302,6 +302,32 @@ def _single_rvalue_of(ctx: MethodContext | FunctionContext, expr: NameExpr) -> E
     return _single_rvalue(_enclosing_func(ctx, use_line)[1], expr.name)
 
 
+def _names_bound_to(
+    ctx: MethodContext | FunctionContext | AttributeContext, expr: object
+) -> tuple[list[str], object] | None:
+    """The local names of `name = expr` statements whose whole value is `expr`, and the function, else None."""
+    from mypy.nodes import AssignmentStmt as _AssignmentStmt
+    from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import FuncDef as _FuncDef
+
+    _, func_node = _enclosing_func(ctx, getattr(expr, "line", 0) or 0)
+    if func_node is None:
+        return None
+    names: list[str] = []
+
+    def _walk(stmts: object) -> None:
+        for stmt in stmts if isinstance(stmts, list) else []:
+            if isinstance(stmt, (_FuncDef, _ClassDef)):
+                continue
+            if isinstance(stmt, _AssignmentStmt) and stmt.rvalue is expr:
+                names.extend(lv.name for lv in stmt.lvalues if isinstance(lv, NameExpr))
+            for inner in _nested_bodies(stmt):
+                _walk(inner)
+
+    _walk(getattr(getattr(func_node, "body", None), "body", None))
+    return names, func_node
+
+
 def _value_of_rebound_name(
     ctx: MethodContext | FunctionContext | AttributeContext, expr: object
 ) -> bool:
@@ -313,26 +339,11 @@ def _value_of_rebound_name(
     `int`-list index) give what main gave instead when the name is a
     parameter or is bound more than once in the function.
     """
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import FuncDef as _FuncDef
-
     try:
-        _, func_node = _enclosing_func(ctx, getattr(expr, "line", 0) or 0)
-        if func_node is None:
+        found = _names_bound_to(ctx, expr)
+        if found is None:
             return False
-        names: list[str] = []
-
-        def _walk(stmts: object) -> None:
-            for stmt in stmts if isinstance(stmts, list) else []:
-                if isinstance(stmt, (_FuncDef, _ClassDef)):
-                    continue
-                if isinstance(stmt, _AssignmentStmt) and stmt.rvalue is expr:
-                    names.extend(lv.name for lv in stmt.lvalues if isinstance(lv, NameExpr))
-                for inner in _nested_bodies(stmt):
-                    _walk(inner)
-
-        _walk(getattr(getattr(func_node, "body", None), "body", None))
+        names, func_node = found
         for name in names:
             count, is_param = _count_var_assignments(func_node, name, deep=True)
             if is_param or count > 1:
@@ -340,6 +351,23 @@ def _value_of_rebound_name(
         return False
     except Exception:
         _swallowed(ctx, "_value_of_rebound_name")
+        return False
+
+
+def _value_of_local_bound_once(ctx: MethodContext | FunctionContext, expr: object) -> bool:
+    """Whether `expr` is the whole value of `name = expr` for a local bound nowhere else in its function."""
+    try:
+        found = _names_bound_to(ctx, expr)
+        if found is None or not found[0]:
+            return False
+        names, func_node = found
+        for name in names:
+            count, is_param = _count_var_assignments(func_node, name, deep=True)
+            if is_param or count != 1:
+                return False
+        return True
+    except Exception:
+        _swallowed(ctx, "_value_of_local_bound_once")
         return False
 
 

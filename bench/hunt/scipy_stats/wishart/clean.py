@@ -115,7 +115,7 @@ def w_process_parameters(
 
     scale2: F64[dim, dim]
     if scale_a.ndim == 0:
-        scale2 = scale_a[np.newaxis, np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, and the (1, 1) result cannot be declared for the name the scalar case fixes at 1
+        scale2 = scale_a[np.newaxis, np.newaxis]  # type: ignore[assignment]  # NUMTY: the scalar case gives (1, 1), which cannot be declared for the name that case fixes at 1
     elif scale_a.ndim == 1:
         scale2 = np.diag(scale_a)
     elif scale_a.ndim == 2 and not scale_a.shape[0] == scale_a.shape[1]:
@@ -125,7 +125,7 @@ def w_process_parameters(
     elif scale_a.ndim > 2:
         raise ValueError(f"Array 'scale' must be at most two-dimensional, but scale.ndim = {scale_a.ndim}")
     else:
-        scale2 = scale_a  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 1-D and 0-d members reach the 2-D branch
+        scale2 = scale_a
 
     d = scale2.shape[0]
 
@@ -147,25 +147,25 @@ def w_process_quantiles(
 
     x3: F64[dim, dim, n_pts] | F64[dim, dim, 1]
     if x_a.ndim == 0:
-        x3 = x_a * np.eye(d)[:, :, np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D member is broadcast to (dim, dim, dim) and the 0-d member is Any
+        x3 = x_a * np.eye(d)[:, :, np.newaxis]
     elif x_a.ndim == 1:
         if d == 1:
-            x3 = x_a[np.newaxis, np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so every member is lifted
+            x3 = x_a[np.newaxis, np.newaxis, :]  # type: ignore[assignment]  # NUMTY: dim is 1 by the test d == 1, which numty reads at a return or an annotated assignment only: (1, 1, dim) is refused
         else:
-            x3 = np.diag(x_a)[:, :, np.newaxis]  # type: ignore[numty-shape, numty-axis, arg-type]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D and 3-D members reach np.diag
+            x3 = np.diag(x_a)[:, :, np.newaxis]
     elif x_a.ndim == 2:
         if not x_a.shape[0] == x_a.shape[1]:
             raise ValueError(
                 f"Quantiles must be square if they are two dimensional, but x.shape = {str(x_a.shape)}."
             )
-        x3 = x_a[:, :, np.newaxis]  # type: ignore[numty-axis, assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 1-D member is indexed with two slices
+        x3 = x_a[:, :, np.newaxis]
     elif x_a.ndim == 3:
         if not x_a.shape[0] == x_a.shape[1]:
             raise ValueError(
                 "Quantiles must be square in the first two dimensions "
                 f"if they are three dimensional, but x.shape = {str(x_a.shape)}."
             )
-        x3 = x_a  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so every member reaches the 3-D branch
+        x3 = x_a
     else:
         raise ValueError(
             "Quantiles must be at most two-dimensional with an "

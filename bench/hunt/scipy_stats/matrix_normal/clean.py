@@ -159,11 +159,11 @@ def mn_process_parameters(
         if meanshape is not None:
             rowcov2 = rowcov_a * np.identity(meanshape[0])
         else:
-            rowcov2 = rowcov_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: a 0-d array times identity(1) is Any, and the (1, 1) result cannot be declared for the name the scalar case fixes at 1
+            rowcov2 = rowcov_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: the scalar case gives (1, 1), which cannot be declared for the name that case fixes at 1
     elif rowcov_a.ndim == 1:
         rowcov2 = np.diag(rowcov_a)
     else:
-        rowcov2 = rowcov_a  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D and 0-d members reach the 1-D branch
+        rowcov2 = rowcov_a
     rowshape = rowcov2.shape
     if len(rowshape) != 2:
         raise ValueError("`rowcov` must be a scalar or a 2D array.")
@@ -180,11 +180,11 @@ def mn_process_parameters(
         if meanshape is not None:
             colcov2 = colcov_a * np.identity(meanshape[1])
         else:
-            colcov2 = colcov_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: a 0-d array times identity(1) is Any, and the (1, 1) result cannot be declared for the name the scalar case fixes at 1
+            colcov2 = colcov_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: the scalar case gives (1, 1), which cannot be declared for the name that case fixes at 1
     elif colcov_a.ndim == 1:
         colcov2 = np.diag(colcov_a)
     else:
-        colcov2 = colcov_a  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D and 0-d members reach the 1-D branch
+        colcov2 = colcov_a
     colshape = colcov2.shape
     if len(colshape) != 2:
         raise ValueError("`colcov` must be a scalar or a 2D array.")
@@ -219,10 +219,10 @@ def mn_process_quantiles(
     """Make the last two axes label the components of each data point."""
     X = np.asarray(X, dtype=float)
     if X.ndim == 2:
-        X = X[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-3 member is lifted too
+        X = X[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: X is the parameter, declared as the union: the lifted (1, n_rows, n_cols) is not one of its members
     if X.shape[-2:] != dims:
         raise ValueError("The shape of array `X` is not compatible with the distribution parameters.")
-    return X  # type: ignore[return-value]  # NUMTY: the lifted (1, n_rows, n_cols) member is not tracked through the rebinding under the .ndim test
+    return X  # type: ignore[return-value]  # NUMTY: the refused assignment above leaves X as declared, with its 2-D member
 
 
 def mn_logpdf_core(
@@ -326,11 +326,11 @@ def mt_process_parameters(
         if meanshape is not None:
             row2 = row_a * np.identity(meanshape[0])
         else:
-            row2 = row_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: a 0-d array times identity(1) is Any, and the (1, 1) result cannot be declared for the name the scalar case fixes at 1
+            row2 = row_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: the scalar case gives (1, 1), which cannot be declared for the name that case fixes at 1
     elif row_a.ndim == 1:
         row2 = np.diag(row_a)
     else:
-        row2 = row_a  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D and 0-d members reach the 1-D branch
+        row2 = row_a
     rowshape = row2.shape
     if 0 in rowshape:
         raise ValueError("Array `row_spread` has invalid shape.")
@@ -346,11 +346,11 @@ def mt_process_parameters(
         if meanshape is not None:
             col2 = col_a * np.identity(meanshape[1])
         else:
-            col2 = col_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: a 0-d array times identity(1) is Any, and the (1, 1) result cannot be declared for the name the scalar case fixes at 1
+            col2 = col_a * np.identity(1)  # type: ignore[assignment]  # NUMTY: the scalar case gives (1, 1), which cannot be declared for the name that case fixes at 1
     elif col_a.ndim == 1:
         col2 = np.diag(col_a)
     else:
-        col2 = col_a  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D and 0-d members reach the 1-D branch
+        col2 = col_a
     colshape = col2.shape
     if 0 in colshape:
         raise ValueError("Array `col_spread` has invalid shape.")
@@ -396,10 +396,10 @@ def mt_process_quantiles(
     """Make the last two axes label the components of each data point."""
     X = np.asarray(X, dtype=float)
     if X.ndim == 2:
-        X = X[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-3 member is lifted too
+        X = X[np.newaxis, :]  # type: ignore[assignment]  # NUMTY: X is the parameter, declared as the union: the lifted (1, n_rows, n_cols) is not one of its members
     if X.shape[-2:] != dims:
         raise ValueError("The shape of array `X` is not conformal with the distribution parameters.")
-    return X  # type: ignore[return-value]  # NUMTY: the lifted (1, n_rows, n_cols) member is not tracked through the rebinding under the .ndim test
+    return X  # type: ignore[return-value]  # NUMTY: the refused assignment above leaves X as declared, with its 2-D member
 
 
 @overload
@@ -441,7 +441,7 @@ def mt_logpdf_core(
     if X.ndim > 3:
         X3 = X.reshape(-1, m, n)
     else:
-        X3 = X  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the rank-4 member reaches the rank-3 branch
+        X3 = X  # type: ignore[assignment]  # NUMTY: the ordering test X.ndim > 3 does not narrow the union, so the rank-4 member reaches the rank-3 branch
     X_centered = X3 - mean[np.newaxis, ...]
     det_arg = np.identity(n) + np.einsum(
         "nij,njk,nkl,nlp->nip",

@@ -2288,8 +2288,8 @@ def test_setitem_oob() -> None:
 
 def test_mixed_builders_keep_literals() -> None:
     # #34: one dynamic dim no longer erases the literal ones, so a stored
-    # builder result fits a field pinned to 2 / 23. Ops that would move
-    # the literal to the wrong axis widen it to unknown (Any) instead.
+    # builder result fits a field pinned to 2 / 23. Ops that move axes or
+    # change one axis's size carry the literal with its axis (#187).
     result = run_mypy(FIXTURES / "mixed_builders_ok.py")
     assert result.returncode == 0, result.stdout
     notes = [
@@ -2298,7 +2298,6 @@ def test_mixed_builders_keep_literals() -> None:
         if "Revealed type" in line
     ]
     mixed3 = '"numpy.ndarray[tuple[int, Literal[3]], numpy.dtype[numpy.float64]]"'
-    widened = '"numpy.ndarray[tuple[int, Any], numpy.dtype[numpy.float64]]"'
     assert notes == [
         '"numpy.ndarray[tuple[Literal[0], int, Literal[23], Literal[2]],'
         ' numpy.dtype[numpy.float64]]"',
@@ -2317,11 +2316,10 @@ def test_mixed_builders_keep_literals() -> None:
         '"numpy.ndarray[tuple[int, Literal[3]],'
         ' numpy.dtype[numpy.floating[_32Bit]]]"',
         '"numpy.ndarray[tuple[Literal[3], int], numpy.dtype[numpy.float64]]"',  # .T
-        widened,  # swapaxes
-        widened,  # pad
-        widened,  # diff
-        # keepdims sum over the literal axis keeps (int, 1): the reduction
-        # axis is known to be 1, not widened (issue #227 movable dims).
+        '"numpy.ndarray[tuple[Literal[3], int], numpy.dtype[numpy.float64]]"',  # swapaxes
+        '"numpy.ndarray[tuple[int, Literal[5]], numpy.dtype[numpy.float64]]"',  # pad 1
+        '"numpy.ndarray[tuple[int, Literal[2]], numpy.dtype[numpy.float64]]"',  # diff axis 1
+        # keepdims sum over the literal axis keeps (int, 1) (issue #227).
         '"numpy.ndarray[tuple[int, Literal[1]], numpy.dtype[numpy.float64]]"',  # keepdims sum
     ], result.stdout
     run = subprocess.run(
@@ -2335,9 +2333,17 @@ def test_mixed_builders_keep_literals() -> None:
 
 
 def test_mixed_widened_results_fit_literal_types() -> None:
-    # Widened dims are unknown, not int: diff/pad/clip of a mixed array
-    # still return or rebind as the input's tuple[int, Literal[3]] type.
+    # diff/pad/clip of a mixed array along its dynamic axis return or
+    # rebind as the input's tuple[int, Literal[3]] type. np.pad(b, 1)
+    # pads the literal too (#187): (n + 2, 5) is a rebinding to another
+    # shape, an [assignment] error without allow_redefinition.
     result = run_mypy(FIXTURES / "mixed_widen_ok.py")
+    assert result.returncode == 1, result.stdout
+    errors = [line for line in result.stdout.splitlines() if ": error:" in line]
+    assert len(errors) == 1, result.stdout
+    assert ":40: error:" in errors[0] and errors[0].endswith("[assignment]"), result.stdout
+    assert "tuple[int, Literal[5]]" in errors[0], result.stdout
+    result = run_mypy(FIXTURES / "mixed_widen_ok.py", flags=("--allow-redefinition",))
     assert result.returncode == 0, result.stdout
     assert _run_fixture("mixed_widen_ok.py") == [
         "(4, 3) (3, 3) (6, 3)",
@@ -2371,6 +2377,61 @@ def test_mixed_rebinding_to_own_op_stays_accepted() -> None:
         "three_n 59",
         "n34 56",
     ]
+
+
+def test_mixed_axis_moves_carry_the_literal() -> None:
+    # #187: swapaxes, moveaxis, rollaxis, matrix_transpose, rot90, pad,
+    # diff and keepdims reductions on (int, 3) give the exact shape, the
+    # literal moved or changed with its axis, instead of (int, Any).
+    # moveaxis/rollaxis nested or assigned to an annotated target of the
+    # moved shape are accepted (their ArrayT is the argument's type).
+    result = run_mypy(FIXTURES / "mixed_axis_moves_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]"
+    assert reveals_by_line(result) == {
+        27: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
+        28: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
+        29: f'"numpy.ndarray[tuple[Literal[3], Literal[4], int], {f64}]"',
+        30: f'"numpy.ndarray[tuple[Literal[4], int, Literal[3]], {f64}]"',
+        31: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
+        32: f'"numpy.ndarray[tuple[Literal[3], int], {f64}]"',
+        33: f'"numpy.ndarray[tuple[int, Literal[6]], {f64}]"',
+        34: f'"numpy.ndarray[tuple[int, Literal[2]], {f64}]"',
+        35: f'"numpy.ndarray[tuple[int, Literal[1]], {f64}]"',
+        36: '"numpy.ndarray[tuple[int, Literal[1]], numpy.dtype[numpy.bool[bool]]]"',
+        48: f'"numpy.ndarray[tuple[Literal[3], Literal[5]], {f64}]"',
+        49: f'"numpy.ndarray[tuple[int, Literal[3]], {f64}]"',
+    }, result.stdout
+    assert _run_fixture("mixed_axis_moves_ok.py") == [
+        "(3, 5)",
+        "(3, 5)",
+        "(3, 4, 5)",
+        "(4, 5, 3)",
+        "(3, 5)",
+        "(3, 5)",
+        "(5, 6)",
+        "(5, 2)",
+        "(5, 1)",
+        "(5, 1)",
+        "[(3, 5), (5, 3), (5, 3), (5, 3), (3, 5), (5, 3)]",
+    ]
+
+
+def test_mixed_axis_moves_report_later_errors() -> None:
+    # #187: with the literal kept, a mismatch after the op is reported
+    # (it was unknown before), and so is a target of the unmoved shape.
+    result = run_mypy(FIXTURES / "bad_mixed_axis_moves.py")
+    assert result.returncode == 1, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [16, 17, 18, 19, 20, 24], result.stdout
+    assert "disagree at trailing axis 1: 3 vs 4 (shapes (3, ?) vs (4, 1))" in errors[16][0]
+    assert "disagree at trailing axis 2: 3 vs 4 (shapes (3, 4, ?) vs (4, 1, 1))" in errors[17][0]
+    assert "disagree at trailing axis 0: 5 vs 3 (shapes (?, 5) vs (3,))" in errors[18][0]
+    assert "matmul inner dimensions disagree: 2 vs 3" in errors[19][0]
+    assert "matmul inner dimensions disagree: 1 vs 2" in errors[20][0]
+    assert errors[24][0].endswith("[assignment]"), result.stdout
+    assert 'expression has type "ndarray[tuple[Literal[3], int]' in errors[24][0], result.stdout
+    assert _run_fixture("bad_mixed_axis_moves.py") == ["ValueError"] * 5
 
 
 def test_recursive_alias_operands_do_not_crash() -> None:
@@ -9692,6 +9753,39 @@ def test_bad_generic_class_sizes() -> None:
     assert _run_fixture("bad_generic_class_sizes.py") == ["(2, 2)"]
 
 
+def test_protocol_class_formulas() -> None:
+    # Issue 358: at a call, a user class matches a protocol whose members
+    # spell the class's formulas over the protocol's names (`2*X+1` for
+    # `2*N+1`), with a literal or a name for the size, through a method,
+    # a subclass, a property, a literal formal and two names.
+    fixture = "protocol_class_formulas_ok.py"
+    result = run_mypy(FIXTURES / fixture)
+    assert result.returncode == 0, result.stdout
+    notes = reveals_by_line(result)
+    nine_four = f'"numpy.ndarray[tuple[Literal[9], Literal[4]], {_F64}]"'
+    for line in (77, 78, 81, 82):
+        assert notes[line] == nine_four, result.stdout
+    assert notes[79] == f'"numpy.ndarray[tuple[2*N+1, N], {_F64}]"', result.stdout
+    assert notes[80] == f'"numpy.ndarray[tuple[2*N+1, N], {_F64}]"', result.stdout
+    assert notes[83] == f'"numpy.ndarray[tuple[Literal[5], Literal[2], Literal[3]], {_F64}]"', result.stdout
+    assert _run_fixture(fixture) == ["(9, 4) (9, 4) (5, 2, 3) (9,)"]
+
+
+def test_bad_protocol_class_formulas() -> None:
+    # Issue 358: a member whose formula differs from the protocol's is
+    # still refused, and so is a size the other arguments do not give
+    # (mypy's `Cannot infer value of type parameter`). Those lines, the
+    # return and the annotated local are held by ignores under
+    # --warn-unused-ignores.
+    result = run_mypy(FIXTURES / "bad_protocol_class_formulas.py", flags=("--warn-unused-ignores",))
+    errors = _messages_by_line(result)
+    assert sorted(errors) == [62, 63], result.stdout
+    for line in errors:
+        assert len(errors[line]) == 1, result.stdout
+    assert errors[62][0].startswith('Argument 1 to "even" has incompatible type "Merwe[Literal[4]]"'), result.stdout
+    assert errors[63][0].startswith('Argument 1 to "skew" has incompatible type'), result.stdout
+
+
 def test_bad_names_messages() -> None:
     # Issue 363: a `Callable` parameter binds no name at a call, so a
     # mismatched argument is mypy's `[arg-type]` alone (it was also a
@@ -12261,3 +12355,60 @@ def test_size_test_that_does_not_hold_keeps_the_report() -> None:
     for line, messages in errors.items():
         code = "[return-value]" if line == 71 else "[numty-names]"
         assert all(code in message for message in messages), result.stdout
+
+
+def test_ndim_test_narrows_a_union_of_ranks() -> None:
+    # Issues 354, 414: `x.ndim == c` and `x.ndim != c` narrow a union of
+    # arrays of several ranks (as mypy narrows a tagged union): in an
+    # if/else, after an assert or an early exit, in a ternary, and for a
+    # numpy scalar member (rank 0). `len(x.shape) == c` narrows by the
+    # length of the shape tuple. A local holding `x.ndim` stays `int`.
+    # An array of unknown rank stays in every branch, and so does a
+    # member that mypy finds overlaps it.
+    result = run_mypy(FIXTURES / "ndim_narrowing_ok.py")
+    assert result.returncode == 0, result.stdout
+    both = f'"{_ND}[tuple[N], {_F64}] | {_ND}[Any, {_F64}]"'
+    assert reveals_by_line(result) == {59: both, 61: both}, result.stdout
+
+
+def test_ndim_test_that_does_not_narrow_keeps_the_report() -> None:
+    # Issues 354, 414: a lift in the wrong place, or in the wrong branch,
+    # is checked against the one member the branch has. An ordering test
+    # (`x.ndim < 2`), a test on a local holding `x.ndim`, a test on
+    # another name, and a name bound again after the test do not narrow.
+    # A test against a rank a non-union array does not have leaves the
+    # branch checked. A parameter lifted in place keeps its declared
+    # union: the assignment is refused.
+    result = run_mypy(FIXTURES / "bad_ndim_narrowing.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [14, 20, 21, 27, 34, 40, 47, 52, 58, 59], result.stdout
+    codes = {52: "[numty-axis]", 58: "[assignment]"}
+    for line, messages in errors.items():
+        assert all(codes.get(line, "[return-value]") in message for message in messages), result.stdout
+
+
+def test_asarray_scalar_member_is_zero_d_in_a_local() -> None:
+    # Issue 414: np.asarray of a union with a scalar member, as the value
+    # of a local bound once, gives the scalar member as a 0-d array, so a
+    # test on `.ndim` dispatches over 0-d, 1-D and 2-D. A local bound
+    # again (`w = np.array(weights)`, then `w = np.repeat(w, n)` under
+    # `if w.shape == ():`) and an argument whose parameter refuses the
+    # 0-d member keep the stubs' answer for it.
+    result = run_mypy(FIXTURES / "asarray_scalar_member_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        14: f'"{_ND}[tuple[N], {_F64}] | {_ND}[tuple[()], {_F64}]"',
+        44: f'"{_ND}[tuple[N], {_F64}] | {_ND}[tuple[Any, ...], numpy.dtype[Any]]"',
+    }, result.stdout
+
+
+def test_asarray_scalar_member_is_checked_in_its_branch() -> None:
+    # Issue 414: the 0-d member returned where (N,) is declared, a
+    # matrix lifted with the point axis first, and an index into the
+    # 0-d member are reported.
+    result = run_mypy(FIXTURES / "bad_asarray_scalar_member.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [15, 25, 34], result.stdout
+    codes = {15: "[return-value]", 25: "[assignment]", 34: "[numty-axis]"}
+    for line, messages in errors.items():
+        assert all(codes[line] in message for message in messages), result.stdout

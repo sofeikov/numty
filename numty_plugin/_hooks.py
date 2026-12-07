@@ -74,7 +74,7 @@ from ._indexing import (
     compress_method_hook, getitem_method_hook, iter_method_hook, setitem_method_hook, take_method_hook,
     ufunc_at_method_hook,
 )
-from ._apply import apply_along_axis_signature_hook
+from ._apply import apply_along_axis_signature_hook, axis_move_signature_hook
 from ._shaped import inplace_sort_method_hook, item_method_hook, put_method_hook, view_method_hook
 from ._poly import series_val_method_hook
 from ._broadcast import (
@@ -99,11 +99,12 @@ from ._unions import (
     _union_signature_clash,
 )
 from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_index_call_site, minmax_function_hook
+from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
 from ._types import shape_attribute_hook
 from ._returns import _holder_key, _return_sig_for_dynamic
 from ._unknowns import _fresh_own_size
-from ._sequences import len_function_hook, rows_function_hook, size_attribute_hook
+from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
 from ._frames import POLARS_FRAME_TO_NUMPY, POLARS_SERIES_TO_NUMPY, frame_to_numpy_hook
 from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hook
 from ._aliases import masked_function_hook, masked_method_hook
@@ -292,6 +293,8 @@ class NumtyPlugin(Plugin):
             return _einsum_signature_hook
         if fullname == "numpy.lib._shape_base_impl.apply_along_axis":
             return apply_along_axis_signature_hook
+        if fullname in ("numpy._core.numeric.moveaxis", "numpy._core.numeric.rollaxis"):
+            return axis_move_signature_hook
         if fullname == "numpy.linalg._linalg.cross":
             return _linalg_cross_signature_hook
         if fullname == "numpy.linalg._linalg.multi_dot":
@@ -533,7 +536,9 @@ class NumtyPlugin(Plugin):
         if isinstance(sig, CallableType) and not overloaded:
             if not quiet:
                 _report_call_site_names(sig, ctx)
-            sig = _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx)
+            sig = widen_protocol_formals(
+                _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx), ctx
+            )
         _note_rank_mismatches(ctx, sig)
         return sig
 
@@ -639,7 +644,9 @@ class NumtyPlugin(Plugin):
             _swallowed(ctx, "_callsite_check")
             pass
         _report_call_site_names(sig, ctx)
-        return _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx)
+        return widen_protocol_formals(
+            _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx), ctx
+        )
 
     # Familiar-style heads (_FAM_HEAD_DTYPES, defined in numty/__init__.py): the
     # dtype rides the head name, dims ride flat args. Hooked here because
@@ -932,6 +939,8 @@ class NumtyPlugin(Plugin):
             return shape_attribute_hook
         if fullname == "numpy.ndarray.size":
             return size_attribute_hook
+        if fullname == "numpy.ndarray.ndim":
+            return ndim_attribute_hook
         # T lives on the shared _ArrayOrScalarCommon base in the stubs.
         if fullname == "numpy._ArrayOrScalarCommon.T":
             return t_attribute_hook

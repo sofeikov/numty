@@ -27,8 +27,10 @@ it.
 `_sizes_at_one` reads the equalities as sizes: `E == 1` where mypy
 typed `E` as a named size `N` (`X.shape[1]` of `X: F64[P, N]`, a
 parameter `n: N`, an attribute set from `A.shape[0]`, a property whose
-body is `return self.A.shape[0]`) says that `N` is 1 at the site. `_site_equalities` is the part a test on `.ndim` can
-reuse. Top-level imports go to earlier layers only (order in
+body is `return self.A.shape[0]`) says that `N` is 1 at the site.
+A test on `.ndim` does not come through here: mypy narrows the union
+itself once `.ndim` has a literal type per member (`_sequences`, issue
+354). Top-level imports go to earlier layers only (order in
 tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations

@@ -566,6 +566,7 @@ _LAYERS = (
     "_indexing",
     "_unions",
     "_callsite",
+    "_protocols",
     "_frames",
     "_table",
     "_hooks",

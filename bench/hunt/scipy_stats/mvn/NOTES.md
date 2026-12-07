@@ -54,11 +54,12 @@ index of a scalar); new names for locals rebound to a new shape.
 
 | line | code | why |
 | --- | --- | --- |
-| 256 | `return-value` | `_dot_diag`: a test on `.ndim` does not narrow the union, so the 1-D member reaches the 2-D branch and gives `(1, dim)` |
+| 256 | `return-value` | `_dot_diag`: the ordering test `x.ndim < 2` does not narrow the union, so the 1-D member reaches the 2-D branch and gives `(1, dim)` |
 | 420 | `assignment` | `mean.reshape(1)`: `dim` is 1 only by the runtime test `d == 1`, and the `(1,)` result is refused where `dim` is declared |
-| 443 | `assignment` | a test on `.ndim` does not narrow the union, so the 2-D and 0-d members reach the 1-D branch |
-| 495, 498, 500 | `assignment` | `mvn_process_quantiles`: same, every member is lifted in every branch; `(n, 1)` for `dim == 1` has no spelling next to `(1, dim)` |
-| 502 | `return-value` | the lifted `(1, dim)` member is not tracked through the rebinding under the `.ndim` test |
+| 443 | `assignment` | `cov_a` is bound again under `d == 1`, so `np.asarray` keeps the stubs' array of unknown rank for the `float` member, and no `.ndim` test drops it |
+| 495 | `assignment` | `mvn_process_quantiles`: no member is 0-d, so `x.ndim == 0` does not narrow and every member is lifted |
+| 498, 500 | `assignment` | `x` is the parameter, declared as the union: the lifted `(1, dim)` is not one of its members; `(n, 1)` for `dim == 1` has no spelling next to `(1, dim)` |
+| 502 | `return-value` | the refused assignments above leave `x` as declared, with its 1-D member |
 
 ## Imprecision probes (reveal_type on clean.py intermediates)
 
@@ -114,7 +115,7 @@ numty false negatives.
 | m11_eigen_support_axis | wrong_axis | crash | yes | yes | caught |
 | m12_mvn_params_mean_zeros | wrong_builder_dim | crash | yes | yes | caught |
 | m13_mvn_params_cov_broadcast | wrong_builder_dim | crash | yes | yes | caught |
-| m14_mvn_quantiles_newaxis_place | missing_newaxis_or_keepdims | silent | - | - | numty_false_negative (masked by the line-500 ignore, which the `.ndim` test forces) |
+| m14_mvn_quantiles_newaxis_place | missing_newaxis_or_keepdims | silent | - | - | numty_false_negative (masked by the line-500 ignore: `x` is lifted in place, and its declared union refuses the lift) |
 | m15_mvn_logpdf_sum_axis | wrong_axis | crash | yes | yes | caught |
 | m16_mvn_rvs_shape_swapped | wrong_builder_dim | crash | yes | yes | caught |
 | m17_mvn_rvs_mean_newaxis | missing_newaxis_or_keepdims | crash | yes | yes | caught |
@@ -140,7 +141,7 @@ What the misses come from:
 - `multivariate_normal(mean, cov, size)` of `RandomState` and `Generator`: `mean` `(d,)` against
   `cov` `(d, d)` is not compared and the result has no shape (m18, m29).
 - `np.ix_` (m31). The marginal of `mvn` is caught only because the mean is indexed too.
-- The `.ndim` ignores hide one mutant (m14).
+- The lift in place of the parameter `x` needs an ignore, which hides one mutant (m14).
 - m24 is on the annotation: a branch-rebuilt local declared with `Any` shape.
 
 Message quality: most catches are an assignment or return error with both shapes, or a

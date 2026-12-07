@@ -9,8 +9,8 @@
  
      x3: F64[dim, dim, n_pts] | F64[dim, dim, 1]
      if x_a.ndim == 0:
--        x3 = x_a * np.eye(d)[:, :, np.newaxis]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D member is broadcast to (dim, dim, dim) and the 0-d member is Any
-+        x3 = x_a * np.eye(d)[np.newaxis, :, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 2-D member is broadcast to (dim, dim, dim) and the 0-d member is Any
+-        x3 = x_a * np.eye(d)[:, :, np.newaxis]
++        x3 = x_a * np.eye(d)[np.newaxis, :, :]
      elif x_a.ndim == 1:
          if d == 1:
-             x3 = x_a[np.newaxis, np.newaxis, :]  # type: ignore[assignment]  # NUMTY: a test on .ndim does not narrow the union, so every member is lifted
+             x3 = x_a[np.newaxis, np.newaxis, :]  # type: ignore[assignment]  # NUMTY: dim is 1 by the test d == 1, which numty reads at a return or an annotated assignment only: (1, 1, dim) is refused

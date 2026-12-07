@@ -31,12 +31,12 @@ from ._reshape import (
 from ._linalg import (
     _linalg_tuple, _maybe_scalar,
 )
-from ._reductions import _reduction_out_dtype
+from ._reductions import _opaque_dim, _reduction_out_dtype
 from ._matmul import (
     _matmul_promoted,
 )
 from ._reshape import (
-    _construct_dtype, _is_plain_int, _known_rank_parts, _mixed_parts,
+    _construct_dtype, _is_plain_int, _known_rank_parts, _mixed_parts, _unknown_axis_parts,
 )
 from ._reshape import (
     _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only,
@@ -353,7 +353,7 @@ def rot90_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0])
+    parts = _ndarray_parts(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -953,7 +953,7 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
     from numty_plugin import _fresh_unknown
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0])
+    parts = _ndarray_parts(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -983,7 +983,11 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        if isinstance(before, int) and isinstance(after, int):
+        if _opaque_dim(d):
+            # A dynamic size padded stays dynamic, an unknown one unknown;
+            # the literal sizes beside it are padded in place (issue #187).
+            out.append(d)
+        elif isinstance(before, int) and isinstance(after, int):
             out.append(_dim_add_const(ctx, "pad", i, d, before + after))
         elif before is not None and after is not None:
             # A width that is a size adds, as a concatenation does.
@@ -1740,9 +1744,13 @@ def _atleast_lift(ctx: FunctionContext, tp: Type, rank: int) -> Type:
 def atleast_function_hook(ctx: FunctionContext, rank: int) -> Type:
     """np.atleast_1d/2d/3d of one array operand.
 
-    A union of arrays keeps the stubs' answer: code that lifts one
-    (`num = np.atleast_2d(b)` with `b: F64[N] | F64[R, N]`) narrows on
-    `.ndim` afterwards, which numty does not follow (issue 354).
+    A union of arrays keeps the stubs' answer (issue 354). A test on
+    `.ndim` narrows a union now, but code that lifts one (`num =
+    np.atleast_2d(b)` with `b: F64[N] | F64[R, N]`) relies on tests
+    numty does not read: the lifted union assigned before the test, an
+    ordering test (`if z.ndim > 1:`), or `(n, 1)` against a declared
+    `(n, n_inputs)` that holds because `n_inputs` is 1 for 1-D input
+    (scipy.signal's lti_conversion and ltisys in the bench).
     """
     pairs = _all_positionals(ctx)
     if len(pairs) != 1:

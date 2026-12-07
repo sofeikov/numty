@@ -5,7 +5,9 @@ it keeps that type. Every rebinding below runs to a shape that fits it
 (same rank, same literal sizes), and each was accepted before builders
 kept literals, when the name was tuple[int, int]: it must stay accepted.
 Ops the plugin solves keep the literal (reshape(-1, 3), dot with a
-(3, 3) matrix); the rest answer unknown (Any) where the literal was.
+(3, 3) matrix, keepdims reductions, and since #187 swapaxes, pad and
+diff, which move or change the literal with its axis); the rest answer
+unknown (Any) where the literal was.
 """
 from typing import Literal, reveal_type
 

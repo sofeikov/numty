@@ -10,19 +10,23 @@ _LAYERS).
 """
 from __future__ import annotations
 
-from mypy.nodes import ARG_POS, CallExpr, Expression, ListComprehension, ListExpr, NameExpr, OpExpr, StarExpr
+import ast
+
+from mypy.nodes import (
+    ARG_POS, CallExpr, Expression, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr, StarExpr,
+)
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
-    CallableType, Instance, LiteralType, TupleType, Type, TypeVarType, UnpackType, get_proper_type,
+    CallableType, Instance, LiteralType, TupleType, Type, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
 
 from ._bindings import _value_of_rebound_name
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
-from ._unknowns import _OWN_SIZE_MARK
+from ._unknowns import _OWN_SIZE_MARK, _module_ast
 from ._types import (
-    _builder_fold_dim_expr, _dim_eq, _enum_member_count, _kept_name, _linear_product, _named_size,
-    _ndarray_parts, _ndarray_type, _union_members,
+    NDARRAY_FULLNAME, _builder_fold_dim_expr, _dim_eq, _enum_member_count, _kept_name, _linear_product,
+    _named_size, _ndarray_parts, _ndarray_type, _union_members,
 )
 from ._reshape import _all_positionals, _known_rank_parts, _promote_all
 
@@ -268,3 +272,121 @@ def rows_function_hook(ctx: FunctionContext) -> Type:
     except Exception:
         _swallowed(ctx, "rows_function_hook")
         return default
+
+
+
+# Per module: the `.ndim` attributes that are one side of a single `==`
+# or `!=` against an int literal, by their span, with the literals.
+_NDIM_TESTS: dict[str, tuple[ast.Module, dict[tuple[int, int, int, int], frozenset[int]]]] = {}
+
+
+def _int_constant(node: ast.expr) -> int | None:
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    return None
+
+
+def _ndim_tests(path: str) -> dict[tuple[int, int, int, int], frozenset[int]]:
+    mod = _module_ast(path)
+    if mod is None:
+        return {}
+    hit = _NDIM_TESTS.get(path)
+    if hit is not None and hit[0] is mod:
+        return hit[1]
+    found: dict[tuple[int, int, int, int], set[int]] = {}
+    for node in ast.walk(mod):
+        if not isinstance(node, ast.Compare) or len(node.ops) != 1 or not isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+            continue
+        for side, other in ((node.left, node.comparators[0]), (node.comparators[0], node.left)):
+            value = _int_constant(other)
+            if value is None or not isinstance(side, ast.Attribute) or side.attr != "ndim":
+                continue
+            if side.end_lineno is None or side.end_col_offset is None:
+                continue
+            key = (side.lineno, side.col_offset, side.end_lineno, side.end_col_offset)
+            found.setdefault(key, set()).add(value)
+    tests = {key: frozenset(values) for key, values in found.items()}
+    _NDIM_TESTS[path] = (mod, tests)
+    return tests
+
+
+def _fixed_rank(tp: Type) -> int | None:
+    """The rank of an array type whose shape is a tuple of known length (0 for a numpy scalar), else None."""
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance):
+        return None
+    if proper.type.fullname != NDARRAY_FULLNAME:
+        return 0 if proper.type.has_base("numpy.generic") else None
+    if len(proper.args) != 2:
+        return None
+    shape = get_proper_type(proper.args[0])
+    if not isinstance(shape, TupleType) or any(isinstance(item, UnpackType) for item in shape.items):
+        return None
+    return len(shape.items)
+
+
+def _ndim_compared(ctx: AttributeContext, expr: MemberExpr) -> frozenset[int]:
+    """The int literals `expr` (an `.ndim`) is compared with by `==` or `!=`, else empty."""
+    path = getattr(getattr(ctx.api, "tree", None), "path", None)
+    if not isinstance(path, str) or expr.end_line is None or expr.end_column is None:
+        return frozenset()
+    return _ndim_tests(path).get((expr.line, expr.column, expr.end_line, expr.end_column), frozenset())
+
+
+# numpy's limit on the number of axes (NPY_MAXDIMS, 64 since numpy 2).
+_MAX_RANK = 64
+
+
+def ndim_attribute_hook(ctx: AttributeContext) -> Type:
+    """`x.ndim` as the literal rank, so that mypy narrows a union of ranks on it (issues 354, 414).
+
+    mypy narrows a union on a member's literal type (`if x.kind ==
+    "a":`): in the branch of `if x.ndim == 1:` with `x: F64[N] | F64[P,
+    N]`, `x` is `F64[N]`, and in the other branch `F64[P, N]`. mypy
+    takes the member's `.ndim` again for each member of the union, with
+    the receiver as the context: there a member of fixed rank gives its
+    rank as a literal, and an array of unknown rank `int`, which every
+    test keeps.
+
+    Where the code reads `x.ndim` itself, the literals are given only
+    for `x.ndim == c` or `x.ndim != c`, `x` a union of arrays (numpy
+    scalars count as rank 0) of which at least one has a fixed rank and
+    not all the same one, and `c` a rank a member may have. An array of
+    unknown rank may have any rank up to numpy's limit: its literals are
+    0 to 64. Elsewhere a literal would be the type of a local (`n =
+    x.ndim; n -= 1` refused), a test against a rank no member has would
+    be a non-overlapping comparison under `--strict-equality`, and the
+    branch of `if x.ndim == 2:` with `x: F64[N]` would be unreachable,
+    so not checked.
+    """
+    try:
+        int_type = ctx.api.named_generic_type("builtins.int", [])
+        expr = ctx.context
+        if not (isinstance(expr, MemberExpr) and expr.name == "ndim"):
+            rank = _fixed_rank(ctx.type)
+            return ctx.default_attr_type if rank is None else LiteralType(rank, fallback=int_type)
+        lookup = getattr(ctx.api, "lookup_type_or_none", None)
+        whole = lookup(expr.expr) if callable(lookup) else None
+        proper = get_proper_type(whole if whole is not None else ctx.type)
+        if not isinstance(proper, UnionType):
+            return ctx.default_attr_type
+        any_rank = frozenset(range(_MAX_RANK + 1))
+        sets: list[frozenset[int]] = []
+        for item in proper.items:
+            rank = _fixed_rank(item)
+            member = get_proper_type(item)
+            if rank is not None:
+                sets.append(frozenset({rank}))
+            elif isinstance(member, Instance) and member.type.fullname == NDARRAY_FULLNAME:
+                sets.append(any_rank)
+            else:
+                return ctx.default_attr_type
+        possible = frozenset().union(*sets)
+        if any_rank in sets and len(sets) == sets.count(any_rank) or len(set(sets)) < 2:
+            return ctx.default_attr_type
+        if not possible & _ndim_compared(ctx, expr):
+            return ctx.default_attr_type
+        return UnionType.make_union([LiteralType(rank, fallback=int_type) for rank in sorted(possible)])
+    except Exception:
+        _swallowed(ctx, "ndim_attribute_hook")
+        return ctx.default_attr_type

@@ -502,8 +502,14 @@ np.array([[None] * self._dim_z]).T` needs). Rows of
 different lengths are numpy's error and keep the stubs' answer.
 `np.array(1.0)` and `np.asarray(x)` of a scalar are 0-d, with the
 scalar's dtype for a literal or a numpy scalar and an open dtype for a
-value typed `float` (issue 360); a scalar member of a union (`float |
-F64[n]`) keeps the stubs' answer. As the value of a local that is bound
+value typed `float` (issue 360). A scalar member of a union (`float |
+F64[n]`) is 0-d too where the call is the value of a local bound once
+(`c_a = np.asarray(c)`), so that a test on `c_a.ndim` dispatches over
+the ranks (issue 414, see
+[Unions](../guide/unions.md#narrowing-on-ndim)); elsewhere, and where
+the expected type refuses the 0-d member (a parameter, a declared
+target), it keeps the stubs' answer. `np.array([v])` of a union `v`
+keeps the stubs' answer. As the value of a local that is bound
 again (`Istar = np.array([[a, b]])`, grown in a loop), of an attribute
 set again in its class (`self.Q = np.array([[1.0, 0.0], [0.0, 1.0]])`
 in `__init__`, `self.Q = np.eye(n)` in a method) or of a module name

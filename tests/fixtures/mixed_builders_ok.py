@@ -49,10 +49,10 @@ def downstream(t: int) -> None:
     reveal_type(a.astype(np.float32))
     a = a * 2
     a = np.clip(a, 0.0, 1.0)
-    # Transposes move the literal with its axis.
+    # Transposes move the literal with its axis, and so do the ops the
+    # stubs type as keeping the input shape (#187): swapaxes moves it,
+    # pad and diff change it in place, keepdims leaves a 1 in its axis.
     reveal_type(a.T)
-    # The stubs type these as keeping the input shape; the literal would
-    # sit on the wrong axis, so it widens to int (as before #34).
     reveal_type(np.swapaxes(a, 0, 1))
     reveal_type(np.pad(a, 1))
     reveal_type(np.diff(a, axis=1))

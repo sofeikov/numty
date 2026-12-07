@@ -9,8 +9,8 @@
              raise ValueError(
                  f"Quantiles must be square if they are two dimensional, but x.shape = {str(x_a.shape)}."
              )
--        x3 = x_a[:, :, np.newaxis]  # type: ignore[numty-axis, assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 1-D member is indexed with two slices
-+        x3 = x_a[np.newaxis, :, :]  # type: ignore[numty-axis, assignment]  # NUMTY: a test on .ndim does not narrow the union, so the 1-D member is indexed with two slices
+-        x3 = x_a[:, :, np.newaxis]
++        x3 = x_a[np.newaxis, :, :]
      elif x_a.ndim == 3:
          if not x_a.shape[0] == x_a.shape[1]:
              raise ValueError(

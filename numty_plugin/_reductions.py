@@ -340,7 +340,7 @@ def _reduction_dtype_only(
         return ctx.default_return_type
     assert isinstance(default, Instance) and isinstance(source, Instance)
     if isinstance(get_proper_type(default.args[0]), TupleType):
-        # A fixed-rank answer (keepdims on a mixed shape) is widened by
+        # A fixed-rank answer (keepdims) on a shape with a literal is widened by
         # the caller's guard, which has to see the stubs' own object.
         return ctx.default_return_type
     out_dtype = _reduction_out_dtype(ctx, op, source.args[1])
@@ -1528,11 +1528,19 @@ def _diff_edge(ctx: FunctionContext, name: str, ndim: int, ax: int) -> tuple[int
     return (parts[0][ax], parts[1]) if len(parts[0]) == ndim else None
 
 
+def _opaque_dim(d: int | Type) -> bool:
+    """A dim that is a plain `int` or `Any`: no form to subtract from."""
+    proper = d if isinstance(d, int) else get_proper_type(d)
+    return isinstance(proper, AnyType) or (
+        isinstance(proper, Instance) and proper.type.fullname == "builtins.int"
+    )
+
+
 def diff_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _parts_or_unpack(pairs[0][0])
+    parts = _parts_or_unpack(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -1586,13 +1594,17 @@ def diff_function_hook(ctx: FunctionContext) -> Type:
         out = list(dims)
         if isinstance(size, int):
             out[ax] = max(0, size - n)
-        else:
+        elif not _opaque_dim(size):
             out[ax] = _dim_add_const(ctx, "diff", ax, size, -n)
         return _ndarray_type(ctx, out, out_dtype)
     size = dims[ax]
     out = list(dims)
     if isinstance(size, int):
         out[ax] = max(0, size - n)
+    elif _opaque_dim(size):
+        # A dynamic (`int`) or unknown (`Any`) size stays one: the
+        # literal sizes beside it keep their axes (issue #187).
+        pass
     else:
         # Symbolic dims spell the subtraction (N-1, N-2, ?U-1): never
         # reuse the input dim, or diff would claim the length is unchanged
