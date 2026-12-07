@@ -145,3 +145,37 @@ or `disable_error_code = arg-type` silences both. It is added only to
 explicit calls with plain arguments: not to `*args`/`**kwargs` actuals,
 and not to operators, indexing or `in`, which mypy reports under
 `operator`, `index` or `assignment` instead.
+
+## The edit that gives the declared shape: the note under a shape report
+
+When a broadcast, a matrix product, a concatenate or a stack is
+reported and its result goes where a shape is declared (a return, an
+annotated local), numty asks shaperules'
+[`repairs`](https://sofeikov.github.io/shaperules/) for a small edit of
+the operands that gives that shape: an axis of size 1 added, two axes
+swapped, an axis moved, an axis of size 1 dropped, or the two factors
+of a product exchanged. The edit holds for every size of the names. For
+`scale.py`:
+
+```python
+from typing import TypeVar
+
+from numty import F64
+
+N = TypeVar("N", bound=int)
+K = TypeVar("K", bound=int)
+
+
+def scale(x: F64[N, K], s: F64[N]) -> F64[N, K]:
+    return x * s
+```
+
+```text
+scale.py:10: error: broadcast at trailing axis 0 (shapes (N, K) vs (N,)): K and N are different names  [numty-names]
+scale.py:10: note: s[..., None] in place of s gives (N, K), the declared shape
+```
+
+The note is added only when each operand is written as a name or an
+attribute (`s`, `self.w`), so the edit can be shown as code, and only
+when one of the edits gives the declared shape. It carries the report's
+code, so `# type: ignore[numty-names]` silences both.

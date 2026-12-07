@@ -23,6 +23,7 @@ from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
 from ._forms import _forms_provably_ne
+from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import _NO_LOOP, _promote_many, _promote_strong, _promote_weak, _ufunc_dtype
 from ._types import (
     DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _distribute_solve, _has_unpack,
@@ -741,9 +742,12 @@ def _broadcast_types(
     # Issue #217: the broadcast check does not depend on the dtype, so
     # solve the shape first. A promotion failure keeps the solved shape
     # with the stub dtype instead of dropping both.
+    before = _message_count(ctx)
     dims, message = _broadcast_result(dims_a, dims_b, ctx)
     if message is not None:
         ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST)
+    _repair_note(ctx, "broadcast", [dims_a, dims_b], _operand_exprs(ctx), before)
+    if message is not None:
         return ctx.default_return_type
     if dims is None and not (_has_unpack(dims_a) or _has_unpack(dims_b)):
         return ctx.default_return_type

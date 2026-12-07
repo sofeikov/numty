@@ -11981,6 +11981,30 @@ def test_ts_batch_axes_refused_by_the_rules() -> None:
     assert "disagree at trailing axis 0: 2 vs 3 (shapes (*Ts, 2) vs (2, 3))  [numty-broadcast]" in errors[16][0]
     assert '"ndarray[tuple[*Ts, K, N], dtype[float64]]"' in errors[20][0], result.stdout
     assert "K and the last axis of *Ts are different names  [numty-names]" in errors[24][0], result.stdout
+    assert "24: note: s[..., None] in place of s gives (*Ts, K), the declared shape" in result.stdout
+
+
+def test_repair_note_under_a_shape_report() -> None:
+    # shaperules 0.7 `repairs`: under a broadcast, matmul, concatenate or
+    # stack report whose result has a declared shape, a note names the
+    # edit of the operands (as written) that gives it. No note without a
+    # declared shape, for an operand that is not a name, when no edit
+    # gives the shape, or when `# type: ignore[code]` silences the report.
+    result = run_mypy(FIXTURES / "bad_repairs.py")
+    notes = {
+        int(line.split(":")[1]): line.split(": note: ")[1]
+        for line in result.stdout.splitlines()
+        if ": note: " in line
+    }
+    assert notes == {
+        14: "w.swapaxes(-2, -1) in place of w gives (N, M), the declared shape",
+        18: "w @ x gives (M, N), the declared shape",
+        22: "b.squeeze(-1) in place of b gives (2, N), the declared shape",
+        26: "s[..., None] in place of s gives (N, K), the declared shape",
+        31: "s[..., None] in place of s gives (3, 4), the declared shape",
+        35: "s[..., None] in place of s gives (N, K), the declared shape",
+    }, result.stdout
+    assert sorted(_errors_by_line(result)) == [14, 18, 22, 26, 31, 35, 39, 43, 47], result.stdout
 
 
 def test_ts_batch_axes_from_builders_reshape_einsum_and_index_arrays() -> None:

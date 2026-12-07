@@ -7,6 +7,7 @@ _LAYERS).
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 from mypy.nodes import (
     ARG_POS, CallExpr, ComplexExpr, Expression, FloatExpr, IntExpr, ListExpr, NameExpr, SliceExpr, TupleExpr,
@@ -21,6 +22,7 @@ from mypy.types import (
 from ._dtypes import _WEAK_DEFAULT
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _quiet_type, _swallowed
 from ._rules import Known, Refused, _sr
+from ._repairs import _item_exprs, _message_count, _repair_note
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._types import (
     INT_FULLNAME, _dim_add2, _dim_eq, _dim_str, _has_unpack, _mul_dims, _named_sizes_differ, _names_enabled,
@@ -549,7 +551,7 @@ def concatenate_function_hook(ctx: FunctionContext) -> Type:
             )
             return AnyType(TypeOfAny.from_error)
         return ctx.default_return_type
-    return _concatenate_items(ctx, pairs, items)
+    return _with_repair_note(ctx, "concatenate", pairs, items, _concatenate_items)
 
 
 def _join_run(
@@ -667,7 +669,7 @@ def stack_function_hook(ctx: FunctionContext) -> Type:
             )
             return AnyType(TypeOfAny.from_error)
         return ctx.default_return_type
-    return _stack_new_axis(ctx, pairs, items)
+    return _with_repair_note(ctx, "stack", pairs, items, _stack_new_axis)
 
 
 def _stack_new_axis(
@@ -759,3 +761,21 @@ def _stack_new_axis(
     out = list(first)
     out.insert(norm, len(items))
     return _ndarray_type(ctx, out, dtype)
+
+
+def _with_repair_note(
+    ctx: FunctionContext,
+    op: str,
+    pairs: list[tuple[Type, Expression | None]],
+    items: list[tuple[list[int | Type], Type]],
+    solve: Callable[
+        [FunctionContext, list[tuple[Type, Expression | None]], list[tuple[list[int | Type], Type]]], Type
+    ],
+) -> Type:
+    """A concatenate or a stack of known items, with the repair note under a report (see _repairs)."""
+    before = _message_count(ctx)
+    result = solve(ctx, pairs, items)
+    axis = _concat_axis(ctx, pairs)
+    if isinstance(axis, int) and not isinstance(axis, bool):
+        _repair_note(ctx, op, [dims for dims, _ in items], _item_exprs(ctx), before, axis)
+    return result

@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
+from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _promote_many, _promote_strong, _promote_weak, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
@@ -433,11 +434,12 @@ def _broadcast_dims(
         if _scalar_key(right) is None and not _is_numpy_scalar(right):
             return None
         return a[0]
+    before = _message_count(ctx)
     dims, message = _broadcast_result(a[0], b[0], ctx)
     if message is not None:
         ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST)
-        return None
-    return dims
+    _repair_note(ctx, "broadcast", [a[0], b[0]], _operand_exprs(ctx), before)
+    return None if message is not None else dims
 
 
 def compare_method_hook(ctx: MethodContext) -> Type:
@@ -653,11 +655,12 @@ def _broadcast_shapes(
         return _broadcast_columns(ctx, shapes, op)
     if len(shapes) < 2:
         return list(shapes[0]) if shapes else []
+    before = _message_count(ctx)
     dims, cause = _broadcast_result(shapes[0], shapes[1], ctx)
     if cause is not None:
         ctx.api.fail(f"{op} shapes disagree: {cause}", ctx.context, code=NUMTY_BROADCAST)
-        return None
-    return dims
+    _repair_note(ctx, "broadcast", shapes, _operand_exprs(ctx), before)
+    return None if cause is not None else dims
 
 
 def _specs_dtype(

@@ -44,6 +44,7 @@ from ._types import (
 from ._broadcast_core import (
     _broadcast_clash, _report_run_doubts, _settle_broadcast, _solve_broadcast,
 )
+from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._rules import Known, Refused, _sr
 from ._types import _rule_dim, _rule_size, _same_own_size
 from ._reshape import (
@@ -301,9 +302,12 @@ def _solve_matmul(ctx: FunctionContext | MethodContext, left: Type, right: Type)
     parts_a, parts_b = _operand_parts(left, right)
     if parts_a is not None and parts_b is not None:
         (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
+        before = _message_count(ctx)
         dims, message = _matmul_result(dims_a, dims_b, ctx)
         if message is not None:
             ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
+        _repair_note(ctx, "matmul", [dims_a, dims_b], _operand_exprs(ctx), before)
+        if message is not None:
             return ctx.default_return_type
         if dims is None:
             return ctx.default_return_type
@@ -315,11 +319,12 @@ def _solve_matmul(ctx: FunctionContext | MethodContext, left: Type, right: Type)
     if parts_a is None or parts_b is None:
         return ctx.default_return_type
     (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
+    before = _message_count(ctx)
     dims, message = _matmul_result(dims_a, dims_b, ctx)
     if message is not None:
         ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
-        return ctx.default_return_type
-    if dims is None:
+    _repair_note(ctx, "matmul", [dims_a, dims_b], _operand_exprs(ctx), before)
+    if message is not None or dims is None:
         return ctx.default_return_type
     return _matmul_promoted(ctx, dims, dtype_a, dtype_b)
 

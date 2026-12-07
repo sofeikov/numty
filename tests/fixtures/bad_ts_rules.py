@@ -21,4 +21,4 @@ def swapped(x: F64[*Ts, N, K]) -> F64[*Ts, N, K]:
 
 
 def ratio(a: F64[*Ts, K], s: F64[*Ts]) -> F64[*Ts, K]:
-    return a / s  # E: the last axis of *Ts
+    return a / s  # E: the last axis of *Ts; note: s[..., None] in place of s

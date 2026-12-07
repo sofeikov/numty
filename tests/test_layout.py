@@ -535,6 +535,7 @@ _LAYERS = (
     "_exprs",
     "_bindings",
     "_types",
+    "_repairs",
     "_callbind",
     "_returns",
     "_heads",
