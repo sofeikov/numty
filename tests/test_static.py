@@ -12074,10 +12074,14 @@ def test_ts_batch_axes_refused_by_the_rules() -> None:
     # Issue 411, shaperules 0.7: a settled axis after `*Ts` that never
     # fits is the broadcast error; an axis of `*Ts` against a name is
     # the names report, as two names are; the moved axes are checked
-    # against the declared return.
+    # against the declared return. shaperules 0.8.1: items holding `*Ts`
+    # beside different numbers of other axes differ in rank at every
+    # length of it, which concatenate and stack report as known ranks.
     result = run_mypy(FIXTURES / "bad_ts_rules.py")
     errors = _errors_by_line(result)
-    assert sorted(errors) == [15, 16, 20, 24], result.stdout
+    assert sorted(errors) == [15, 16, 20, 24, 28, 29], result.stdout
+    assert "concatenate ranks differ: (*Ts, K), (*Ts,)  [numty-shape]" in errors[28][0], result.stdout
+    assert "stack ranks differ: (*Ts, K), (*Ts,)  [numty-shape]" in errors[29][0], result.stdout
     assert [e.split("): ")[-1] for e in errors[15]] == [
         "K and M are different names  [numty-names]",
         "the last axis of *Ts and K are different names  [numty-names]",
