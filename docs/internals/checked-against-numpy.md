@@ -81,3 +81,21 @@ as `MISSED_ERROR`; the remaining unprovable (e.g. `N` vs `M`, reshape
 with `-1` on a size that could divide) stays allowed by design. A symbolic dim that
 comes out negative at the sizes used (`N-1` on an empty axis) is
 counted as a known gap too; see [Limitations](limitations.md#symbolic-sizes).
+
+## Rules found by calling numpy
+
+`tests/test_found_rules.py` checks numty's hand-written rules for
+`kron`, `outer`, `matmul`, `convolve`, `correlate`, `append`,
+`meshgrid`, `take`, `tile`, `repeat` and `pad` against rules found by
+calling numpy. shaperules' `find_rule` calls the function on arrays of
+zeros at many small sizes, fits each axis of the result with a formula
+over the operands' sizes, and holds the formula to sizes the fit never
+saw. It also lists the sizes the function needs equal. For each case the
+test writes two calls: one where those sizes share a name, whose
+revealed shape must be the found formula, and one where every size is a
+name of its own, which numty must report exactly when the function
+needs two sizes equal.
+
+A found rule is evidence on the sizes tried, not a proof, so it checks
+numty's rules and does not replace them. It runs on the numpy under
+test, so both numpy versions in CI check it.
