@@ -516,12 +516,15 @@ def test_stack_shape_mismatch() -> None:
 
 def test_join_pins_a_name_to_two_literals() -> None:
     # (M, M, 3) with (2, K, M) along axis 1 needs M to be 2 and 3. Each
-    # axis alone is open, so no rule refused it and the result was Any
-    # without a report. Found by the differential oracle (seeds 126 to 225).
+    # axis alone is open; the rule refuses them together (shaperules#98).
+    # Found by the differential oracle (seeds 126 to 225).
     result = run_mypy(FIXTURES / "bad_join_pins_twice.py")
     assert _messages_by_line(result) == {
-        12: ["concatenate needs M to be both 2 and 3 (shapes (M, M, 3) vs (2, K, M))  [numty-shape]"],
-        13: ["stack needs M to be both 3 and 2 (shapes (M, 2) vs (3, M))  [numty-shape]"],
+        12: [
+            "concatenate dimension 2 differs: 3 vs M given the other axes "
+            "(shapes (M, M, 3) vs (2, K, M))  [numty-shape]"
+        ],
+        13: ["stack dimension 1 differs: 2 vs M given the other axes (shapes (M, 2) vs (3, M))  [numty-shape]"],
     }, result.stdout
     assert reveals_by_line(result) == {
         14: f'"{_ND}[tuple[M+3, ?U@14], {_F64}]"',
@@ -12493,3 +12496,23 @@ def test_asarray_scalar_member_is_checked_in_its_branch() -> None:
     codes = {15: "[return-value]", 25: "[assignment]", 34: "[numty-axis]"}
     for line, messages in errors.items():
         assert all(codes[line] in message for message in messages), result.stdout
+
+
+def test_broadcast_to_over_ts() -> None:
+    # shaperules' `broadcast_to` takes runs of axes (shaperules#99): an
+    # array or a target over `*Ts` is solved, and sizes outside the run
+    # that never stretch are reported at every length of it.
+    result = run_mypy(FIXTURES / "broadcast_to_over_ts.py")
+    ts3 = '"numpy.ndarray[tuple[*Ts, Literal[3]], numpy.dtype[numpy.float64]]"'
+    assert reveals_by_line(result) == {12: ts3, 13: ts3}, result.stdout
+    assert _messages_by_line(result) == {
+        14: [
+            "broadcast_to of shape (4,) is incompatible with target shape (*Ts, 3): 4 vs 3 at trailing axis 0  "
+            "[numty-shape]"
+        ],
+        15: [
+            "broadcast_to of shape (5, *Ts, 3) is incompatible with target shape (4, *Ts, 3): 5 vs 4 before the *Ts  "
+            "[numty-shape]"
+        ],
+    }, result.stdout
+    assert _run_fixture("broadcast_to_over_ts.py") == ["(2, 7, 3) (2, 7, 3)", "ValueError", "ValueError"]

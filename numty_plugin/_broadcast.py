@@ -18,7 +18,7 @@ from ._dtypes import (
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
 from ._rules import Known, Refused, _sr
-from ._types import _dim_str, _rule_dim, _rule_size
+from ._types import _dim_str, _rule_dim, _rule_size, _shape_dims_unpack
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
     _fold_int, _has_unpack, _int_value, _ndarray_parts, _ndarray_type,
@@ -805,9 +805,15 @@ def _solve_broadcast_to(ctx: FunctionContext) -> Type:
     shape_pair = pairs[1] if len(pairs) >= 2 else _formal_pair(ctx, "shape")
     if shape_pair is None:
         return ctx.default_return_type
-    dims = _shape_from_arg(shape_pair[0], shape_pair[1])
+    dims: list[int | Type] | None = _shape_from_arg(shape_pair[0], shape_pair[1])
     if dims is None:
         dims = _display_dims(shape_pair[0], shape_pair[1])
+    if dims is None:
+        # A target over a `*Ts`, `np.broadcast_to(x, a.shape)`: the rule
+        # takes the run (shaperules#99).
+        split = _shape_dims_unpack(shape_pair[0])
+        if split is not None:
+            dims = [*split[0], split[1], *split[2]]
     if dims is None:
         # A shape written as one size, `np.broadcast_to(x, n)` (issue 412).
         size = _dim_value(shape_pair[0])
@@ -883,9 +889,10 @@ def _broadcast_to_compatible(
         if refusal.kind == "broadcast-to-rank":
             what = "scalar shape" if not dims else "fewer dimensions"
             message = f"broadcast_to of shape {_dims_str(arr_dims)} cannot broadcast to {what} {_dims_str(dims)}"
-        elif refusal.kind == "broadcast-to" and refusal.axis is not None:
+        elif refusal.kind == "broadcast-to" and len(refusal.sizes) == 2:
             s, t = (_rule_dim(size, held) for size in refusal.sizes)
-            message = _broadcast_to_clash(arr_dims, dims, s, t, -refusal.axis - 1)
+            axis = None if refusal.axis is None else -refusal.axis - 1
+            message = _broadcast_to_clash(arr_dims, dims, s, t, axis)
         else:
             return False
         ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
@@ -893,27 +900,31 @@ def _broadcast_to_compatible(
     if isinstance(answer, Known):
         return True
     # A size that could be 1 or the target's: the result has the target
-    # shape whenever the call runs. Two different names are the report
-    # (issue 419); a runtime size on either side is not. A target with a
-    # `*Ts` the rule does not take yet: two literals that differ still
-    # never fit.
-    tail = list(zip(arr_dims, dims[len(dims) - len(arr_dims):]))
-    for k, (s, t) in enumerate(tail):
-        if isinstance(s, int) and isinstance(t, int) and s not in (1, t):
-            ctx.api.fail(_broadcast_to_clash(arr_dims, dims, s, t, len(tail) - 1 - k), ctx.context, code=NUMTY_SHAPE)
-            return False
-        if not _dim_eq(s, t) and s != 1 and not _is_plain_int(s) and not _is_plain_int(t):
-            _report_names(ctx, s, t, f"broadcast_to of shape {_dims_str(arr_dims)} to {_dims_str(dims)}")
+    # shape whenever the call runs. The rule names each axis in doubt;
+    # two different names are the report (issue 419), a runtime size on
+    # either side is not.
+    for doubt in answer.doubts:
+        if len(doubt.sizes) != 2:
+            continue
+        s, t = (_rule_dim(size, held) for size in doubt.sizes)
+        if isinstance(s, UnpackType) or isinstance(t, UnpackType) or _is_plain_int(s) or _is_plain_int(t):
+            continue
+        _report_names(ctx, s, t, f"broadcast_to of shape {_dims_str(arr_dims)} to {_dims_str(dims)}")
     return True
 
 
 def _broadcast_to_clash(
-    arr_dims: Sequence[int | Type], dims: Sequence[int | Type], s: int | Type, t: int | Type, axis: int
+    arr_dims: Sequence[int | Type], dims: Sequence[int | Type], s: int | Type, t: int | Type, axis: int | None
 ) -> str:
-    """The message for a source size that is neither the target's nor 1."""
+    """The message for a source size that is neither the target's nor 1.
+
+    `axis` counts from the back; None for a size before a `*Ts`, whose
+    place from the back depends on the length of the batch.
+    """
+    where = "before the *Ts" if axis is None else f"at trailing axis {axis}"
     return (
         f"broadcast_to of shape {_dims_str(arr_dims)} is incompatible with target shape "
-        f"{_dims_str(dims)}: {_dim_str(s)} vs {_dim_str(t)} at trailing axis {axis}"
+        f"{_dims_str(dims)}: {_dim_str(s)} vs {_dim_str(t)} {where}"
     )
 
 
@@ -927,19 +938,12 @@ def _broadcast_to_types(ctx: FunctionContext, tp: Type, dims: list[int | Type]) 
         if part is None:
             return ctx.default_return_type
         arr_dims, dtype = part
-        if _has_unpack(arr_dims):
-            return ctx.default_return_type
-        if _ndarray_parts(tp) is None and _known_rank_parts(tp) is None:
-            return ctx.default_return_type
         if not _broadcast_to_compatible(ctx, arr_dims, dims):
             return ctx.default_return_type
         return _ndarray_type(ctx, dims, dtype)
     arr_dims, kind, name = spec
     if arr_dims is not None:
-        if _has_unpack(arr_dims):
-            # Compatibility with the target shape is unprovable.
-            return ctx.default_return_type
-        part = _ndarray_parts(tp) or _known_rank_parts(tp)
+        part = _parts_or_unpack(tp) or _known_rank_parts(tp)
         if part is None:
             return ctx.default_return_type
         if not _broadcast_to_compatible(ctx, arr_dims, dims):

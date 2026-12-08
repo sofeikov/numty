@@ -32,11 +32,11 @@ from ._types import (
 )
 from ._reshape import (
     _all_positionals, _check_axis, _construct_dtype, _dims_str, _fail_axis, _formal_pair, _is_plain_int,
-    _join_pins_twice, _known_rank_parts, _promote_all, _scalar_key,
+    _known_rank_parts, _promote_all, _scalar_key,
 )
 from ._builders import (
     _builder_single_dim, _concat_axis, _concat_dynamic, _concat_merge, _concatenate_array, _default_dtype,
-    _dynamic_sequence_element, _is_dynamic_sequence, _is_empty_sequence, _join_clash, _join_dtype,
+    _dynamic_sequence_element, _is_dynamic_sequence, _is_empty_sequence, _given_other_axes, _join_clash, _join_dtype,
     _ranks_differ, _scalar_ret_name, _sequence_parts, _sequence_variants, _stack_dynamic, _stack_promote,
 )
 
@@ -579,7 +579,7 @@ def _join_run(
         if refusal.axis is not None and len(refusal.sizes) == 2:
             x, y = (_rule_dim(size, held) for size in refusal.sizes)
             ctx.api.fail(
-                f"{op} dimension {refusal.axis} differs: {_dim_str(x)} vs {_dim_str(y)} "
+                f"{op} dimension {refusal.axis} differs: {_dim_str(x)} vs {_dim_str(y)}{_given_other_axes(x, y)} "
                 f"(shapes {', '.join(_dims_str(dims) for dims, _ in items)})",
                 ctx.context,
                 code=NUMTY_SHAPE,
@@ -717,8 +717,6 @@ def _stack_new_axis(
         if clash is not None:
             ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
             return ctx.default_return_type
-    elif _join_pins_twice(ctx, "stack", shapes, held, None, [dims for dims, _ in items]):
-        return ctx.default_return_type
     for dims, _ in items[1:]:
         if not all(same(x, y) for x, y in zip(first, dims)):
             # Same rank and no sizes that never agree: the first axis

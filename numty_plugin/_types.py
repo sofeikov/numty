@@ -342,6 +342,37 @@ def _rule_dim(size: object, held: dict[object, int | Type]) -> int | Type:
     return size if isinstance(size, int) else held[size]
 
 
+def _rule_back(
+    ctx: FunctionContext | MethodContext, op: str, index: int, size: object, held: dict[object, int | Type]
+) -> int | Type:
+    """A size of a rule's answer as the plugin's dim, a size the rule computed included.
+
+    A size given to the rule is its own object (`_rule_dim`). A form the
+    rule computed, `K*N` for a tile of `(N,)` by `k: K`, is materialized.
+    A name the plugin gave a size the rule may not reason from
+    (`_compared`) is that size's own form again, so a mask count padded
+    is the count plus the widths; a size with no form (a plain `int`)
+    makes the answer an unknown, as `ANY` does.
+    """
+    from numty_plugin import _materialize_dim, _fresh_unknown, _resolve_dim
+    if isinstance(size, int):
+        return size
+    if size in held:
+        return held[size]
+    if not isinstance(size, PolyForm):
+        return _fresh_unknown(ctx, op, index)
+    values: dict[str, int | PolyForm] = {}
+    for name in _sf.names(size):
+        if "#" not in name:
+            continue
+        own = held.get(_sf.atom(name))
+        form = _resolve_dim(own) if own is not None and not isinstance(own, int) else None
+        if form is None:
+            return _fresh_unknown(ctx, op, index)
+        values[name] = form
+    return _materialize_dim(ctx, op, index, _sf.substitute(size, values) if values else size)
+
+
 def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
     """Whether two dims are different selection counts under `[numty-names]` (issue 288).
 

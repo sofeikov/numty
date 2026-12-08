@@ -47,6 +47,8 @@ from mypy.nodes import (
 )
 from mypy.typevars import fill_typevars
 from mypy.types import Instance, TupleType, TypeVarType, get_proper_type
+from shaperules import Facts
+from shaperules import dims as _sd
 from shaperules import forms as _sf
 
 from ._errors import _swallowed
@@ -501,6 +503,14 @@ def _sizes_at_one(ctx: _Ctx | None) -> frozenset[str]:
         return frozenset()
 
 
+def _fixed_at_one(ones: frozenset[str]) -> Facts:
+    """The facts a test gives: each name in `ones` is 1 (shaperules#97)."""
+    facts = Facts()
+    for name in ones:
+        facts = facts.equal(name, 1)
+    return facts
+
+
 def _one_there(d: object, ones: frozenset[str]) -> bool:
     """Whether the size `d` is 1 once the names in `ones` are 1."""
     if not ones or not isinstance(d, TypeVarType):
@@ -509,7 +519,7 @@ def _one_there(d: object, ones: frozenset[str]) -> bool:
     form = _resolve_dim(d)
     if form is None or not any(name in ones for name in _sf.names(form)):
         return False
-    return _sf.as_constant(_sf.substitute(form, dict.fromkeys(ones, 1))) == 1
+    return _sd.equal(form, 1, facts=_fixed_at_one(ones))
 
 
 def _equal_there(a: object, b: object, ones: frozenset[str]) -> bool:
@@ -522,6 +532,4 @@ def _equal_there(a: object, b: object, ones: frozenset[str]) -> bool:
         return False
     if not any(name in ones for name in (*_sf.names(fa), *_sf.names(fb))):
         return False
-    values = dict.fromkeys(ones, 1)
-    ca = _sf.as_constant(_sf.substitute(fa, values))
-    return ca is not None and ca == _sf.as_constant(_sf.substitute(fb, values))
+    return _sd.equal(fa, fb, facts=_fixed_at_one(ones))

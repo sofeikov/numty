@@ -12,7 +12,7 @@ from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAn
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _DTYPE_INFO
-from ._rules import Known, _carry, _sr
+from ._rules import Dim, Known, Refused, Run, Unknown, _sr
 from shaperules import forms as _sf
 
 from ._forms import _form_has_unknown
@@ -21,9 +21,9 @@ from ._heads import _record_index_on
 from ._types import (
     _builder_fold_dim_expr,
     _dims_provably_ne, _report_mask_names, _report_names,
-    _int_value, _dim_value, _dim_eq, _dim_add_const, _dim_add2, _dim_mul_const, _dim_div, _mul_dims,
+    _int_value, _dim_value, _dim_eq, _dim_add_const, _dim_add2, _dim_div,
     _fold_int, _ndarray_parts, _parts_or_unpack, _has_unpack, _ndarray_type, _shape_from_arg,
-    _fold_dim_expr,
+    _fold_dim_expr, _rule_back, _rule_size,
 )
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_kind_size, _fold_flag, _formal_pair, _is_none_type,
@@ -553,21 +553,49 @@ def _tile_reps(ctx: FunctionContext, pair: tuple[Type, Expression | None]) -> li
     return [_builder_fold_dim_expr(ctx, expr, 0) if expr is not None else None]
 
 
-def _negative_count_fits(rule: object, dims: Sequence[int | Type], *counts: object) -> bool:
-    """Whether numpy accepts a negative tile or repeat count here.
+def _count_for_rule(count: int | Type | None, held: dict[object, int | Type]) -> Dim:
+    """A tile repetition, repeat count or pad width as shaperules reads it.
 
-    It does where the axis the count multiplies is empty: `np.tile` of a
-    `(0,)` array by -1 is `(0,)`, and so is `np.repeat` of one. The rule
-    is shaperules' `tile` or `repeat`; a size that is not a literal 0 may
-    be any size, and its likely reading, refused, stands.
+    A literal is itself, a negative one included, a size its form (see
+    `_rule_size`), and an unknown `ANY`.
     """
-    assert callable(rule)
-    return isinstance(rule(_carry(dims)[0], *counts), Known)
+    if count is None:
+        return _sr.ANY
+    if isinstance(count, int):
+        return count
+    size = _rule_size(count, held)
+    return _sr.ANY if isinstance(size, Run) else size
+
+
+def _refused_as(answer: object, kind: str) -> bool:
+    """Whether a rule refused, or likely refuses, with a refusal of this kind.
+
+    A negative count on an axis of a named size is refused unless the
+    size is 0, which it likely is not: reported (`np.tile(n, -1)`).
+    """
+    if isinstance(answer, Unknown):
+        answer = answer.likely
+    return isinstance(answer, Refused) and answer.refusal.kind == kind
+
+
+def _rule_shape(
+    ctx: FunctionContext | MethodContext, op: str, answer: object, held: dict[object, int | Type]
+) -> list[int | Type] | None:
+    """The shape a tile, repeat or pad rule answered, else None.
+
+    A count that may be negative (`k - 1`) is likely not: the rule's
+    likely reading stands, as the plugin read it before the rule took
+    sizes (shaperules#95).
+    """
+    if isinstance(answer, Unknown):
+        answer = answer.likely
+    if not isinstance(answer, Known):
+        return None
+    return [_rule_back(ctx, op, i, size, held) for i, size in enumerate(answer.value)]
 
 
 def tile_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
-    from numty_plugin import _fresh_unknown
     if not pairs:
         return ctx.default_return_type
     parts = _ndarray_parts(pairs[0][0])
@@ -581,26 +609,16 @@ def tile_function_hook(ctx: FunctionContext) -> Type:
     reps = _tile_reps(ctx, found)
     if reps is None:
         return ctx.default_return_type
-    shown = "[" + ", ".join(str(r) if isinstance(r, int) else "?" for r in reps) + "]"
-    if any(isinstance(r, int) and r < 0 for r in reps) and not _negative_count_fits(
-        _sr.tile, dims, [r if isinstance(r, int) else 1 for r in reps]
-    ):
+    # The rule is shaperules' `tile`: a negative repetition is refused
+    # unless the axis it multiplies is empty.
+    held: dict[object, int | Type] = {}
+    answer = _sr.tile(tuple(_rule_size(d, held) for d in dims), [_count_for_rule(r, held) for r in reps])
+    if _refused_as(answer, "negative-size"):
+        shown = "[" + ", ".join(str(r) if isinstance(r, int) else "?" for r in reps) + "]"
         ctx.api.fail(f"tile reps must be non-negative, got {shown}", ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
-    if len(reps) > len(dims):
-        eff = [1] * (len(reps) - len(dims)) + list(dims)
-    else:
-        eff = list(dims)
-        reps = [1] * (len(eff) - len(reps)) + reps
-    out: list[int | Type] = []
-    for i, (d, r) in enumerate(zip(eff, reps)):
-        if isinstance(r, int):
-            out.append(_dim_mul_const(ctx, "tile", i, d, r))
-        elif r is not None:
-            out.append(_mul_dims(ctx, "tile", i, [d, r]))
-        else:
-            out.append(_fresh_unknown(ctx, "tile", i))
-    return _ndarray_type(ctx, out, dtype)
+    out = _rule_shape(ctx, "tile", answer, held)
+    return ctx.default_return_type if out is None else _ndarray_type(ctx, out, dtype)
 
 
 def _repeat_count(pair: tuple[Type, Expression | None] | None) -> int | str | None:
@@ -670,33 +688,85 @@ def _repeat_display_size(
     return sum(counts) if len(counts) == len(entries) else "bail"
 
 
-def _repeat_unknown(
-    ctx: FunctionContext | MethodContext,
-    repeats: tuple[Type, Expression | None] | None,
-    index: int,
-    scaled: list[int | Type],
-) -> int | Type:
-    """The size along the repeated axis when the count is not a literal.
+def _repeat_size_count(
+    ctx: FunctionContext | MethodContext, repeats: tuple[Type, Expression | None] | None, index: int
+) -> int | Type | None | str:
+    """A count that is not a literal: a size, None for an unknown, "array" for counts per element.
 
     An array of counts gives the sum of its values, which no shape can
-    say: a plain `int`, a size that is not followed, so a declared name
-    takes it at a `return` or an annotated local (`per_entry: F64[N] =
-    np.repeat(peak, lengths)`, issue #289). A scalar count that is a size
-    (`k: K`, `x.shape[1]`) multiplies the sizes it repeats (`scaled`), as
-    tile's reps do; any other scalar count is one unknown multiple.
+    say. A scalar count that is a size (`k: K`, `x.shape[1]`) multiplies
+    the sizes it repeats, as tile's reps do.
     """
-    from numty_plugin import _fresh_unknown
     try:
         parts = _ndarray_parts(repeats[0]) if repeats is not None else None
         if parts is not None and parts[0]:
-            return ctx.api.named_generic_type("builtins.int", [])
+            return "array"
         if parts is None and repeats is not None and repeats[1] is not None:
             count = _builder_fold_dim_expr(ctx, repeats[1], index)
             if count is not None and not isinstance(count, int) and not _is_plain_int(count):
-                return _mul_dims(ctx, "repeat", index, [*scaled, count])
+                return count
     except Exception:
-        _swallowed(ctx, "_repeat_unknown")
-    return _fresh_unknown(ctx, "repeat", index)
+        _swallowed(ctx, "_repeat_size_count")
+    return None
+
+
+def _repeat_solve(
+    ctx: FunctionContext | MethodContext,
+    dims: list[int | Type],
+    dtype: Type,
+    repeats: tuple[Type, Expression | None],
+    axis: int | None,
+) -> Type:
+    """np.repeat and ndarray.repeat of an array of known shape (issues #58, #62).
+
+    The rule is shaperules' `repeat`: a negative count is refused unless
+    the axis it repeats is empty, and a count that is a size multiplies
+    the sizes it repeats. A display of several counts needs one per
+    element and adds up to the new size.
+    """
+    from numty_plugin import _fresh_unknown
+    count = _repeat_count(repeats)
+    if count is None:
+        return ctx.default_return_type
+    held: dict[object, int | Type] = {}
+    shape = tuple(_rule_size(d, held) for d in dims)
+    if isinstance(count, int) and count < 0 and _refused_as(_sr.repeat(shape, count, axis), "negative-size"):
+        ctx.api.fail(f"repeat repeats must be non-negative, got {count}", ctx.context, code=NUMTY_SHAPE)
+        return ctx.default_return_type
+    # A multi-entry display fixes the new size outright (or proves the
+    # call raises); a single entry broadcasts and stays unknown below.
+    size: int | str = "bail"
+    entries = _repeat_display(repeats)
+    if entries is not None and len(entries) != 1:
+        checked = _repeat_display_size(ctx, dims, axis, entries)
+        if checked is None:
+            return ctx.default_return_type
+        size = checked
+    target = 0
+    if axis is not None:
+        found = _check_axis(ctx, "repeat axis", axis, dims, zero_d=True)
+        if found is None:
+            return ctx.default_return_type
+        target = found
+    if isinstance(size, int):
+        out = [size] if axis is None or not dims else [size if i == target else d for i, d in enumerate(dims)]
+        return _ndarray_type(ctx, out, dtype)
+    by = count if isinstance(count, int) else _repeat_size_count(ctx, repeats, target)
+    if by == "array":
+        # Counts per element: a plain `int`, a size that is not followed,
+        # so a declared name takes it at a `return` or an annotated local
+        # (`per_entry: F64[N] = np.repeat(peak, lengths)`, issue #289).
+        unknown: int | Type = ctx.api.named_generic_type("builtins.int", [])
+    elif by is None:
+        unknown = _fresh_unknown(ctx, "repeat", target)
+    else:
+        assert not isinstance(by, str)
+        solved = _rule_shape(ctx, "repeat", _sr.repeat(shape, _count_for_rule(by, held), axis), held)
+        if solved is not None:
+            return _ndarray_type(ctx, solved, dtype)
+        unknown = _fresh_unknown(ctx, "repeat", target)
+    out = [unknown] if axis is None or not dims else [unknown if i == target else d for i, d in enumerate(dims)]
+    return _ndarray_type(ctx, out, dtype)
 
 
 def repeat_function_hook(ctx: FunctionContext) -> Type:
@@ -723,49 +793,9 @@ def repeat_function_hook(ctx: FunctionContext) -> Type:
             axis = parsed[0]
         else:
             return ctx.default_return_type
-    count = _repeat_count(found_repeats)
-    if count is None:
+    if found_repeats is None:
         return ctx.default_return_type
-    if isinstance(count, int) and count < 0 and not _negative_count_fits(_sr.repeat, dims, count, axis):
-        ctx.api.fail(
-            f"repeat repeats must be non-negative, got {count}",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    # A multi-entry display fixes the new size outright (or proves the
-    # call raises); a single entry broadcasts and stays unknown below.
-    size: int | str = "bail"
-    entries = _repeat_display(found_repeats)
-    if entries is not None and len(entries) != 1:
-        checked = _repeat_display_size(ctx, dims, axis, entries)
-        if checked is None:
-            return ctx.default_return_type
-        size = checked
-    if axis is None:
-        if isinstance(size, int):
-            return _ndarray_type(ctx, [size], dtype)
-        if isinstance(count, int):
-            return _ndarray_type(
-                ctx, [_mul_dims(ctx, "repeat", 0, [*dims, count])], dtype
-            )
-        return _ndarray_type(ctx, [_repeat_unknown(ctx, found_repeats, 0, dims)], dtype)
-    target = _check_axis(ctx, "repeat axis", axis, dims, zero_d=True)
-    if target is None:
-        return ctx.default_return_type
-    if not dims:
-        # A 0-d input with axis 0/-1 repeats the scalar (issue #62).
-        if isinstance(count, int):
-            return _ndarray_type(ctx, [count], dtype)
-        return _ndarray_type(ctx, [_repeat_unknown(ctx, found_repeats, 0, dims)], dtype)
-    out = list(dims)
-    if isinstance(size, int):
-        out[target] = size
-    elif isinstance(count, int):
-        out[target] = _dim_mul_const(ctx, "repeat", target, out[target], count)
-    else:
-        out[target] = _repeat_unknown(ctx, found_repeats, target, [out[target]])
-    return _ndarray_type(ctx, out, dtype)
+    return _repeat_solve(ctx, dims, dtype, found_repeats, axis)
 
 
 def repeat_method_hook(ctx: MethodContext) -> Type:
@@ -803,47 +833,7 @@ def repeat_method_hook(ctx: MethodContext) -> Type:
             axis = parsed[0]
         else:
             return ctx.default_return_type
-    count = _repeat_count(repeats_pair)
-    if count is None:
-        return ctx.default_return_type
-    if isinstance(count, int) and count < 0 and not _negative_count_fits(_sr.repeat, dims, count, axis):
-        ctx.api.fail(
-            f"repeat repeats must be non-negative, got {count}",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    size: int | str = "bail"
-    entries = _repeat_display(repeats_pair)
-    if entries is not None and len(entries) != 1:
-        checked = _repeat_display_size(ctx, dims, axis, entries)
-        if checked is None:
-            return ctx.default_return_type
-        size = checked
-    if axis is None:
-        if isinstance(size, int):
-            return _ndarray_type(ctx, [size], dtype)
-        if isinstance(count, int):
-            return _ndarray_type(
-                ctx, [_mul_dims(ctx, "repeat", 0, [*dims, count])], dtype
-            )
-        return _ndarray_type(ctx, [_repeat_unknown(ctx, repeats_pair, 0, dims)], dtype)
-    target = _check_axis(ctx, "repeat axis", axis, dims, zero_d=True)
-    if target is None:
-        return ctx.default_return_type
-    if not dims:
-        # A 0-d input with axis 0/-1 repeats the scalar (issue #62).
-        if isinstance(count, int):
-            return _ndarray_type(ctx, [count], dtype)
-        return _ndarray_type(ctx, [_repeat_unknown(ctx, repeats_pair, 0, dims)], dtype)
-    out = list(dims)
-    if isinstance(size, int):
-        out[target] = size
-    elif isinstance(count, int):
-        out[target] = _dim_mul_const(ctx, "repeat", target, out[target], count)
-    else:
-        out[target] = _repeat_unknown(ctx, repeats_pair, target, [out[target]])
-    return _ndarray_type(ctx, out, dtype)
+    return _repeat_solve(ctx, dims, dtype, repeats_pair, axis)
 
 
 def _pad_side(expr: Expression, tp: Type | None) -> int | Type | None | str:
@@ -965,7 +955,6 @@ def _pad_side_fallback_single(tp: Type) -> int | Type | None | str:
 
 def pad_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
-    from numty_plugin import _fresh_unknown
     if not pairs:
         return ctx.default_return_type
     parts = _ndarray_parts(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
@@ -988,28 +977,29 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
         )
         return ctx.default_return_type
     assert isinstance(widths, list)
-    out: list[int | Type] = []
-    for i, (d, (before, after)) in enumerate(zip(dims, widths)):
-        if isinstance(before, int) and before < 0 or isinstance(after, int) and after < 0:
-            ctx.api.fail(
-                "pad pad_width entries must be non-negative, "
-                f"got ({before}, {after})",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
-        if _opaque_dim(d):
-            # A dynamic size padded stays dynamic, an unknown one unknown;
-            # the literal sizes beside it are padded in place (issue #187).
-            out.append(d)
-        elif isinstance(before, int) and isinstance(after, int):
-            out.append(_dim_add_const(ctx, "pad", i, d, before + after))
-        elif before is not None and after is not None:
-            # A width that is a size adds, as a concatenation does.
-            out.append(_dim_add2(ctx, "pad", i, _dim_add2(ctx, "pad", i, d, before), after))
-        else:
-            out.append(_fresh_unknown(ctx, "pad", i))
-    return _ndarray_type(ctx, out, dtype)
+    # The rule is shaperules' `pad`: each axis grows by its two widths, a
+    # width that is a size included, and a negative width is refused.
+    held: dict[object, int | Type] = {}
+    answer = _sr.pad(
+        tuple(_rule_size(d, held) for d in dims),
+        tuple((_count_for_rule(before, held), _count_for_rule(after, held)) for before, after in widths),
+    )
+    negative = next((pair for pair in widths if any(isinstance(w, int) and w < 0 for w in pair)), None)
+    if negative is not None and _refused_as(answer, "pad-width"):
+        ctx.api.fail(
+            f"pad pad_width entries must be non-negative, got ({negative[0]}, {negative[1]})",
+            ctx.context,
+            code=NUMTY_SHAPE,
+        )
+        return ctx.default_return_type
+    if isinstance(answer, Refused):
+        return ctx.default_return_type
+    solved = _rule_shape(ctx, "pad", answer, held)
+    if solved is None:
+        return ctx.default_return_type
+    # A dynamic size padded stays dynamic, an unknown one unknown; the
+    # literal sizes beside it are padded in place (issue #187).
+    return _ndarray_type(ctx, [d if _opaque_dim(d) else size for d, size in zip(dims, solved)], dtype)
 
 
 def _split_point_size(ctx: FunctionContext) -> Type:
