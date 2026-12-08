@@ -1215,8 +1215,10 @@ def test_broadcast_arrays_gives_each_array_the_broadcast_shape() -> None:
     assert got[17].endswith(f'"tuple[{both}]"'), result.stdout
     assert got[18].count("tuple[Literal[2], Literal[3]]") == 3, result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [19], errors
-    assert "broadcast_arrays: broadcast shapes disagree at trailing axis 0: 3 vs 4" in errors[19][0], errors
+    assert sorted(errors) == [19, 25], errors
+    assert "(shapes (3,), (N,), (4,))" in errors[25][0], errors
+    disagree = "broadcast_arrays shapes disagree: broadcast shapes disagree at trailing axis 0: 3 vs 4"
+    assert disagree in errors[19][0], errors
     assert errors[19][0].endswith("[numty-broadcast]"), errors
     assert _run_fixture("broadcast_arrays_shapes.py") == ["[(2, 3), (2, 3), (2, 3)]"]
 
@@ -5230,6 +5232,17 @@ def test_choose_method_is_np_choose() -> None:
     assert _run_fixture("choose_method_shape.py") == ["(2, 3) float64"]
 
 
+def test_three_operands_over_ts_that_disagree_before_it() -> None:
+    # Three shapes over one `*Ts` whose leading literals never fit were
+    # a numty internal error (an assert on the refused axis): they are
+    # numpy's ValueError, as for two shapes.
+    result = run_mypy(FIXTURES / "where_ts_three_operands.py")
+    errors = _errors_by_line(result)
+    assert list(errors) == [17], result.stdout
+    assert "broadcast shapes disagree before the batch axes: 2 vs 5" in errors[17][0], result.stdout
+    assert errors[17][0].endswith("[numty-broadcast]"), result.stdout
+
+
 def test_broadcast_shapes_is_the_broadcast_of_its_shapes() -> None:
     # np.broadcast_shapes was `tuple[Any, ...]`: it is now the shape its
     # arguments broadcast to, in the form `.shape` has, and numpy's
@@ -5246,9 +5259,10 @@ def test_broadcast_shapes_is_the_broadcast_of_its_shapes() -> None:
         21: '"K"',
     }, result.stdout
     errors = _errors_by_line(result)
-    assert list(errors) == [19], result.stdout
+    assert list(errors) == [19, 28], result.stdout
+    assert "(shapes (3,), (N,), (4,))" in errors[28][0], result.stdout
     assert len(errors[19]) == 1 and errors[19][0].endswith(
-        "broadcast_shapes: broadcast shapes disagree at trailing axis 0: 3 vs 4"
+        "broadcast_shapes shapes disagree: broadcast shapes disagree at trailing axis 0: 3 vs 4"
         " (shapes (2, 3) vs (4,))  [numty-broadcast]"
     ), result.stdout
     assert _run_fixture("broadcast_shapes.py") == ["(4, 2, 3)"]
@@ -7063,8 +7077,8 @@ def test_tensordot_name_against_two_literals() -> None:
 def test_tensordot_axis_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_tensordot_axis.py"),
-        "tensordot axis 5 is out of range for 2 dimensions",
-        "(2, 3)",
+        "tensordot: axis 5 is out of range for the first operand, of 2 dimensions",
+        "(shapes (2, 3) vs (3, 4))",
     )
 
 
@@ -7423,6 +7437,32 @@ def test_starred_display_is_a_requested_shape() -> None:
         assert "reshape changes total size: M*M*N -> 2*M*M*N" in errors[line][0], result.stdout
     assert reveals_by_line(result)[9].startswith('"numpy.ndarray[tuple[N, M], '), result.stdout
     assert _run_fixture("bad_reshape_starred.py") == ["ValueError", "ValueError", "(2, 3)"]
+
+
+def test_tensordot_axes_numpy_refuses() -> None:
+    # Which tensordot axes are refused is shaperules' `tensordot`. numty
+    # checked them itself before the rule ran, and over a `*Ts` dropped
+    # the rule's refusal: a repeated axis or two lists of different
+    # lengths there went unreported.
+    result = run_mypy(FIXTURES / "bad_tensordot_axes.py")
+    errors = _errors_by_line(result)
+    shapes = "(shapes (3, 4) vs (3, 4))  [numty-axis]"
+    over_ts = "(shapes (*Ts, 3, 4) vs (3, 4))  [numty-axis]"
+    wording = {
+        17: f"tensordot axes 3 contracts more axes than the operands have {shapes}",
+        18: f"tensordot: axis 2 is out of range for the first operand, of 2 dimensions {shapes}",
+        19: f"tensordot: 1 axes of the first operand and 2 of the second {shapes}",
+        20: f"tensordot: an axis is named twice in ([0, -2], [1, 1]) {shapes}",
+        21: f"tensordot: an axis is named twice in ([-2, -2], [1, 1]) {over_ts}",
+        22: f"tensordot: 1 axes of the first operand and 2 of the second {over_ts}",
+    }
+    assert sorted(errors) == sorted(wording), result.stdout
+    for line, text in wording.items():
+        assert len(errors[line]) == 1 and errors[line][0].endswith(text), result.stdout
+    four = "Literal[3], Literal[4], Literal[3], Literal[4]"
+    assert reveals_by_line(result) == {23: f'"numpy.ndarray[tuple[{four}], numpy.dtype[numpy.float64]]"'}, result.stdout
+    raised = ["IndexError", "IndexError", "ValueError", "ValueError"]
+    assert _run_fixture("bad_tensordot_axes.py") == [*raised, "(3, 4, 3, 4)"]
 
 
 def test_reductions_numpy_refuses() -> None:

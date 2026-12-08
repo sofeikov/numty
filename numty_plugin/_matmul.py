@@ -23,7 +23,7 @@ from ._types import (
     _ndarray_parts, _has_unpack, _ndarray_type, _mul_dims,
 )
 from ._reshape import (
-    _fail_axis, _all_positionals, _dims_str, _dtype_fullname, _formal_pair, _promote_dtypes, _scalar_key,
+    _all_positionals, _dims_str, _dtype_fullname, _formal_pair, _promote_dtypes, _scalar_key,
 )
 from ._builders import (
     _has_mixed_operand,
@@ -45,7 +45,7 @@ from ._broadcast_core import (
     _broadcast_clash, _report_run_doubts, _settle_broadcast, _solve_broadcast,
 )
 from ._repairs import _message_count, _operand_exprs, _repair_note
-from ._rules import Doubt, Known, Refused, _sr
+from ._rules import Doubt, Known, Refusal, Refused, _sr
 from ._types import _rule_dim, _rule_size, _same_own_size
 from ._reshape import (
     _mixed_result,
@@ -451,6 +451,31 @@ def _two_arrays(ctx: FunctionContext) -> tuple[Type, Type] | None:
 # The kinds of shaperules' refusals and doubts that are about the sizes a
 # product sums: two that never agree, or two it could not decide.
 _SUMMED = frozenset({"dot-core", "inner-core", "vecdot-core", "tensordot-size"})
+# The kinds of its refusals that are about the axes named: an axis out of
+# range, a repeated one, two lists of different lengths.
+_AXES = frozenset({"axis-out-of-range", "tensordot-axes"})
+
+
+def _fail_product_axes(
+    ctx: FunctionContext | MethodContext,
+    refusal: Refusal,
+    a: list[int | Type],
+    b: list[int | Type],
+    *settings: object,
+) -> None:
+    """Report the axes a product refused, in the rule's words with the shapes.
+
+    One integer `axes` larger than a rank is out of range by the rule's
+    reading (the last `axes` axes of the first operand); it is said as
+    the count it is.
+    """
+    shapes = f"(shapes {_dims_str(a)} vs {_dims_str(b)})"
+    count = settings[0] if settings else None
+    if isinstance(count, int) and refusal.kind == "axis-out-of-range":
+        message = f"tensordot axes {count} contracts more axes than the operands have {shapes}"
+    else:
+        message = f"{refusal.message} {shapes}"
+    ctx.api.fail(message, ctx.context, code=NUMTY_AXIS)
 
 
 def _product_result(
@@ -487,6 +512,8 @@ def _product_result(
         return [_rule_dim(size, held) for size in answer.value], None
     if isinstance(answer, Refused):
         refusal = answer.refusal
+        if refusal.kind in _AXES and ctx is not None:
+            _fail_product_axes(ctx, refusal, a, b, *settings)
         if refusal.kind not in _SUMMED:
             return None, None
         x, y = (_rule_dim(size, held) for size in refusal.sizes)
@@ -998,56 +1025,11 @@ def tensordot_function_hook(ctx: FunctionContext) -> Type:
     parts_b = _parts_or_unpack(pairs[1][0])
     if parts_a is None or parts_b is None:
         return ctx.default_return_type
-    dims_a, dims_b = parts_a[0], parts_b[0]
     form = _tensordot_axes(_formal_pair(ctx, "axes"))
     if form is None:
         return ctx.default_return_type
-    if _has_unpack(dims_a) or _has_unpack(dims_b):
-        # Over `*Ts` the ranks are not known: the axes are the rule's to check.
-        return _product_solution(ctx, "tensordot", parts_a, parts_b, form)
-    if isinstance(form, int):
-        if form < 0:
-            return ctx.default_return_type
-        if form > len(dims_a) or form > len(dims_b):
-            ctx.api.fail(
-                f"tensordot axes {form} contracts more axes than the operands "
-                f"have (shapes {_dims_str(dims_a)} vs {_dims_str(dims_b)})",
-                ctx.context,
-                code=NUMTY_AXIS,
-            )
-            return ctx.default_return_type
-    else:
-        axes_a, axes_b = form
-        if len(axes_a) != len(axes_b):
-            ctx.api.fail(
-                f"tensordot axes have different lengths: {len(axes_a)} vs "
-                f"{len(axes_b)}",
-                ctx.context,
-                code=NUMTY_AXIS,
-            )
-            return ctx.default_return_type
-        seen_a: set[int] = set()
-        seen_b: set[int] = set()
-        for ia, ib in zip(axes_a, axes_b):
-            na = ia + len(dims_a) if ia < 0 else ia
-            nb = ib + len(dims_b) if ib < 0 else ib
-            if not 0 <= na < len(dims_a):
-                _fail_axis(ctx, "tensordot axis", ia, dims_a)
-                return ctx.default_return_type
-            if not 0 <= nb < len(dims_b):
-                _fail_axis(ctx, "tensordot axis", ib, dims_b)
-                return ctx.default_return_type
-            if na in seen_a or nb in seen_b:
-                bad = ia if na in seen_a else ib
-                ctx.api.fail(
-                    f"tensordot has duplicate axis {bad} in {tuple(axes_a + axes_b)} "
-                    f"(shapes {_dims_str(dims_a)} vs {_dims_str(dims_b)})",
-                    ctx.context,
-                    code=NUMTY_AXIS,
-                )
-                return ctx.default_return_type
-            seen_a.add(na)
-            seen_b.add(nb)
+    # The axes (out of range, named twice, lists of different lengths)
+    # are the rule's to check, as the sizes they pair are.
     # Every pair is looked at: a pair that cannot be decided (`N` against
     # 3) leaves the result to the stubs, but a later pair that never fits
     # (2 against 3, or `N` against 3 once another pair makes it 2) is

@@ -1,8 +1,8 @@
 """numty's shapes into a shaperules rule, and the rule's answer back.
 
 The rules that drop, keep, add or reorder axes are shaperules':
-`reduce_shape`, `arg_reduce`, `squeeze`, `expand_dims`, `transpose`,
-`swapaxes`, `moveaxis`. They are the same rules other clients use, each
+`reduce_shape` (argmax and argmin by their names too), `squeeze`,
+`expand_dims`, `transpose`, `swapaxes`, `moveaxis`. They are the same rules other clients use, each
 checked against NumPy. Which reduction accepts `axis=0` on an array with
 no axes, which one needs an element, what counts as a repeated axis: none
 of that is decided in the plugin.

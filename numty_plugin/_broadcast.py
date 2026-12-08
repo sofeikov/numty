@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import (
-    _NO_LOOP, _SAME, _WEAK_DEFAULT, _promote_many, _promote_strong, _promote_weak, _ufunc_arity,
+    _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
 from ._rules import Known, Refused, _sr
@@ -598,17 +598,7 @@ def _combine_specs(
     a: tuple[str, str], b: tuple[str, str]
 ) -> str | None:
     """Promoted dtype name for two (kind, name) operand specs."""
-    (ka, na), (kb, nb) = a, b
-    if ka == "strong" and kb == "strong":
-        return na if na == nb else _promote_strong(na, nb)
-    if ka == "weak" and kb == "weak":
-        order = ("builtins.bool", "builtins.int", "builtins.float", "builtins.complex")
-        if na not in order or nb not in order:
-            return None
-        winner = na if order.index(na) >= order.index(nb) else nb
-        return _WEAK_DEFAULT[winner]
-    weak, strong = (na, nb) if ka == "weak" else (nb, na)
-    return _promote_weak(weak, strong)
+    return _result_type([a, b])
 
 
 def _shapes_for_broadcast(types: list[Type]) -> list[list[int | Type]] | None:
@@ -669,33 +659,12 @@ def _specs_dtype(
     array_dtypes: list[Type],
 ) -> Type | None:
     """dtype[...] for combined (kind, name) specs, reusing an input dtype."""
-    # result_type promotes the arrays (and numpy scalars) among
-    # themselves first and only then lets Python scalars in: bool with
-    # 0 and a uint8 array is uint8, not the int64 that bool-with-0
-    # alone gives.
-    specs = sorted(specs, key=lambda spec: spec[0] == "weak")
-    # The arrays promote all at once, not pair by pair: int8, uint8 and
-    # float16 are float16, where a fold over pairs reaches float32.
-    strong = [name for kind, name in specs if kind == "strong"]
-    if len(strong) > 2:
-        joined = _promote_many(strong)
-        if joined is None:
-            return None
-        specs = [("strong", joined), *(spec for spec in specs if spec[0] == "weak")]
-    current: tuple[str, str] | None = None
-    for kind, spec_name in specs:
-        if current is None:
-            current = (kind, spec_name)
-            continue
-        combined = _combine_specs(current, (kind, spec_name))
-        if combined is None:
-            return None
-        # Once combined, the running result behaves as a strong dtype.
-        current = ("strong", combined)
-    if current is None:
+    # numpy.result_type of all the operands at once: a fold over pairs
+    # is wider for some mixes (int8, uint8 and float16 are float16, where
+    # the fold reaches float32), and lets a Python number in too early.
+    final = _result_type(specs)
+    if final is None:
         return None
-    kind, name = current
-    final = _WEAK_DEFAULT.get(name, name) if kind == "weak" else name
     for dtype in array_dtypes:
         if _dtype_fullname(dtype) == final:
             return dtype
@@ -902,50 +871,50 @@ def _broadcast_to_compatible(
     fail loudly (False). A symbolic dim that could be 1 passes: the
     result has the target shape whenever the call runs.
     """
-    # A scalar target takes only a 0-d source: numpy refuses even (1,)
-    # ("cannot broadcast a non-scalar to a scalar array").
-    if not dims and arr_dims:
-        ctx.api.fail(
-            f"broadcast_to of shape {_dims_str(arr_dims)} cannot "
-            f"broadcast to scalar shape {_dims_str(dims)}",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return False
-    if len(arr_dims) > len(dims):
-        ctx.api.fail(
-            f"broadcast_to of shape {_dims_str(arr_dims)} cannot broadcast "
-            f"to fewer dimensions {_dims_str(dims)}",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return False
-    offset = len(dims) - len(arr_dims)
-    for k, (s, t) in enumerate(zip(arr_dims, dims[offset:])):
-        if _dim_eq(s, t):
-            continue
-        if isinstance(s, int) and s == 1:
-            continue
-        if isinstance(s, int) and isinstance(t, int):
-            ctx.api.fail(
-                f"broadcast_to of shape {_dims_str(arr_dims)} is incompatible "
-                f"with target shape {_dims_str(dims)}: {s} vs {t} at "
-                f"trailing axis {len(arr_dims) - 1 - k}",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
+    # The rule is shaperules' `broadcast_to`: a source with more axes than
+    # the target (a scalar target takes only a 0-d source, numpy refuses
+    # even (1,)), or a size that is neither the target's nor 1.
+    held: dict[object, int | Type] = {}
+    answer = _sr.broadcast_to(
+        tuple(_rule_size(d, held) for d in arr_dims), tuple(_rule_size(d, held) for d in dims)
+    )
+    if isinstance(answer, Refused):
+        refusal = answer.refusal
+        if refusal.kind == "broadcast-to-rank":
+            what = "scalar shape" if not dims else "fewer dimensions"
+            message = f"broadcast_to of shape {_dims_str(arr_dims)} cannot broadcast to {what} {_dims_str(dims)}"
+        elif refusal.kind == "broadcast-to" and refusal.axis is not None:
+            s, t = (_rule_dim(size, held) for size in refusal.sizes)
+            message = _broadcast_to_clash(arr_dims, dims, s, t, -refusal.axis - 1)
+        else:
             return False
-        if _is_plain_int(s) or _is_plain_int(t):
-            # A runtime size on either side: not provable, and the
-            # result has the target shape when the call runs.
-            continue
-        # A size that could be 1 or equal: the same holds. Two different
-        # names are the report (issue 419).
-        _report_names(
-            ctx, s, t,
-            f"broadcast_to of shape {_dims_str(arr_dims)} to {_dims_str(dims)}",
-        )
+        ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
+        return False
+    if isinstance(answer, Known):
+        return True
+    # A size that could be 1 or the target's: the result has the target
+    # shape whenever the call runs. Two different names are the report
+    # (issue 419); a runtime size on either side is not. A target with a
+    # `*Ts` the rule does not take yet: two literals that differ still
+    # never fit.
+    tail = list(zip(arr_dims, dims[len(dims) - len(arr_dims):]))
+    for k, (s, t) in enumerate(tail):
+        if isinstance(s, int) and isinstance(t, int) and s not in (1, t):
+            ctx.api.fail(_broadcast_to_clash(arr_dims, dims, s, t, len(tail) - 1 - k), ctx.context, code=NUMTY_SHAPE)
+            return False
+        if not _dim_eq(s, t) and s != 1 and not _is_plain_int(s) and not _is_plain_int(t):
+            _report_names(ctx, s, t, f"broadcast_to of shape {_dims_str(arr_dims)} to {_dims_str(dims)}")
     return True
+
+
+def _broadcast_to_clash(
+    arr_dims: Sequence[int | Type], dims: Sequence[int | Type], s: int | Type, t: int | Type, axis: int
+) -> str:
+    """The message for a source size that is neither the target's nor 1."""
+    return (
+        f"broadcast_to of shape {_dims_str(arr_dims)} is incompatible with target shape "
+        f"{_dims_str(dims)}: {_dim_str(s)} vs {_dim_str(t)} at trailing axis {axis}"
+    )
 
 
 def _broadcast_to_types(ctx: FunctionContext, tp: Type, dims: list[int | Type]) -> Type:
@@ -1364,22 +1333,15 @@ def choose_method_hook(ctx: MethodContext) -> Type:
 
 def broadcast_arrays_function_hook(ctx: FunctionContext) -> Type:
     """np.broadcast_arrays: each array in the one broadcast shape, with its own dtype (issue 412)."""
-    pairs = _all_positionals_expanded(ctx)
-    parts = [_ndarray_parts(tp) for tp, _ in pairs or []]
-    shape: list[int | Type] | None = None
-    for part in parts:
-        if part is None:
-            return ctx.default_return_type
-        out, cause = (list(part[0]), None) if shape is None else _broadcast_result(shape, list(part[0]), ctx)
-        if cause is not None:
-            ctx.api.fail(f"broadcast_arrays: {cause}", ctx.context, code=NUMTY_BROADCAST)
-        if out is None:
-            return ctx.default_return_type
-        shape = out
+    parts = [_ndarray_parts(tp) for tp, _ in _all_positionals_expanded(ctx) or []]
+    if not parts or any(part is None for part in parts):
+        return ctx.default_return_type
+    known = [part for part in parts if part is not None]
+    shape = _broadcast_shapes(ctx, [list(part[0]) for part in known], "broadcast_arrays")
     if shape is None:
         return ctx.default_return_type
     fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
-    return TupleType([_ndarray_type(ctx, list(shape), part[1]) for part in parts if part is not None], fallback)
+    return TupleType([_ndarray_type(ctx, list(shape), part[1]) for part in known], fallback)
 
 
 def broadcast_shapes_function_hook(ctx: FunctionContext) -> Type:
@@ -1389,17 +1351,10 @@ def broadcast_shapes_function_hook(ctx: FunctionContext) -> Type:
     takes them. A shape that is not proven keeps the stubs'
     `tuple[Any, ...]`; two that cannot broadcast are numpy's ValueError.
     """
-    shape: list[int | Type] | None = None
-    for tp, expr in _all_positionals_expanded(ctx) or []:
-        dims = _shape_from_arg(tp, expr)
-        if dims is None:
-            return ctx.default_return_type
-        out, cause = (dims, None) if shape is None else _broadcast_result(shape, dims, ctx)
-        if cause is not None:
-            ctx.api.fail(f"broadcast_shapes: {cause}", ctx.context, code=NUMTY_BROADCAST)
-        if out is None:
-            return ctx.default_return_type
-        shape = out
+    shapes = [_shape_from_arg(tp, expr) for tp, expr in _all_positionals_expanded(ctx) or []]
+    if not shapes or any(dims is None for dims in shapes):
+        return ctx.default_return_type
+    shape = _broadcast_shapes(ctx, [dims for dims in shapes if dims is not None], "broadcast_shapes")
     if shape is None:
         return ctx.default_return_type
     int_type = ctx.api.named_generic_type("builtins.int", [])
