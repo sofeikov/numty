@@ -12,6 +12,7 @@ from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAn
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _DTYPE_INFO
+from ._rules import Known, _carry, _sr
 from shaperules import forms as _sf
 
 from ._forms import _form_has_unknown
@@ -552,6 +553,18 @@ def _tile_reps(ctx: FunctionContext, pair: tuple[Type, Expression | None]) -> li
     return [_builder_fold_dim_expr(ctx, expr, 0) if expr is not None else None]
 
 
+def _negative_count_fits(rule: object, dims: Sequence[int | Type], *counts: object) -> bool:
+    """Whether numpy accepts a negative tile or repeat count here.
+
+    It does where the axis the count multiplies is empty: `np.tile` of a
+    `(0,)` array by -1 is `(0,)`, and so is `np.repeat` of one. The rule
+    is shaperules' `tile` or `repeat`; a size that is not a literal 0 may
+    be any size, and its likely reading, refused, stands.
+    """
+    assert callable(rule)
+    return isinstance(rule(_carry(dims)[0], *counts), Known)
+
+
 def tile_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     from numty_plugin import _fresh_unknown
@@ -569,7 +582,9 @@ def tile_function_hook(ctx: FunctionContext) -> Type:
     if reps is None:
         return ctx.default_return_type
     shown = "[" + ", ".join(str(r) if isinstance(r, int) else "?" for r in reps) + "]"
-    if any(isinstance(r, int) and r < 0 for r in reps):
+    if any(isinstance(r, int) and r < 0 for r in reps) and not _negative_count_fits(
+        _sr.tile, dims, [r if isinstance(r, int) else 1 for r in reps]
+    ):
         ctx.api.fail(f"tile reps must be non-negative, got {shown}", ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
     if len(reps) > len(dims):
@@ -711,7 +726,7 @@ def repeat_function_hook(ctx: FunctionContext) -> Type:
     count = _repeat_count(found_repeats)
     if count is None:
         return ctx.default_return_type
-    if isinstance(count, int) and count < 0:
+    if isinstance(count, int) and count < 0 and not _negative_count_fits(_sr.repeat, dims, count, axis):
         ctx.api.fail(
             f"repeat repeats must be non-negative, got {count}",
             ctx.context,
@@ -791,7 +806,7 @@ def repeat_method_hook(ctx: MethodContext) -> Type:
     count = _repeat_count(repeats_pair)
     if count is None:
         return ctx.default_return_type
-    if isinstance(count, int) and count < 0:
+    if isinstance(count, int) and count < 0 and not _negative_count_fits(_sr.repeat, dims, count, axis):
         ctx.api.fail(
             f"repeat repeats must be non-negative, got {count}",
             ctx.context,
