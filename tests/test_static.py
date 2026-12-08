@@ -7439,6 +7439,26 @@ def test_starred_display_is_a_requested_shape() -> None:
     assert _run_fixture("bad_reshape_starred.py") == ["ValueError", "ValueError", "(2, 3)"]
 
 
+def test_negative_count_on_an_empty_axis() -> None:
+    # numpy accepts a negative tile or repeat count where the axis it
+    # multiplies is empty; numty reported every negative count. Which
+    # ones numpy refuses is shaperules' `tile` and `repeat`. A named size
+    # is likely not 0, so its negative count is still reported.
+    result = run_mypy(FIXTURES / "negative_count_empty_axis.py")
+    nd = "numpy.ndarray[tuple[{}], numpy.dtype[numpy.float64]]"
+    empty, wide = nd.format("Literal[0]"), nd.format("Literal[2], Literal[0]")
+    assert reveals_by_line(result) == {
+        14: f'"{empty}"', 15: f'"{empty}"', 16: f'"{empty}"', 17: f'"{wide}"', 18: f'"{wide}"', 19: f'"{empty}"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [20, 21, 22, 23], result.stdout
+    assert "repeat repeats must be non-negative, got -1" in errors[20][0], result.stdout
+    assert "tile reps must be non-negative, got [-1]" in errors[23][0], result.stdout
+    assert _run_fixture("negative_count_empty_axis.py") == [
+        "(0,) (0,) (0,) (2, 0)", "(2, 0) (0,)", "ValueError", "ValueError", "ValueError",
+    ]
+
+
 def test_tensordot_axes_numpy_refuses() -> None:
     # Which tensordot axes are refused is shaperules' `tensordot`. numty
     # checked them itself before the rule ran, and over a `*Ts` dropped
