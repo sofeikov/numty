@@ -390,21 +390,7 @@ def _solve_reshape(
         raw = _reshape_new_dims(pairs)
         if raw is None:
             return ctx.default_return_type
-        raw_ints = [d for d in raw if isinstance(d, int)]
-        if any(d < -1 for d in raw_ints):
-            ctx.api.fail(
-                f"reshape has invalid dimension {min(raw_ints)}; only -1 may be negative "
-                f"(shape {_dims_str(raw)})",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-            return ctx.default_return_type
-        if raw_ints.count(-1) > 1:
-            ctx.api.fail(
-                f"reshape accepts only one -1 dimension (shape {_dims_str(raw)})",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
+        if _bad_reshape_request(ctx, raw):
             return ctx.default_return_type
         (prefix, unpack, suffix), dtype = split
         return _solve_reshape_unpack(ctx, prefix, unpack, suffix, dtype, raw)
@@ -412,22 +398,9 @@ def _solve_reshape(
     raw = _reshape_new_dims(pairs)
     if raw is None:
         return ctx.default_return_type
+    if _bad_reshape_request(ctx, raw):
+        return ctx.default_return_type
     raw_ints = [d for d in raw if isinstance(d, int)]
-    if any(d < -1 for d in raw_ints):
-        ctx.api.fail(
-            f"reshape has invalid dimension {min(raw_ints)}; only -1 may be negative "
-            f"(shape {_dims_str(raw)})",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    if raw_ints.count(-1) > 1:
-        ctx.api.fail(
-            f"reshape accepts only one -1 dimension (shape {_dims_str(raw)})",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
     # Conservation with symbolic sizes: totals proven different are an
     # error; any other target is the result.
     old_ints = [d for d in dims_old if isinstance(d, int)]
@@ -576,6 +549,19 @@ def _solve_reshape(
         # the call is legal stays unchecked, never an error.
         dims_new = raw
     return _ndarray_type(ctx, dims_new, dtype)
+
+
+def _bad_reshape_request(ctx: FunctionContext | MethodContext, raw: Sequence[int | Type]) -> bool:
+    """Report a requested shape numpy refuses whatever the input: a size below -1, or two -1s."""
+    raw_ints = [d for d in raw if isinstance(d, int)]
+    if any(d < -1 for d in raw_ints):
+        message = f"reshape has invalid dimension {min(raw_ints)}; only -1 may be negative (shape {_dims_str(raw)})"
+    elif raw_ints.count(-1) > 1:
+        message = f"reshape accepts only one -1 dimension (shape {_dims_str(raw)})"
+    else:
+        return False
+    ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
+    return True
 
 
 def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> Outcome[Shape]:

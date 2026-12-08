@@ -13,7 +13,9 @@ from mypy.types import (
 )
 
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
-from ._dtypes import _NO_LOOP, _SAME, _WEAK_DEFAULT, _ufunc_dtype, _ufunc_method_result
+from ._dtypes import (
+    _NO_LOOP, _REFUSED, _SAME, _WEAK_DEFAULT, _reduction_dtype, _ufunc_dtype, _ufunc_method_result,
+)
 from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._rules import (
     Refusal, Refused, _axis_argument, _carry, _normalized_axis, _reduction_answer, _rule_dims, _sr,
@@ -37,13 +39,13 @@ from ._builders import (
 )
 from ._heads import _record_index_on
 from ._linalg import (
-    _linalg_real_name, _linalg_tuple,
+    _linalg_tuple,
 )
 from ._reshape import (
     _construct_dtype, _unknown_axis_parts,
 )
 from ._linalg import (
-    _dtype_family, _is_inexact_dtype, _kind_of,
+    _dtype_family, _is_inexact_dtype,
 )
 from ._linalg import (
     _maybe_scalar, _scalar_of_dtype,
@@ -53,42 +55,24 @@ from ._linalg import (
 def _reduction_out_dtype(
     ctx: FunctionContext | MethodContext, op: str, dtype: Type
 ) -> Type | None:
-    """Output dtype for sum/prod/mean/std/var/max/min/median (issue #61).
+    """Output dtype for sum/prod/mean/std/var/max/min/median/ptp (issue #61).
 
-    sum/prod of bool/int -> int64 (uint -> uint64); mean/std/var/median
-    of bool/int/uint -> float64; std/var of complex -> real float;
-    max/min/median keep the input dtype (median of ints promotes like
-    mean). Anything else bails.
+    The rule is shaperules' `reduce_dtype`: sum of an int8 array is
+    int64, mean of an int array float64, std of a complex64 array
+    float32. Where numpy raises TypeError (`np.ptp` of booleans) the
+    stubs already report the call, and their answer stands. A dtype of
+    unknown width goes by its family (`_family_reduction_dtype`).
+    Anything else bails.
     """
     name = _loose_dtype_name(dtype)
     if name is None:
         return _family_reduction_dtype(op, dtype)
-    kind = _kind_of(name)
-    if kind is None:
+    found = _reduction_dtype(op, name)
+    if found is None or found == _REFUSED:
         return None
-    base = op.removeprefix("nan")
-    if base in ("sum", "prod"):
-        if kind == "u":
-            return _construct_dtype(ctx, "numpy.uint64")
-        if kind in ("b", "i"):
-            return _construct_dtype(ctx, "numpy.int64")
-        return dtype
-    if base in ("mean", "std", "var", "median"):
-        if kind in ("b", "i", "u"):
-            return _construct_dtype(ctx, "numpy.float64")
-        if kind == "c" and base in ("std", "var"):
-            ks = _dtype_kind_size(dtype)
-            if ks is None:
-                return None
-            _, size = ks
-            real = _linalg_real_name("c", size)
-            if real is None:
-                return None
-            return _construct_dtype(ctx, real)
-        return dtype
-    if base in ("max", "min", "ptp", "amax", "amin"):
-        return dtype
-    return None
+    # `np.intp` reads as int64 (issue #223) and is no one width: its sum
+    # is int64, not the operand's own type.
+    return dtype if found == _dtype_fullname(dtype) else _construct_dtype(ctx, found)
 
 
 def _family_reduction_dtype(op: str, dtype: Type) -> Type | None:
@@ -1397,10 +1381,9 @@ def _cumsum_solve(
     # Solving from the input keeps every overload candidate identical,
     # which keeps mypy's overload resolution from discarding it.
     name = _loose_dtype_name(dtype)
-    if name in ("numpy.bool", "numpy.int8", "numpy.int16", "numpy.int32", "numpy.int64"):
-        promoted = _construct_dtype(ctx, "numpy.int64")
-    elif name in ("numpy.uint8", "numpy.uint16", "numpy.uint32", "numpy.uint64"):
-        promoted = _construct_dtype(ctx, "numpy.uint64")
+    found = None if name is None else _reduction_dtype(op, name)
+    if found is not None and found != _REFUSED:
+        promoted = dtype if found == _dtype_fullname(dtype) else _construct_dtype(ctx, found)
     elif _family_keeps_dtype(dtype):
         promoted = dtype
     else:

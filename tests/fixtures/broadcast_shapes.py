@@ -22,5 +22,11 @@ def shapes(x: F64[N, K], v: F64[K], w: F32[N, 1], k: int) -> F64[N, K]:
     return np.zeros(np.broadcast_shapes(w.shape, v.shape))
 
 
+def hidden(d: F64[3], g: F64[N], e: F64[4]) -> None:
+    # Three shapes are read axis by axis: the 3 and the 4 never fit,
+    # whatever N is, though each fits N alone.
+    np.broadcast_shapes(d.shape, g.shape, e.shape)
+
+
 if __name__ == "__main__":
     print(np.broadcast_shapes((2, 1), 3, (4, 1, 1)))

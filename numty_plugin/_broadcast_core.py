@@ -25,7 +25,7 @@ from shaperules.forms import PolyForm
 from ._forms import _forms_provably_ne
 from ._guards import _one_there, _sizes_at_one
 from ._repairs import _message_count, _operand_exprs, _repair_note
-from ._dtypes import _NO_LOOP, _promote_many, _promote_strong, _promote_weak, _ufunc_dtype
+from ._dtypes import _NO_LOOP, _promote_strong, _promote_weak, _result_type, _ufunc_dtype
 from ._types import (
     DTYPE_FULLNAME, NDARRAY_FULLNAME, _dim_eq, _distribute_solve, _has_unpack,
     _named_size, _ndarray_parts, _ndarray_type, _parts_or_unpack, _same_own_size, _split_flat,
@@ -314,7 +314,6 @@ def _broadcast_columns(
         return [_rule_dim(size, held) for size in answer.value]
     if isinstance(answer, Refused):
         axis = answer.refusal.axis
-        assert axis is not None
         if axis is None:
             x, y = (_rule_dim(size, held) for size in answer.refusal.sizes)
             ctx.api.fail(
@@ -376,7 +375,6 @@ def _fallback_dtype(
     every overload trial (issues #217, #229).
     """
     from ._linalg import _dtype_base, _kind_of
-    from ._broadcast import _combine_specs
 
     try:
         any_dtype: Type = ctx.api.named_generic_type(DTYPE_FULLNAME, [AnyType(TypeOfAny.explicit)])
@@ -469,30 +467,12 @@ def _fallback_dtype(
         return _named("numpy.float64")
 
     if all(name is not None for _, name, _ in strong):
-        # Every array dtype is known: normal numpy promotion, arrays and
-        # numpy scalars first, Python scalars last.
-        current: tuple[str, str] | None = None
-        strong_names = [name for _, name, _ in strong if name is not None]
-        if len(strong_names) > 2:
-            # All at once, as numpy promotes them: a fold over pairs is
-            # wider for some mixes (int8, uint8, float16).
-            joined = _promote_many(strong_names)
-            if joined is None:
-                return any_dtype
-            strong_names = [joined]
-        for spec in [("strong", name) for name in strong_names] + [
-            ("weak", name) for _, name in weak
-        ]:
-            if current is None:
-                current = spec
-                continue
-            combined = _combine_specs(current, spec)
-            if combined is None:
-                return any_dtype
-            current = ("strong", combined)
-        if current is None:
-            return any_dtype
-        return _named(current[1])
+        # Every array dtype is known: numpy.result_type of them all at
+        # once, the Python scalars with them (NEP 50).
+        found = _result_type(
+            [("strong", name) for _, name, _ in strong if name is not None] + [("weak", name) for _, name in weak]
+        )
+        return any_dtype if found is None else _named(found)
 
     # At least one abstract dtype (np.integer, np.floating): decide on kinds.
     if weak_top > strong_top:

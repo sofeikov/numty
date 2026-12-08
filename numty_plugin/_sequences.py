@@ -19,6 +19,7 @@ from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
     CallableType, Instance, LiteralType, TupleType, Type, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
+from shaperules import forms as _sf
 
 from ._bindings import _value_of_rebound_name
 from ._errors import NUMTY_SHAPE, _swallowed
@@ -140,7 +141,7 @@ def _may_be_positive(size: Type) -> bool:
     form = _resolve_dim(size)
     if form is None:
         return True
-    return any(c > 0 for mono, c in form.terms if mono)
+    return _sf.upper_bound(form) is None
 
 
 def len_function_hook(ctx: FunctionContext) -> Type:

@@ -386,3 +386,62 @@ def _ufunc_method_result(name: str, family: str | None, exact: str | None) -> st
         return _SAME
     return results.pop() if len(results) == 1 else None
 
+
+
+# The reductions numpy also spells another way: `amax` is `max`, and the
+# array API's `cumulative_sum` has the dtype of `cumsum`.
+_REDUCTION_ALIASES = {"amax": "max", "amin": "min", "cumulative_sum": "cumsum", "cumulative_prod": "cumprod"}
+
+# What `_reduction_dtype` answers where numpy raises TypeError.
+_REFUSED = "refused"
+
+
+def _reduction_dtype(op: str, fullname: str) -> str | None:
+    """What a reduction or a running total of one dtype returns, by shaperules' table.
+
+    Args:
+        op: The numpy name: `sum`, `nanmean`, `amax`, `cumsum`, ...
+        fullname: The operand's dtype fullname.
+
+    Returns:
+        The result's dtype fullname; `_REFUSED` where numpy raises
+        TypeError (`np.ptp` of booleans); None for a reduction or a
+        dtype the table does not cover.
+    """
+    rule_name = _rule_name(fullname)
+    if rule_name is None:
+        return None
+    base = op.removeprefix("nan")
+    answer = _rules.reduce_dtype(_REDUCTION_ALIASES.get(base, base), rule_name)
+    if isinstance(answer, Known):
+        return _NUMPY + answer.value
+    return _REFUSED if isinstance(answer, Refused) else None
+
+
+def _result_type(specs: Sequence[tuple[str, str]]) -> str | None:
+    """numpy.result_type of the operands, all at once; None to bail.
+
+    Args:
+        specs: (kind, name) for each operand: "strong" with a numpy dtype
+            fullname for an array or a numpy scalar, "weak" with a
+            builtins fullname for a Python number (NEP 50).
+
+    Returns:
+        The dtype fullname. Python numbers alone give their default
+        type: `int64` for an int.
+    """
+    if specs and all(spec == specs[0] for spec in specs) and specs[0][0] == "strong":
+        # One dtype, covered or not (datetime64): itself.
+        return specs[0][1]
+    operands: list[str | type] = []
+    for kind, name in specs:
+        operand = _rule_name(name) if kind == "strong" else _WEAK_TYPES.get(name)
+        if operand is None:
+            return None
+        operands.append(operand)
+    if not operands:
+        return None
+    answer = _rules.result_type(*operands)
+    if isinstance(answer, Unknown):
+        answer = answer.likely
+    return _NUMPY + answer.value if isinstance(answer, Known) else None
