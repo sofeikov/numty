@@ -342,12 +342,17 @@ def _solve_vec_gufunc(ctx: FunctionContext | MethodContext, op: str, left: Type,
     the axes the vectors gained are dropped, and the dtype is matmul's.
     A core size that differs, or stacks that do not broadcast, is
     matmul's error under the gufunc's name, and so is an operand below
-    its core rank, as numpy raises for it. A union operand and a
-    TypeVarTuple shape keep the stubs' answer.
+    its core rank, as numpy raises for it. vecdot over a TypeVarTuple
+    shape is shaperules' vecdot, which takes it as a run of axes; a
+    union operand, and matvec or vecmat over one, keep the stubs' answer.
     """
-    parts_a, parts_b = _ndarray_parts(left), _ndarray_parts(right)
-    if parts_a is None or parts_b is None or _has_unpack(parts_a[0]) or _has_unpack(parts_b[0]):
+    parts_a, parts_b = _parts_or_unpack(left), _parts_or_unpack(right)
+    if parts_a is None or parts_b is None:
         return ctx.default_return_type
+    if _has_unpack(parts_a[0]) or _has_unpack(parts_b[0]):
+        if op != "vecdot":
+            return ctx.default_return_type
+        return _product_solution(ctx, op, parts_a, parts_b)
     (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
     rank_a, rank_b = _VEC_GUFUNCS[op]
     for i, (dims, rank) in enumerate(((dims_a, rank_a), (dims_b, rank_b))):
@@ -443,53 +448,35 @@ def _two_arrays(ctx: FunctionContext) -> tuple[Type, Type] | None:
     return raw[0], raw[1]
 
 
-def _contract_pair(op: str, x: int | Type, y: int | Type) -> tuple[bool, str | None]:
-    """(match, error) for one contracted dim pair of an operand over `*Ts`.
-
-    shaperules' products do not take a run of axes yet (shaperules#80), so for such an
-    operand the pair a dot contracts is compared here: match on
-    equality, error when both ints differ or linear forms are provably
-    unequal (N+1 vs N, issue #139), and (False, None) on anything
-    unprovable (N vs M, ?U vs ?U'). Mirrors _matmul_inner with an
-    op-specific message.
-    """
-    if _dim_eq(x, y) or _is_plain_int(x) or _is_plain_int(y):
-        return True, None
-    if isinstance(x, int) and isinstance(y, int):
-        return False, f"{op} contracted dimensions disagree: {x} vs {y}"
-    if _dims_provably_ne(x, y):
-        return False, f"{op} contracted dimensions disagree: {_dim_str(x)} vs {_dim_str(y)}"
-    return False, None
-
-
 # The kinds of shaperules' refusals and doubts that are about the sizes a
 # product sums: two that never agree, or two it could not decide.
-_SUMMED = frozenset({"dot-core", "inner-core", "tensordot-size"})
+_SUMMED = frozenset({"dot-core", "inner-core", "vecdot-core", "tensordot-size"})
 
 
 def _product_result(
     op: str,
     a: list[int | Type],
     b: list[int | Type],
-    ctx: FunctionContext | MethodContext,
+    ctx: FunctionContext | MethodContext | None,
     *settings: object,
 ) -> tuple[list[int | Type] | None, str | None]:
-    """Output dims of np.dot, np.inner or np.tensordot by shaperules' rule of the same name.
+    """Output dims of np.dot, np.inner, np.vecdot or np.tensordot by shaperules' rule of the same name.
 
     Output dims on success; (None, None) to bail; (None, msg) on error.
-    Sizes go in as `_rule_size` writes them, so the rule proves what the
-    plugin's own algebra proves. A summed pair it proves unequal (2 vs
-    3, N+1 vs N) is the error. A pair it cannot decide leaves the result
-    to the stubs, with the `[numty-names]` report for two different
-    names (issue 326); a plain `int` (dynamic) size there is assumed to
-    match, as in matmul: it never reaches the output.
+    Sizes go in as `_rule_size` writes them, a `*Ts` as its run of axes,
+    so the rule proves what the plugin's own algebra proves. A summed
+    pair it proves unequal (2 vs 3, N+1 vs N, `N` against 2 once another
+    pair makes it 3) is the error. A pair it cannot decide leaves the
+    result to the stubs, with the `[numty-names]` report for two
+    different names (issue 326); a plain `int` (dynamic) size there is
+    assumed to match, as in matmul: it never reaches the output.
 
     Args:
-        op: "dot", "inner" or "tensordot", the rule's name and the
-            message's.
-        a: The left operand's dims, with no `*Ts` among them.
-        b: The right operand's dims, the same.
-        ctx: The call, for the report.
+        op: "dot", "inner", "vecdot" or "tensordot", the rule's name and
+            the message's.
+        a: The left operand's dims.
+        b: The right operand's dims.
+        ctx: The call, for the report; None for a dry run.
         settings: The rule's other arguments: tensordot's axes.
     """
     held: dict[object, int | Type] = {}
@@ -503,10 +490,20 @@ def _product_result(
         if refusal.kind not in _SUMMED:
             return None, None
         x, y = (_rule_dim(size, held) for size in refusal.sizes)
-        return None, f"{op} contracted dimensions disagree: {_dim_str(x)} vs {_dim_str(y)}"
+        # vecdot's words are matmul's, as `_solve_vec_gufunc` gives them.
+        summed = "inner" if op == "vecdot" else "contracted"
+        message = f"{op} {summed} dimensions disagree: {_dim_str(x)} vs {_dim_str(y)}"
+        if not (isinstance(x, int) and isinstance(y, int)) and not _dims_provably_ne(x, y):
+            # The other summed pairs fixed a name (shaperules#79).
+            message += f" given the other summed sizes (shapes {_dims_str(a)} vs {_dims_str(b)})"
+        return None, message
     undecided = False
     for doubt in answer.doubts:
-        x, y = (_rule_dim(size, held) for size in doubt.sizes)
+        sizes = [_rule_dim(size, held) for size in doubt.sizes]
+        if len(sizes) != 2 or any(isinstance(size, UnpackType) for size in sizes):
+            undecided = True
+            continue
+        x, y = sizes
         if _is_plain_int(x) or _is_plain_int(y):
             continue
         undecided = True
@@ -559,8 +556,7 @@ def _contraction_clash(left: Type, right: Type, op: str) -> str | None:
     if op == "dot" and (not dims_a or not dims_b):
         return None
     if op == "dot" and (max(len(dims_a), len(dims_b)) > 2 or _has_unpack(dims_a) or _has_unpack(dims_b)):
-        pair = _contracted_pair(dims_a, dims_b)
-        return None if pair is None else _contract_pair("dot", *pair)[1]
+        return _product_result("dot", dims_a, dims_b, None)[1]
     return _matmul_result(dims_a, dims_b, None)[1]
 
 
@@ -647,6 +643,10 @@ def _solve_dot(ctx: FunctionContext | MethodContext, left: Type, right: Type) ->
         return union
     parts_a, parts_b = _operand_parts(left, right)
     if parts_a is None or parts_b is None:
+        runs = _contraction_parts(left, right)
+        if runs[0] is not None and runs[1] is not None:
+            # A `*Ts` operand: shaperules' dot takes it as a run of axes.
+            return _product_solution(ctx, "dot", runs[0], runs[1])
         if _scalar_key(left) is not None or _scalar_key(right) is not None:
             if _scalar_member_trial(ctx):
                 # The scalar member of `F64[N, 1] | float` (`u=0`): its
@@ -655,22 +655,39 @@ def _solve_dot(ctx: FunctionContext | MethodContext, left: Type, right: Type) ->
             # A Python or numpy scalar operand: dot is multiplication (issue 352).
             return _solve_broadcast(ctx, left, right)
         return ctx.default_return_type
-    (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
+    dims_a, dims_b = parts_a[0], parts_b[0]
     if not dims_a or not dims_b:
         # 0-d operand: dot is broadcast multiplication (issue #41).
         return _solve_broadcast(ctx, left, right)
     if max(len(dims_a), len(dims_b)) <= 2 and len(dims_a) + len(dims_b) > 2:
         # A matrix and a matrix or vector is exactly matmul: reuse its solver.
         return _solve_matmul(ctx, left, right)
-    out, message = _product_result("dot", dims_a, dims_b, ctx)
+    return _product_solution(ctx, "dot", parts_a, parts_b, mixed=(left, right))
+
+
+def _product_solution(
+    ctx: FunctionContext | MethodContext,
+    op: str,
+    parts_a: tuple[list[int | Type], Type],
+    parts_b: tuple[list[int | Type], Type],
+    *settings: object,
+    mixed: tuple[Type, ...] = (),
+) -> Type:
+    """The result of np.dot, np.inner, np.vecdot or np.tensordot by `_product_result`, the error reported.
+
+    `mixed` are the operands when they may be mixed (`_operand_parts`),
+    for `_mixed_result`.
+    """
+    (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
+    out, message = _product_result(op, dims_a, dims_b, ctx, *settings)
     if message is not None:
         ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
     if out is None:
         return ctx.default_return_type
-    if not out:
-        # Vector inner product is a scalar (the stubs agree).
+    if not out and op != "tensordot":
+        # A product of vectors is a scalar (the stubs agree); tensordot's is a 0-d array.
         return _promoted_scalar(ctx, dtype_a, dtype_b)
-    return _mixed_result(_matmul_promoted(ctx, out, dtype_a, dtype_b), left, right)
+    return _mixed_result(_matmul_promoted(ctx, out, dtype_a, dtype_b), *mixed)
 
 
 def dot_function_hook(ctx: FunctionContext) -> Type:
@@ -817,22 +834,14 @@ def inner_function_hook(ctx: FunctionContext) -> Type:
     pair = _two_arrays(ctx)
     if pair is None:
         return ctx.default_return_type
-    parts_a = _ndarray_parts(pair[0])
-    parts_b = _ndarray_parts(pair[1])
+    parts_a = _parts_or_unpack(pair[0])
+    parts_b = _parts_or_unpack(pair[1])
     if parts_a is None or parts_b is None:
         return ctx.default_return_type
-    (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
-    if not dims_a or not dims_b:
+    if not parts_a[0] or not parts_b[0]:
         # 0-d operand: inner is broadcast multiplication (issue #41).
         return _solve_broadcast(ctx, pair[0], pair[1])
-    out, message = _product_result("inner", dims_a, dims_b, ctx)
-    if message is not None:
-        ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
-    if out is None:
-        return ctx.default_return_type
-    if not out:
-        return _promoted_scalar(ctx, dtype_a, dtype_b)
-    return _matmul_promoted(ctx, out, dtype_a, dtype_b)
+    return _product_solution(ctx, "inner", parts_a, parts_b)
 
 
 def _total_size(dims: list[int | Type]) -> int | None:
@@ -974,26 +983,6 @@ def _tensordot_axes(
     return (sides[0], sides[1])
 
 
-def _name_bound_twice(pairs: list[tuple[int | Type, int | Type]]) -> tuple[str, int, int] | None:
-    """A name the contracted pairs set to two different literals, else None.
-
-    tensordot contracts each pair by equality, with no broadcasting, so
-    `N` against 2 on one pair and against 3 on another never fits.
-    Returns the name and the two literals.
-    """
-    bound: dict[str, int] = {}
-    for x, y in pairs:
-        for name, size in ((x, y), (y, x)):
-            if not isinstance(size, int) or not isinstance(name, TypeVarType):
-                continue
-            if _is_unknown_fullname(name.fullname):
-                continue
-            first = bound.setdefault(name.fullname, size)
-            if first != size:
-                return _dim_str(name), first, size
-    return None
-
-
 def tensordot_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
@@ -1005,14 +994,17 @@ def tensordot_function_hook(ctx: FunctionContext) -> Type:
         pairs = raw
     if len(pairs) < 2:
         return ctx.default_return_type
-    parts_a = _ndarray_parts(pairs[0][0])
-    parts_b = _ndarray_parts(pairs[1][0])
+    parts_a = _parts_or_unpack(pairs[0][0])
+    parts_b = _parts_or_unpack(pairs[1][0])
     if parts_a is None or parts_b is None:
         return ctx.default_return_type
-    (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
+    dims_a, dims_b = parts_a[0], parts_b[0]
     form = _tensordot_axes(_formal_pair(ctx, "axes"))
     if form is None:
         return ctx.default_return_type
+    if _has_unpack(dims_a) or _has_unpack(dims_b):
+        # Over `*Ts` the ranks are not known: the axes are the rule's to check.
+        return _product_solution(ctx, "tensordot", parts_a, parts_b, form)
     if isinstance(form, int):
         if form < 0:
             return ctx.default_return_type
@@ -1024,7 +1016,6 @@ def tensordot_function_hook(ctx: FunctionContext) -> Type:
                 code=NUMTY_AXIS,
             )
             return ctx.default_return_type
-        contract = list(zip(range(len(dims_a) - form, len(dims_a)), range(form)))
     else:
         axes_a, axes_b = form
         if len(axes_a) != len(axes_b):
@@ -1035,7 +1026,6 @@ def tensordot_function_hook(ctx: FunctionContext) -> Type:
                 code=NUMTY_AXIS,
             )
             return ctx.default_return_type
-        contract = []
         seen_a: set[int] = set()
         seen_b: set[int] = set()
         for ia, ib in zip(axes_a, axes_b):
@@ -1058,26 +1048,8 @@ def tensordot_function_hook(ctx: FunctionContext) -> Type:
                 return ctx.default_return_type
             seen_a.add(na)
             seen_b.add(nb)
-            contract.append((na, nb))
     # Every pair is looked at: a pair that cannot be decided (`N` against
     # 3) leaves the result to the stubs, but a later pair that never fits
-    # (2 against 3) is still an error.
-    out, message = _product_result("tensordot", dims_a, dims_b, ctx, form)
-    if message is not None:
-        ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
-        return ctx.default_return_type
-    if out is None:
-        # shaperules leaves `N` against 2 on one pair and 3 on another
-        # undecided (shaperules#79); it never fits.
-        twice = _name_bound_twice([(dims_a[i], dims_b[j]) for i, j in contract])
-        if twice is not None:
-            name, first, second = twice
-            ctx.api.fail(
-                f"tensordot contracted dimensions disagree: {name} would be both {first} and {second} "
-                f"(shapes {_dims_str(dims_a)} vs {_dims_str(dims_b)})",
-                ctx.context,
-                code=NUMTY_SHAPE,
-            )
-        return ctx.default_return_type
-    return _matmul_promoted(ctx, out, dtype_a, dtype_b)
-
+    # (2 against 3, or `N` against 3 once another pair makes it 2) is
+    # still an error.
+    return _product_solution(ctx, "tensordot", parts_a, parts_b, form)
