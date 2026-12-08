@@ -5,6 +5,7 @@ for a monkeypatch seam (_LAZY_SEAMS).
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from mypy.nodes import AssignmentStmt, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, StarExpr, TupleExpr, Var
 from mypy.plugin import FunctionContext, MethodContext
@@ -971,11 +972,17 @@ def _kth_in_bounds(
 ) -> bool:
     """partition/argpartition: every literal kth must index the axis.
 
-    kth may be negative (counted from the end) but must land in
-    [-size, size) of the partitioned axis, or of the flattened array
-    for axis=None. Anything unproven passes. The method spells kth
-    positional-only, so it reads from the first positional there, as
-    long as the callee's formals (axis) are visible at all.
+    The rule is shaperules' `partition` (`argpartition`): kth may be
+    negative (counted from the end) but must land in [-size, size) of
+    the partitioned axis, or of the flattened array for axis=None, and
+    is not checked on an array with nothing to partition. A size that
+    is not a literal goes in as a name (`_carry`), so a kth is proven
+    past the axis only where the axis is a literal; a doubt that the
+    array may be empty is read as the likely reading, as everywhere.
+    The wording is the plugin's, which finds the kth again: the refusal
+    does not carry it (shaperules#81). The method spells kth positional-only,
+    so it reads from the first positional there, as long as the
+    callee's formals (axis) are visible at all.
     """
     pair = _formal_pair(ctx, "kth")
     if pair is None and isinstance(ctx, MethodContext) and "axis" in ctx.callee_arg_names:
@@ -983,46 +990,41 @@ def _kth_in_bounds(
         pair = pos[0] if pos else None
     if pair is None or not dims:
         return True
-    if any(isinstance(d, int) and d == 0 for d in dims):
-        # numpy accepts any kth when there is nothing to partition.
-        return True
     kths = _int_shape_from_arg(*pair)
     if not kths:
         return True
-    size: int | Type
     if axis == "none":
-        total = 1
-        for d in dims:
-            if not isinstance(d, int):
-                return True
-            total *= d
-        size = total
-        where = f"the flattened size {size}"
+        written = None
+    elif axis == "absent":
+        written = -1
+    elif isinstance(axis, list) and len(axis) == 1:
+        written = axis[0]
     else:
-        if axis == "absent":
-            ax = -1
-        elif isinstance(axis, list) and len(axis) == 1:
-            ax = axis[0]
-        else:
-            return True
-        norm = _normalize_axis(ax, len(dims))
-        if norm is None:
-            # The axis range check reports this.
-            return True
-        size = dims[norm]
-        where = f"axis {ax} of size {size}"
+        return True
+    shape, held = _carry(dims)
+    rule = _sr.partition if op == "partition" else _sr.argpartition
+    refusal = _rule_dims(rule(shape, list(kths), written), held)
+    # An axis out of range is the axis range check's report.
+    if not isinstance(refusal, Refusal) or refusal.kind != KTH_OUT_OF_BOUNDS:
+        return True
+    if written is None:
+        size = math.prod(d for d in dims if isinstance(d, int)) if all(isinstance(d, int) for d in dims) else None
+    else:
+        size = dims[written]  # In range: the rule refused the kth, not the axis.
     if not isinstance(size, int):
         return True
-    for k in kths:
-        if not -size <= k < size:
-            ctx.api.fail(
-                f"{op} kth {k} is out of bounds for {where} "
-                f"(shape {_dims_str(dims)})",
-                ctx.context,
-                code=NUMTY_AXIS,
-            )
-            return False
-    return True
+    where = f"the flattened size {size}" if written is None else f"axis {written} of size {size}"
+    bad = next(k for k in kths if not -size <= k < size)
+    ctx.api.fail(
+        f"{op} kth {bad} is out of bounds for {where} (shape {_dims_str(dims)})",
+        ctx.context,
+        code=NUMTY_AXIS,
+    )
+    return False
+
+
+# shaperules' refusal of a kth that does not index the partitioned axis.
+KTH_OUT_OF_BOUNDS = "kth-out-of-bounds"
 
 
 ARG_DROP = frozenset({"argmax", "argmin", "nanargmax", "nanargmin"})

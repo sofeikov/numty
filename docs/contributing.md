@@ -38,7 +38,8 @@ from NumPy.
 
 The rules that drop, add or reorder axes are shaperules' too: the
 reductions, `squeeze`, `expand_dims`, `transpose`, `swapaxes` and
-`moveaxis`.
+`moveaxis`, and so is whether a `partition` or `argpartition` kth fits
+its axis.
 [numty_plugin/_rules.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_rules.py)
 carries a shape into the rule and its answer back. A literal size goes
 in as itself and every other size as a name of its own, since these
@@ -49,8 +50,9 @@ that takes runs answers for `*Ts` shapes too, and the plugin has no
 shape and the axis out of mypy's types, and writes the error message and
 its code from what the rule refused.
 
-Broadcasting and the matrix product are shaperules' as well
-(`_broadcast_result`, `_matmul_result`). These rules compare sizes, so a
+Broadcasting and the products are shaperules' as well
+(`_broadcast_result`, `_matmul_result`, and `_product_result` for `dot`,
+`inner` and `tensordot`). These rules compare sizes, so a
 size goes in as what the plugin knows of it (`_rule_size`): a literal as
 itself, a named size or a formula as its canonical form, and an unknown
 minted at a call site, a plain `int` or `Any` as a name of its own, from
