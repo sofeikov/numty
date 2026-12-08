@@ -7044,12 +7044,15 @@ def test_tensordot_name_against_two_literals() -> None:
     # `N` against 2 on one contracted pair and against 3 on another was
     # left open, though no size of N fits both: tensordot contracts by
     # equality, with no broadcasting. Found by the differential oracle
-    # (seeds 1 to 30).
+    # (seeds 1 to 30). Since shaperules 0.12.1 (shaperules#79) the rule
+    # refuses it, naming the pair that fails once the others fix N.
     result = run_mypy(FIXTURES / "bad_tensordot_name_twice.py")
     errors = _errors_by_line(result)
     assert sorted(errors) == [14, 15, 16], errors
-    assert all("N would be both 2 and 3" in errors[line][0] for line in (14, 15, 16)), errors
-    assert "(shapes (N, N) vs (2, 3))" in errors[15][0], errors
+    given = "given the other summed sizes"
+    for line in (14, 16):
+        assert f"disagree: 3 vs N {given} (shapes (N, 2, 3) vs (N, N))" in errors[line][0], errors
+    assert f"disagree: N vs 3 {given} (shapes (N, N) vs (2, 3))" in errors[15][0], errors
     assert reveals_by_line(result) == {
         17: '"numpy.ndarray[Any, Any]"',
         18: '"numpy.ndarray[tuple[()], numpy.dtype[numpy.float64]]"',
@@ -12272,6 +12275,24 @@ def test_ts_batch_axes_through_the_rules() -> None:
         22: f'"{_ND}[tuple[*Ts, K, Literal[2]], {_F64}]"',
         23: f'"{_ND}[tuple[*Ts, 2*K], {_F64}]"',
     }, result.stdout
+
+
+def test_ts_products_through_the_rules() -> None:
+    # shaperules 0.12.1 (shaperules#80): dot, inner, vecdot and tensordot
+    # take a `*Ts` operand as a run of axes. Each was the stubs' `Any`;
+    # where the summed axes come after `*Ts` the result keeps it, and two
+    # summed sizes that never fit are the error at every length of it.
+    result = run_mypy(FIXTURES / "ts_products.py")
+    shape = {tail: f'"{_ND}[tuple[*Ts{tail}], {_F64}]"' for tail in (", M", ", N, M", "")}
+    assert reveals_by_line(result) == {
+        15: shape[", M"], 16: shape[", N, M"], 17: shape[", M"], 18: shape[", N, M"],
+        19: shape[""], 20: shape[", M"], 21: '"numpy.ndarray[Any, Any]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [22, 23, 24, 25], result.stdout
+    ops = {22: "dot contracted", 23: "inner contracted", 24: "vecdot inner", 25: "tensordot contracted"}
+    for line, op in ops.items():
+        assert f"{op} dimensions disagree: 3 vs 4  [numty-shape]" in errors[line][0], result.stdout
 
 
 def test_ts_batch_axes_refused_by_the_rules() -> None:

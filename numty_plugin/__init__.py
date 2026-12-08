@@ -132,7 +132,7 @@ from ._builders import (  # noqa: F401
 )
 from ._matmul import (  # noqa: F401
     _matmul_inner, _matmul_result, _matmul_promoted, _operand_parts,
-    _solve_matmul, _positional_actuals, _matmul_has_dims, matmul_hook, _two_arrays, _contract_pair,
+    _solve_matmul, _positional_actuals, _matmul_has_dims, matmul_hook, _two_arrays,
     _promoted_scalar, dot_function_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
     imatmul_method_hook, inner_function_hook, _total_size, kron_function_hook,
     vdot_function_hook, _tensordot_axes, tensordot_function_hook,

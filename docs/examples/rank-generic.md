@@ -29,7 +29,9 @@ answers when the axes it needs come before `*Ts`, counted from the front,
 or after it, counted from the back, and its answer holds for every batch
 shape. So broadcasts (`(*Ts, K)` with `(K,)` or `(*Ts, 1)` is
 `(*Ts, K)`), `matmul` on stacks of matrices (`(*Ts, N, K) @ (K, M)` is
-`(*Ts, N, M)`), reductions and `argmax` along an axis outside `*Ts`
+`(*Ts, N, M)`), `dot`, `inner`, `vecdot` and `tensordot` where the
+axes they sum come after `*Ts` (`np.dot` of `(*Ts, K)` and `(K, M)` is
+`(*Ts, M)`, and of `(*Ts, 3)` and `(4, 5)` an error), reductions and `argmax` along an axis outside `*Ts`
 (`.all(axis=-1)` on `(*Ts, 2)` is `(*Ts,)`), `swapaxes`, `moveaxis`,
 `matrix_transpose` and `expand_dims` (`x.swapaxes(-1, -2)` on
 `(*Ts, N, K)` is `(*Ts, K, N)`), and `stack` and `concatenate` along an

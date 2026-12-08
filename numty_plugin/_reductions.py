@@ -5,7 +5,6 @@ for a monkeypatch seam (_LAZY_SEAMS).
 """
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Sequence
 from mypy.nodes import AssignmentStmt, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, StarExpr, TupleExpr, Var
 from mypy.plugin import FunctionContext, MethodContext
@@ -979,10 +978,10 @@ def _kth_in_bounds(
     is not a literal goes in as a name (`_carry`), so a kth is proven
     past the axis only where the axis is a literal; a doubt that the
     array may be empty is read as the likely reading, as everywhere.
-    The wording is the plugin's, which finds the kth again: the refusal
-    does not carry it (shaperules#81). The method spells kth positional-only,
-    so it reads from the first positional there, as long as the
-    callee's formals (axis) are visible at all.
+    The refusal carries the axis as written and, in `sizes`, the size
+    and the kth out of bounds; the wording is the plugin's. The method
+    spells kth positional-only, so it reads from the first positional
+    there, as long as the callee's formals (axis) are visible at all.
     """
     pair = _formal_pair(ctx, "kth")
     if pair is None and isinstance(ctx, MethodContext) and "axis" in ctx.callee_arg_names:
@@ -1007,14 +1006,10 @@ def _kth_in_bounds(
     # An axis out of range is the axis range check's report.
     if not isinstance(refusal, Refusal) or refusal.kind != KTH_OUT_OF_BOUNDS:
         return True
-    if written is None:
-        size = math.prod(d for d in dims if isinstance(d, int)) if all(isinstance(d, int) for d in dims) else None
-    else:
-        size = dims[written]  # In range: the rule refused the kth, not the axis.
+    size, bad = refusal.sizes
     if not isinstance(size, int):
         return True
-    where = f"the flattened size {size}" if written is None else f"axis {written} of size {size}"
-    bad = next(k for k in kths if not -size <= k < size)
+    where = f"the flattened size {size}" if refusal.axis is None else f"axis {refusal.axis} of size {size}"
     ctx.api.fail(
         f"{op} kth {bad} is out of bounds for {where} (shape {_dims_str(dims)})",
         ctx.context,

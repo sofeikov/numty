@@ -52,7 +52,7 @@ its code from what the rule refused.
 
 Broadcasting and the products are shaperules' as well
 (`_broadcast_result`, `_matmul_result`, and `_product_result` for `dot`,
-`inner` and `tensordot`). These rules compare sizes, so a
+`inner`, `vecdot` and `tensordot`, whose operands may hold a `*Ts`). These rules compare sizes, so a
 size goes in as what the plugin knows of it (`_rule_size`): a literal as
 itself, a named size or a formula as its canonical form, and an unknown
 minted at a call site, a plain `int` or `Any` as a name of its own, from
