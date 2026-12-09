@@ -21,7 +21,7 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from mypy.nodes import (
     ARG_POS, CallExpr, Decorator, Import, ImportAll, ImportBase, ImportFrom, ListExpr, MemberExpr, NameExpr, RefExpr,
@@ -29,20 +29,43 @@ from mypy.nodes import (
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
-    AnyType, CallableType, Instance, TupleType, Type, TypeOfAny, UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, Instance, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, UnpackType,
+    get_proper_type,
 )
 
 from ._dtypes import _UFUNC_NAMES, _library_fullname
 from ._broadcast import _ufunc_types
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._library import (
-    JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, NDARRAY_FULLNAME, both_arrays_mode, jax_mode, jax_x64, numpy_mode,
+    JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME,
+    both_arrays_mode, jax_mode, jax_x64, numpy_mode, torch_mode,
 )
 from ._reshape import _construct_dtype, _dtype_fullname, _dtype_kind_size, _formal_pair, _is_numpy_scalar
 from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _parts_or_unpack
 
 JAX_NUMPY = "jax.numpy."
 JAX_MODULE = "numty.jax"
+TORCH_MODULE = "numty.torch"
+
+
+class Flavor(NamedTuple):
+    """A library whose arrays numty gives a type of its own.
+
+    Attributes:
+        module: The numty module that defines the type.
+        array: The type that carries a shape and a dtype.
+        base: The library's own array class, which `array` derives from.
+        mode: The context in which the solvers answer for the library.
+    """
+
+    module: str
+    array: str
+    base: str
+    mode: Callable[[], Any]
+
+
+JAX = Flavor(JAX_MODULE, JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, jax_mode)
+TORCH = Flavor(TORCH_MODULE, TORCH_TENSOR_FULLNAME, TORCH_BASE_FULLNAME, torch_mode)
 # Attributes are named after the class that declares them, methods after
 # the class of the receiver.
 JAX_METHOD = JAX_BASE_FULLNAME + "."
@@ -176,27 +199,27 @@ def imports_jax(node: ImportBase) -> bool:
     return False
 
 
-def _carrier(api: Any, shape: Type, dtype: Type) -> Instance | None:
+def _carrier(api: Any, shape: Type, dtype: Type, flavor: Flavor = JAX) -> Instance | None:
     """`numty.jax.Array[shape, dtype]`, None when the module is not in the build.
 
     Read from the module table: `numty` does not import its `jax`
     submodule, so the checker's lookup by dotted name does not find it.
     """
     modules = getattr(api, "modules", None)
-    module = modules.get(JAX_MODULE) if modules is not None else None
-    sym = module.names.get("Array") if module is not None else None
+    module = modules.get(flavor.module) if modules is not None else None
+    sym = module.names.get(flavor.array.rpartition(".")[2]) if module is not None else None
     info = sym.node if sym is not None else None
     if not isinstance(info, TypeInfo):
         return None
     return Instance(info, [shape, dtype])
 
 
-def unknown_array(api: Any) -> Instance | None:
+def unknown_array(api: Any, flavor: Flavor = JAX) -> Instance | None:
     """`numty.jax.Array[Any, Any]`: a JAX array of which nothing is known."""
-    return _carrier(api, AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form))
+    return _carrier(api, AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form), flavor)
 
 
-def widened(api: Any, tp: Type, *, erase: bool = False) -> Type:
+def widened(api: Any, tp: Type, *, erase: bool = False, flavor: Flavor = JAX) -> Type:
     """`tp` with each plain `jax.Array` made `numty.jax.Array[Any, Any]`.
 
     JAX's stubs return `jax.Array`. `numty.jax.Array` is a subclass, so
@@ -204,25 +227,28 @@ def widened(api: Any, tp: Type, *, erase: bool = False) -> Type:
     jnp.unique(x)` in a function declared `-> F32[N]`. An array nothing
     is known of must fit every head, as `ndarray[Any, Any]` fits every
     ndarray. With `erase`, a `numty.jax.Array` loses what it says too.
+    The same for `torch.Tensor` and `numty.torch.Tensor` under `TORCH`.
     """
+    if isinstance(tp, TypeAliasType) and tp.is_recursive:
+        return tp  # `Nested = int | tuple[Nested, ...]` has no end to read through
     proper = get_proper_type(tp)
     if isinstance(proper, Instance):
         fullname = proper.type.fullname
-        if fullname == JAX_BASE_FULLNAME or (erase and fullname == JAX_ARRAY_FULLNAME):
-            made = unknown_array(api)
+        if fullname == flavor.base or (erase and fullname == flavor.array):
+            made = unknown_array(api, flavor)
             return tp if made is None else made
-        if proper.args and fullname != JAX_ARRAY_FULLNAME:
-            args = [widened(api, arg, erase=erase) for arg in proper.args]
+        if proper.args and fullname != flavor.array:
+            args = [widened(api, arg, erase=erase, flavor=flavor) for arg in proper.args]
             if any(new is not old for new, old in zip(args, proper.args)):
                 return proper.copy_modified(args=args)
         return tp
     if isinstance(proper, TupleType):
-        items = [widened(api, item, erase=erase) for item in proper.items]
+        items = [widened(api, item, erase=erase, flavor=flavor) for item in proper.items]
         if any(new is not old for new, old in zip(items, proper.items)):
             return proper.copy_modified(items=items)
         return tp
     if isinstance(proper, UnionType):
-        items = [widened(api, item, erase=erase) for item in proper.items]
+        items = [widened(api, item, erase=erase, flavor=flavor) for item in proper.items]
         if any(new is not old for new, old in zip(items, proper.items)):
             return UnionType.make_union(items, proper.line, proper.column)
     return tp
@@ -246,23 +272,26 @@ def _jax_dtype(ctx: FunctionContext | MethodContext | AttributeContext, dtype: T
     return dtype if built is None else built
 
 
-def as_jax(ctx: FunctionContext | MethodContext | AttributeContext, tp: Type) -> Type:
+def as_jax(ctx: FunctionContext | MethodContext | AttributeContext, tp: Type, flavor: Flavor = JAX) -> Type:
     """A solver's answer as JAX returns it.
 
     `numpy.ndarray[S, D]` is `numty.jax.Array[S, D]`, a numpy scalar is
     an array of no axes (JAX has no scalar types), and each element type
     is the one JAX makes. Tuples, unions and the arguments of a generic
     (`list[ndarray]` from a split) are read through. Call it in JAX
+    mode. Under `TORCH` the same, for `numty.torch.Tensor`, in torch
     mode.
     """
+    if isinstance(tp, TypeAliasType) and tp.is_recursive:
+        return tp
     proper = get_proper_type(tp)
     if isinstance(proper, Instance):
         fullname = proper.type.fullname
-        if fullname in (NDARRAY_FULLNAME, JAX_ARRAY_FULLNAME) and len(proper.args) == 2:
+        if fullname in (NDARRAY_FULLNAME, flavor.array) and len(proper.args) == 2:
             dtype = _jax_dtype(ctx, proper.args[1])
-            if fullname == JAX_ARRAY_FULLNAME and dtype is proper.args[1]:
+            if fullname == flavor.array and dtype is proper.args[1]:
                 return tp
-            made = _carrier(ctx.api, proper.args[0], dtype)
+            made = _carrier(ctx.api, proper.args[0], dtype, flavor)
             return tp if made is None else made
         if _is_numpy_scalar(proper):
             if _dtype_kind_size(_scalar_dtype(ctx, proper)) is None:
@@ -272,20 +301,20 @@ def as_jax(ctx: FunctionContext | MethodContext | AttributeContext, tp: Type) ->
             else:
                 dtype = _jax_dtype(ctx, _scalar_dtype(ctx, proper))
             empty = TupleType([], ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]))
-            made = _carrier(ctx.api, empty, dtype)
+            made = _carrier(ctx.api, empty, dtype, flavor)
             return tp if made is None else made
-        if proper.args and fullname != JAX_BASE_FULLNAME:
-            args = [as_jax(ctx, arg) for arg in proper.args]
+        if proper.args and fullname != flavor.base:
+            args = [as_jax(ctx, arg, flavor) for arg in proper.args]
             if any(new is not old for new, old in zip(args, proper.args)):
                 return proper.copy_modified(args=args)
         return tp
     if isinstance(proper, TupleType):
-        items = [as_jax(ctx, item) for item in proper.items]
+        items = [as_jax(ctx, item, flavor) for item in proper.items]
         if any(new is not old for new, old in zip(items, proper.items)):
             return proper.copy_modified(items=items)
         return tp
     if isinstance(proper, UnionType):
-        items = [as_jax(ctx, item) for item in proper.items]
+        items = [as_jax(ctx, item, flavor) for item in proper.items]
         if any(new is not old for new, old in zip(items, proper.items)):
             return UnionType.make_union(items, proper.line, proper.column)
         return tp
@@ -320,12 +349,30 @@ def jax_hook(
         bail = widen_hook
     if hook is None:
         return bail
-    guard = _JAX_GUARDS.get(name)
+    return flavored_hook(hook, JAX, guard=_JAX_GUARDS.get(name), bail=bail)
+
+
+def flavored_hook(
+    hook: Callable[..., Type],
+    flavor: Flavor,
+    *,
+    guard: Callable[[Any], bool] | None,
+    bail: Callable[..., Type],
+) -> Callable[..., Type]:
+    """A NumPy hook answering for a library: run in its mode, its answer made the library's.
+
+    Args:
+        hook: The NumPy hook.
+        flavor: The library.
+        guard: True for a call the library takes otherwise than NumPy:
+            the hook is not run.
+        bail: What answers where the hook has no answer.
+    """
 
     def solved(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
         LIB.loaded = True
         default = _default(ctx)
-        with jax_mode():
+        with flavor.mode():
             try:
                 if guard is not None and not isinstance(ctx, AttributeContext) and guard(ctx):
                     result = default
@@ -333,7 +380,7 @@ def jax_hook(
                     result = hook(ctx)
                 if result is default:
                     return bail(ctx)
-                return widened(ctx.api, as_jax(ctx, result))
+                return widened(ctx.api, as_jax(ctx, result, flavor), flavor=flavor)
             except Exception:
                 _swallowed(ctx, "jax_hook")
                 return bail(ctx)
@@ -615,12 +662,12 @@ def user_hook(hook: Callable[..., Any] | None) -> Callable[..., Any] | None:
     return solved
 
 
-def _mentions_carrier(tp: Type) -> bool:
+def _mentions_carrier(tp: Type, flavor: Flavor = JAX) -> bool:
     proper = get_proper_type(tp)
     if isinstance(proper, Instance):
-        return proper.type.fullname == JAX_ARRAY_FULLNAME or proper.type.has_base(JAX_BASE_FULLNAME)
+        return proper.type.fullname == flavor.array or proper.type.has_base(flavor.base)
     if isinstance(proper, UnionType):
-        return any(_mentions_carrier(item) for item in proper.items)
+        return any(_mentions_carrier(item, flavor) for item in proper.items)
     return False
 
 
@@ -644,10 +691,18 @@ def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[.
         hook = _abs_hook
     as_jax_hook = jax_hook(hook, name=name, bail=lambda ctx: widened(ctx.api, ctx.default_return_type, erase=True))
     assert as_jax_hook is not None
+    as_torch_hook = flavored_hook(
+        hook, TORCH, guard=None,
+        bail=lambda ctx: widened(ctx.api, ctx.default_return_type, erase=True, flavor=TORCH),
+    )
 
     def solved(ctx: FunctionContext) -> Type:
-        if LIB.loaded and any(_mentions_carrier(tp) for group in ctx.arg_types for tp in group):
-            return as_jax_hook(ctx)
+        if LIB.loaded:
+            types = [tp for group in ctx.arg_types for tp in group]
+            if any(_mentions_carrier(tp) for tp in types):
+                return as_jax_hook(ctx)
+            if any(_mentions_carrier(tp, TORCH) for tp in types):
+                return as_torch_hook(ctx)
         return ctx.default_return_type if numpy is None else numpy(ctx)
 
     return solved

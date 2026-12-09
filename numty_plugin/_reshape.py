@@ -16,6 +16,7 @@ from mypy.types import (
     get_proper_type,
 )
 
+from ._library import LIB
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
@@ -1173,7 +1174,9 @@ def _solve_expand_dims(
     if not isinstance(axis, list):
         return ctx.default_return_type
     shape, held = _carry(dims)
-    out = _rule_dims(_sr.expand_dims(shape, tuple(axis)), held)
+    # torch's `unsqueeze` takes one int, and refuses a tuple of one.
+    one = LIB.torch and len(axis) == 1 and not isinstance(axis, _AxisSequence)
+    out = _rule_dims(_sr.expand_dims(shape, axis[0] if one else tuple(axis)), held)
     if isinstance(out, Refusal):
         if out.kind == "axis-out-of-range":
             # The axis counts in the result, which has the new axes too.

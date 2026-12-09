@@ -1,6 +1,6 @@
 ---
-title: Static shape checking for NumPy and JAX
-description: numty catches wrong-shaped NumPy and JAX arrays in mypy, before anything runs. No annotations needed to start.
+title: Static shape checking for NumPy, JAX and PyTorch
+description: numty catches wrong-shaped NumPy arrays, JAX arrays and PyTorch tensors in mypy, before anything runs. No annotations needed to start.
 hide:
   - navigation
   - toc
@@ -11,10 +11,10 @@ hide:
 # Shape bugs, caught before anything runs
 
 <p class="lead">
-numty is a mypy plugin that knows the shape of every NumPy and JAX array in your code. A transposed matrix or a missing <code>keepdims</code> becomes a type error on the line that caused it.
+numty is a mypy plugin that knows the shape of every NumPy array, JAX array and PyTorch tensor in your code. A transposed matrix or a missing <code>keepdims</code> becomes a type error on the line that caused it.
 </p>
 
-[Get started](get-started.md){ .md-button .md-button--primary } [JAX](guide/jax.md){ .md-button } [Browse the bug gallery](examples/bug-gallery.md){ .md-button }
+[Get started](get-started.md){ .md-button .md-button--primary } [JAX](guide/jax.md){ .md-button } [PyTorch](guide/torch.md){ .md-button } [Browse the bug gallery](examples/bug-gallery.md){ .md-button }
 
 ![Twelve lines of plain NumPy in an editor. numty infers each shape and mypy reports a transposed weight matrix and a missing keepdims.](assets/hero.svg)
 
@@ -50,9 +50,23 @@ mypy reports both without executing a line. numty worked out that `reshape(64, -
 
     With 10 samples instead of 64, NumPy would broadcast `(10, 10) / (10,)` without complaint and return probabilities normalised along the wrong axis. No exception, no warning, wrong numbers.
 
-## Not only NumPy: JAX
+## Not only NumPy: JAX and PyTorch
 
-The same plugin checks `jax.numpy` code, by JAX's rules. A file that imports `jax` needs no other setup:
+The same plugin checks `jax.numpy` and `torch` code, each by its own library's rules. A file that imports `jax` or `torch` needs no other setup, and one file can use all three.
+
+| | NumPy | JAX | PyTorch |
+|---|---|---|---|
+| Checked when the file imports | `numpy` | `jax` | `torch` |
+| The array type | `numpy.ndarray` | `numty.jax.Array` | `numty.torch.Tensor` |
+| Heads for annotations | `from numty import F64` | `from numty.jax import F32` | `from numty.torch import F32` |
+| `zeros` of `(2, 3)` | float64 | float32 | float32 |
+| `arange(6)` | int64 | int32 | int64 |
+| `arange(6) / 2` | float64 | float32 | float32 |
+| `x.sum()` | a scalar | an array of no axes | a tensor of no axes |
+
+### JAX
+
+A function under `jax.jit`, annotated with the heads of `numty.jax`:
 
 ```python title="model.py"
 import jax
@@ -86,6 +100,44 @@ model.py:20: error: true_divide shapes disagree: broadcast shapes disagree at tr
 JAX's stubs type every array as `jax.Array`, with no shape and no dtype, and a call of a function under `jax.jit` as `Any`, so mypy alone reports none of the three. numty answers by JAX's rules: `jnp.zeros((2, 3))` is float32, `x.sum()` is an array of no axes, and `JAX_ENABLE_X64=1` on the mypy run turns the 64-bit defaults on. NumPy and JAX can share a file; each call is answered by its own library's rules.
 
 [The JAX guide](guide/jax.md) lists every solved name and where JAX and NumPy differ.
+
+### PyTorch
+
+An `nn.Module` whose `forward` is annotated with the heads of `numty.torch`:
+
+```python title="model.py"
+import torch
+from torch import nn
+from numty.torch import F32
+
+
+class Classifier(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.hidden = nn.Linear(784, 128)
+        self.out = nn.Linear(128, 10)
+
+    def forward(self, images: F32["batch 28 28"]) -> F32["batch 10"]:
+        flat = images.flatten(1)                # (batch, 784)
+        return self.out(torch.relu(self.hidden(flat)))
+
+
+model = Classifier()
+logits = model(torch.ones(64, 28, 28))          # (64, 10), float32
+labels = logits.argmax(dim=1)                   # (64,), int64
+correct = labels == torch.zeros(32, dtype=torch.long)   # targets of another batch
+model(torch.ones(64, 3, 28, 28))                # a channel axis the model does not take
+```
+
+```text
+model.py:20: error: broadcast shapes disagree at trailing axis 0: 64 vs 32 (shapes (64,) vs (32,))  [numty-broadcast]
+model.py:21: error: Argument 1 to "forward" of "Classifier" has incompatible type "Tensor[tuple[Literal[64], Literal[3], Literal[28], Literal[28]], dtype[floating[_32Bit]]]"; expected "Tensor[tuple[Never, Literal[28], Literal[28]], dtype[floating[_32Bit]]]"  [arg-type]
+model.py:21: note: "forward" of "Classifier" declares parameter "images" with shape (batch, 28, 28); the argument has shape (64, 3, 28, 28) (rank 4, not 3)
+```
+
+torch's stubs type every tensor as `torch.Tensor`, with no shape and no dtype, and the call `model(x)` as `Any`. numty checks `model(x)` against the `forward` of its class, and answers by torch's rules: `torch.zeros(2, 3)` is float32, `x.sum()` is a tensor of no axes, and `x.squeeze(1)` leaves an axis whose size is not 1. `view`, `permute`, `unsqueeze`, `cat` and `dim=` are read as written. A file of plain torch calls, with no annotation, gets the same checks.
+
+[The PyTorch guide](guide/torch.md) lists every solved name and where torch and NumPy differ.
 
 ## Name the sizes once and it does the algebra
 
@@ -166,6 +218,14 @@ error: Incompatible return value type (got "ndarray[tuple[batch, heads, seq, seq
 
     [The JAX oracle](internals/checked-against-numpy.md#and-against-jax)
 
+-   :material-scale-balance: **Checked against PyTorch itself**
+
+    ---
+
+    The same expressions, rewritten as the torch calls of the same meaning and evaluated by torch, with a fixed list for the calls only torch has. The latest long run compared 7,948 generated expressions with no disagreements.
+
+    [The PyTorch oracle](internals/checked-against-numpy.md#and-against-pytorch)
+
 -   :material-bug-check: **It finds seeded bugs**
 
     ---
@@ -192,7 +252,7 @@ error: Incompatible return value type (got "ndarray[tuple[batch, heads, seq, seq
 
 </div>
 
-Every example on this page is a file in [tests/fixtures](https://github.com/sofeikov/numty/tree/main/tests/fixtures) or [tests/jax_fixtures](https://github.com/sofeikov/numty/tree/main/tests/jax_fixtures) and is pinned by the test suite, message for message.
+Every example on this page is a file in [tests/fixtures](https://github.com/sofeikov/numty/tree/main/tests/fixtures), [tests/jax_fixtures](https://github.com/sofeikov/numty/tree/main/tests/jax_fixtures) or [tests/torch_fixtures](https://github.com/sofeikov/numty/tree/main/tests/torch_fixtures) and is pinned by the test suite, message for message.
 
 ## Where next
 
@@ -209,6 +269,10 @@ Every example on this page is a file in [tests/fixtures](https://github.com/sofe
 -   :material-function-variant: **[JAX](guide/jax.md)**
 
     `jax.numpy`, `jax.jit` and the heads of `numty.jax`, by JAX's rules.
+
+-   :material-fire: **[PyTorch](guide/torch.md)**
+
+    `torch`, `nn.Module` and the heads of `numty.torch`, by torch's rules.
 
 -   :material-swap-horizontal: **[Coming from jaxtyping](jaxtyping.md)**
 

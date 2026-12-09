@@ -1,14 +1,15 @@
 <h1 align="center">numty</h1>
 
 <p align="center">
-  <b>Static shape checking for NumPy and JAX.</b><br>
-  Wrong-shaped arrays become mypy errors, before anything runs.
+  <b>Static shape checking for NumPy, JAX and PyTorch.</b><br>
+  Wrong-shaped arrays and tensors become mypy errors, before anything runs.
 </p>
 
 <p align="center">
   <a href="https://sofeikov.github.io/numty/"><b>Documentation</b></a> ·
   <a href="https://sofeikov.github.io/numty/get-started/">Get started</a> ·
   <a href="https://sofeikov.github.io/numty/guide/jax/">JAX</a> ·
+  <a href="https://sofeikov.github.io/numty/guide/torch/">PyTorch</a> ·
   <a href="https://sofeikov.github.io/numty/examples/bug-gallery/">Bug gallery</a> ·
   <a href="https://sofeikov.github.io/numty/internals/limitations/">Limitations</a>
 </p>
@@ -18,6 +19,7 @@
   <img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-blue">
   <img alt="NumPy 2.5+" src="https://img.shields.io/badge/numpy-2.5%2B-blue">
   <img alt="JAX 0.12+" src="https://img.shields.io/badge/jax-0.12%2B-blue">
+  <img alt="PyTorch 2.6+" src="https://img.shields.io/badge/pytorch-2.6%2B-blue">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -54,9 +56,23 @@ train.py:12: error: true_divide shapes disagree: broadcast shapes disagree at tr
 
 </details>
 
-## Not only NumPy: JAX
+## Not only NumPy: JAX and PyTorch
 
-The same plugin checks `jax.numpy` code, by JAX's rules. A file that imports `jax` needs no other setup:
+The same plugin checks `jax.numpy` and `torch` code, each by its own library's rules. A file that imports `jax` or `torch` needs no other setup, and one file can use all three.
+
+| | NumPy | JAX | PyTorch |
+|---|---|---|---|
+| Checked when the file imports | `numpy` | `jax` | `torch` |
+| The array type | `numpy.ndarray` | `numty.jax.Array` | `numty.torch.Tensor` |
+| Heads for annotations | `from numty import F64` | `from numty.jax import F32` | `from numty.torch import F32` |
+| `zeros` of `(2, 3)` | float64 | float32 | float32 |
+| `arange(6)` | int64 | int32 | int64 |
+| `arange(6) / 2` | float64 | float32 | float32 |
+| `x.sum()` | a scalar | an array of no axes | a tensor of no axes |
+
+### JAX
+
+A function under `jax.jit`, annotated with the heads of `numty.jax`:
 
 ```python
 import jax
@@ -96,6 +112,50 @@ JAX's stubs type every array as `jax.Array`, with no shape and no dtype, and a c
 
 [The JAX guide](https://sofeikov.github.io/numty/guide/jax/) lists every solved name and where JAX and NumPy differ.
 
+### PyTorch
+
+An `nn.Module` whose `forward` is annotated with the heads of `numty.torch`:
+
+```python
+import torch
+from torch import nn
+from numty.torch import F32
+
+
+class Classifier(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.hidden = nn.Linear(784, 128)
+        self.out = nn.Linear(128, 10)
+
+    def forward(self, images: F32["batch 28 28"]) -> F32["batch 10"]:
+        flat = images.flatten(1)                # (batch, 784)
+        return self.out(torch.relu(self.hidden(flat)))
+
+
+model = Classifier()
+logits = model(torch.ones(64, 28, 28))          # (64, 10), float32
+labels = logits.argmax(dim=1)                   # (64,), int64
+correct = labels == torch.zeros(32, dtype=torch.long)   # targets of another batch
+model(torch.ones(64, 3, 28, 28))                # a channel axis the model does not take
+```
+
+```text
+model.py:20: error: broadcast shapes disagree at trailing axis 0: 64 vs 32 (shapes (64,) vs (32,))  [numty-broadcast]
+model.py:21: error: Argument 1 to "forward" of "Classifier" has incompatible type "Tensor[tuple[Literal[64], Literal[3], Literal[28], Literal[28]], dtype[floating[_32Bit]]]"; expected "Tensor[tuple[Never, Literal[28], Literal[28]], dtype[floating[_32Bit]]]"  [arg-type]
+model.py:21: note: "forward" of "Classifier" declares parameter "images" with shape (batch, 28, 28); the argument has shape (64, 3, 28, 28) (rank 4, not 3)
+```
+
+torch's stubs type every tensor as `torch.Tensor`, with no shape and no dtype, and the call `model(x)` as `Any`.
+
+- **torch's rules, not NumPy's.** `torch.zeros(2, 3)` is float32, `torch.arange(6)` is int64, an int tensor divided is float32, `x.sum()` is a tensor of no axes, and `x.squeeze(1)` leaves an axis whose size is not 1.
+- **`nn.Module` is seen through.** `model(x)` is checked against the `forward` of its class and has the type `forward` declares.
+- **torch's own spelling.** `view`, `permute`, `unsqueeze`, `expand`, `cat`, `dim=` and `keepdim=` are read as written, and a message names the torch call: `cat dimension 1 differs`.
+- **What is covered.** Constructors, reshapes, joins, products, reductions, elementwise functions and operators (the in-place ones too), indexing, casts such as `x.float()`, the activations of `torch.nn.functional` and their `torch.nn` modules. A layer with parameters (`nn.Linear`, `nn.Conv2d`) returns a tensor of unknown shape, and nothing is reported about it.
+- **No annotations needed to start.** A file of plain torch calls is checked as the NumPy example at the top is.
+
+[The PyTorch guide](https://sofeikov.github.io/numty/guide/torch/) lists every solved name and where torch and NumPy differ.
+
 ## Name the sizes once and it does the algebra
 
 Write shapes in the signature, [jaxtyping](https://docs.kidger.site/jaxtyping/) style. Every comment below is the shape numty infers, as a formula over those names:
@@ -131,11 +191,12 @@ error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (bat
 
 - **Checked against NumPy itself.** A differential test generates NumPy expressions and compares numty's shape and dtype with what NumPy returns. The latest long run covered 42,000 expressions with no disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/)
 - **Checked against JAX itself.** The same test, run on `jax.numpy` expressions and evaluated by JAX in its 32-bit and 64-bit modes. The latest long run compared 11,504 expressions in each mode with no disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/#and-against-jax)
+- **Checked against PyTorch itself.** The same expressions, rewritten as the torch calls of the same meaning and evaluated by torch, with a fixed list for the calls only torch has. The latest long run compared 7,948 generated expressions and 4,659 fixed ones with no disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/#and-against-pytorch)
 - **It finds seeded bugs.** [bench/](bench) hides 18 realistic mistakes in MLP-training and math-library code. 17 are reported before anything runs.
 - **It runs on real library code.** scikit-learn's Cholesky ridge solver is annotated, checks clean, and agrees with scikit-learn's own results. [See it](https://sofeikov.github.io/numty/examples/ridge/)
 - **Unknown is not an error.** When a size cannot be known statically, numty says nothing and keeps checking the dims around it, so unannotated code stays quiet.
 
-The examples above are files in [tests/fixtures](tests/fixtures) and [tests/jax_fixtures](tests/jax_fixtures), pinned by the test suite message for message.
+The examples above are files in [tests/fixtures](tests/fixtures), [tests/jax_fixtures](tests/jax_fixtures) and [tests/torch_fixtures](tests/torch_fixtures), pinned by the test suite message for message.
 
 ## Install
 
@@ -153,10 +214,14 @@ allow_redefinition = True
 
 Run `mypy` as usual. Needs Python 3.13+, NumPy 2.5+ and mypy 2.4.
 
-For JAX code, install the `jax` extra. The configuration is the same:
+For JAX or PyTorch code, install the `jax` or the `torch` extra. The configuration is the same:
 
 ```sh
 pip install "numty[jax] @ git+https://github.com/sofeikov/numty" mypy
+```
+
+```sh
+pip install "numty[torch] @ git+https://github.com/sofeikov/numty" mypy
 ```
 
 Two different named sizes where one size is needed (`F64[N] + F64[M]` in a function generic in both) are reported by the `numty-names` code, which is on by default since [#327](https://github.com/sofeikov/numty/issues/327). Add `disable_error_code = numty-names` to turn it off; see [Error codes](https://sofeikov.github.io/numty/reference/error-codes/).
@@ -168,6 +233,7 @@ Two different named sizes where one size is needed (`F64[N] + F64[M]` in a funct
 | [Get started](https://sofeikov.github.io/numty/get-started/) | Install, configure, first check |
 | [Guide](https://sofeikov.github.io/numty/guide/annotations/) | Annotating shapes, named sizes, symbolic arithmetic, unknown dims, indexing |
 | [JAX](https://sofeikov.github.io/numty/guide/jax/) | `jax.numpy`, `jax.jit`, the heads of `numty.jax`, where JAX and NumPy differ |
+| [PyTorch](https://sofeikov.github.io/numty/guide/torch/) | `torch`, `nn.Module`, the heads of `numty.torch`, where torch and NumPy differ |
 | [Examples](https://sofeikov.github.io/numty/examples/bug-gallery/) | Bug gallery, attention, sklearn ridge regression, rank-generic helpers |
 | [Coming from jaxtyping](https://sofeikov.github.io/numty/jaxtyping/) | The same look, checked statically, with a converter for existing files |
 | [Reference](https://sofeikov.github.io/numty/reference/operations/) | Supported operations, error codes, tracing and strict mode |

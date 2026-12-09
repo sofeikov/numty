@@ -1,0 +1,540 @@
+"""PyTorch support: torch code checked by the solvers written for NumPy.
+
+Three kinds of test:
+
+- fixtures under tests/torch_fixtures, with each revealed type and each
+  error pinned by line;
+- the differential oracle (tests/torch_differential.py): generated
+  NumPy expressions rewritten as the torch calls of the same meaning,
+  and a fixed list of calls only torch has, type-checked by numty and
+  evaluated by torch. The two must agree;
+- the runtime side of `numty.torch`.
+
+torch is optional: without it every test here is skipped. CI installs it
+for this file (`uv run --extra torch --with jax pytest tests/test_torch.py`).
+
+A longer hunt:
+
+    NUMTY_TORCH_SEEDS=1-20 NUMTY_TORCH_COUNT=400 uv run --extra torch pytest tests/test_torch.py
+    PYTHONPATH=. uv run --extra torch python -m tests.torch_differential --seeds 1-20 --count 400
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("torch")
+
+from tests import torch_differential as td  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "tests" / "torch_fixtures"
+
+_NBIT = "numpy._typing._nbit_base."
+T = "numty.torch.Tensor"
+A = "numty.jax.Array"
+ND = "numpy.ndarray"
+F16 = f"numpy.dtype[numpy.floating[{_NBIT}_16Bit]]"
+F32 = f"numpy.dtype[numpy.floating[{_NBIT}_32Bit]]"
+F64 = "numpy.dtype[numpy.float64]"
+I64 = f"numpy.dtype[numpy.signedinteger[{_NBIT}_64Bit]]"
+BOOL = "numpy.dtype[numpy.bool[bool]]"
+# `np.arange(4)`: NumPy's stubs do not say which of the two the platform makes.
+NUMPY_INT = f"numpy.dtype[numpy.signedinteger[{_NBIT}_32Bit | {_NBIT}_64Bit]]"
+UNKNOWN = f'"{T}[Any, Any]"'
+
+
+def _shape(*dims: object) -> str:
+    if not dims:
+        return "tuple[()]"
+    return "tuple[" + ", ".join(f"Literal[{d}]" if isinstance(d, int) else str(d) for d in dims) + "]"
+
+
+def _t(dtype: str, *dims: object) -> str:
+    return f'"{T}[{_shape(*dims)}, {dtype}]"'
+
+
+def _n(dtype: str, *dims: object) -> str:
+    return f'"{ND}[{_shape(*dims)}, {dtype}]"'
+
+
+def _j(dtype: str, *dims: object) -> str:
+    return f'"{A}[{_shape(*dims)}, {dtype}]"'
+
+
+def _mypy(cache: Path, *paths: Path) -> "subprocess.CompletedProcess[str]":
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    env.pop("JAX_ENABLE_X64", None)
+    return subprocess.run(
+        [sys.executable, "-m", "mypy", "--cache-dir", str(cache), *map(str, paths)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=900,
+    )
+
+
+def _reveals(result: "subprocess.CompletedProcess[str]") -> dict[int, str]:
+    out: dict[int, str] = {}
+    for text in result.stdout.splitlines():
+        if "Revealed type is" in text:
+            out[int(text.split(":")[1])] = text.split("Revealed type is", 1)[1].strip()
+    return out
+
+
+def _errors(result: "subprocess.CompletedProcess[str]") -> dict[int, list[str]]:
+    """Each line's errors, and the notes numty adds to them (`note: ...`)."""
+    out: dict[int, list[str]] = {}
+    for text in result.stdout.splitlines():
+        if ": error: " in text:
+            out.setdefault(int(text.split(":")[1]), []).append(text.split(": error: ", 1)[1])
+        elif ": note: " in text and "Revealed type is" not in text:
+            out.setdefault(int(text.split(":")[1]), []).append("note: " + text.split(": note: ", 1)[1])
+    return out
+
+
+def test_torch_calls(tmp_path: Path) -> None:
+    # float32 and int64 are torch's defaults, a reduction over every axis
+    # is a tensor of no axes, and what numty solves is a
+    # `numty.torch.Tensor`, which is a `torch.Tensor`.
+    result = _mypy(tmp_path, FIXTURES / "tensors.py")
+    assert _reveals(result) == {
+        10: _t(F32, 2, 3),
+        11: _t(I64, 6),
+        12: _t(F32, 2, 4),
+        13: _t(F32, 2, 3),
+        14: _t(F32, 6),
+        15: _t(F32, 3, 2),
+        16: _t(F32, 3),
+        17: _t(F32),
+        18: _t(I64, 2, 3),
+        19: _t(F32, 6),
+        20: _t(F32, 2, 1),
+        21: _t(F32, 3, 3),
+        22: '"tuple[Literal[2]?, Literal[3]?, fallback=torch._C.Size]"',
+        23: '"Literal[3]?"',
+        24: _t(F32, 3, 2),
+        25: _t(F32, 1, 2, 3),
+        26: _t(F32, 2, 3),
+        27: _t(F32, 4, 3),
+        28: _t(F32, 2, 2, 3),
+        29: _t(F32, 6),
+        30: _t(I64, 2, 3),
+        31: _t(BOOL, 2, 3),
+        32: _t(F32, 2, 3),
+        33: _t(F32, 2, 3),
+        34: _t(F32, 2, 3),
+        # The positions of `argmax` and of `max(dim)` are int64.
+        35: _t(I64, 2),
+        36: _t(F32, 2),
+        37: _t(I64, 2),
+        38: _t(F32, 2, 2),
+        39: _t(F32, 4, 2, 3),
+        40: _t(F32, 4, 6),
+        41: _t(F32, 2, 2),
+        42: _t(F32, 3),
+        43: _t(F32, 2, 2),
+        44: _t(F32, 1, 2, 3),
+        45: _t(F64, 2, 4),
+        # An int tensor divided, or met by a Python float, is float32.
+        46: _t(F32, 6),
+        47: _t(F32, 6),
+        # A tensor of no axes does not widen a tensor of the same kind.
+        48: _t(F32, 2, 3),
+        49: _t(I64, 4),
+        50: _t(I64, 6, 6),
+        51: _t(F32, 5),
+        52: _n(F32, 2, 3),
+        53: '"Literal[2]"',
+        54: _t(F32, "?U@54"),
+        55: _t(F32, 2, 3),
+        # A layer with parameters: its output shape is in its constructor, which is not read.
+        56: UNKNOWN,
+        58: _t(F32, 2, 3),
+        60: _t(F32, 3),
+        # `-> torch.Tensor`: a tensor of which nothing is known.
+        67: UNKNOWN,
+        # torch's `__iter__` is not annotated: the stubs give `Any` for a row.
+        83: _t(F32, 3),
+    }, result.stdout
+    assert _errors(result) == {
+        69: ["matmul inner dimensions disagree: 3 vs 2  [numty-shape]"],
+        70: ["broadcast shapes disagree at trailing axis 0: 3 vs 4 (shapes (2, 3) vs (4,))  [numty-broadcast]"],
+        71: ["reshape changes total size: 6 -> 8 (shapes (2, 3) vs (4, 2))  [numty-shape]"],
+        # The message names the torch call, not the NumPy function that solved it.
+        72: ["view cannot infer -1: total size 6 is not divisible by 5 (shape (5, -1))  [numty-shape]"],
+        73: ["cat dimension 1 differs: 3 vs 4 (shapes (2, 3) vs (3, 4))  [numty-shape]"],
+        74: ["sum axis 2 is out of range for 2 dimensions (shape (2, 3))  [numty-axis]"],
+        75: ["permute axis 2 is out of range for 2 dimensions (shape (2, 3))  [numty-axis]"],
+        76: ["einsum label 'i' has conflicting sizes: 2 vs 3 (shapes (2, 3) vs (3, 2))  [numty-shape]"],
+        77: ["index 5 is out of range for axis 1 with size 3 (shape (2, 3))  [numty-axis]"],
+        78: ["torch does not take a negative slice step: reverse an axis with torch.flip(x, dims)  [numty-axis]"],
+        79: ["flatten dims 2 to -1 are out of range for 2 dimensions  [numty-shape]"],
+        80: ["stack dimension 0 differs: 2 vs 3 (shapes (2, 3) vs (3, 2))  [numty-shape]"],
+        81: ["unsqueeze axis 4 is out of range for 2 dimensions with 1 new axes (shape (2, 3))  [numty-axis]"],
+        84: ["cannot unpack a tensor of shape (2, 3) into 3 names: axis 0 has size 2  [numty-shape]"],
+    }, result.stdout
+
+
+def _arg_type(callee: str, got: str, expected: str) -> str:
+    return f'Argument 1 to {callee} has incompatible type "Tensor[{got}]"; expected "Tensor[{expected}]"  [arg-type]'
+
+
+_F32 = "dtype[floating[_32Bit]]"
+
+
+def test_annotated_functions_and_modules(tmp_path: Path) -> None:
+    # The heads of numty.torch declare shapes as the heads of numty do.
+    # A size bound by a call is carried to the result, and `model(x)`
+    # of an `nn.Module` is checked against its `forward`.
+    result = _mypy(tmp_path, FIXTURES / "functions.py")
+    assert _reveals(result) == {
+        23: _t(F32, "batch", "chan*height*width"),
+        55: _t(F32, 8, 5),
+        56: _t(F32, 8, 8),
+        57: _t(F32, 16, "int"),
+        58: _t(I64, 8),
+        59: _t(I64, 5),
+        60: UNKNOWN,
+        # An unknown tensor is accepted where a shape is declared, and takes it.
+        61: _t(F32, "Any", "Any"),
+        62: _t(F32, 16, 64),
+        63: _t(F32, 4, 64),
+        64: _t(F32, 4, 28),
+        72: _t(F32, "batch", "2*time"),
+        73: _t(F32, "batch", "time-1"),
+        79: _t(BOOL, "batch"),
+        80: f'"{T}[tuple[batch], numpy.dtype[numpy.floating[Any]]]"',
+        81: f'"{T}[tuple[Any, ...], numpy.dtype[Any]]"',
+        82: f'"{T}[tuple[?U@82], numpy.dtype[numpy.floating[Any]]]"',
+    }, result.stdout
+    wide = "tuple[Literal[16], Literal[3], Literal[4], Literal[4]]"
+    assert _errors(result) == {
+        68: [
+            f'Incompatible return value type (got "Tensor[tuple[d, d], {_F32}]", '
+            f'expected "Tensor[tuple[n, n], {_F32}]")  [return-value]',
+        ],
+        74: [
+            "broadcast shapes disagree at trailing axis 0: time-1 vs time "
+            "(shapes (batch, time-1) vs (batch, time))  [numty-broadcast]",
+        ],
+        85: [
+            _arg_type('"normalise"', f"{wide}, {_F32}", f"tuple[Never, Never], {_F32}"),
+            'note: "normalise" declares parameter "x" with shape (batch, features); '
+            "the argument has shape (16, 3, 4, 4) (rank 4, not 2)",
+        ],
+        86: [_arg_type(
+            '"normalise"', "tuple[Literal[8], Literal[5]], dtype[float64]", f"tuple[Literal[8], Literal[5]], {_F32}",
+        )],
+        87: [_arg_type(
+            '"pick"', "tuple[Literal[8], Literal[5]], dtype[signedinteger[_64Bit]]",
+            f"tuple[Literal[8], Literal[5]], {_F32}",
+        )],
+        88: [
+            _arg_type(
+                '"forward" of "Encoder"', f"{wide}, {_F32}", f"tuple[Never, Literal[28], Literal[28]], {_F32}",
+            ),
+            'note: "forward" of "Encoder" declares parameter "images" with shape (batch, 28, 28); '
+            "the argument has shape (16, 3, 4, 4) (rank 4, not 3)",
+        ],
+        89: [
+            _arg_type(
+                '"gram"', f"tuple[Literal[3], Literal[4], Literal[5]], {_F32}", f"tuple[Never, Never], {_F32}",
+            ),
+            'note: "gram" declares parameter "x" with shape (n, d); the argument has shape (3, 4, 5) (rank 3, not 2)',
+        ],
+        90: [
+            f'Incompatible types in assignment (expression has type "Tensor[tuple[Literal[2], Literal[2]], {_F32}]", '
+            'variable has type "Tensor[tuple[Literal[2], Literal[2]], dtype[float64]]")  [assignment]',
+        ],
+        91: [
+            f'Incompatible types in assignment (expression has type "Tensor[tuple[Literal[3], Literal[2]], {_F32}]", '
+            f'variable has type "Tensor[tuple[Literal[2], Literal[3]], {_F32}]")  [assignment]',
+        ],
+    }, result.stdout
+
+
+def test_numpy_and_torch_in_one_file(tmp_path: Path) -> None:
+    # Each call is answered by its own library: `np.zeros` is float64 and
+    # `torch.zeros` float32, `a.sum()` a scalar and `t.sum()` a tensor.
+    result = _mypy(tmp_path, FIXTURES / "mixed.py")
+    assert _reveals(result) == {
+        10: _n(F64, 2, 3),
+        11: _t(F32, 2, 3),
+        12: _n(NUMPY_INT, 4),
+        13: _t(I64, 4),
+        14: '"numpy.float64"',
+        15: _t(F32),
+        # int32 with a Python float: float64 in NumPy, float32 in torch.
+        16: _n(F64, 3),
+        17: _t(F32, 3),
+        18: _n(F64, 3),
+        19: _t(F32, 3),
+        20: _n(F64, 2, 5),
+        21: _t(F32, 2, 5),
+        # `from_numpy` and `.numpy()` keep the shape and the dtype.
+        22: _t(F64, 2, 3),
+        23: _n(F32, 2, 3),
+        24: _n(F64, 2),
+        25: _t(F32, 2),
+        36: _n(F64, 2),
+        37: _t(F32, 2),
+        38: _n(F64, 2),
+        39: _t(F32, 2),
+    }, result.stdout
+    assert _errors(result) == {
+        40: ["matmul inner dimensions disagree: 3 vs 2  [numty-shape]"],
+        41: ["matmul inner dimensions disagree: 3 vs 2  [numty-shape]"],
+        # NumPy refuses to squeeze an axis of size 3; torch leaves it (line 43).
+        42: ["squeeze axis 1 has size 3, not 1 (shape (2, 3))  [numty-shape]"],
+        # A negative step is NumPy's (line 44); torch refuses it.
+        45: ["torch does not take a negative slice step: reverse an axis with torch.flip(x, dims)  [numty-axis]"],
+    }, result.stdout
+
+
+def test_numpy_jax_and_torch_in_one_file(tmp_path: Path) -> None:
+    pytest.importorskip("jax")
+    result = _mypy(tmp_path, FIXTURES / "trilogy.py")
+    assert _reveals(result) == {
+        22: _n(F64, 8, 3),
+        23: _j(F32, 8, 3),
+        24: _t(F32, 8, 3),
+        25: '"numpy.float64"',
+        26: _j(F32),
+        27: _t(F32),
+        28: _n(F64, 4),
+        29: _j(F32, 4),
+        30: _t(F32, 4),
+    }, result.stdout
+    eight = "tuple[Literal[8], Literal[3]]"
+    assert _errors(result) == {
+        31: ["matmul inner dimensions disagree: 3 vs 8  [numty-shape]"],
+        32: ["matmul inner dimensions disagree: 3 vs 8  [numty-shape]"],
+        33: ["matmul inner dimensions disagree: 3 vs 8  [numty-shape]"],
+        # An array of one library is not an array of another.
+        34: [
+            f'Argument 1 to "centre_numpy" has incompatible type "Tensor[{eight}, {_F32}]"; '
+            'expected "ndarray[tuple[Never, Never], dtype[float64]]"  [arg-type]',
+        ],
+        35: [
+            f'Argument 1 to "centre_torch" has incompatible type "Array[{eight}, {_F32}]"; '
+            f'expected "Tensor[tuple[Never, Never], {_F32}]"  [arg-type]',
+        ],
+    }, result.stdout
+
+
+# The examples of the README and the docs: each file's code is on the
+# pages named, with the messages below.
+_MODULE_ARGUMENT = (
+    '21: error: Argument 1 to "forward" of "Classifier" has incompatible type '
+    f'"Tensor[tuple[Literal[64], Literal[3], Literal[28], Literal[28]], {_F32}]"; '
+    f'expected "Tensor[tuple[Never, Literal[28], Literal[28]], {_F32}]"  [arg-type]'
+)
+_DOCUMENTED: dict[str, tuple[tuple[str, ...], list[str]]] = {
+    "doc_first.py": (("docs/get-started.md",), [
+        "5: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]",
+    ]),
+    "doc_plain.py": (("docs/guide/torch.md",), [
+        "8: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]",
+        "12: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 64 "
+        "(shapes (64, 10) vs (64,))  [numty-broadcast]",
+        "13: error: cat dimension 1 differs: 10 vs 12 (shapes (64, 10) vs (64, 12))  [numty-shape]",
+    ]),
+    "doc_model.py": (("docs/guide/torch.md",), [
+        "17: error: call-site shape conflict for 'features': 10 (argument 'w', axis 0) vs 784 (argument 'x', "
+        "axis 1)  [numty-callsite]",
+        "17: error: call-site shape conflict for 'classes': 784 (argument 'w', axis 1) vs 10 (argument 'b', "
+        "axis 1)  [numty-callsite]",
+        "18: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 32 "
+        "(shapes (32, 10) vs (32,))  [numty-broadcast]",
+    ]),
+    "doc_module.py": (("README.md", "docs/index.md", "docs/guide/torch.md"), [
+        "20: error: broadcast shapes disagree at trailing axis 0: 64 vs 32 (shapes (64,) vs (32,))  "
+        "[numty-broadcast]",
+        _MODULE_ARGUMENT,
+        '21: note: "forward" of "Classifier" declares parameter "images" with shape (batch, 28, 28); '
+        "the argument has shape (64, 3, 28, 28) (rank 4, not 3)",
+    ]),
+}
+
+
+def test_documented_examples(tmp_path: Path) -> None:
+    """The torch examples of the README and the docs: the code and the messages, as printed there."""
+    result = _mypy(tmp_path / "cache", *(FIXTURES / name for name in (*_DOCUMENTED, "doc_rules.py")))
+    lines: dict[str, list[str]] = {}
+    for text in result.stdout.splitlines():
+        if ".py:" in text:
+            path, rest = text.split(".py:", 1)
+            lines.setdefault(Path(path).name + ".py", []).append(rest)
+    for name, (pages, expected) in _DOCUMENTED.items():
+        assert lines.get(name) == expected, (name, result.stdout)
+        source = (FIXTURES / name).read_text()
+        for page in pages:
+            text = (ROOT / page).read_text()
+            assert source in text, f"{page} no longer shows {name}"
+            for message in expected:
+                assert message.split(": ", 2)[2] in text, (page, message)
+
+    # doc_rules.py: the table "torch's rules, not NumPy's" of docs/guide/torch.md.
+    rules = lines["doc_rules.py"]
+    reveal = {int(r.split(":")[0]): r.split("Revealed type is ", 1)[1] for r in rules if "Revealed type" in r}
+    errors = {int(r.split(":")[0]): r.split("error: ", 1)[1] for r in rules if "error: " in r}
+    assert reveal == {
+        5: _t(F32, 2, 3), 6: _t(I64, 6), 7: _t(F32), 8: _t(F32, 6), 9: _t(F16, 3), 10: _t(F32, 2, 3),
+        11: _t(F32, 2, 3), 12: _t(F32, 4, 2, 3), 13: _t(F32),
+        17: _n(F64, 2, 3), 18: _n(NUMPY_INT, 6), 19: '"numpy.float64"', 20: _n(F64, 6), 21: _n(F64, 3),
+        22: _n(F64, 2, 3), 24: _n(F64, 2, 3),
+    }, result.stdout
+    assert errors == {
+        14: "torch does not take a negative slice step: reverse an axis with torch.flip(x, dims)  [numty-axis]",
+        23: "squeeze axis 1 has size 3, not 1 (shape (2, 3))  [numty-shape]",
+    }, result.stdout
+
+
+def test_mypy_alone_reports_nothing_on_the_plain_examples(tmp_path: Path) -> None:
+    # What the docs say of torch's stubs: every tensor is `torch.Tensor`,
+    # so without the plugin these files pass.
+    config = tmp_path / "mypy.ini"
+    config.write_text("[mypy]\n")
+    result = subprocess.run(
+        [sys.executable, "-m", "mypy", "--config-file", str(config), "--cache-dir", str(tmp_path / "cache"),
+         str(FIXTURES / "doc_first.py"), str(FIXTURES / "doc_plain.py")],
+        cwd=ROOT, capture_output=True, text=True, timeout=900,
+    )
+    assert "Success: no issues found" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("name", ["tensors.py", "functions.py", "mixed.py"])
+def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
+    # `numty.torch.Tensor` is in the types of a file that never imports
+    # numty.torch; the plugin adds the dependency so the cache can load it.
+    cold = _mypy(tmp_path, FIXTURES / name)
+    warm = _mypy(tmp_path, FIXTURES / name)
+    assert "INTERNAL ERROR" not in cold.stdout + cold.stderr + warm.stdout + warm.stderr
+    assert warm.stdout == cold.stdout
+
+
+def _seeds() -> list[int]:
+    spec = os.environ.get("NUMTY_TORCH_SEEDS", "1-2")
+    lo, _, hi = spec.partition("-")
+    return list(range(int(lo), int(hi or lo) + 1))
+
+
+COUNT = int(os.environ.get("NUMTY_TORCH_COUNT", "300"))
+
+
+@pytest.mark.parametrize("seed", _seeds())
+def test_numty_agrees_with_torch(seed: int, tmp_path: Path) -> None:
+    cases = td.torch_cases(seed, COUNT)
+    report = td.check(cases, tmp_path)
+    assert not report.findings, (
+        f"{len(report.findings)} disagreement(s) with torch (seed {seed}):\n"
+        + "\n".join(str(f) for f in report.findings)
+    )
+    # The oracle must be looking at real answers: if reveals stopped
+    # parsing, or the plugin stopped solving, everything would "agree".
+    assert report.counts["agree"] >= len(cases) // 3, dict(report.counts)
+    assert report.counts["error, both"] >= len(cases) // 20, dict(report.counts)
+
+
+def test_calls_only_torch_has(tmp_path: Path) -> None:
+    # The activations, the tensor methods with no NumPy name (`view`,
+    # `expand`, `topk`, `unbind`), in-place operations, and the calls
+    # torch takes otherwise than NumPy, over nine dtypes.
+    cases = td.library_cases()
+    report = td.check(cases, tmp_path)
+    assert not report.findings, "\n".join(str(f) for f in report.findings)
+    assert report.counts["agree"] >= len(cases) // 2, dict(report.counts)
+    assert report.counts["error, both"] >= 100, dict(report.counts)
+
+
+def test_generated_text_is_torch() -> None:
+    assert td.to_torch("np.zeros((2, 3)).sum(axis=0)") == "torch.zeros((2, 3)).sum(dim=0)"
+    assert td.to_torch("np.concatenate([np.ones((2, 3)), np.ones((2, 3))], axis=1)") == (
+        "torch.cat([torch.ones((2, 3)), torch.ones((2, 3))], dim=1)"
+    )
+    assert td.to_torch("np.transpose(np.ones((2, 3, 4)), (2, 0, 1))") == (
+        "torch.permute(torch.ones((2, 3, 4)), (2, 0, 1))"
+    )
+    assert td.to_torch("np.expand_dims(np.ones(3), 0)") == "torch.unsqueeze(torch.ones(3), 0)"
+    assert td.to_torch("np.ones(3, dtype=bool)") == "torch.ones(3, dtype=torch.bool)"
+    # No torch call of the same meaning: a random generator, an `out=` argument, numpy.linalg.
+    assert td.to_torch("np.random.rand(3)") is None
+    assert td.to_torch("np.add(a, b, out=c)") is None
+    assert td.to_torch("np.linalg.inv(np.eye(3))") is None
+
+
+def test_runtime_heads_match_torch_tensors() -> None:
+    import numpy as np
+    import torch
+
+    import numty.torch as nt
+
+    x = torch.zeros(2, 3)
+    assert isinstance(x, nt.Tensor)
+    assert isinstance(x, nt.F32) and not isinstance(x, nt.F64) and not isinstance(x, nt.I64)
+    assert isinstance(x, nt.Floating) and not isinstance(x, nt.Integer)
+    assert isinstance(torch.arange(3), nt.I64) and isinstance(torch.arange(3), nt.Integer)
+    assert isinstance(x > 0, nt.Bool) and not isinstance(x > 0, nt.Integer)
+    assert isinstance(x.double(), nt.F64)
+    assert isinstance(x, nt.Arr)
+    # A numpy array is not a torch tensor.
+    assert not isinstance(np.zeros((2, 3), dtype=np.float32), nt.F32)
+    assert not isinstance(np.zeros(3), nt.Tensor)
+    # Subscripts are annotations: they do not build anything.
+    assert nt.F32.__class_getitem__("batch features") is nt.F32
+    assert nt.Tensor[tuple[int], np.dtype[np.float32]] is nt.Tensor
+    with pytest.raises(TypeError, match="annotation, not a constructor"):
+        nt.F32(3)
+    with pytest.raises(TypeError, match="not a constructor"):
+        nt.Tensor()
+    assert nt.batch is __import__("numty").batch
+
+
+def test_import_numty_does_not_import_torch() -> None:
+    code = "import sys, numty, numty_plugin; assert 'torch' not in sys.modules, 'torch imported'"
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_tables_name_real_functions() -> None:
+    # Every torch name numty answers for must exist in torch, and its
+    # NumPy twin must have a hook: a typo here would be a call silently
+    # left unsolved.
+    import importlib
+
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    import numty_plugin
+    from numty_plugin import _torch
+
+    def in_torch(name: str) -> bool:
+        return hasattr(torch, name) or hasattr(torch.Tensor, name) or hasattr(F, name)
+
+    assert not sorted(name for name in _torch.TWINS if not in_torch(name))
+    assert not sorted(name for name in (*_torch._ACTIVATIONS, *_torch._OWN) if not in_torch(name))
+    for name in (*_torch._METHODS, *_torch._KEEPS, *_torch._CASTS):
+        assert hasattr(torch.Tensor, name), name
+    # Newer releases add in-place reshapes (`movedim_`): most of the list must be real.
+    assert sum(hasattr(torch.Tensor, name) for name in _torch._INPLACE_RESHAPES) >= 10
+    for fullname in _torch._SAME_SHAPE_MODULES:
+        module, _, cls = fullname.rpartition(".")
+        assert issubclass(getattr(importlib.import_module(module), cls), torch.nn.Module), fullname
+    for name in _torch.TORCH_DTYPE_NAMES:
+        assert isinstance(getattr(torch, name), torch.dtype), name
+
+    hooked = {fullname.rpartition(".")[2] for fullname in numty_plugin._NUMPY_FUNCTION_HOOKS}
+    for name, twin in _torch.TWINS.items():
+        if twin.numpy.startswith("ufunc:"):
+            assert isinstance(getattr(np, twin.numpy[len("ufunc:"):]), np.ufunc), name
+        else:
+            assert twin.numpy in hooked, (name, twin.numpy)
+        # A formal renamed must be one NumPy's function is read by.
+        formals = _torch._FORMALS.get(twin.numpy)
+        if formals is not None:
+            assert not [to for _, to in twin.rename if to and to not in formals], name

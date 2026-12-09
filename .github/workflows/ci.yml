@@ -65,3 +65,9 @@ jobs:
         # JAX, so CI must have it. The file holds numty's answers for
         # `jax.numpy` code against what JAX itself returns.
         run: uv run --with jax pytest tests/test_jax.py -rs
+      - name: Run the PyTorch tests
+        # The same for torch: tests/test_torch.py skips without it. The
+        # `torch` extra takes the CPU wheel (pyproject.toml, tool.uv.sources).
+        # JAX is installed too, for the fixture that holds the three
+        # libraries in one file.
+        run: uv run --extra torch --with jax pytest tests/test_torch.py -rs

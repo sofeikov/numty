@@ -66,3 +66,31 @@ JAX_ENABLE_X64=1 PYTHONPATH=. uv run --with jax python -m tests.jax_differential
 ```
 
 What it does not cover: named sizes (the symbolic mode of the NumPy oracle is not run for JAX; the solvers are the same code, and the JAX fixtures pin a few annotated functions), and the transformations (`jax.grad`, `jax.vmap`), whose results numty does not type.
+
+## And against PyTorch
+
+`tests/torch_differential.py` is the oracle for torch. torch spells most calls otherwise than NumPy, so each concrete expression the generator writes is rewritten as the torch text that calls the same operation: `np.concatenate(..., axis=1)` becomes `torch.cat(..., dim=1)`, `np.transpose` becomes `torch.permute`, `astype` becomes `to`. Text torch has no call for (an `out=` argument, `numpy.linalg`, a NumPy-only function) is dropped. The torch text need not compute what the NumPy text did; only numty's answer for the torch text is compared, with torch's. A run fails when
+
+- numty claims a shape or dtype torch does not produce,
+- torch rejects an expression that numty gave a fully concrete type with no diagnostic, or
+- numty reports a shape error on an expression torch accepts.
+
+Two outcomes are not compared: a call torch has no kernel for on the CPU (`NotImplementedError`, as for `bool @ bool`), which says nothing about shapes, and an integer division by a zero among the values.
+
+The fixture tests also pass on torch 2.6, the oldest release the `torch` extra takes. There the fixed list has two disagreements, both a call a later release added: `nansum` and `nanmean` of a complex tensor have a type, and torch 2.6 refuses them.
+
+The generator cannot write the calls only torch has, so a fixed list (`library_cases`) covers them over nine dtypes: the activations of `torch.nn.functional` and the activation modules of `torch.nn`, the tensor methods with no NumPy name (`view`, `expand`, `repeat`, `topk`, `unbind`, the casts), the in-place operations, tensors of no axes and Python numbers in arithmetic, and each call torch takes otherwise than NumPy that an earlier run found.
+
+The latest long run (seeds 101-130 at 400 expressions each, torch 2.15.0, NumPy 2.5.4, mypy 2.4.1, shaperules 0.15.0) compared 7,948 expressions and had **no disagreements**: 4,931 types matched torch's, and of the 2,816 expressions torch rejects 1,350 were reported before running. For the rest (201 expressions torch accepts) numty claimed no concrete type. The fixed list compared 4,659 expressions, with no disagreements.
+
+The suite runs a small fixed-seed sample (`tests/test_torch.py`, skipped without torch; CI installs it). For a longer hunt:
+
+```bash
+NUMTY_TORCH_SEEDS=1-20 NUMTY_TORCH_COUNT=400 uv run --extra torch pytest tests/test_torch.py
+```
+
+```bash
+PYTHONPATH=. uv run --extra torch python -m tests.torch_differential --seeds 1-20 --count 400
+```
+
+What it does not cover: named sizes (the torch fixtures pin a few annotated functions and modules), layers with parameters, and autograd, none of which numty types.

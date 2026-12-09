@@ -1220,23 +1220,25 @@ def _index_refusal(
             f"size of axis is {_mask_side(have)} but size of corresponding boolean axis is {_mask_side(mask)} "
             f"(shape {shape})"
         )
+    elif kind == "slice-step-zero":
+        message = "slice step is zero"
+    elif kind == "index-negative-step":
+        message = "torch does not take a negative slice step: reverse an axis with torch.flip(x, dims)"
+    elif kind == "index-out-of-bounds" and len(refusal.sizes) == 2:
+        # An integer: the axis as numpy's message counts it, its size, and the integer as written.
+        size = _rule_dim(refusal.sizes[0], held)
+        message = (
+            f"index {refusal.sizes[1]} is out of range for axis {refusal.axis} with size {_dim_str(size)} "
+            f"(shape {shape})"
+        )
     elif kind == "index-out-of-bounds":
-        # The refusal names no axis (shaperules gives it in its message
-        # only): the item is the first that does not fit its axis.
-        message = f"an index is out of range (shape {shape})"
+        # Positions on an axis of size 0. An `int` of unknown value goes to
+        # the rule as an index array of no axes: its item tells them apart.
         run = next((n for n, d in enumerate(dims) if isinstance(d, UnpackType)), len(dims))
-        for item, axis in zip(items, axes or []):
-            if axis is None or item[0] not in ("int", "int_any", "fancy", "fancy0d"):
-                continue
-            size = dims[axis]
-            label = axis if axis < run else axis - len(dims)
-            if item[0] == "int" and isinstance(size, int) and not -size <= item[1] < size:
-                message = f"index {item[1]} is out of range for axis {label} with size {size} (shape {shape})"
-                break
-            if item[0] != "int" and size == 0:
-                what = "an integer" if item[0] == "int_any" else "an index array"
-                message = f"{what} indexes axis {label}, of size 0 (shape {shape})"
-                break
+        labels = [None if at is None else at if at < run else at - len(dims) for at in axes or []]
+        item = next((item for item, label in zip(items, labels) if label == refusal.axis), None)
+        what = "an integer" if item is not None and item[0] == "int_any" else "an index array"
+        message = f"{what} indexes axis {refusal.axis}, of size 0 (shape {shape})"
     elif kind == "index-broadcast":
         message = f"indexing arrays could not be broadcast together (shape {shape})"
     else:
@@ -1327,10 +1329,9 @@ def _solve_getitem(
                 if isinstance(count, Run):
                     return ctx.default_return_type
                 key.append(Mask(tuple(_rule_size(d, held) for d in item[1]), count))
+            elif item[3] == 0:
+                key.append(slice(None, None, 0))  # the rule refuses it, after the checks numpy makes first
             else:
-                if item[3] == 0:
-                    ctx.api.fail("slice step is zero", ctx.context, code=NUMTY_AXIS)
-                    return ctx.default_return_type
                 size = dims[axis] if axis is not None else None
                 literal = _literal_slice(item, size) if size is not None else slice(None)
                 if literal is not None or axis is None or size is None:

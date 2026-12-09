@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
+from ._library import LIB
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
@@ -252,7 +253,7 @@ def floordiv_mod_pow_method_hook(ctx: MethodContext) -> Type:
         and _weak_name(arg) == "builtins.int"
         and _int_value(arg) == 2
     )
-    if _is_bool_operand(ctx.type) and squared:
+    if _is_bool_operand(ctx.type) and squared and not LIB.torch:
         dims = _broadcast_dims(ctx, ctx.type, arg)
         if dims is None:
             return ctx.default_return_type

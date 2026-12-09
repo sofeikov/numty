@@ -1,5 +1,5 @@
 site_name: numty
-site_description: Static shape checking for NumPy and JAX. One mypy plugin, precise shapes, errors before anything runs.
+site_description: Static shape checking for NumPy, JAX and PyTorch. One mypy plugin, precise shapes, errors before anything runs.
 site_url: https://sofeikov.github.io/numty/
 repo_url: https://github.com/sofeikov/numty
 repo_name: sofeikov/numty
@@ -75,6 +75,7 @@ nav:
       - "Generic in dtype: Arr": guide/dtype-generic.md
       - Narrowing and runtime: guide/runtime.md
       - "JAX: jax.numpy": guide/jax.md
+      - "PyTorch: torch": guide/torch.md
       - polars and numba: guide/integrations.md
       - Coming from jaxtyping: jaxtyping.md
   - Examples:

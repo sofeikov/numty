@@ -145,9 +145,8 @@ def test_annotated_functions_and_jit(tmp_path: Path) -> None:
     result = _mypy(FIXTURES / "functions.py", tmp_path)
     assert _reveals(result) == {
         19: _arr(F32, "batch", "classes"),
-        # No solver answers take_along_axis of named sizes: the result
-        # fits the declared `F32[()]` and nothing is reported.
-        21: f'"{A}[Any, Any]"',
+        # `y[:, None]` is (batch, 1), and so is what take_along_axis picks with it.
+        21: _arr(F32, "batch", 1),
         38: _arr(F32, 3, 4),
         39: _arr(F32, 4, 3),
         47: _arr(F32, 8, 3),
