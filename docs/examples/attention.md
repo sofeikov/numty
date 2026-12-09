@@ -21,10 +21,7 @@ Success: no issues found in 1 source file
 (2, 4, 7, 16)
 ```
 
-Four symbolic dims through a batched matmul, a transpose, two
-keepdims reductions and two broadcasts, with the return checked
-against the signature. Return the weights by mistake (drop the `@ v`)
-and the two shapes are named side by side:
+Four symbolic dims through a batched matmul, a transpose, two keepdims reductions and two broadcasts, with the return checked against the signature. Return the weights by mistake (drop the `@ v`) and the two shapes are named side by side:
 
 ```text
 error: Incompatible return value type (got "ndarray[tuple[batch, heads, seq, seq], dtype[floating[_32Bit]]]", expected "ndarray[tuple[batch, heads, seq, dim], dtype[floating[_32Bit]]]")  [return-value]

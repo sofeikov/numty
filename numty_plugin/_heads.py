@@ -9,6 +9,7 @@ import keyword
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, cast
 
+from ._library import JAX_ARRAY_FULLNAME, LIB
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
     _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_of, _implicit_scope_vars,
@@ -358,7 +359,10 @@ def _fam_build(ctx: AnalyzeTypeContext, head: str, dims: list[int | Type], eleme
         column=column,
     )
     dtype = cast(TypeAnalyser, ctx.api).named_type("numpy.dtype", [element], line, column)
-    return cast(TypeAnalyser, ctx.api).named_type("numpy.ndarray", [shape, dtype], line, column)
+    # A head of numty.jax is analyzed in JAX mode (_hooks): its type is
+    # the class that carries a JAX array's shape.
+    array = JAX_ARRAY_FULLNAME if LIB.jax else "numpy.ndarray"
+    return cast(TypeAnalyser, ctx.api).named_type(array, [shape, dtype], line, column)
 
 
 def _fam_arg(

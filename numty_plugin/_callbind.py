@@ -22,6 +22,7 @@ from mypy.types import (
     TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._unknowns import _fresh_own_size
 from shaperules import forms as _sf
@@ -278,7 +279,7 @@ def _literal_dims(tp: Type) -> list[int | Type] | None:
     if parts is not None:
         return list(parts[0])
     proper = get_proper_type(tp)
-    if not (isinstance(proper, Instance) and proper.type.fullname == NDARRAY_FULLNAME and len(proper.args) == 2):
+    if not (isinstance(proper, Instance) and _is_array_class(proper.type.fullname) and len(proper.args) == 2):
         return None
     shape = get_proper_type(proper.args[0])
     if not isinstance(shape, TupleType) or any(isinstance(get_proper_type(i), UnpackType) for i in shape.items):
@@ -380,7 +381,7 @@ def _ranked_member(formal: Type, adims: Sequence[int | Type]) -> Type | None:
     ranked: list[Type] = []
     for item in proper.items:
         member = get_proper_type(item)
-        if not (isinstance(member, Instance) and member.type.fullname == NDARRAY_FULLNAME and len(member.args) == 2):
+        if not (isinstance(member, Instance) and _is_array_class(member.type.fullname) and len(member.args) == 2):
             continue
         shape = get_proper_type(member.args[0])
         if not isinstance(shape, TupleType):
@@ -545,7 +546,7 @@ def _union_formula_formals(
         shapes: list[tuple[int, Instance, TupleType]] = []
         for k, item in enumerate(proper.items):
             member = get_proper_type(item)
-            if isinstance(member, Instance) and member.type.fullname == NDARRAY_FULLNAME and len(member.args) == 2:
+            if isinstance(member, Instance) and _is_array_class(member.type.fullname) and len(member.args) == 2:
                 shape = get_proper_type(member.args[0])
                 if isinstance(shape, TupleType):
                     shapes.append((k, member, shape))
@@ -618,7 +619,7 @@ def _loose_bindings(
         fparts = _parts_or_unpack(_strip_optional(formal))
         actual = get_proper_type(ctx.api.get_expression_type(ctx.args[j][0]))
         if fparts is None or not (
-            isinstance(actual, Instance) and actual.type.fullname == NDARRAY_FULLNAME and len(actual.args) == 2
+            isinstance(actual, Instance) and _is_array_class(actual.type.fullname) and len(actual.args) == 2
         ):
             continue
         shape = get_proper_type(actual.args[0])
@@ -897,7 +898,7 @@ def _callsite_expr_bindings(
             # own names (which would read as exact and wrong).
             or (
                 isinstance(proper_actual, Instance)
-                and proper_actual.type.fullname == NDARRAY_FULLNAME
+                and _is_array_class(proper_actual.type.fullname)
                 and len(proper_actual.args) == 2
                 and isinstance(get_proper_type(proper_actual.args[0]), AnyType)
             )
@@ -945,7 +946,7 @@ def _parts_with_int(tp: Type) -> tuple[list[int | Type], Type] | None:
     has nothing to bind `R` to and made it `Never` (issue 332).
     """
     proper = get_proper_type(tp)
-    if not isinstance(proper, Instance) or proper.type.fullname != NDARRAY_FULLNAME or len(proper.args) != 2:
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
         return None
     shape = get_proper_type(proper.args[0])
     if not isinstance(shape, TupleType):
@@ -1183,7 +1184,7 @@ def _substitute_return_exprs(
             except Exception:
                 _swallowed(ctx, "_substitute_return_exprs")
                 return None
-        if isinstance(proper_ret, Instance) and proper_ret.type.fullname != NDARRAY_FULLNAME:
+        if isinstance(proper_ret, Instance) and not _is_array_class(proper_ret.type.fullname):
             # Issue 224: generic NamedTuple/TypedDict construction takes its
             # dim from the return context (Frames[int]), not the argument.
             # Leave those for mypy; substituting would force Frames[N].

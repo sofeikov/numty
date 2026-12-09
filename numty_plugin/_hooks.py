@@ -6,14 +6,15 @@ facade import is used only for a monkeypatch seam (_LAZY_SEAMS).
 from __future__ import annotations
 
 from collections.abc import Callable
-from functools import partial
+from functools import cached_property, partial
 from typing import TYPE_CHECKING
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ListExpr, NameExpr, OpExpr, OverloadedFuncDef, StarExpr,
-    TupleExpr, TypeInfo, TypeVarLikeExpr,
+    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ImportBase, ListExpr, MypyFile, NameExpr, OpExpr,
+    OverloadedFuncDef, StarExpr, TupleExpr, TypeInfo, TypeVarLikeExpr,
 )
 from mypy.argmap import map_actuals_to_formals
+from mypy.build import PRI_MED
 from mypy.expandtype import expand_type
 from mypy.plugin import (
     AnalyzeTypeContext, AttributeContext, FunctionContext, FunctionSigContext, MethodContext,
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from mypy.typeanal import TypeAnalyser
     from mypy.types import UnboundType
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_ANNOTATION, NUMTY_BROADCAST, _CANARY_BY_MODULE, _swallowed, _warn_startup
 from ._errors import _checked_operand, _quiet_type
 from ._trace import _numty_strict
@@ -43,8 +45,7 @@ from ._unknowns import _fresh_unknown
 
 from ._types import (
     _dim_value, _ndarray_parts, _parts_or_unpack, _distribute_solve, _mentions_ndarray,
-    _info_mentions_array, _note_rank_mismatches, _ndarray_type, _union_members, INT_FULLNAME, NDARRAY_FULLNAME,
-    _OPERATOR_DUNDERS,
+    _info_mentions_array, _note_rank_mismatches, _ndarray_type, _union_members, INT_FULLNAME, _OPERATOR_DUNDERS,
 )
 from ._callbind import (
     TS_SHAPE_FUNCTIONS, _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _relax_free_unpack,
@@ -80,7 +81,7 @@ from ._poly import series_val_method_hook
 from ._broadcast import (
     broadcast_method_hook, choose_method_hook, clip_method_hook, compare_method_hook, divmod_function_hook,
     divmod_method_hook, floordiv_mod_pow_method_hook, inplace_method_hook, logical_method_hook,
-    round_method_hook, subtract_method_hook, truediv_method_hook, ufunc_call_hook,
+    round_method_hook, subtract_method_hook, truediv_method_hook, ufunc_call_hook, ufunc_named_hook,
 )
 from ._heads import (
     _FAM_HEAD_DTYPES, _arr_head, _class_type_arg, _fam_applied, _fam_arg, _fam_bare, _fam_bind_words,
@@ -109,6 +110,11 @@ from ._frames import POLARS_FRAME_TO_NUMPY, POLARS_SERIES_TO_NUMPY, frame_to_num
 from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hook
 from ._aliases import masked_function_hook, masked_method_hook
 from ._table import _NUMPY_FUNCTION_HOOKS
+from ._library import LIB, jax_mode, jax_x64
+from ._jax import (
+    JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
+    imports_jax as _imports_jax, numpy_hook, user_hook,
+)
 
 
 
@@ -306,7 +312,9 @@ class NumtyPlugin(Plugin):
             return partial(join_signature_hook, op=join)
         if fullname.startswith(("numpy.", "numty.")):
             return contraction_signature_hook(fullname)  # np.dot, np.inner (issue 326), else None
-        return self.callsite_signature_hook
+        if fullname.startswith("jax."):
+            return None
+        return user_hook(self.callsite_signature_hook)
 
     def callsite_signature_hook(self, ctx: FunctionSigContext) -> FunctionLike:
         if isinstance(ctx.context, CallExpr) and overloaded_with_arrays(getattr(ctx.context.callee, "node", None)):
@@ -374,7 +382,7 @@ class NumtyPlugin(Plugin):
             "numpy.ndarray.__imatmul__",
         }:
             return _matmul_signature_hook
-        if fullname.startswith("numpy.") or fullname.startswith("numty."):
+        if fullname.startswith(("numpy.", "numty.", "jax.")):
             return None
         # mypy names the call after the class of the callee, not after
         # the class that declares `__call__` (numba._dispatcher.Dispatcher).
@@ -387,7 +395,7 @@ class NumtyPlugin(Plugin):
         # asks the later plugins itself.
         if not self._method_may_take_array(fullname):
             return None
-        return partial(self.method_signature_hook, fullname)
+        return user_hook(partial(self.method_signature_hook, fullname))
 
     def _method_may_take_array(self, fullname: str) -> bool:
         """False when `fullname`'s declared parameters and return mention no ndarray.
@@ -671,6 +679,27 @@ class NumtyPlugin(Plugin):
                 return self._fam_head(ctx, dtype_fullname)
 
             return hook
+        if fullname in JAX_ARRAY_NAMES:
+            return array_annotation_hook
+        jax_dtype = JAX_HEAD_DTYPES.get(fullname)
+        if jax_dtype is not None:
+            # The heads of numty.jax: the same spelling, and the type is
+            # numty.jax.Array (see _fam_build).
+
+            def jax_head_hook(ctx: AnalyzeTypeContext) -> Type:
+                LIB.loaded = True
+                with jax_mode():
+                    return self._fam_head(ctx, jax_dtype)
+
+            return jax_head_hook
+        if fullname == "numty.jax.Arr":
+
+            def jax_arr_hook(ctx: AnalyzeTypeContext) -> Type:
+                LIB.loaded = True
+                with jax_mode():
+                    return self._arr_head(ctx)
+
+            return jax_arr_hook
         if fullname == "numty.Arr":
             # The generic head (issue #278): the dtype rides the first
             # arg, the dims ride the rest flat.
@@ -843,9 +872,65 @@ class NumtyPlugin(Plugin):
         without it must be checked again with it (issue 334); a cached
         run would otherwise report success.
         """
-        return {"numty_strict": _numty_strict()}
+        return {"numty_strict": _numty_strict(), "jax_x64": jax_x64()}
+
+    def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
+        """`numty.jax` for a file that imports JAX.
+
+        The plugin gives `jax.numpy` calls the type `numty.jax.Array`,
+        which must be in the build for a file that never names it.
+        """
+        if file.fullname.partition(".")[0] in ("jax", "jaxlib", "numty"):
+            # JAX's own modules need nothing of numty's, and a dependency
+            # from them would tie JAX and numty.jax into one import cycle.
+            return []
+        for node in file.imports:
+            if isinstance(node, ImportBase) and _imports_jax(node):
+                LIB.loaded = True
+                LIB.jax_files.add(file.fullname)
+                return [(PRI_MED, JAX_MODULE, -1)]
+        return []
 
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
+        if fullname.startswith("jax."):
+            return self._jax.function(fullname)
+        hook = self._solved_function_hook(fullname)
+        if fullname.startswith("numpy."):
+            return numpy_hook(hook)
+        if fullname.startswith("builtins."):
+            return builtin_hook(hook, fullname[len("builtins."):])
+        return user_hook(hook)
+
+    def _numpy_fullname(self, name: str) -> str | None:
+        """The name mypy reports for a public numpy name: `numpy._core.fromnumeric.sum` for `numpy.sum`."""
+        try:
+            sym = self.lookup_fully_qualified(name)
+        except Exception:
+            _swallowed(None, "_numpy_fullname")
+            return None
+        node = sym.node if sym is not None else None
+        fullname = getattr(node, "fullname", None)
+        return fullname if isinstance(fullname, str) and fullname else None
+
+    @cached_property
+    def _jax(self) -> JaxRouter:
+        """The JAX names, routed to the hooks below (_jax)."""
+        def ufunc_hook(short: str) -> Callable[..., Type] | None:
+            solve = displays_as_arrays_hook(partial(ufunc_named_hook, name=short), reports=True)
+            return _guard_mixed("numpy." + short, solve)
+
+        def function_hook(canonical: str) -> Callable[..., Type] | None:
+            return self._solved_function_hook(canonical) if canonical in _NUMPY_FUNCTION_HOOKS else None
+
+        return JaxRouter(
+            numpy_fullname=self._numpy_fullname,
+            function_hook=function_hook,
+            method_hook=self._solved_method_hook,
+            attribute_hook=self._solved_attribute_hook,
+            ufunc_hook=ufunc_hook,
+        )
+
+    def _solved_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         self._ensure_startup_check(fullname)
         hook = masked_function_hook(fullname, self._function_hook(fullname))
         if hook is not None and fullname in _DISPLAY_FUNCTIONS:
@@ -856,6 +941,14 @@ class NumtyPlugin(Plugin):
     def get_attribute_hook(
         self, fullname: str
     ) -> Callable[[AttributeContext], Type] | None:
+        if fullname.startswith("jax."):
+            return self._jax.attribute(fullname)
+        hook = self._solved_attribute_hook(fullname)
+        return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
+
+    def _solved_attribute_hook(
+        self, fullname: str
+    ) -> Callable[[AttributeContext], Type] | None:
         self._ensure_startup_check(fullname)
         hook = masked_attribute_hook(fullname, self._attribute_hook(fullname))
         return _guard_mixed(
@@ -863,6 +956,12 @@ class NumtyPlugin(Plugin):
         )
 
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
+        if fullname.startswith(("jax.", JAX_CARRIER_METHOD)):
+            return self._jax.method(fullname)
+        hook = self._solved_method_hook(fullname)
+        return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
+
+    def _solved_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         self._ensure_startup_check(fullname)
         hook = masked_method_hook(fullname, self._method_hook(fullname), self._method_hook)
         short = fullname[len("numpy.ndarray."):] if fullname.startswith("numpy.ndarray.") else ""
@@ -1597,7 +1696,7 @@ def _astype_type(ctx: FunctionContext | MethodContext, tp: Type, named: Type) ->
         # after an `astype` does not depend on it. `astype(float)` gives
         # what `astype(np.float64)` gives through the stubs.
         proper = get_proper_type(tp)
-        if isinstance(proper, Instance) and proper.type.fullname == NDARRAY_FULLNAME and len(proper.args) == 2:
+        if isinstance(proper, Instance) and _is_array_class(proper.type.fullname) and len(proper.args) == 2:
             return proper.copy_modified(args=[proper.args[0], named])
         return ctx.default_return_type
     dims, _ = parts

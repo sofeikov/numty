@@ -3,8 +3,7 @@
 - Upstream: hmmlearn commit e01a10e (0.3.3 plus a changelog typo fix; installed 0.3.3 for `ref_check.py`).
 - numty: 28c2530 (main). The files were written at c7b427f and rechecked at 28c2530.
 - Sub-issue: sofeikov/numty#342, parent #25.
-- Status: `score.py` reports 0 clean errors in both modes. The file has 4
-  `type: ignore` (two causes, see below) and no `cast`. `ref_check.py` passes 246 cases.
+- Status: `score.py` reports 0 clean errors in both modes. The file has 4 `type: ignore` (two causes, see below) and no `cast`. `ref_check.py` passes 246 cases.
 
 ## What was extracted
 
@@ -20,91 +19,45 @@
 
 Stand-ins, not part of the hunt (no mutant touches them):
 
-- `forward_log`, `backward_log`, `forward_scaling`, `backward_scaling`,
-  `compute_log_xi_sum`, `compute_scaling_xi_sum`, `viterbi`: numpy versions of
-  `ext/_hmmc.cpp`. `ref_check.py` compares each with `hmmlearn._hmmc`.
-- `log_factorial`, `poisson_logpmf`, `multinomial_logpmf` for `scipy.special.gammaln`
-  and the `scipy.stats` pmfs; `logsumexp_keepdims` for `special.logsumexp`;
-  `np.linalg.eig` for `scipy.linalg.eig`.
+- `forward_log`, `backward_log`, `forward_scaling`, `backward_scaling`, `compute_log_xi_sum`, `compute_scaling_xi_sum`, `viterbi`: numpy versions of `ext/_hmmc.cpp`. `ref_check.py` compares each with `hmmlearn._hmmc`.
+- `log_factorial`, `poisson_logpmf`, `multinomial_logpmf` for `scipy.special.gammaln` and the `scipy.stats` pmfs; `logsumexp_keepdims` for `special.logsumexp`; `np.linalg.eig` for `scipy.linalg.eig`.
 
-Left out: sklearn's `check_array`, `check_is_fitted` and `check_random_state`, the
-deprecated `X.shape[1] != 1` path of `CategoricalHMM`, verbose reporting, the
-"model is not converging" warning, `VariationalBaseHMM`.
+Left out: sklearn's `check_array`, `check_is_fitted` and `check_random_state`, the deprecated `X.shape[1] != 1` path of `CategoricalHMM`, verbose reporting, the "model is not converging" warning, `VariationalBaseHMM`.
 
 ## Structure and annotation choices
 
-- **Sizes:** `n_samples`, `n_components`; `n_x` is the number of columns of `X` and
-  `n_obs` the number of columns of the emission parameters. `BaseHMM` is
-  `Generic[n_components, n_x, n_obs]`. `MultinomialHMM` and `PoissonHMM` are
-  `BaseHMM[n_components, n_features, n_features]`; `CategoricalHMM` is
-  `BaseHMM[n_components, Literal[1], n_symbols]`, so `X: I64[n_samples, 1]` and
-  `X.squeeze(1)` is `(n_samples,)`.
-- **Observations are `I64`.** The three models take integer data; the Gaussian models
-  are in their own areas with their emission code only.
-- **Statistics:** upstream's dict (`'nobs'`, `'start'`, `'trans'`, `'post'`, `'obs'`) is one
-  generic dataclass `Stats[n_components, n_obs]`.
-- **Emission hooks:** upstream subclasses override `_accumulate_sufficient_statistics`
-  and `_do_mstep` and call `super()`. The override would narrow the `stats` parameter,
-  so the base methods call two hooks instead, `_accumulate_emission_statistics` and
-  `_do_emission_mstep`. The order of the updates is upstream's.
-- **Dispatch by `if`:** `{"scaling": ..., "log": ...}[self.implementation]` is written
-  as an `if`; `implementation` is `Literal["log", "scaling"]`.
-- **`sub_posteriors`** needs an annotation: `[np.empty((0, nc))]` is inferred as a list of
-  `(0, nc)` arrays, and mypy then solves the `n_samples` of
-  `_compute_posteriors_log` to `Literal[0]` from the `append` context and refuses the
-  arguments.
-- **`fit`:** upstream sets `lengths = np.asarray([X.shape[0]])` when it is `None`;
-  `split_X_lengths` handles `None`, so the line is dropped instead of rebinding the
-  parameter to another type.
-- **`normalize`:** upstream assigns `a_sum.shape = shape`; here `a_sum.reshape(shape)`.
-  The axis is an `int | None` value, so the body is `Any`-typed after `a.sum(axis)`.
+- **Sizes:** `n_samples`, `n_components`; `n_x` is the number of columns of `X` and `n_obs` the number of columns of the emission parameters. `BaseHMM` is `Generic[n_components, n_x, n_obs]`. `MultinomialHMM` and `PoissonHMM` are `BaseHMM[n_components, n_features, n_features]`; `CategoricalHMM` is `BaseHMM[n_components, Literal[1], n_symbols]`, so `X: I64[n_samples, 1]` and `X.squeeze(1)` is `(n_samples,)`.
+- **Observations are `I64`.** The three models take integer data; the Gaussian models are in their own areas with their emission code only.
+- **Statistics:** upstream's dict (`'nobs'`, `'start'`, `'trans'`, `'post'`, `'obs'`) is one generic dataclass `Stats[n_components, n_obs]`.
+- **Emission hooks:** upstream subclasses override `_accumulate_sufficient_statistics` and `_do_mstep` and call `super()`. The override would narrow the `stats` parameter, so the base methods call two hooks instead, `_accumulate_emission_statistics` and `_do_emission_mstep`. The order of the updates is upstream's.
+- **Dispatch by `if`:** `{"scaling": ..., "log": ...}[self.implementation]` is written as an `if`; `implementation` is `Literal["log", "scaling"]`.
+- **`sub_posteriors`** needs an annotation: `[np.empty((0, nc))]` is inferred as a list of `(0, nc)` arrays, and mypy then solves the `n_samples` of `_compute_posteriors_log` to `Literal[0]` from the `append` context and refuses the arguments.
+- **`fit`:** upstream sets `lengths = np.asarray([X.shape[0]])` when it is `None`; `split_X_lengths` handles `None`, so the line is dropped instead of rebinding the parameter to another type.
+- **`normalize`:** upstream assigns `a_sum.shape = shape`; here `a_sum.reshape(shape)`. The axis is an `int | None` value, so the body is `Any`-typed after `a.sum(axis)`.
 - **`_check_sum_1`** takes the array instead of `getattr(self, name)`.
-- **`n_components`** comes from `startprob`, so the length check of `_check` cannot fail;
-  the transition shape check reports a wrong start vector.
+- **`n_components`** comes from `startprob`, so the length check of `_check` cannot fail; the transition shape check reports a wrong start vector.
 
 ## NUMTY ignores
 
-- `_score_log`, `_score_scaling`, `decode` (3): `np.concatenate` over the list of
-  per-sequence results is `(?U, nc)`. The pieces of `split_X_lengths` add up to
-  `n_samples`, which has no spelling.
-- `sample` (1): the list of states is filled by a loop of `n_samples - 1` appends, and
-  `np.atleast_2d` of a list of arrays is `ndarray[Any, Any]`.
+- `_score_log`, `_score_scaling`, `decode` (3): `np.concatenate` over the list of per-sequence results is `(?U, nc)`. The pieces of `split_X_lengths` add up to `n_samples`, which has no spelling.
+- `sample` (1): the list of states is filled by a loop of `n_samples - 1` appends, and `np.atleast_2d` of a list of arrays is `ndarray[Any, Any]`.
 
 One seeded bug sits on the `sample` line and is hidden (m06).
 
 ## Imprecision probes
 
-- **Precise:** the lattices (`(ns, nc)`), `fwdlattice[:-1]` is `(ns-1, nc)`, the einsum
-  `'ti,ij,tj->ij'`, `posteriors.T @ X` is `(nc, nf)`, `emissionprob_[:, X.squeeze(1)].T` is
-  `(ns, nc)`, `stats.obs.T` is `(n_symbols, nc)`, `np.where(self.startprob_ == 0, 0, startprob_)`,
-  `np.cumsum(transmat_, axis=1)`, `np.linalg.eig` (`(nc, nc)` complex), the per-model
-  M-steps.
-- **Random methods are not solved.** `random_state.dirichlet(alpha)`,
-  `dirichlet(alpha, size=n)`, `gamma(shape, scale, size=(a, b))`, `poisson(lam)`,
-  `multinomial(n, pvals)` are `tuple[Any, ...]`, on `RandomState` and on `Generator`.
-  `normal(size=...)` is solved; `rand(a, b)` is solved for literals and not for size names. Five seeded bugs are missed for this
-  (m13, m14, m26, m31, m32).
-- **`np.add.at(a, idx, b)` is not checked**; `a[idx] += b` with the same operands is
-  (m18).
+- **Precise:** the lattices (`(ns, nc)`), `fwdlattice[:-1]` is `(ns-1, nc)`, the einsum `'ti,ij,tj->ij'`, `posteriors.T @ X` is `(nc, nf)`, `emissionprob_[:, X.squeeze(1)].T` is `(ns, nc)`, `stats.obs.T` is `(n_symbols, nc)`, `np.where(self.startprob_ == 0, 0, startprob_)`, `np.cumsum(transmat_, axis=1)`, `np.linalg.eig` (`(nc, nc)` complex), the per-model M-steps.
+- **Random methods are not solved.** `random_state.dirichlet(alpha)`, `dirichlet(alpha, size=n)`, `gamma(shape, scale, size=(a, b))`, `poisson(lam)`, `multinomial(n, pvals)` are `tuple[Any, ...]`, on `RandomState` and on `Generator`. `normal(size=...)` is solved; `rand(a, b)` is solved for literals and not for size names. Five seeded bugs are missed for this (m13, m14, m26, m31, m32).
+- **`np.add.at(a, idx, b)` is not checked**; `a[idx] += b` with the same operands is (m18).
 - **`X.squeeze(0)` of `I64[n_samples, 1]` is `tuple[Any, ...]`** (m17).
-- **`np.real_if_close(v)` is `ndarray[Any, Any]`**, so `get_stationary_distribution`'s
-  result is unchecked.
+- **`np.real_if_close(v)` is `ndarray[Any, Any]`**, so `get_stationary_distribution`'s result is unchecked.
 - **`np.split(X, cs)` with an index array is `list[Any]`.**
 - **`a.max(axis=axis)` with `axis: Literal[0, 1]` is `tuple[Any, ...]`** (in a stand-in).
 
 ## Upstream observations
 
-- **`PoissonHMM._do_mstep` weighs every state with the total number of samples.** The
-  update is `(alphas + n * y_bar) / (betas + n)` with `n = stats['post'].sum()`, the
-  count over all states, and `y_bar` the mean of one state. The conjugate update of
-  one state is `(alphas + stats['obs']) / (betas + stats['post'][:, None])`. The two
-  agree for the default `lambdas_prior = lambdas_weight = 0`. With a prior of
-  `(4.0, 2.0)`, four samples of 3 in state 0 and one sample of 9 in state 1, upstream
-  gives 2.71 and 7.0; the conjugate posterior means are 2.67 and 4.33. This is a
-  value bug, not a shape bug.
-- `viterbi` in `_hmmc.cpp` breaks ties towards the larger state index in the backward
-  pass (`std::max` over `(value, index)` pairs) and towards the smaller one for the
-  last frame (`std::max_element`). The stand-in uses `argmax` for both.
+- **`PoissonHMM._do_mstep` weighs every state with the total number of samples.** The update is `(alphas + n * y_bar) / (betas + n)` with `n = stats['post'].sum()`, the count over all states, and `y_bar` the mean of one state. The conjugate update of one state is `(alphas + stats['obs']) / (betas + stats['post'][:, None])`. The two agree for the default `lambdas_prior = lambdas_weight = 0`. With a prior of `(4.0, 2.0)`, four samples of 3 in state 0 and one sample of 9 in state 1, upstream gives 2.71 and 7.0; the conjugate posterior means are 2.67 and 4.33. This is a value bug, not a shape bug.
+- `viterbi` in `_hmmc.cpp` breaks ties towards the larger state index in the backward pass (`std::max` over `(value, index)` pairs) and towards the smaller one for the last frame (`std::max_element`). The stand-in uses `argmax` for both.
 
 ## Seeded bugs
 

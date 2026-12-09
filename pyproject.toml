@@ -1,7 +1,7 @@
 [project]
 name = "numty"
 version = "0.1.0"
-description = "Static shape checking for NumPy"
+description = "Static shape checking for NumPy and JAX"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "LICENSES/*"]
@@ -10,11 +10,16 @@ dependencies = [
     "numpy>=2.5",
     # NumPy's shape and dtype rules with no type checker in them: the dim
     # algebra and the dtype promotion the plugin runs on.
-    "shaperules>=0.13.0,<0.14",
+    "shaperules>=0.14.0,<0.15",
 ]
 classifiers = [
     "License :: OSI Approved :: MIT License",
 ]
+
+[project.optional-dependencies]
+# `numty.jax` imports JAX; the plugin itself does not, and checks
+# `jax.numpy` code only in files that import it.
+jax = ["jax>=0.12"]
 
 [project.urls]
 Documentation = "https://sofeikov.github.io/numty/"
@@ -60,7 +65,7 @@ addopts = "-n 4"
 line-length = 120
 # The fixtures and the bug-hunt benchmark are inputs for mypy and ty. Many
 # of them are wrong on purpose, so the linter does not read them.
-extend-exclude = ["tests/fixtures", "bench/hunt"]
+extend-exclude = ["tests/fixtures", "tests/jax_fixtures", "bench/hunt"]
 
 [tool.ruff.lint]
 # Pyflakes (unused imports, undefined names, unused variables) and the
@@ -73,4 +78,12 @@ ignore = ["F722"]
 # Files that need the numty plugin to type-check, or that are wrong on
 # purpose: the fixtures, the runtime test (string dims and int dims in
 # annotations) and the demo (2 expected errors, pinned by test_ty.py).
-exclude = ["tests/fixtures", "tests/test_runtime.py", "demo.py", "bench/hunt"]
+exclude = ["tests/fixtures", "tests/jax_fixtures", "tests/test_runtime.py", "demo.py", "bench/hunt"]
+
+# JAX is optional, as polars and numba are: `numty.jax` and its tests
+# import it, and ty runs without it.
+[[tool.ty.overrides]]
+include = ["numty/jax.py", "tests/test_jax.py", "tests/jax_differential.py"]
+
+[tool.ty.overrides.rules]
+unresolved-import = "ignore"

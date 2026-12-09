@@ -12,7 +12,7 @@ from typing import cast
 
 from mypy.nodes import (
     CallExpr, ComplexExpr, Expression, FloatExpr, GeneratorExpr, IntExpr, ListComprehension, ListExpr, MemberExpr,
-    NameExpr, OpExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr,
+    NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
@@ -20,12 +20,14 @@ from mypy.types import (
     get_proper_type,
 )
 
+from ._library import LIB
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _report_unsolved, _swallowed, _trial_failed
 from ._state import STATE
 from ._trace import _numty_trace_path, _trace_event
 from ._dtypes import (
     _DATETIME_FULLNAMES, _DTYPE_INFO, _DTYPE_STRINGS, _GENERIC_KIND, _WEAK_DEFAULT, _datetime_string_kind,
-    _kind_bits_name,
+    _kind_bits_name, _result_type,
 )
 
 from collections.abc import Sequence
@@ -37,7 +39,7 @@ from ._types import (
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
     _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _report_names,
     _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _dims_fit_intp,
-    NDARRAY_FULLNAME, INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
+    INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
 from ._returns import _return_any_for_dynamic
 from ._bindings import _is_conditional_branch
@@ -204,7 +206,7 @@ def _has_int_dim(arr: Instance) -> bool:
 
 def _has_mixed_operand(*types: Type) -> bool:
     return any(
-        isinstance(p, Instance) and p.type.fullname == NDARRAY_FULLNAME and _is_mixed_shape(p)
+        isinstance(p, Instance) and _is_array_class(p.type.fullname) and _is_mixed_shape(p)
         for p in map(get_proper_type, types)
     )
 
@@ -246,7 +248,7 @@ def _is_degraded_operand(tp: Type) -> bool:
     proper = get_proper_type(tp)
     if isinstance(proper, AnyType):
         return True
-    if not isinstance(proper, Instance) or proper.type.fullname != NDARRAY_FULLNAME:
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname):
         return False
     if len(proper.args) != 2:
         return True
@@ -643,7 +645,7 @@ def _stub_shape_named_dtype(
     default = get_proper_type(ctx.default_return_type)
     if (
         not isinstance(default, Instance)
-        or default.type.fullname != NDARRAY_FULLNAME
+        or not _is_array_class(default.type.fullname)
         or len(default.args) != 2
     ):
         return ctx.default_return_type
@@ -679,10 +681,24 @@ def _one_dtype(dtypes: list[Type]) -> Type | None:
     return dtypes[0] if all(dtype == dtypes[0] for dtype in dtypes) else None
 
 
-def _default_dtype(ctx: FunctionContext | MethodContext) -> Type:
+def _default_dtype(ctx: FunctionContext | MethodContext, values: Sequence[Type] = ()) -> Type:
+    """The dtype the stubs name for a builder's result.
+
+    JAX's stubs name none. In a JAX hook it is the result type of
+    `values`, the numbers the builder makes its elements from (the
+    bounds of an `arange`, the fill of a `full`): int32 for Python ints
+    in JAX's 32-bit mode, float32 once one of them is a float.
+    """
     proper = get_proper_type(ctx.default_return_type)
     if isinstance(proper, Instance) and len(proper.args) == 2:
         return proper.args[1]
+    if LIB.jax and values:
+        specs = [_scalar_spec(value) for value in values]
+        if all(spec is not None for spec in specs):
+            name = _result_type([spec for spec in specs if spec is not None])
+            dtype = _construct_dtype(ctx, name) if name is not None else None
+            if dtype is not None:
+                return dtype
     return AnyType(TypeOfAny.explicit)
 
 
@@ -768,6 +784,25 @@ def _scalar_spec(tp: Type) -> tuple[str, str] | None:
     return None if name is None else ("strong", name)
 
 
+_JAX_NUMPY = "jax.numpy."
+
+
+def _jax_dtype_name(expr: Expression | None) -> str | None:
+    """The numpy dtype fullname of `jnp.float32` written as a dtype, else None.
+
+    JAX's stubs type every scalar type (`jnp.float32`, `jnp.int8`) as
+    one `_ScalarType`, so the name is read from the expression. A type
+    numpy has no name for (`jnp.bfloat16`) is None.
+    """
+    fullname = getattr(expr, "fullname", None) if isinstance(expr, RefExpr) else None
+    if not fullname or not fullname.startswith(_JAX_NUMPY):
+        return None
+    name = "numpy." + fullname[len(_JAX_NUMPY):]
+    if name == "numpy.bool_":
+        name = "numpy.bool"
+    return name if name in _DTYPE_INFO else None
+
+
 def _named_dtype(ctx: FunctionContext | MethodContext) -> Type | None:
     """dtype[...] for an explicit, resolvable dtype= argument.
 
@@ -780,6 +815,9 @@ def _named_dtype(ctx: FunctionContext | MethodContext) -> Type | None:
         return None
     tp, expr = pair
     proper = get_proper_type(tp)
+    jax_name = _jax_dtype_name(expr)
+    if jax_name is not None:
+        return _construct_dtype(ctx, jax_name)
     if isinstance(proper, LiteralType) and isinstance(proper.value, str):
         name = _DTYPE_STRINGS.get(proper.value)
         if name is not None:
@@ -997,9 +1035,9 @@ def full_function_hook(ctx: FunctionContext) -> Type:
     if name is not None:
         dtype = _construct_dtype(ctx, name)
         if dtype is None:
-            dtype = _default_dtype(ctx)
+            dtype = _default_dtype(ctx, [fill_pair[0]])
     else:
-        dtype = _default_dtype(ctx)
+        dtype = _default_dtype(ctx, [fill_pair[0]])
     return _ndarray_type(ctx, dims, dtype)
 
 

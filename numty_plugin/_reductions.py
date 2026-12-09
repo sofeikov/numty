@@ -12,6 +12,7 @@ from mypy.types import (
     AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type,
 )
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import (
     _NO_LOOP, _REFUSED, _SAME, _WEAK_DEFAULT, _reduction_dtype, _ufunc_dtype, _ufunc_method_result,
@@ -24,7 +25,7 @@ from ._rules import (
 from ._types import (
     _int_value, _dim_eq, _dim_add_const, _dim_add2, _mul_dims, _fold_int, _ndarray_parts,
     _parts_or_unpack, _has_unpack, _distribute_solve, _ndarray_type, _int_shape_from_arg,
-    _dims_provably_ne, _optional_members, _report_names, _union_results, NDARRAY_FULLNAME,
+    _dims_provably_ne, _optional_members, _report_names, _union_results,
 )
 from ._reshape import (
     _check_axis, _fail_axis_refusal, _validate_axes,
@@ -318,7 +319,7 @@ def _reduction_dtype_only(
     default = get_proper_type(ctx.default_return_type)
     source = get_proper_type(array)
     if has_dtype or not all(
-        isinstance(t, Instance) and t.type.fullname == NDARRAY_FULLNAME and len(t.args) == 2
+        isinstance(t, Instance) and _is_array_class(t.type.fullname) and len(t.args) == 2
         for t in (default, source)
     ):
         return ctx.default_return_type
@@ -1270,7 +1271,7 @@ def _average_weighted_dtype(
     if out is None:
         return ctx.default_return_type
     proper = get_proper_type(avg)
-    if isinstance(proper, Instance) and proper.type.fullname == NDARRAY_FULLNAME:
+    if isinstance(proper, Instance) and _is_array_class(proper.type.fullname):
         return proper.copy_modified(args=[proper.args[0], out])
     scalar = _scalar_of_dtype(out)
     return scalar if scalar is not None else ctx.default_return_type

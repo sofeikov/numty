@@ -21,12 +21,13 @@ from mypy.types import (
 )
 from shaperules import forms as _sf
 
+from ._library import is_array_class as _is_array_class
 from ._bindings import _value_of_rebound_name
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._unknowns import _OWN_SIZE_MARK, _module_ast
 from ._types import (
-    NDARRAY_FULLNAME, _builder_fold_dim_expr, _dim_eq, _enum_member_count, _kept_name, _linear_product,
+    _builder_fold_dim_expr, _dim_eq, _enum_member_count, _kept_name, _linear_product,
     _named_size, _ndarray_parts, _ndarray_type, _union_members,
 )
 from ._reshape import _all_positionals, _known_rank_parts, _promote_all
@@ -316,7 +317,7 @@ def _fixed_rank(tp: Type) -> int | None:
     proper = get_proper_type(tp)
     if not isinstance(proper, Instance):
         return None
-    if proper.type.fullname != NDARRAY_FULLNAME:
+    if not _is_array_class(proper.type.fullname):
         return 0 if proper.type.has_base("numpy.generic") else None
     if len(proper.args) != 2:
         return None
@@ -378,7 +379,7 @@ def ndim_attribute_hook(ctx: AttributeContext) -> Type:
             member = get_proper_type(item)
             if rank is not None:
                 sets.append(frozenset({rank}))
-            elif isinstance(member, Instance) and member.type.fullname == NDARRAY_FULLNAME:
+            elif isinstance(member, Instance) and _is_array_class(member.type.fullname):
                 sets.append(any_rank)
             else:
                 return ctx.default_attr_type

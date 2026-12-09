@@ -1,10 +1,6 @@
 # It works on real code: ridge regression from sklearn
 
-This is scikit-learn 1.9.1's dense Cholesky solver
-(`_ridge.py::_solve_cholesky`, plus dense centering from
-`_base.py::_preprocess_data`), annotated jaxtyping-style and checked
-clean — no `type: ignore`, two `TypeVar` lines in the whole file,
-everything else minted implicitly from the strings:
+This is scikit-learn 1.9.1's dense Cholesky solver (`_ridge.py::_solve_cholesky`, plus dense centering from `_base.py::_preprocess_data`), annotated jaxtyping-style and checked clean — no `type: ignore`, two `TypeVar` lines in the whole file, everything else minted implicitly from the strings:
 
 ```python
 from typing import TypeVar
@@ -41,23 +37,14 @@ def solve_cholesky(
     return coefs
 ```
 
-The full file (`tests/fixtures/sklearn_ridge.py`) adds mean-centering,
-intercept recovery, and a run that asserts `allclose` agreement with
-`Ridge(alpha=1.0, solver="cholesky")`. Excerpts from scikit-learn 1.9.1
-are BSD-3-Clause, © 2007-2026 The scikit-learn developers — see
-`LICENSES/scikit-learn-BSD-3-Clause.txt`:
+The full file (`tests/fixtures/sklearn_ridge.py`) adds mean-centering, intercept recovery, and a run that asserts `allclose` agreement with `Ridge(alpha=1.0, solver="cholesky")`. Excerpts from scikit-learn 1.9.1 are BSD-3-Clause, © 2007-2026 The scikit-learn developers — see `LICENSES/scikit-learn-BSD-3-Clause.txt`:
 
 ```text
 Success: no issues found in 1 source file
 (3, 8) (3,)
 ```
 
-Adaptations, all documented in the file: dense path only,
-`safe_sparse_dot` → `np.matmul` (the named call solves, as does plain
-`@` since issue #140), `scipy.linalg.solve` →
-`numpy.linalg.solve`, unweighted means. Pass a
-wrongly-sized target and the mistake sklearn raises `ValueError` for at
-runtime is caught before anything runs:
+Adaptations, all documented in the file: dense path only, `safe_sparse_dot` → `np.matmul` (the named call solves, as does plain `@` since issue #140), `scipy.linalg.solve` → `numpy.linalg.solve`, unweighted means. Pass a wrongly-sized target and the mistake sklearn raises `ValueError` for at runtime is caught before anything runs:
 
 ```text
 error: call-site shape conflict for 'n_samples': 50 (argument 'X', axis 0) vs 40 (argument 'y', axis 0)

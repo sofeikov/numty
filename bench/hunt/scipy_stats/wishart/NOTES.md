@@ -1,7 +1,6 @@
 # scipy.stats wishart and invwishart: notes
 
-Upstream: scipy v1.18.1, commit e4e854eaa8f18d807cd3496028e257e36caa93cc.
-numty: branch `claude/hunt-scipy-stats`, commit 28c2530 (mypy 2.4.1, numpy 2.5.4).
+Upstream: scipy v1.18.1, commit e4e854eaa8f18d807cd3496028e257e36caa93cc. numty: branch `claude/hunt-scipy-stats`, commit 28c2530 (mypy 2.4.1, numpy 2.5.4).
 
 ## What was extracted
 
@@ -19,28 +18,17 @@ numty: branch `claude/hunt-scipy-stats`, commit 28c2530 (mypy 2.4.1, numpy 2.5.4
 | `iw_entropy_core`, `iw_entropy` | `._entropy` `3765-3772`, `.entropy` `3774-3777` |
 | `_multigammaln`, `_psi` | stand-ins for `scipy.special.multigammaln` and `psi` (recurrence plus the asymptotic series) |
 
-Left out: `pdf`, the frozen distributions. `scipy.linalg.cholesky(lower=True)` is numpy's;
-`cho_solve` and the BLAS `trsm`/`trmm` calls are `np.linalg.solve` and a matmul.
+Left out: `pdf`, the frozen distributions. `scipy.linalg.cholesky(lower=True)` is numpy's; `cho_solve` and the BLAS `trsm`/`trmm` calls are `np.linalg.solve` and a matmul.
 
-`ref_check.py` compares 92 cases against the installed scipy 1.18.1, all PASS: scalar, diagonal and
-full scales, quantiles given as a scalar, a diagonal, one matrix and `(dim, dim, n_pts)`, draws with
-a fixed seed for an integer size, a 1-tuple and a `(2, 6)` size, and the error branches.
+`ref_check.py` compares 92 cases against the installed scipy 1.18.1, all PASS: scalar, diagonal and full scales, quantiles given as a scalar, a diagonal, one matrix and `(dim, dim, n_pts)`, draws with a fixed seed for an integer size, a 1-tuple and a `(2, 6)` size, and the error branches.
 
 ## Annotation choices
 
-- Sizes: `dim`, `n_pts` (quantiles; the points are on the LAST axis, `(dim, dim, n_pts)`),
-  `n_draws`.
-- Draws put the sample axes first: `(*size, dim, dim)`. The typed API has one sample axis:
-  `shape: tuple[n_draws]`, result `F64[n_draws, dim, dim]`. A `tuple[*Ts]` shape was tried first and
-  dropped: the numpy stubs refuse it in `np.zeros(shape + (d, d))`, `reshape`, `np.ndindex` and
-  `size=` (`[type-var]` / `[arg-type]`), so the body needed an ignore on every sampler line. A size
-  of several axes still runs (the harness uses `(2, 6)`), it has no spelling.
-- `scale` is `F64[dim, dim] | F64[dim] | float`; `x` is
-  `F64[dim, dim, n_pts] | F64[dim, dim] | F64[dim] | float`.
-- `_squeeze_output(out: F64[*Ts]) -> ndarray[tuple[int, ...], float64] | np.float64`: the result
-  rank is data.
-- `*_core` functions that can return no value (`w_mode_core`, `iw_mean_core`, `iw_var_core`) return
-  `F64[dim, dim] | None`.
+- Sizes: `dim`, `n_pts` (quantiles; the points are on the LAST axis, `(dim, dim, n_pts)`), `n_draws`.
+- Draws put the sample axes first: `(*size, dim, dim)`. The typed API has one sample axis: `shape: tuple[n_draws]`, result `F64[n_draws, dim, dim]`. A `tuple[*Ts]` shape was tried first and dropped: the numpy stubs refuse it in `np.zeros(shape + (d, d))`, `reshape`, `np.ndindex` and `size=` (`[type-var]` / `[arg-type]`), so the body needed an ignore on every sampler line. A size of several axes still runs (the harness uses `(2, 6)`), it has no spelling.
+- `scale` is `F64[dim, dim] | F64[dim] | float`; `x` is `F64[dim, dim, n_pts] | F64[dim, dim] | F64[dim] | float`.
+- `_squeeze_output(out: F64[*Ts]) -> ndarray[tuple[int, ...], float64] | np.float64`: the result rank is data.
+- `*_core` functions that can return no value (`w_mode_core`, `iw_mean_core`, `iw_var_core`) return `F64[dim, dim] | None`.
 
 ## NUMTY ignores
 
@@ -49,14 +37,11 @@ a fixed seed for an integer size, a 1-tuple and a `(2, 6)` size, and the error b
 | 118 | `assignment` | scalar scale: `scale_a[np.newaxis, np.newaxis]` is `(1, 1)`, which cannot be declared for the name the scalar case fixes at 1 |
 | 153 | `assignment` | `dim` is 1 by the test `d == 1`, which numty reads at a return or an annotated assignment only: `(1, 1, dim)` is refused |
 
-The ignores at 128, 150, 155, 161 and 168 are gone (issues 354, 414): `x_a.ndim == k` narrows the
-union of ranks, and `np.asarray` of the `float` member, held in a local bound once, is a 0-d array.
+The ignores at 128, 150, 155, 161 and 168 are gone (issues 354, 414): `x_a.ndim == k` narrows the union of ranks, and `np.asarray` of the `float` member, held in a local bound once, is a 0-d array.
 
 ## Imprecision probes (reveal_type on clean.py intermediates)
 
-Exact: `x[:, :, i]` `(dim, dim)`; `np.empty(x.shape[-1])` `(n_pts,)`; `np.empty(x.shape)`;
-`np.outer(diag, diag)` `(dim, dim)`; `np.zeros(shape + (d, d))` with `shape: tuple[n_draws]`
-`(n_draws, dim, dim)`; `A[..., rows, rows]` with `rows = np.arange(d)`; `np.dot(C, A[index])`.
+Exact: `x[:, :, i]` `(dim, dim)`; `np.empty(x.shape[-1])` `(n_pts,)`; `np.empty(x.shape)`; `np.outer(diag, diag)` `(dim, dim)`; `np.zeros(shape + (d, d))` with `shape: tuple[n_draws]` `(n_draws, dim, dim)`; `A[..., rows, rows]` with `rows = np.arange(d)`; `np.dot(C, A[index])`.
 
 Lost:
 
@@ -64,27 +49,18 @@ Lost:
 - `np.tril(a)` and `np.triu(a)`: `ndarray[Any, Any]`, shape and dtype.
 - `np.diag(x)` of a union (`F64[dim] | ...`): `ndarray[Any, Any]`.
 - `np.r_[[...list comprehension...]]`: `Any`.
-- `random_state.chisquare(..., size=...)` in every form: the stub type. `normal(size=(*shape,
-  n_tril))` with an `int` member: `(Any, ...)`.
-- `.reshape(shape + (n_tril,))` and `.reshape((d,) + shape[::-1])` with a tuple built by `+`:
-  `Any`.
+- `random_state.chisquare(..., size=...)` in every form: the stub type. `normal(size=(*shape, n_tril))` with an `int` member: `(Any, ...)`.
+- `.reshape(shape + (n_tril,))` and `.reshape((d,) + shape[::-1])` with a tuple built by `+`: `Any`.
 - `np.ndindex(A.shape[:-2])` items index `A` to `(Any, ...)`.
-- `np.tril_indices` / `np.diag_indices` items: `(int,)`; `A[size_idx + tril_idx]` (a tuple built at
-  run time): `Any`.
+- `np.tril_indices` / `np.diag_indices` items: `(int,)`; `A[size_idx + tril_idx]` (a tuple built at run time): `Any`.
 
 ## Upstream observations (scipy 1.18.1)
 
-None that change a result. `wishart._standard_rvs` builds the chi-square block with
-`np.r_[[...]].reshape((dim,) + size[::-1]).T`, which is right only together with the reversed shape
-and the transpose (mutants m13-m15 remove one of the three).
+None that change a result. `wishart._standard_rvs` builds the chi-square block with `np.r_[[...]].reshape((dim,) + size[::-1]).T`, which is right only together with the reversed shape and the transpose (mutants m13-m15 remove one of the three).
 
 ## Seeded bugs
 
-28 mutants, each with one bug in a function body, written before numty was run on any of them.
-Scored with `bench/hunt/score.py`: clean.py has 0 errors in both modes, all 28 mutants change
-behaviour on the harness (21 crash, 7 silent). numty catches 13 (both modes; numty-names is on by
-default) and none of the 7 silent ones. 9 cannot be caught by any shape checker, and 6 are numty
-false negatives.
+28 mutants, each with one bug in a function body, written before numty was run on any of them. Scored with `bench/hunt/score.py`: clean.py has 0 errors in both modes, all 28 mutants change behaviour on the harness (21 crash, 7 silent). numty catches 13 (both modes; numty-names is on by default) and none of the 7 silent ones. 9 cannot be caught by any shape checker, and 6 are numty false negatives.
 
 | file | bug kind | runtime | default | names | class |
 | --- | --- | --- | --- | --- | --- |
@@ -119,15 +95,8 @@ false negatives.
 
 What the misses come from:
 
-- Samplers: `chisquare` has no shape for any `size=`; `normal` loses it when one member of the
-  size tuple is an `int` (m25, m26). The values are then written with an indexed assignment that is
-  unchecked.
-- `np.r_[[...]]`, reshape to a tuple built with `+`, and an index tuple built at run time: the whole
-  `w_standard_rvs` body is `Any` up to the return (m12, m14, m17).
+- Samplers: `chisquare` has no shape for any `size=`; `normal` loses it when one member of the size tuple is an `int` (m25, m26). The values are then written with an indexed assignment that is unchecked.
+- `np.r_[[...]]`, reshape to a tuple built with `+`, and an index tuple built at run time: the whole `w_standard_rvs` body is `Any` up to the return (m12, m14, m17).
 - `np.ndindex` items (m19).
 
-Message quality: the numty-names messages name both shapes and the two sizes. m11 reads
-`broadcast at trailing axis 0 (shapes (dim, dim) vs (dim, dim*dim)): dim and dim*dim are different
-names`: `dim*dim` is a product, not a name. m05 and m20 are reported 9 to 10 lines after the wrong
-builder, at the first use. m08 and m21 name the callee's parameter twice (`argument 'scale', axis 0,
-and argument 'scale', axis 1`), which is accurate and reads oddly.
+Message quality: the numty-names messages name both shapes and the two sizes. m11 reads `broadcast at trailing axis 0 (shapes (dim, dim) vs (dim, dim*dim)): dim and dim*dim are different names`: `dim*dim` is a product, not a name. m05 and m20 are reported 9 to 10 lines after the wrong builder, at the first use. m08 and m21 name the callee's parameter twice (`argument 'scale', axis 0, and argument 'scale', axis 1`), which is accurate and reads oddly.

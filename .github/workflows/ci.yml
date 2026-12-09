@@ -60,3 +60,8 @@ jobs:
         # the "latest" numpy of this matrix. These two tests skip
         # without the packages, so CI must have them (issues #272, #281).
         run: uv run --with polars --with numba pytest tests/test_static.py -k "polars_to_numpy or numba_dispatcher" -rs
+      - name: Run the JAX tests
+        # Optional like polars and numba: tests/test_jax.py skips without
+        # JAX, so CI must have it. The file holds numty's answers for
+        # `jax.numpy` code against what JAX itself returns.
+        run: uv run --with jax pytest tests/test_jax.py -rs

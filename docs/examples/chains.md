@@ -1,8 +1,6 @@
 # Chains compose: reshape, project, slice, reduce, return
 
-Single ops are table stakes — the point is a whole block staying
-checked end to end. Ten tracked steps, one signature, no intermediate
-annotations; every middle shape is inferred and re-checked:
+Single ops are table stakes — the point is a whole block staying checked end to end. Ten tracked steps, one signature, no intermediate annotations; every middle shape is inferred and re-checked:
 
 ```python
 import numpy as np
@@ -32,11 +30,4 @@ Success: no issues found in 1 source file
 (5, 7, 16)
 ```
 
-Two things the chain exercises deliberately: reshapes spell their
-kept dims through `.shape` (bare `TypeVar`s are not runtime values —
-`h.reshape(batch, seq, 2, 4)` would crash at import, and the checker
-rejects it too), and rebinding a new shape to an old name needs
-`allow_redefinition = True` ([recommended](../get-started.md#recommended-mypy-settings)) — under default mypy
-it is an `[assignment]` error, not a silent widening. This exact
-function is `tests/fixtures/chained_block.py`: checked clean, runs to
-`(5, 7, 16)`.
+Two things the chain exercises deliberately: reshapes spell their kept dims through `.shape` (bare `TypeVar`s are not runtime values — `h.reshape(batch, seq, 2, 4)` would crash at import, and the checker rejects it too), and rebinding a new shape to an old name needs `allow_redefinition = True` ([recommended](../get-started.md#recommended-mypy-settings)) — under default mypy it is an `[assignment]` error, not a silent widening. This exact function is `tests/fixtures/chained_block.py`: checked clean, runs to `(5, 7, 16)`.

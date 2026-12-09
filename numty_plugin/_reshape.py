@@ -16,6 +16,7 @@ from mypy.types import (
     get_proper_type,
 )
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
     _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
@@ -263,7 +264,7 @@ def _solve_reshape_dynamic(
     proper = get_proper_type(old)
     if not (
         isinstance(proper, Instance)
-        and proper.type.fullname == NDARRAY_FULLNAME
+        and _is_array_class(proper.type.fullname)
         and len(proper.args) == 2
     ):
         # An operand numty does not track (`np.reshape(values, (-1, 3))`
@@ -273,7 +274,7 @@ def _solve_reshape_dynamic(
         stubs = get_proper_type(ctx.default_return_type)
         ints = [d for d in dims if isinstance(d, int)]
         if not (
-            isinstance(stubs, Instance) and stubs.type.fullname == NDARRAY_FULLNAME and len(stubs.args) == 2
+            isinstance(stubs, Instance) and _is_array_class(stubs.type.fullname) and len(stubs.args) == 2
         ) or any(d < -1 for d in ints) or ints.count(-1) > 1:
             return ctx.default_return_type
         literal = all(isinstance(d, int) for d in dims)
@@ -329,7 +330,7 @@ def _solve_reshape(
         proper = get_proper_type(old)
         dtype = (
             proper.args[1]
-            if isinstance(proper, Instance) and proper.type.fullname == NDARRAY_FULLNAME
+            if isinstance(proper, Instance) and _is_array_class(proper.type.fullname)
             and len(proper.args) == 2
             else AnyType(TypeOfAny.special_form)
         )
@@ -1651,7 +1652,7 @@ def _ndarrays_in(tp: Type, seen: set[TypeAliasType] | None = None) -> Iterator[I
         for item in proper.items:
             yield from _ndarrays_in(item, seen)
     elif isinstance(proper, Instance):
-        if proper.type.fullname == NDARRAY_FULLNAME:
+        if _is_array_class(proper.type.fullname):
             yield proper
         else:
             for arg in proper.args:
@@ -1689,7 +1690,7 @@ def _movable_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
     proper = get_proper_type(tp)
     if not (
         isinstance(proper, Instance)
-        and proper.type.fullname == NDARRAY_FULLNAME
+        and _is_array_class(proper.type.fullname)
         and len(proper.args) == 2
     ):
         return None
@@ -1756,7 +1757,7 @@ def _mixed_parts(tp: Type, partner: bool = False) -> tuple[list[int | Type], Typ
     proper = get_proper_type(tp)
     if not (
         isinstance(proper, Instance)
-        and proper.type.fullname == NDARRAY_FULLNAME
+        and _is_array_class(proper.type.fullname)
         and len(proper.args) == 2
         and (partner or _is_mixed_shape(proper))
     ):
@@ -1821,7 +1822,7 @@ def _widen_literal_dims(
         )
     if not isinstance(proper, Instance):
         return tp
-    if proper.type.fullname == NDARRAY_FULLNAME and len(proper.args) == 2:
+    if _is_array_class(proper.type.fullname) and len(proper.args) == 2:
         shape = get_proper_type(proper.args[0])
         if isinstance(shape, TupleType):
             axes = (int_axes or {}).get(len(shape.items), set())

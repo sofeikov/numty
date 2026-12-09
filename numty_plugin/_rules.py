@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-import shaperules as _sr
+import shaperules as _shaperules
 from mypy.types import TypeVarTupleType, UnpackType, get_proper_type
 from shaperules import Doubt, Known, Refusal, Refused, Run, Unknown  # noqa: F401 (Doubt: for the solvers)
 from shaperules.dims import normalize as _normalize
@@ -28,10 +28,16 @@ from shaperules.dims import normalize as _normalize
 from shaperules import AnyDim, Dim, Form, Outcome, Shape  # noqa: F401 (for the solvers)
 from shaperules.forms import names as _names  # noqa: F401
 
-if TYPE_CHECKING:
-    from mypy.types import Type
+from ._library import RULES
 
-_REDUCTIONS = frozenset(_sr.reduce_shape_names())
+if TYPE_CHECKING:
+    import shaperules as _sr
+    from mypy.types import Type
+else:
+    # Each rule answers for the library of the hook being run (_library).
+    _sr = RULES
+
+_REDUCTIONS = frozenset(_shaperules.reduce_shape_names())
 
 
 class _AxisSequence(list[int]):

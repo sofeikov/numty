@@ -3,8 +3,7 @@
 - Upstream: hmmlearn commit e01a10e (0.3.3 plus a changelog typo fix; installed 0.3.3 for `ref_check.py`).
 - numty: 28c2530 (main). The files were written at c7b427f and rechecked at 28c2530.
 - Sub-issue: sofeikov/numty#342, parent #25.
-- Status: `score.py` reports 0 clean errors in both modes. The file has no
-  `type: ignore` and no `cast`. `ref_check.py` passes 550 cases.
+- Status: `score.py` reports 0 clean errors in both modes. The file has no `type: ignore` and no `cast`. `ref_check.py` passes 550 cases.
 
 ## What was extracted
 
@@ -15,43 +14,23 @@
 | `log_normalize` | `utils.py` 32-55 |
 | `fill_covars`, `log_multivariate_normal_density` and helpers | `utils.py` 58-71, `stats.py` 5-98 (the same text as in `gaussian`; no mutant touches them here) |
 
-scipy stand-ins: `logsumexp_rows` and `logsumexp_keepdims` for `special.logsumexp`, and the
-`np.linalg` routines listed in `gaussian/NOTES.md`.
+scipy stand-ins: `logsumexp_rows` and `logsumexp_keepdims` for `special.logsumexp`, and the `np.linalg` routines listed in `gaussian/NOTES.md`.
 
-Left out: the two-level KMeans initialisation of `means_`, the base class (see
-`base_discrete`), the `_log.warning` calls of `_check`, `_get_n_fit_scalars_per_param`.
+Left out: the two-level KMeans initialisation of `means_`, the base class (see `base_discrete`), the `_log.warning` calls of `_check`, `_get_n_fit_scalars_per_param`.
 
 ## Structure and annotation choices
 
-- **Sizes:** `n_samples`, `n_components`, `n_mix`, `n_features`. `GMMHMM` is
-  `Generic[n_components, n_mix, n_features]`, built from `weights`, `means` and
-  `covars`; the constructor runs `_init_covar_priors`, `_fix_priors_shape` and `_check`.
-- **Three attributes change shape with `covariance_type`**, annotated without `Any` and
-  without `cast`:
-  - `GmmCovars[nc, nm, nf]`, for `covars_`, `covars_prior` and the `c_n` statistic:
-    `(nc, nm) | (nc, nf, nf) | (nc, nm, nf) | (nc, nm, nf, nf)`.
+- **Sizes:** `n_samples`, `n_components`, `n_mix`, `n_features`. `GMMHMM` is `Generic[n_components, n_mix, n_features]`, built from `weights`, `means` and `covars`; the constructor runs `_init_covar_priors`, `_fix_priors_shape` and `_check`.
+- **Three attributes change shape with `covariance_type`**, annotated without `Any` and without `cast`:
+  - `GmmCovars[nc, nm, nf]`, for `covars_`, `covars_prior` and the `c_n` statistic: `(nc, nm) | (nc, nf, nf) | (nc, nm, nf) | (nc, nm, nf, nf)`.
   - `GmmCovWeight[nc, nm, nf]`, for `covars_weight`: `(nc, nm) | (nc,) | (nc, nm, nf)`.
-  - Four `TypeGuard` methods on the covariance type name the `GmmCovars` member, and
-    three `TypeIs` methods on `.ndim` name the `GmmCovWeight` member. Each M-step
-    branch needs three of them (`covars_prior`, `stats.c_n`, `covars_weight`), so the
-    upstream `if self.covariance_type == 'full':` reads
-    `if self._is_full(covars_prior) and self._is_full(stats_c_n) and self._is_per_mix(covars_weight):`.
-  - A union attribute accepts any member, so `_fix_priors_shape` storing the wrong
-    member for a type is not an error (m09, m10).
-- **Priors:** upstream rewrites `self.weights_prior`, `self.means_prior`, ... from a
-  number to an array in `_fix_priors_shape`. Here the constructor arguments are
-  `array | float` and the attributes are arrays from the start;
-  `_init_covar_priors` returns the two defaults instead of assigning them.
-- **Per-branch names in the M-step:** upstream assigns `c_n` and `c_d` in four branches
-  with four shapes and divides once at the end. One name cannot have four array types,
-  so the branches use `c_n`, `c_n_diag`, `c_n_sph`, `c_n_tied` and each ends with
-  `self.covars_ = ... / ...`.
-- **`outer_f`** is a local closure upstream, called with a rank-3 array in the M-step and
-  a rank-4 array in the statistics. It is two functions, `outer_f` and `outer_f4`.
-- **`init_covars`** is overloaded on the covariance type, like the free functions of the
-  `gaussian` area.
-- **Statistics:** a generic dataclass `GMMStats[nc, nm, nf]`; `m_n` and `c_n` are `None`
-  when `'m'` or `'c'` is not in `params`, where upstream leaves the key out.
+  - Four `TypeGuard` methods on the covariance type name the `GmmCovars` member, and three `TypeIs` methods on `.ndim` name the `GmmCovWeight` member. Each M-step branch needs three of them (`covars_prior`, `stats.c_n`, `covars_weight`), so the upstream `if self.covariance_type == 'full':` reads `if self._is_full(covars_prior) and self._is_full(stats_c_n) and self._is_per_mix(covars_weight):`.
+  - A union attribute accepts any member, so `_fix_priors_shape` storing the wrong member for a type is not an error (m09, m10).
+- **Priors:** upstream rewrites `self.weights_prior`, `self.means_prior`, ... from a number to an array in `_fix_priors_shape`. Here the constructor arguments are `array | float` and the attributes are arrays from the start; `_init_covar_priors` returns the two defaults instead of assigning them.
+- **Per-branch names in the M-step:** upstream assigns `c_n` and `c_d` in four branches with four shapes and divides once at the end. One name cannot have four array types, so the branches use `c_n`, `c_n_diag`, `c_n_sph`, `c_n_tied` and each ends with `self.covars_ = ... / ...`.
+- **`outer_f`** is a local closure upstream, called with a rank-3 array in the M-step and a rank-4 array in the statistics. It is two functions, `outer_f` and `outer_f4`.
+- **`init_covars`** is overloaded on the covariance type, like the free functions of the `gaussian` area.
+- **Statistics:** a generic dataclass `GMMStats[nc, nm, nf]`; `m_n` and `c_n` are `None` when `'m'` or `'c'` is not in `params`, where upstream leaves the key out.
 
 ## NUMTY ignores
 
@@ -59,27 +38,15 @@ None.
 
 ## Imprecision probes
 
-- **Precise:** every rank-3 to rank-5 expression of the statistics and of the M-step:
-  `post_comp[:, :, None] * post_mix` is `(ns, nc, nm)`, `X[:, None, None, :] - self.means_`
-  is `(ns, nc, nm, nf)`, `outer_f4` is `(ns, nc, nm, nf, nf)`, the einsums
-  `'ijk,il->jkl'`, `'ijk,ijklm->jklm'`, `'ijk,ijkl->jkl'`, `'...i,...i'`, `'ijk,ijk->jk'`,
-  `'ijk,ijklm->jlm'`, `'ij,ijkl->ikl'`, `np.transpose(prior, axes=(0, 1, 3, 2))`,
-  `np.zeros_like` of the union, `covars[:, i_gauss]` per member.
-- **`np.broadcast_to(prior, shape)` is `Any` for the covariance priors**: the argument is
-  `GmmCovars | float`, and the members of the other covariance types cannot reach the
-  target. The result is assigned to a union attribute, so nothing is checked there.
-- **`np.amax(a, axis=axis, keepdims=True)` with `axis: int | None` is `ndarray[Any, Any]`**,
-  and `x.sum(axis=axis, keepdims=True)` keeps the input's `(n, k)`, which is not the
-  runtime shape (finding).
+- **Precise:** every rank-3 to rank-5 expression of the statistics and of the M-step: `post_comp[:, :, None] * post_mix` is `(ns, nc, nm)`, `X[:, None, None, :] - self.means_` is `(ns, nc, nm, nf)`, `outer_f4` is `(ns, nc, nm, nf, nf)`, the einsums `'ijk,il->jkl'`, `'ijk,ijklm->jklm'`, `'ijk,ijkl->jkl'`, `'...i,...i'`, `'ijk,ijk->jk'`, `'ijk,ijklm->jlm'`, `'ij,ijkl->ikl'`, `np.transpose(prior, axes=(0, 1, 3, 2))`, `np.zeros_like` of the union, `covars[:, i_gauss]` per member.
+- **`np.broadcast_to(prior, shape)` is `Any` for the covariance priors**: the argument is `GmmCovars | float`, and the members of the other covariance types cannot reach the target. The result is assigned to a union attribute, so nothing is checked there.
+- **`np.amax(a, axis=axis, keepdims=True)` with `axis: int | None` is `ndarray[Any, Any]`**, and `x.sum(axis=axis, keepdims=True)` keeps the input's `(n, k)`, which is not the runtime shape (finding).
 - **`RandomState.multivariate_normal(mean, cov)`** is `tuple[Any, ...]`.
 
 ## Upstream observations
 
-- `_generate_sample_from_state` carries the upstream comment "shouldn't that be
-  (n_mix, ...)?" on the tied branch. The tied covariance is per state, `(nc, nf, nf)`,
-  everywhere else, so the code is consistent and the comment is stale.
-- `_init` calls `super()._init(X, lengths=None)`, dropping `lengths`. `BaseHMM._init`
-  does not read it, so this has no effect.
+- `_generate_sample_from_state` carries the upstream comment "shouldn't that be (n_mix, ...)?" on the tied branch. The tied covariance is per state, `(nc, nf, nf)`, everywhere else, so the code is consistent and the comment is stale.
+- `_init` calls `super()._init(X, lengths=None)`, dropping `lengths`. `BaseHMM._init` does not read it, so this has no effect.
 
 ## Seeded bugs
 

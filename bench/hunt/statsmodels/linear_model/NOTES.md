@@ -1,9 +1,6 @@
 # statsmodels GLS / WLS / OLS / GLSAR: annotation notes
 
-Upstream: statsmodels v0.15.0 (commit 278ff99). Sub-issue sofeikov/numty#340, hunt #25.
-Sizes at runtime: nobs=30, k_exog=4, q=2 (also q=1 and q=3), m=3 columns for 2-d
-whitening, AR order p=2 (and 3), 7 new rows for predict, 5 indices for
-`cov_params(column=array)`.
+Upstream: statsmodels v0.15.0 (commit 278ff99). Sub-issue sofeikov/numty#340, hunt #25. Sizes at runtime: nobs=30, k_exog=4, q=2 (also q=1 and q=3), m=3 columns for 2-d whitening, AR order p=2 (and 3), 7 new rows for predict, 5 indices for `cov_params(column=array)`.
 
 ## What was extracted (clean.py)
 
@@ -22,98 +19,53 @@ whitening, AR order p=2 (and 3), 7 new rows for predict, 5 indices for
 | `_handle_constant` | base/data.py 129-188 |
 | `pinv_extended`, `recipr` | tools/tools.py 188-249 |
 
-numpy-only replacements: `scipy.linalg.cholesky` -> `np.linalg.cholesky` (lower),
-LAPACK `dtrtri` -> `np.tril(solve(chol, eye))`, `scipy.linalg.toeplitz` of a real
-vector -> gather by `|i - j|`. Left out: p-values / confidence intervals (scipy.stats
-quantiles), formula-string constraints (an `r_matrix` array is taken instead,
-`FormulaManager.get_linear_constraints` gives the same arrays), pandas wrapping,
-summary/repr, the `ContrastResults` objects (tuples returned instead).
+numpy-only replacements: `scipy.linalg.cholesky` -> `np.linalg.cholesky` (lower), LAPACK `dtrtri` -> `np.tril(solve(chol, eye))`, `scipy.linalg.toeplitz` of a real vector -> gather by `|i - j|`. Left out: p-values / confidence intervals (scipy.stats quantiles), formula-string constraints (an `r_matrix` array is taken instead, `FormulaManager.get_linear_constraints` gives the same arrays), pandas wrapping, summary/repr, the `ContrastResults` objects (tuples returned instead).
 
-Runtime: `ref_check.py` compares 1179 quantities against installed statsmodels
-0.15.0 (OLS, OLS without constant, WLS array/scalar weights, GLS sigma None /
-scalar / 1-d / (nobs,1) / 2-d, pinv and qr, HC0..HC3, q=1/2 restrictions,
-`other=`, rank-deficient design, multi-output params column by column, yule_walker
-variants incl. singular, GLSAR fit + iterative_fit with 1, 6, 50 iterations). All PASS.
+Runtime: `ref_check.py` compares 1179 quantities against installed statsmodels 0.15.0 (OLS, OLS without constant, WLS array/scalar weights, GLS sigma None / scalar / 1-d / (nobs,1) / 2-d, pinv and qr, HC0..HC3, q=1/2 restrictions, `other=`, rank-deficient design, multi-output params column by column, yule_walker variants incl. singular, GLSAR fit + iterative_fit with 1, 6, 50 iterations). All PASS.
 
 ## Annotation choices
 
-- Size TypeVars: `nobs`, `k_exog`, `n_w` (whitened rows), `q`/`q2` (restriction
-  rows of `r_matrix`/`other`), `m` (columns of a 2-d array being whitened), `p`
-  (AR order), `n_new` (predict rows), `c` (column indices), `n_sv` (free name: the
-  singular values `pinv_extended` returns).
-- `RegressionModel` is `Generic[nobs, n_w, k_exog]`; GLS/WLS/OLS bind `n_w=nobs`.
-  GLSAR cannot write `RegressionModel[nobs, "nobs-p", k_exog]` (formula type args
-  are refused, finding), so it uses `int` for `n_w` and only its `whiten` overloads
-  say `F64["nobs-p"]`.
-- `sigma: float | F64[nobs] | F64[nobs, nobs] | None`; `_get_sigma` returns a union of
-  matching tuples. GLS.whiten narrows `cholsigmainv` with a `TypeIs` helper
-  `_is_vec` (`x.ndim == 1`).
+- Size TypeVars: `nobs`, `k_exog`, `n_w` (whitened rows), `q`/`q2` (restriction rows of `r_matrix`/`other`), `m` (columns of a 2-d array being whitened), `p` (AR order), `n_new` (predict rows), `c` (column indices), `n_sv` (free name: the singular values `pinv_extended` returns).
+- `RegressionModel` is `Generic[nobs, n_w, k_exog]`; GLS/WLS/OLS bind `n_w=nobs`. GLSAR cannot write `RegressionModel[nobs, "nobs-p", k_exog]` (formula type args are refused, finding), so it uses `int` for `n_w` and only its `whiten` overloads say `F64["nobs-p"]`.
+- `sigma: float | F64[nobs] | F64[nobs, nobs] | None`; `_get_sigma` returns a union of matching tuples. GLS.whiten narrows `cholsigmainv` with a `TypeIs` helper `_is_vec` (`x.ndim == 1`).
 - `whiten` is overloaded 1-d -> 1-d / (nobs, m) -> (n_w, m).
-- `cov_params` overloads: none -> (k,k); `column: int` -> float; `column: Intp[c]`
-  -> (c,c); `r_matrix: (q,k)` -> (q,q); with `other: (q2,k)` -> (q,q2).
-- `t_test` returns `F64[q] | F64[q, q]` for sd/tvalue: with q=1 upstream returns
-  (1,1) (see upstream suspicion).
-- `RegressionResults.nobs` is a property, which shadows the TypeVar `nobs` inside
-  the class body: bare `F64[nobs]` there is rejected, the quoted spec
-  `F64["nobs"]` resolves to the TypeVar (finding: misleading message).
-- `yule_walker`: `r: F64["p+1"] = np.zeros(order + 1, np.float64)`. The bare call
-  without dtype gives `p+1`, with the dtype argument it is `int`; the annotation
-  restores `p+1`, and then `toeplitz(r[:-1])` is (p,p) and `rho` is (p,).
+- `cov_params` overloads: none -> (k,k); `column: int` -> float; `column: Intp[c]` -> (c,c); `r_matrix: (q,k)` -> (q,q); with `other: (q2,k)` -> (q,q2).
+- `t_test` returns `F64[q] | F64[q, q]` for sd/tvalue: with q=1 upstream returns (1,1) (see upstream suspicion).
+- `RegressionResults.nobs` is a property, which shadows the TypeVar `nobs` inside the class body: bare `F64[nobs]` there is rejected, the quoted spec `F64["nobs"]` resolves to the TypeVar (finding: misleading message).
+- `yule_walker`: `r: F64["p+1"] = np.zeros(order + 1, np.float64)`. The bare call without dtype gives `p+1`, with the dtype argument it is `int`; the annotation restores `p+1`, and then `toeplitz(r[:-1])` is (p,p) and `rho` is (p,).
 - `eigenvals` / `wexog_singular_values` are `F64[int]` (min(n_w, k) has no name).
-- `centered_tss`: `isinstance(self.model, WLS)` narrows to `WLS[Any, Any]` (mypy,
-  not numty), so arrays are read through the typed `model` alias.
+- `centered_tss`: `isinstance(self.model, WLS)` narrows to `WLS[Any, Any]` (mypy, not numty), so arrays are read through the typed `model` alias.
 
 ## NUMTY ignores
 
-- clean.py:557 `GLSAR.whiten`, `return _x[self.order:]` with
-  `# type: ignore[return-value]`. `self.order` is `p` (`rho.shape[0]`); `x[p:]` on an
-  `nobs` axis is `?U`, while the same slice with an `int` bound is `nobs-?k`. The
-  honest return `F64["nobs-p"]` is refused. Repro `r_slice_typevar.py`.
+- clean.py:557 `GLSAR.whiten`, `return _x[self.order:]` with `# type: ignore[return-value]`. `self.order` is `p` (`rho.shape[0]`); `x[p:]` on an `nobs` axis is `?U`, while the same slice with an `int` bound is `nobs-?k`. The honest return `F64["nobs-p"]` is refused. Repro `r_slice_typevar.py`.
 
 ## Imprecision probes (reveal_type)
 
-Precise: pinv_extended `(n_cols, n_rows)`, normalized_cov_params (pinv path)
-`(k,k)`, beta `(k,)`, `_HCCM` `(k,k)`, `_abat_diagonal` einsum `(n,)`,
-`cov_params(column=Intp[c])` `(c,c)`, t_test effect `(q,)`, cov_params(r) `(q,q)`,
-wald `cparams`/`Rbq` `(q,1)`, OLS score/hessian, GLSAR whiten intermediates
-(`_x[(i+1):]` is `nobs-1`), yule_walker after the annotation.
+Precise: pinv_extended `(n_cols, n_rows)`, normalized_cov_params (pinv path) `(k,k)`, beta `(k,)`, `_HCCM` `(k,k)`, `_abat_diagonal` einsum `(n,)`, `cov_params(column=Intp[c])` `(c,c)`, t_test effect `(q,)`, cov_params(r) `(q,q)`, wald `cparams`/`Rbq` `(q,1)`, OLS score/hessian, GLSAR whiten intermediates (`_x[(i+1):]` is `nobs-1`), yule_walker after the annotation.
 
 Lost:
-- qr path: `Q, R = qr(wexog)` is `(n_w, ?U)`, `(?U, k)`; `np.dot(R.T, R)` is `Any`,
-  so `normalized_cov_params = inv(...)` is unchecked. Matmul contracting over one
-  and the same unknown gives `Any` (also `Q @ R`, `a.T @ a` for a masked `a`,
-  `solve(G, s)` with `G` (?U,?U)); two different unknowns do solve.
-  `_fit_ridge`: `solve(vtav, q_)` is `Any` for the same reason.
+- qr path: `Q, R = qr(wexog)` is `(n_w, ?U)`, `(?U, k)`; `np.dot(R.T, R)` is `Any`, so `normalized_cov_params = inv(...)` is unchecked. Matmul contracting over one and the same unknown gives `Any` (also `Q @ R`, `a.T @ a` for a masked `a`, `solve(G, s)` with `G` (?U,?U)); two different unknowns do solve. `_fit_ridge`: `solve(vtav, q_)` is `Any` for the same reason.
 - `u * s` (svd) mints a fresh `?U` instead of keeping s's unknown.
 - `np.zeros(order + 1, np.float64)` and `np.zeros(order, dtype=...)` are `(int,)`.
 - `np.array(weights)` with `weights: float` is `tuple[Any, ...]`, dtype Any.
 - `np.zeros_like(x, dtype=np.float64)` on `F64[*Ts]` loses `*Ts` (recipr).
 - `mat[idx]` with `idx: list[int]` (fvalue's restriction matrix) is `tuple[Any, ...]`.
 - `np.repeat(a, len(a))` is `?U` (expected `n*n`).
-- `np.asarray(q_matrix).squeeze()` on `F64[q]` is `tuple[Any, ...]` (q may be 1:
-  expected, not a finding).
+- `np.asarray(q_matrix).squeeze()` on `F64[q]` is `tuple[Any, ...]` (q may be 1: expected, not a finding).
 
 ## Upstream suspicions (checked against installed 0.15.0)
 
-- 2-d endog: `OLS/WLS/GLS(Y (30,3), X).fit()` returns params (4,3), but `ssr`,
-  `scale`, `bse`, `rsquared` raise `shapes (30,3) and (30,3) not aligned`
-  (`np.dot(wresid, wresid)`, linear_model.py 1954/1960), `centered_tss`/`fvalue`
-  raise `Axis must be specified`, `cov_HC0` raises a broadcast error (`_HCCM`,
-  2214). The model accepts the shape silently and only the results fail.
-- `t_test` with one restriction: effect (1,), sd and tvalue (1,1); with two: all
-  (2,) (base/model.py 1876-1879, `num_ttests > 1` branch takes the diagonal only).
+- 2-d endog: `OLS/WLS/GLS(Y (30,3), X).fit()` returns params (4,3), but `ssr`, `scale`, `bse`, `rsquared` raise `shapes (30,3) and (30,3) not aligned` (`np.dot(wresid, wresid)`, linear_model.py 1954/1960), `centered_tss`/`fvalue` raise `Axis must be specified`, `cov_HC0` raises a broadcast error (`_HCCM`, 2214). The model accepts the shape silently and only the results fail.
+- `t_test` with one restriction: effect (1,), sd and tvalue (1,1); with two: all (2,) (base/model.py 1876-1879, `num_ttests > 1` branch takes the diagonal only).
 
 Scratch repros: /private/tmp/claude-501/-Users-sofeikov--claude-spares-spare-iZwQrO/3c73519d-6444-4ca8-bbd1-3309d74f97dc/scratchpad/work/statsmodels__linear_model/r_*.py, up_multi.py.
 
 ## Seeded bugs
 
-32 mutants in `mutants/`, written by an independent tester before any numty run
-(numty at the hunt commit f60c2d8 on a3d97c0, i.e. without #346/#347). Harness sizes:
-nobs=30, k_exog=4, q=2 (1, 3), GLSAR p=2 (n_w=28).
+32 mutants in `mutants/`, written by an independent tester before any numty run (numty at the hunt commit f60c2d8 on a3d97c0, i.e. without #346/#347). Harness sizes: nobs=30, k_exog=4, q=2 (1, 3), GLSAR p=2 (n_w=28).
 
-Score: caught default 15/32, names adds 2 (17/32). 10 silent at runtime, 3 of them caught.
-No mutant is `same`. Uncaught real bugs: 10 uncatchable, 4 numty false negatives,
-1 hidden by the clean file's `# NUMTY:` ignore.
+Score: caught default 15/32, names adds 2 (17/32). 10 silent at runtime, 3 of them caught. No mutant is `same`. Uncaught real bugs: 10 uncatchable, 4 numty false negatives, 1 hidden by the clean file's `# NUMTY:` ignore.
 
 | file | bug kind | runtime | default | names | class |
 |---|---|---|---|---|---|
@@ -150,6 +102,4 @@ No mutant is `same`. Uncaught real bugs: 10 uncatchable, 4 numty false negatives
 | m31_fitted_wexog | other | silent | yes | yes | caught (n_w vs nobs at the return) |
 | m32_wresid_endog | other | crash | yes | yes | caught |
 
-Tester repros: /private/tmp/claude-501/-Users-sofeikov--claude-spares-spare-iZwQrO/3c73519d-6444-4ca8-bbd1-3309d74f97dc/scratchpad/work/statsmodels__linear_model/seed/s_*.py
-(`s_solve_formula`, `s_slice_negstop`, `s_array_dtype`, `s_repeat_count`,
-`s_never_followon`, `s_slice_typevar`; outputs in `*.out` / `*.names.out`).
+Tester repros: /private/tmp/claude-501/-Users-sofeikov--claude-spares-spare-iZwQrO/3c73519d-6444-4ca8-bbd1-3309d74f97dc/scratchpad/work/statsmodels__linear_model/seed/s_*.py (`s_solve_formula`, `s_slice_negstop`, `s_array_dtype`, `s_repeat_count`, `s_never_followon`, `s_slice_typevar`; outputs in `*.out` / `*.names.out`).

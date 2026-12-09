@@ -1,7 +1,6 @@
 # scipy.stats multinomial, dirichlet_multinomial and dirichlet: notes
 
-Upstream: scipy v1.18.1, commit e4e854eaa8f18d807cd3496028e257e36caa93cc.
-numty: branch `claude/hunt-scipy-stats`, commit 28c2530 (mypy 2.4.1, numpy 2.5.4).
+Upstream: scipy v1.18.1, commit e4e854eaa8f18d807cd3496028e257e36caa93cc. numty: branch `claude/hunt-scipy-stats`, commit 28c2530 (mypy 2.4.1, numpy 2.5.4).
 
 ## What was extracted
 
@@ -20,32 +19,18 @@ numty: branch `claude/hunt-scipy-stats`, commit 28c2530 (mypy 2.4.1, numpy 2.5.4
 
 Left out: `pmf` / `pdf`, the frozen distributions.
 
-Deviations from upstream: `mnom_mean` and `mnom_cov` write `result[npcond] = np.nan` inline
-instead of calling `_checkresult` (its return rank depends on the data); `_dm_check_parameters`
-always returns a 4-tuple (upstream returns 3 values when `x` is not given).
+Deviations from upstream: `mnom_mean` and `mnom_cov` write `result[npcond] = np.nan` inline instead of calling `_checkresult` (its return rank depends on the data); `_dm_check_parameters` always returns a 4-tuple (upstream returns 3 values when `x` is not given).
 
-`ref_check.py` compares 115 cases against the installed scipy 1.18.1, all PASS: no batch, a batch of
-3 and a 2 x 3 batch for every multinomial and dirichlet_multinomial function, invalid `n`, `p` and
-`x` (the `nan` / `-inf` results), every accepted layout of the Dirichlet points, and the helpers
-against `scipy.special`.
+`ref_check.py` compares 115 cases against the installed scipy 1.18.1, all PASS: no batch, a batch of 3 and a 2 x 3 batch for every multinomial and dirichlet_multinomial function, invalid `n`, `p` and `x` (the `nan` / `-inf` results), every accepted layout of the Dirichlet points, and the helpers against `scipy.special`.
 
 ## Annotation choices
 
-- Sizes: `k` (the event size), `n_pts`, `n_draws`, and the TypeVarTuple `*batch` for the leading
-  axes that `n`, `p` (or `alpha`) and `x` share: `n: I64[*batch]`, `p: F64[*batch, k]`,
-  `x: I64[*batch, k]`. This is the spelling upstream's broadcasting asks for: the functions work for
-  no batch axis, one, or several.
-- For dirichlet the event size is the FIRST axis and the points are on the last: `x` is
-  `F64[k] | F64["k-1"] | F64[k, n_pts] | F64["k-1", n_pts]` (the last component may be left out).
+- Sizes: `k` (the event size), `n_pts`, `n_draws`, and the TypeVarTuple `*batch` for the leading axes that `n`, `p` (or `alpha`) and `x` share: `n: I64[*batch]`, `p: F64[*batch, k]`, `x: I64[*batch, k]`. This is the spelling upstream's broadcasting asks for: the functions work for no batch axis, one, or several.
+- For dirichlet the event size is the FIRST axis and the points are on the last: `x` is `F64[k] | F64["k-1"] | F64[k, n_pts] | F64["k-1", n_pts]` (the last component may be left out).
 - The elementwise helpers take and return `F64[*shape]`.
-- `mnom_logpmf` returns `F64[*batch] | float`, `dm_logpmf` `F64[*batch] | np.float64` (the scalar
-  for no batch axis).
-- `dir_mean`, `dir_var`, `dir_cov` return `ndarray[tuple[int, ...], float64] | np.float64`: they
-  end in `_squeeze_output`.
-- `_dirichlet_check_input` was first written as four overloads. The implementation was then refused
-  (`[misc]` "does not accept all possible arguments of signature 2") and the union call got
-  `Never` errors, so it is one function with a union parameter. The ignore at the call is gone
-  since issue 415: the `k-1` member takes `k` from `alpha`.
+- `mnom_logpmf` returns `F64[*batch] | float`, `dm_logpmf` `F64[*batch] | np.float64` (the scalar for no batch axis).
+- `dir_mean`, `dir_var`, `dir_cov` return `ndarray[tuple[int, ...], float64] | np.float64`: they end in `_squeeze_output`.
+- `_dirichlet_check_input` was first written as four overloads. The implementation was then refused (`[misc]` "does not accept all possible arguments of signature 2") and the union call got `Never` errors, so it is one function with a union parameter. The ignore at the call is gone since issue 415: the `k-1` member takes `k` from `alpha`.
 
 ## NUMTY ignores
 
@@ -56,49 +41,33 @@ against `scipy.special`.
 
 ## Imprecision probes (reveal_type on clean.py intermediates)
 
-Exact: `p.sum(axis=-1)` `(*batch,)`; `np.any(p < 0, axis=-1)` `(*batch,)`; `p - q` of two
-`(*batch, k)`; `n < 0`; `(n < 0) | pcond`; `a[..., :, np.newaxis] * a[..., np.newaxis, :]`
-`(*batch, k, k)`; `n[..., np.newaxis]` `(*batch, 1)`; everything in the dirichlet moments
-(`np.outer(a, a)` `(k, k)`, `np.diag(a)`).
+Exact: `p.sum(axis=-1)` `(*batch,)`; `np.any(p < 0, axis=-1)` `(*batch,)`; `p - q` of two `(*batch, k)`; `n < 0`; `(n < 0) | pcond`; `a[..., :, np.newaxis] * a[..., np.newaxis, :]` `(*batch, k, k)`; `n[..., np.newaxis]` `(*batch, 1)`; everything in the dirichlet moments (`np.outer(a, a)` `(k, k)`, `np.diag(a)`).
 
 Lost, all with `*batch` operands:
 
-- `n * p`, `p / n` with `n: (*batch,)` and `p: (*batch, k)`: `ndarray[Any, Any]`, no report. With one
-  batch TypeVar the same expression reports `nb and k are different names`.
+- `n * p`, `p / n` with `n: (*batch,)` and `p: (*batch, k)`: `ndarray[Any, Any]`, no report. With one batch TypeVar the same expression reports `nb and k are different names`.
 - `n[..., np.newaxis] + p.sum(axis=-1)`: `Any`.
 - `np.einsum("...j,...k->...jk", p, p)`: `Any` (solved for a fixed rank).
 - `c[..., ii, ii]` with `ii = np.arange(k)`, `p[0]`, `c[0, 0]`, `p.sum(axis=0)`: `(Any, ...)` or `Any`.
-- `np.array([1 - np.sum(x, 0)])` with `x` a union: `(Any, ...)` with dtype `Any`, so the
-  `np.vstack` / `np.append` that follow have no shape.
-- A helper `f(x: F64[*shape], y: F64[*shape]) -> F64[*shape]` called with two different ranks
-  returns `tuple[n_pts | k, ...]` and reports nothing.
+- `np.array([1 - np.sum(x, 0)])` with `x` a union: `(Any, ...)` with dtype `Any`, so the `np.vstack` / `np.append` that follow have no shape.
+- A helper `f(x: F64[*shape], y: F64[*shape]) -> F64[*shape]` called with two different ranks returns `tuple[n_pts | k, ...]` and reports nothing.
 
 Other:
 
-- `np.floor(n)` of an int64 array is typed int64 (float64 at run time). This is the numpy stub's
-  signature, not numty.
+- `np.floor(n)` of an int64 array is typed int64 (float64 at run time). This is the numpy stub's signature, not numty.
 - `RandomState.multinomial(n, p, size)` and `.dirichlet(alpha, size)`: the stub type, no shape.
 
 ## The same code with one batch axis
 
-To separate the TypeVarTuple from the rest, the area was re-scored with `*batch` replaced by one
-TypeVar `nb` (`n: I64[nb]`, `p: F64[nb, k]`) in clean.py and in every mutant, static check only.
-clean.py then has 3 errors (the no-batch call in `mnom_rvs`, a true rank conflict under that
-typing), and numty catches 17 of the 28 mutants instead of 3. The 14 that differ are marked
-`*batch` in the table below.
+To separate the TypeVarTuple from the rest, the area was re-scored with `*batch` replaced by one TypeVar `nb` (`n: I64[nb]`, `p: F64[nb, k]`) in clean.py and in every mutant, static check only. clean.py then has 3 errors (the no-batch call in `mnom_rvs`, a true rank conflict under that typing), and numty catches 17 of the 28 mutants instead of 3. The 14 that differ are marked `*batch` in the table below.
 
 ## Upstream observations (scipy 1.18.1)
 
-None. `multinomial.entropy` for a negative `n` returns `nan` through `_checkresult` after computing
-with the invalid value; the stand-in `_lgamma_scalar` returns `inf` at the poles to follow it.
+None. `multinomial.entropy` for a negative `n` returns `nan` through `_checkresult` after computing with the invalid value; the stand-in `_lgamma_scalar` returns `inf` at the poles to follow it.
 
 ## Seeded bugs
 
-28 mutants, each with one bug in a function body, written before numty was run on any of them.
-Scored with `bench/hunt/score.py`: clean.py has 0 errors in both modes, all 28 mutants change
-behaviour on the harness (24 crash, 4 silent). numty catches 3 (both modes; numty-names is on by
-default) and none of the 4 silent ones. 6 cannot be caught by any shape checker, and 19 are numty
-false negatives, 14 of them only because the batch axes are a TypeVarTuple.
+28 mutants, each with one bug in a function body, written before numty was run on any of them. Scored with `bench/hunt/score.py`: clean.py has 0 errors in both modes, all 28 mutants change behaviour on the harness (24 crash, 4 silent). numty catches 3 (both modes; numty-names is on by default) and none of the 4 silent ones. 6 cannot be caught by any shape checker, and 19 are numty false negatives, 14 of them only because the batch axes are a TypeVarTuple.
 
 | file | bug kind | runtime | default | names | class |
 | --- | --- | --- | --- | --- | --- |
@@ -133,14 +102,8 @@ false negatives, 14 of them only because the batch axes are a TypeVarTuple.
 
 What the misses come from:
 
-- With `(*batch,)` against `(*batch, k)`, numty cannot align the trailing axes, and instead of
-  reporting or keeping an unknown rank it returns `ndarray[Any, Any]`. Reductions over a positive
-  axis, integer indices from the front, and einsum with `...` do the same. 14 of the 19 false
-  negatives are this; the fixed-rank run above reports each of them.
+- With `(*batch,)` against `(*batch, k)`, numty cannot align the trailing axes, and instead of reporting or keeping an unknown rank it returns `ndarray[Any, Any]`. Reductions over a positive axis, integer indices from the front, and einsum with `...` do the same. 14 of the 19 false negatives are this; the fixed-rank run above reports each of them.
 - A helper generic in `*shape` unifies two different ranks without a report (m06, m07).
 - Unions in `_dirichlet_check_input`: `hstack` for `vstack` and a reversed reshape pass (m02, m04).
 
-Message quality: m01 and m05 are `sum axis 1 is out of range for 1 dimensions (shape (k,))`, once
-per 1-D member of the union: the bug is caught through the member for which the axis does not
-exist, not through the 2-D member where the axis is wrong. m25 is a return error that prints
-`(*batch, k, 1)` against `(*batch, k, k)`.
+Message quality: m01 and m05 are `sum axis 1 is out of range for 1 dimensions (shape (k,))`, once per 1-D member of the union: the bug is caught through the member for which the axis does not exist, not through the 2-D member where the axis is wrong. m25 is a return error that prints `(*batch, k, 1)` against `(*batch, k, k)`.

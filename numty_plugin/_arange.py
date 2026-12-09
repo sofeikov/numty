@@ -265,7 +265,7 @@ def arange_function_hook(ctx: FunctionContext) -> Type:
         explicit_dtype = None
     if explicit_dtype is not None:
         return _ndarray_type(ctx, dims, explicit_dtype)
-    return _ndarray_type(ctx, dims, _default_dtype(ctx))
+    return _ndarray_type(ctx, dims, _default_dtype(ctx, [pair[0] for pair in ordered if pair is not None]))
 
 
 def _linspace_ends(ctx: FunctionContext) -> list[tuple[list[int | Type], str, str]] | None:

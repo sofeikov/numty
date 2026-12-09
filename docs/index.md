@@ -1,6 +1,6 @@
 ---
-title: Static shape checking for NumPy
-description: numty catches wrong-shaped NumPy arrays in mypy, before anything runs. No annotations needed to start.
+title: Static shape checking for NumPy and JAX
+description: numty catches wrong-shaped NumPy and JAX arrays in mypy, before anything runs. No annotations needed to start.
 hide:
   - navigation
   - toc
@@ -11,13 +11,10 @@ hide:
 # Shape bugs, caught before anything runs
 
 <p class="lead">
-numty is a mypy plugin that knows the shape of every NumPy array in your
-code. A transposed matrix or a missing <code>keepdims</code> becomes a type
-error on the line that caused it.
+numty is a mypy plugin that knows the shape of every NumPy and JAX array in your code. A transposed matrix or a missing <code>keepdims</code> becomes a type error on the line that caused it.
 </p>
 
-[Get started](get-started.md){ .md-button .md-button--primary }
-[Browse the bug gallery](examples/bug-gallery.md){ .md-button }
+[Get started](get-started.md){ .md-button .md-button--primary } [JAX](guide/jax.md){ .md-button } [Browse the bug gallery](examples/bug-gallery.md){ .md-button }
 
 ![Twelve lines of plain NumPy in an editor. numty infers each shape and mypy reports a transposed weight matrix and a missing keepdims.](assets/hero.svg)
 
@@ -25,8 +22,7 @@ error on the line that caused it.
 
 ## Plain NumPy, no annotations
 
-The file above imports nothing from numty and annotates nothing. Here it
-is as text:
+The file above imports nothing from numty and annotates nothing. Here it is as text:
 
 ```python title="train.py"
 import numpy as np
@@ -48,20 +44,52 @@ train.py:8: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]
 train.py:12: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 64 (shapes (64, 10) vs (64,))  [numty-broadcast]
 ```
 
-mypy reports both without executing a line. numty worked out that
-`reshape(64, -1)` of `(64, 28, 28)` is `(64, 784)`, carried that into the
-`@`, and saw that `sum(axis=1)` drops an axis the division needs.
+mypy reports both without executing a line. numty worked out that `reshape(64, -1)` of `(64, 28, 28)` is `(64, 784)`, carried that into the `@`, and saw that `sum(axis=1)` drops an axis the division needs.
 
 !!! danger "The second bug is the dangerous kind"
 
-    With 10 samples instead of 64, NumPy would broadcast `(10, 10) / (10,)`
-    without complaint and return probabilities normalised along the wrong
-    axis. No exception, no warning, wrong numbers.
+    With 10 samples instead of 64, NumPy would broadcast `(10, 10) / (10,)` without complaint and return probabilities normalised along the wrong axis. No exception, no warning, wrong numbers.
+
+## Not only NumPy: JAX
+
+The same plugin checks `jax.numpy` code, by JAX's rules. A file that imports `jax` needs no other setup:
+
+```python title="model.py"
+import jax
+import jax.numpy as jnp
+from numty.jax import F32
+
+
+@jax.jit
+def predict(
+    w: F32["features classes"], b: F32["1 classes"], x: F32["batch features"],
+) -> F32["batch classes"]:
+    return jax.nn.softmax(x @ w + b)
+
+
+key = jax.random.key(0)
+w = jax.random.normal(key, (784, 10))           # (784, 10), float32
+b = jnp.zeros((1, 10))
+images = jnp.ones((32, 28, 28))
+
+probs = predict(w, b, images.reshape(32, -1))   # (32, 10), float32
+predict(w.T, b, images.reshape(32, -1))         # transposed weights
+probs / probs.sum(axis=1)                       # forgot keepdims=True
+```
+
+```text
+model.py:19: error: call-site shape conflict for 'features': 10 (argument 'w', axis 0) vs 784 (argument 'x', axis 1)  [numty-callsite]
+model.py:19: error: call-site shape conflict for 'classes': 784 (argument 'w', axis 1) vs 10 (argument 'b', axis 1)  [numty-callsite]
+model.py:20: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 32 (shapes (32, 10) vs (32,))  [numty-broadcast]
+```
+
+JAX's stubs type every array as `jax.Array`, with no shape and no dtype, and a call of a function under `jax.jit` as `Any`, so mypy alone reports none of the three. numty answers by JAX's rules: `jnp.zeros((2, 3))` is float32, `x.sum()` is an array of no axes, and `JAX_ENABLE_X64=1` on the mypy run turns the 64-bit defaults on. NumPy and JAX can share a file; each call is answered by its own library's rules.
+
+[The JAX guide](guide/jax.md) lists every solved name and where JAX and NumPy differ.
 
 ## Name the sizes once and it does the algebra
 
-One signature, no annotations in the body. Every comment is the shape
-numty infers, as a formula over the names in the signature:
+One signature, no annotations in the body. Every comment is the shape numty infers, as a formula over the names in the signature:
 
 ```python
 import numpy as np
@@ -88,10 +116,7 @@ def features(
 error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (batch, time-1) vs (batch, time))  [numty-broadcast]
 ```
 
-`batch`, `time`, `chan`, `height` and `width` are never declared: the
-strings mint them. The sizes are unknown until the function is called,
-and the off-by-one on the last line is still an error, because `time-1`
-cannot equal `time` whatever `time` is.
+`batch`, `time`, `chan`, `height` and `width` are never declared: the strings mint them. The sizes are unknown until the function is called, and the off-by-one on the last line is still an error, because `time-1` cannot equal `time` whatever `time` is.
 
 ## A whole attention block from one signature
 
@@ -115,10 +140,7 @@ def attention(
 Success: no issues found in 1 source file
 ```
 
-Four symbolic dims through a batched matmul, a transpose, two keepdims
-reductions and two broadcasts, with the return checked against the
-signature. Drop the `@ v` and return the weights by mistake, and the two
-shapes are named side by side:
+Four symbolic dims through a batched matmul, a transpose, two keepdims reductions and two broadcasts, with the return checked against the signature. Drop the `@ v` and return the weights by mistake, and the two shapes are named side by side:
 
 ```text
 error: Incompatible return value type (got "ndarray[tuple[batch, heads, seq, seq], dtype[floating[_32Bit]]]", expected "ndarray[tuple[batch, heads, seq, dim], dtype[floating[_32Bit]]]")  [return-value]
@@ -132,18 +154,23 @@ error: Incompatible return value type (got "ndarray[tuple[batch, heads, seq, seq
 
     ---
 
-    A differential test generates NumPy expressions and compares numty's
-    answer with what NumPy returns. The latest long run covered 42,000
-    expressions with no disagreements.
+    A differential test generates NumPy expressions and compares numty's answer with what NumPy returns. The latest long run covered 42,000 expressions with no disagreements.
 
     [How the oracle works](internals/checked-against-numpy.md)
+
+-   :material-scale-balance: **Checked against JAX itself**
+
+    ---
+
+    The same test on `jax.numpy` expressions, evaluated by JAX in its 32-bit and 64-bit modes. The latest long run compared 11,504 expressions in each mode with no disagreements.
+
+    [The JAX oracle](internals/checked-against-numpy.md#and-against-jax)
 
 -   :material-bug-check: **It finds seeded bugs**
 
     ---
 
-    The benchmark hides 18 realistic mistakes in MLP-training and
-    math-library code. 17 are reported before anything runs.
+    The benchmark hides 18 realistic mistakes in MLP-training and math-library code. 17 are reported before anything runs.
 
     [Bug gallery](examples/bug-gallery.md)
 
@@ -151,8 +178,7 @@ error: Incompatible return value type (got "ndarray[tuple[batch, heads, seq, seq
 
     ---
 
-    scikit-learn's Cholesky ridge solver is annotated, checks clean, and
-    agrees with scikit-learn's own results in the test suite.
+    scikit-learn's Cholesky ridge solver is annotated, checks clean, and agrees with scikit-learn's own results in the test suite.
 
     [Ridge regression](examples/ridge.md)
 
@@ -160,16 +186,13 @@ error: Incompatible return value type (got "ndarray[tuple[batch, heads, seq, seq
 
     ---
 
-    When a size cannot be known statically numty says nothing and keeps
-    checking the dims around it, so unannotated code stays quiet.
+    When a size cannot be known statically numty says nothing and keeps checking the dims around it, so unannotated code stays quiet.
 
     [Limitations, stated plainly](internals/limitations.md)
 
 </div>
 
-Every example on this page is a file in
-[tests/fixtures](https://github.com/sofeikov/numty/tree/main/tests/fixtures)
-and is pinned by the test suite, message for message.
+Every example on this page is a file in [tests/fixtures](https://github.com/sofeikov/numty/tree/main/tests/fixtures) or [tests/jax_fixtures](https://github.com/sofeikov/numty/tree/main/tests/jax_fixtures) and is pinned by the test suite, message for message.
 
 ## Where next
 
@@ -181,8 +204,11 @@ and is pinned by the test suite, message for message.
 
 -   :material-book-open-variant: **[Guide](guide/annotations.md)**
 
-    Annotating shapes, named sizes, symbolic arithmetic, unknown dims,
-    indexing.
+    Annotating shapes, named sizes, symbolic arithmetic, unknown dims, indexing.
+
+-   :material-function-variant: **[JAX](guide/jax.md)**
+
+    `jax.numpy`, `jax.jit` and the heads of `numty.jax`, by JAX's rules.
 
 -   :material-swap-horizontal: **[Coming from jaxtyping](jaxtyping.md)**
 
@@ -190,7 +216,6 @@ and is pinned by the test suite, message for message.
 
 -   :material-format-list-checks: **[Reference](reference/operations.md)**
 
-    Every supported operation, the ten error codes, tracing and strict
-    mode.
+    Every supported operation, the ten error codes, tracing and strict mode.
 
 </div>

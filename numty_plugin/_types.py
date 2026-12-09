@@ -38,10 +38,11 @@ from ._exprs import (
     _expr_constituents, _expr_str, _form_of, _seen_vars,
 )
 from ._bindings import _mask_var_key, _single_rvalue_of
+from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
+from ._library import is_array_class as _is_array_class
 from ._guards import _equal_there, _sizes_at_one
 from ._unknowns import _is_single_site
 
-NDARRAY_FULLNAME = "numpy.ndarray"
 INT_FULLNAME = "builtins.int"
 TUPLE_FULLNAME = "builtins.tuple"
 FLOAT64_FULLNAME = "numpy.float64"
@@ -816,7 +817,7 @@ def _ndarray_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
     proper = get_proper_type(tp)
     if not isinstance(proper, Instance):
         return None
-    if proper.type.fullname != NDARRAY_FULLNAME or len(proper.args) != 2:
+    if not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
         return None
     dims = _shape_dims(proper.args[0])
     return (dims, proper.args[1]) if dims is not None else None
@@ -859,7 +860,7 @@ def _union_members(tp: Type) -> list[Type] | None:
         item_proper = get_proper_type(item)
         if not isinstance(item_proper, Instance):
             return None
-        if item_proper.type.fullname != NDARRAY_FULLNAME or len(item_proper.args) != 2:
+        if not _is_array_class(item_proper.type.fullname) or len(item_proper.args) != 2:
             return None
         members.append(item)
     if len(members) < 2:
@@ -900,7 +901,7 @@ def _scalar_union_members(tp: Type) -> list[Type] | None:
             scalar = True
         elif not (
             isinstance(item_proper, Instance)
-            and item_proper.type.fullname == NDARRAY_FULLNAME
+            and _is_array_class(item_proper.type.fullname)
             and len(item_proper.args) == 2
         ):
             return None
@@ -929,7 +930,7 @@ def _optional_members(tp: Type) -> list[Type] | None:
             seen_none = True
         elif not (
             isinstance(item_proper, Instance)
-            and item_proper.type.fullname == NDARRAY_FULLNAME
+            and _is_array_class(item_proper.type.fullname)
             and len(item_proper.args) == 2
         ):
             return None
@@ -1093,7 +1094,7 @@ def _fixed_shape(tp: Type) -> TupleType | None:
     proper = get_proper_type(tp)
     if (
         not isinstance(proper, Instance)
-        or proper.type.fullname != NDARRAY_FULLNAME
+        or not _is_array_class(proper.type.fullname)
         or len(proper.args) != 2
     ):
         return None
@@ -1217,7 +1218,7 @@ def _mentions_ndarray(tp: Type, depth: int = 0) -> bool:
         return True
     proper = get_proper_type(tp)
     if isinstance(proper, Instance):
-        if proper.type.fullname == NDARRAY_FULLNAME:
+        if _is_array_class(proper.type.fullname):
             return True
         parts: list[Type] = list(proper.args)
     elif isinstance(proper, (UnionType, TupleType)):
@@ -1611,7 +1612,7 @@ def _has_unknown_shape(tp: Type) -> bool:
     proper = get_proper_type(tp)
     if not (
         isinstance(proper, Instance)
-        and proper.type.fullname == NDARRAY_FULLNAME
+        and _is_array_class(proper.type.fullname)
         and len(proper.args) == 2
     ):
         return False
@@ -1699,7 +1700,7 @@ def _reshape_to_unpack(
     target = _tuple_unpack_dims(*pairs[0])
     proper = get_proper_type(old)
     if target is None or not (
-        isinstance(proper, Instance) and proper.type.fullname == NDARRAY_FULLNAME and len(proper.args) == 2
+        isinstance(proper, Instance) and _is_array_class(proper.type.fullname) and len(proper.args) == 2
     ):
         return None
     return _ndarray_type(ctx, target, proper.args[1])
@@ -1710,7 +1711,7 @@ def _unpack_shape(tp: Type) -> tuple[tuple[list[int | Type], UnpackType, list[in
     proper = get_proper_type(tp)
     if not isinstance(proper, Instance):
         return None
-    if proper.type.fullname != NDARRAY_FULLNAME or len(proper.args) != 2:
+    if not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
         return None
     split = _shape_dims_unpack(proper.args[0])
     if split is None:

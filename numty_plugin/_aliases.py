@@ -15,6 +15,7 @@ from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, M
 from mypy.subtypes import is_same_type
 from mypy.types import CallableType, Instance, Overloaded, Type, UnionType, get_proper_type
 
+from ._library import is_array_class as _is_array_class
 from ._errors import _swallowed
 from ._builders import _guard_mixed
 from ._types import NDARRAY_FULLNAME, _ndarray_parts
@@ -202,7 +203,7 @@ def _as_ndarray(ctx: _Ctx, tp: Type) -> Instance | None:
 def _as_masked(ctx: _Ctx, tp: Type) -> Type | None:
     """MaskedArray[S, D] for a solved ndarray[S, D], else None."""
     proper = get_proper_type(tp)
-    if not isinstance(proper, Instance) or proper.type.fullname != NDARRAY_FULLNAME:
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname):
         return None
     if len(proper.args) != 2 or _ndarray_parts(proper) is None:
         return None
