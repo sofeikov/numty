@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ._library import LIB
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve, _fold_int,
@@ -980,7 +981,8 @@ def _literal_positions_overrun(
     is. The list may be nested; a list with anything but integer
     literals in it is not looked at.
     """
-    if not isinstance(size, int) or not isinstance(expr, ListExpr):
+    if not isinstance(size, int) or not isinstance(expr, ListExpr) or LIB.jax:
+        # JAX clamps a position past the end, in a list as in `x[..., 4]`.
         return False
     pending: list[Expression] = list(expr.items)
     values: list[int] = []

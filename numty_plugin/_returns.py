@@ -32,6 +32,7 @@ from mypy.nodes import (
 )
 from mypy.types import LiteralType
 
+from ._library import is_array_class as _is_array_class
 from ._errors import _swallowed
 from ._exprs import (
     _EXPR_PREFIX, _form_names, _form_of, _implicit_scope_vars, _iter_tvarlikes, _ns_of_ctx, _resolve_dim,
@@ -42,7 +43,7 @@ from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_unknown_fullname, _scaled_name
 from ._guards import _one_there, _sizes_at_one
-from ._types import _OWN_NAME_OF, INT_FULLNAME, NDARRAY_FULLNAME
+from ._types import _OWN_NAME_OF, INT_FULLNAME
 from ._unknowns import _AST_REPEATED, _module_ast
 
 
@@ -252,7 +253,7 @@ def _declared_return_shapes(ctx: object, rank: int) -> list[list[Type]]:
     out: list[list[Type]] = []
     for member in members:
         proper = get_proper_type(member)
-        if not isinstance(proper, Instance) or proper.type.fullname != NDARRAY_FULLNAME or len(proper.args) != 2:
+        if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
             continue
         shape = get_proper_type(proper.args[0])
         if isinstance(shape, TupleType) and len(shape.items) == rank:
@@ -531,7 +532,7 @@ def _array_shapes(tp: Type | None, rank: int) -> list[list[Type]]:
     out: list[list[Type]] = []
     for member in members:
         inst = get_proper_type(member)
-        if not isinstance(inst, Instance) or inst.type.fullname != NDARRAY_FULLNAME or len(inst.args) != 2:
+        if not isinstance(inst, Instance) or not _is_array_class(inst.type.fullname) or len(inst.args) != 2:
             continue
         shape = get_proper_type(inst.args[0])
         if isinstance(shape, TupleType) and len(shape.items) == rank:
@@ -812,7 +813,7 @@ def _name_born_class(ctx: FunctionContext | MethodContext, tp: Type) -> Type:
     every position declared with one name must hold one size.
     """
     proper = get_proper_type(tp)
-    if not isinstance(proper, Instance) or proper.type.fullname == NDARRAY_FULLNAME or not proper.args:
+    if not isinstance(proper, Instance) or _is_array_class(proper.type.fullname) or not proper.args:
         return tp
     free = _free_return_names(ctx)
     items = [get_proper_type(a) for a in proper.args]
@@ -884,7 +885,7 @@ def _name_born_array(
 ) -> Type:
     """`_name_born_sizes` for one array: the hooked value, or its item `item` of `length` items."""
     proper = get_proper_type(tp)
-    if not isinstance(proper, Instance) or proper.type.fullname != NDARRAY_FULLNAME or len(proper.args) != 2:
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
         return tp
     shape = get_proper_type(proper.args[0])
     if not isinstance(shape, TupleType) or not shape.items:
@@ -1053,7 +1054,7 @@ def _ones_as_declared(
     the declaration has a name the test fixed.
     """
     proper = get_proper_type(tp)
-    if not isinstance(proper, Instance) or proper.type.fullname != NDARRAY_FULLNAME or len(proper.args) != 2:
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
         return tp
     shape = get_proper_type(proper.args[0])
     if not isinstance(shape, TupleType):
@@ -1127,7 +1128,7 @@ def _return_any_for_dynamic(
         except Exception:
             _swallowed(ctx, "_return_any_for_dynamic")
             return tp
-    if not isinstance(proper, Instance) or proper.type.fullname != NDARRAY_FULLNAME or len(proper.args) != 2:
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
         return tp
     shape = get_proper_type(proper.args[0])
     if not isinstance(shape, TupleType):

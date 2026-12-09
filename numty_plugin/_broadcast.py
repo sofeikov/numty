@@ -1539,6 +1539,20 @@ def _ufunc_call_solve(ctx: MethodContext) -> Type:
     name = _ufunc_name(ctx)
     if name is None:
         return ctx.default_return_type
+    return _ufunc_named_solve(ctx, name)
+
+
+def ufunc_named_hook(ctx: FunctionContext | MethodContext, name: str) -> Type:
+    """A call of the ufunc `name` where the callee's type does not hold the name.
+
+    JAX's `jnp.add` is a `BinaryUfunc` and `jnp.exp` a plain function;
+    the dispatcher reads the name from the callee.
+    """
+    return _apply_out_dtype(ctx, _ufunc_named_solve(ctx, name))
+
+
+def _ufunc_named_solve(ctx: FunctionContext | MethodContext, name: str) -> Type:
+    """`_ufunc_call_solve` once the ufunc's name is known."""
     if name == "matmul":
         pairs = _all_positionals_expanded(ctx)
         if pairs is None:

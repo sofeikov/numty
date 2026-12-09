@@ -7,10 +7,11 @@ import functools
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
 from ._forms import _form_has_unknown
 from ._types import (
-    NDARRAY_FULLNAME, _dim_add_const, _dim_div, _dim_mul_const, _has_unpack, _int_value, _ndarray_parts,
+    _dim_add_const, _dim_div, _dim_mul_const, _has_unpack, _int_value, _ndarray_parts,
     _ndarray_type,
 )
 from ._reshape import (
@@ -141,7 +142,7 @@ def _unshaped(ctx: FunctionContext) -> Type:
     hook cannot solve must not keep it.
     """
     default = get_proper_type(ctx.default_return_type)
-    if not isinstance(default, Instance) or default.type.fullname != NDARRAY_FULLNAME or len(default.args) != 2:
+    if not isinstance(default, Instance) or not _is_array_class(default.type.fullname) or len(default.args) != 2:
         return ctx.default_return_type
     shape = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
     return default.copy_modified(args=[shape, default.args[1]])

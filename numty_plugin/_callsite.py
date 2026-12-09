@@ -22,6 +22,7 @@ from mypy.types import (
     UnpackType, get_proper_type,
 )
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, NUMTY_NAMES, _swallowed
 from ._exprs import _expr_str, _form_of, _iter_tvarlikes, _short_var
 from shaperules import forms as _sf
@@ -30,7 +31,7 @@ from shaperules.forms import PolyForm
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
 from ._indexing import _recorded_for_operand
 from ._types import (
-    INT_FULLNAME, NDARRAY_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _fixed_shape, _has_unpack,
+    INT_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _fixed_shape, _has_unpack,
     _info_mentions_array, _mentions_ndarray, _names_enabled, _ndarray_parts, _parts_or_unpack,
     _report_mask_names, _report_names, _shape_note_str,
 )
@@ -53,7 +54,7 @@ def _is_int_instance(tp: Type) -> bool:
 def _container_args(inst: Instance) -> list[Type] | None:
     """Type arguments of a container of arrays with `int` sizes as `Any`, else None."""
     info = inst.type
-    if info.fullname == NDARRAY_FULLNAME or not inst.args or not _info_mentions_array(info):
+    if _is_array_class(info.fullname) or not inst.args or not _info_mentions_array(info):
         return None
     tvars = info.defn.type_vars
     if len(tvars) != len(inst.args):
@@ -143,7 +144,7 @@ def _relax_dynamic_formals(sig: CallableType, ctx: FunctionSigContext | MethodSi
                 if (
                     len(ctx.args[i]) != 1
                     or not isinstance(formal, Instance)
-                    or formal.type.fullname != NDARRAY_FULLNAME
+                    or not _is_array_class(formal.type.fullname)
                     or len(formal.args) != 2
                 ):
                     continue
@@ -288,7 +289,7 @@ def _sized_positions(formal: Type, actual: Type) -> list[tuple[int, TypeVarType,
     have_inst = get_proper_type(actual)
     if (
         not isinstance(inst, Instance)
-        or inst.type.fullname == NDARRAY_FULLNAME
+        or _is_array_class(inst.type.fullname)
         or not inst.args
         or not isinstance(have_inst, Instance)
         or inst.type not in have_inst.type.mro

@@ -13,14 +13,19 @@ No mypy import, no package imports.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from functools import cache
 
 from shaperules import Known, Refused, Unknown
-from shaperules import dtypes as _rules
+from shaperules import dtypes as _numpy_rules
+
+from ._library import DTYPES as _rules
+from ._library import canonical as _canonical
+from ._library import library_cache as cache
 
 _NUMPY = "numpy."
 
-_DTYPE_INFO: dict[str, tuple[str, int]] = {_NUMPY + name: info for name, info in _rules.DTYPE_INFO.items()}
+_DTYPE_INFO: dict[str, tuple[str, int]] = {
+    _NUMPY + name: info for name, info in _numpy_rules.DTYPE_INFO.items()
+}
 
 
 _NAME_OF_KIND_SIZE = {v: k for k, v in _DTYPE_INFO.items()}
@@ -66,7 +71,7 @@ def _kind_bits_name(kind: str, bits: int) -> str | None:
 
     The width counts the whole item: ("c", 64) is complex64.
     """
-    name = _rules.kind_bits_name(kind, bits)
+    name = _numpy_rules.kind_bits_name(kind, bits)
     return None if name is None else _NUMPY + name
 
 
@@ -98,16 +103,30 @@ _WEAK_SCALARS = frozenset(_WEAK_TYPES)
 
 
 def _rule_name(fullname: str) -> str | None:
-    """The shaperules name of a numpy dtype fullname, else None."""
+    """The shaperules name of a numpy dtype fullname, else None.
+
+    In a JAX hook it is the name of the type as JAX makes it: `int64`
+    is `int32` in JAX's 32-bit mode.
+    """
     if fullname in _DTYPE_INFO:
-        return fullname[len(_NUMPY):]
+        return _canonical(fullname[len(_NUMPY):])
     return None
+
+
+def _library_fullname(fullname: str) -> str:
+    """A numpy dtype fullname as the library of the hook makes it.
+
+    Itself under NumPy, and under JAX for a name JAX has no other type
+    for; `numpy.float64` is `numpy.float32` in JAX's 32-bit mode.
+    """
+    name = _rule_name(fullname)
+    return fullname if name is None else _NUMPY + name
 
 
 def _promote_strong(a: str, b: str) -> str | None:
     """numpy.result_type for two array dtypes, else None to bail."""
     if a == b:
-        return a
+        return _library_fullname(a)
     name_a, name_b = _rule_name(a), _rule_name(b)
     if name_a is None or name_b is None:
         return None
@@ -126,7 +145,7 @@ def _promote_many(names: list[str]) -> str | None:
     if not names:
         return None
     if all(name == names[0] for name in names):
-        return names[0]
+        return _library_fullname(names[0])
     rule_names = [_rule_name(name) for name in names]
     if any(name is None for name in rule_names):
         return None
@@ -171,7 +190,7 @@ _NBIT_TAG_BY_BYTES = {
 _NBIT_MODULES = ("numpy._typing._nbit_base", "numpy._typing._nbit")
 
 
-_WEAK_DEFAULT = {fullname: _NUMPY + _rules.WEAK_DEFAULT[number] for fullname, number in _WEAK_TYPES.items()}
+_WEAK_DEFAULT = {fullname: _NUMPY + _numpy_rules.WEAK_DEFAULT[number] for fullname, number in _WEAK_TYPES.items()}
 
 
 # What a ufunc returns for its operands. shaperules has it as tables
@@ -185,14 +204,14 @@ _NO_LOOP = "no loop"
 # The answer for a family whose every type comes back as itself.
 _SAME = "same"
 
-_UFUNC_NAMES = frozenset(_rules.ufunc_names())
+_UFUNC_NAMES = frozenset(_numpy_rules.ufunc_names())
 
 # The element types of each family (b, i, u, f, c), as shaperules names.
 _FAMILY_MEMBERS: dict[str, tuple[str, ...]] = {}
-for _name, (_kind, _size) in _rules.DTYPE_INFO.items():
+for _name, (_kind, _size) in _numpy_rules.DTYPE_INFO.items():
     _FAMILY_MEMBERS[_kind] = (*_FAMILY_MEMBERS.get(_kind, ()), _name)
 
-_ARRAY_TYPES: tuple[str, ...] = tuple(_rules.DTYPE_INFO)
+_ARRAY_TYPES: tuple[str, ...] = tuple(_numpy_rules.DTYPE_INFO)
 _OPERAND_TYPES: tuple[str | type, ...] = (*_ARRAY_TYPES, int, float, complex)
 
 
@@ -296,7 +315,7 @@ def _ufunc_family_result(name: str, family: str | None) -> str | None:
     results = set(cells.values())
     if len(results) == 1:
         return results.pop()
-    if all(cell == _NUMPY + member for member, cell in cells.items()):
+    if all(cell == _library_fullname(_NUMPY + member) for member, cell in cells.items()):
         return _SAME
     return None
 
@@ -382,7 +401,7 @@ def _ufunc_method_result(name: str, family: str | None, exact: str | None) -> st
     if not cells or None in cells.values():
         return None
     results = set(cells.values())
-    if all(found == _NUMPY + member for member, found in cells.items()):
+    if all(found == _library_fullname(_NUMPY + member) for member, found in cells.items()):
         return _SAME
     return results.pop() if len(results) == 1 else None
 
@@ -432,7 +451,7 @@ def _result_type(specs: Sequence[tuple[str, str]]) -> str | None:
     """
     if specs and all(spec == specs[0] for spec in specs) and specs[0][0] == "strong":
         # One dtype, covered or not (datetime64): itself.
-        return specs[0][1]
+        return _library_fullname(specs[0][1])
     operands: list[str | type] = []
     for kind, name in specs:
         operand = _rule_name(name) if kind == "strong" else _WEAK_TYPES.get(name)

@@ -1,0 +1,884 @@
+"""_jax.py — JAX calls through the solvers written for NumPy.
+
+`jax.numpy` keeps NumPy's names and arguments, and shaperules answers for
+JAX under NumPy's rule names (`shaperules.library("jax")`). So a JAX call
+is solved by the hook of the NumPy function of the same name, run in JAX
+mode (`_library`): the rules and the element types are JAX's, and
+`numty.jax.Array` reads as an array.
+
+What a solver returns is written for NumPy: `numpy.ndarray`, or a numpy
+scalar where every axis is reduced. `as_jax` turns that into what JAX
+returns: `numty.jax.Array`, of no axes for the scalar, with each 64-bit
+element type made as JAX makes it.
+
+Only the names listed here are solved. Every other `jax.numpy` function
+keeps the type of JAX's stubs, `jax.Array`, which says nothing and so
+reports nothing.
+
+Top-level imports go to earlier layers only (order in
+tests/test_layout.py, _LAYERS).
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, cast
+
+from mypy.nodes import (
+    ARG_POS, CallExpr, Decorator, Import, ImportAll, ImportBase, ImportFrom, ListExpr, MemberExpr, NameExpr, RefExpr,
+    StrExpr, TypeInfo,
+)
+from mypy.plugin import AttributeContext, FunctionContext, MethodContext
+from mypy.types import (
+    AnyType, CallableType, Instance, TupleType, Type, TypeOfAny, UnionType, UnpackType, get_proper_type,
+)
+
+from ._dtypes import _UFUNC_NAMES, _library_fullname
+from ._broadcast import _ufunc_types
+from ._errors import NUMTY_SHAPE, _swallowed
+from ._library import (
+    JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, NDARRAY_FULLNAME, both_arrays_mode, jax_mode, jax_x64, numpy_mode,
+)
+from ._reshape import _construct_dtype, _dtype_fullname, _dtype_kind_size, _formal_pair, _is_numpy_scalar
+from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _parts_or_unpack
+
+JAX_NUMPY = "jax.numpy."
+JAX_MODULE = "numty.jax"
+# Attributes are named after the class that declares them, methods after
+# the class of the receiver.
+JAX_METHOD = JAX_BASE_FULLNAME + "."
+JAX_CARRIER_METHOD = JAX_ARRAY_FULLNAME + "."
+
+# The heads of numty.jax, by the numpy scalar that names their dtype.
+JAX_HEAD_DTYPES = {
+    "numty.jax.F64": "numpy.float64",
+    "numty.jax.F32": "numpy.float32",
+    "numty.jax.F16": "numpy.float16",
+    "numty.jax.I64": "numpy.int64",
+    "numty.jax.I32": "numpy.int32",
+    "numty.jax.I16": "numpy.int16",
+    "numty.jax.I8": "numpy.int8",
+    "numty.jax.U8": "numpy.uint8",
+    "numty.jax.U16": "numpy.uint16",
+    "numty.jax.U32": "numpy.uint32",
+    "numty.jax.U64": "numpy.uint64",
+    "numty.jax.Bool": "numpy.bool",
+    "numty.jax.Floating": "numpy.floating",
+    "numty.jax.Integer": "numpy.integer",
+}
+
+# The ufuncs `jax.numpy` has, as functions or as ufunc objects. The ones
+# with two results (`divmod`, `frexp`, `modf`) keep the stubs' tuple.
+JAX_UFUNC_FUNCTIONS = frozenset(
+    (_UFUNC_NAMES | {"matmul", "vecdot", "matvec", "vecmat"}) - {"divmod", "frexp", "modf", "isnat"}
+)
+# `jnp.add`, `jnp.multiply` and the other ufunc objects of JAX's stubs.
+JAX_UFUNC_CALLS = frozenset({"jax.numpy.BinaryUfunc.__call__", "jax.numpy.ufunc.__call__"})
+# The `jax.numpy` functions solved by the hook of the NumPy function of
+# the same name. Each is held against JAX itself by tests/test_jax.py.
+JAX_FUNCTIONS = frozenset({
+    # Constructors.
+    "zeros", "ones", "empty", "full", "zeros_like", "ones_like", "empty_like", "full_like",
+    "eye", "identity", "arange", "linspace", "logspace", "geomspace", "asarray", "array", "tri", "copy",
+    "vander", "diagflat", "indices", "meshgrid",
+    # Shape manipulation.
+    "reshape", "ravel", "transpose", "swapaxes", "moveaxis", "rollaxis", "squeeze", "expand_dims",
+    "broadcast_to", "broadcast_arrays", "flip", "fliplr", "flipud", "roll", "rot90", "tile", "repeat", "pad",
+    "atleast_1d", "atleast_2d", "atleast_3d", "matrix_transpose", "permute_dims",
+    # Joins and splits.
+    "concatenate", "concat", "stack", "vstack", "hstack", "dstack", "column_stack", "block", "unstack",
+    "split", "array_split", "hsplit", "vsplit", "dsplit", "delete",
+    # Products.
+    "dot", "inner", "outer", "tensordot", "einsum", "kron", "vdot", "cross", "convolve", "correlate",
+    # Reductions and running totals.
+    "sum", "prod", "mean", "std", "var", "max", "min", "amax", "amin", "ptp", "all", "any",
+    "argmax", "argmin", "argsort", "sort", "cumsum", "cumprod", "cumulative_sum", "cumulative_prod",
+    "average", "median",
+    "nansum", "nanprod", "nanmean", "nanstd", "nanvar", "nanmax", "nanmin", "nanargmax", "nanargmin",
+    "nancumsum", "nancumprod", "nanmedian",
+    "count_nonzero", "diff", "ediff1d", "trace", "gradient", "trapezoid", "cov", "corrcoef",
+    # Elementwise functions that are not ufuncs.
+    "where", "clip", "round", "around", "real", "imag", "angle", "isclose", "sinc", "i0", "nan_to_num",
+    "isneginf", "isposinf", "unwrap",
+    # Indexing and searching.
+    "take", "take_along_axis", "diag", "diagonal", "tril", "triu", "searchsorted", "nonzero", "argwhere",
+    "flatnonzero", "isin", "digitize", "bincount", "unique", "lexsort", "ravel_multi_index", "unravel_index",
+    "diag_indices", "tril_indices", "triu_indices", "interp", "select", "extract", "compress", "choose",
+})
+
+# jnp.linalg and jnp.fft, by the numpy function of the same name.
+JAX_LINALG = frozenset({
+    "cholesky", "cond", "cross", "det", "diagonal", "eig", "eigh", "eigvals", "eigvalsh", "inv", "lstsq",
+    "matmul", "matrix_norm", "matrix_power", "matrix_rank", "multi_dot", "norm", "outer", "pinv", "qr",
+    "slogdet", "solve", "svd", "svdvals", "tensordot", "tensorinv", "tensorsolve", "trace", "vector_norm",
+})
+JAX_FFT = frozenset({
+    "fft", "fft2", "fftn", "ifft", "ifft2", "ifftn", "irfft", "irfft2", "irfftn", "rfft", "rfft2", "rfftn",
+    "fftfreq", "rfftfreq", "fftshift", "ifftshift",
+})
+# jax.random: the samplers that take `(key, shape, dtype)` and return
+# floats of that shape. Solved as `zeros(shape, dtype)`.
+JAX_RANDOM_MODULE = "jax._src.random.core."
+JAX_RANDOM = frozenset({"normal", "uniform", "cauchy", "exponential", "gumbel", "laplace", "logistic"})
+# jax.nn: the activations that return a float array as they got it, same
+# shape and same dtype. An integer or bool array some refuse and some
+# make float, so only a float array is answered for.
+JAX_NN_MODULE = "jax.nn."
+JAX_NN = frozenset({
+    "relu", "relu6", "sigmoid", "softplus", "silu", "swish", "mish", "log_sigmoid", "selu", "gelu", "elu", "celu",
+    "leaky_relu", "soft_sign", "hard_sigmoid", "hard_silu", "hard_swish", "hard_tanh", "sparse_plus", "softmax",
+    "log_softmax", "squareplus",
+})
+# The module JAX defines each in, the names it may hold, and numpy's module.
+JAX_SUBMODULES = (
+    ("jax._src.numpy.linalg.", JAX_LINALG, "numpy.linalg."),
+    ("jax._src.numpy.fft.", JAX_FFT, "numpy.fft."),
+)
+
+# Methods of `jax.Array` solved by the `numpy.ndarray` method of the same name.
+JAX_METHODS = frozenset({
+    "__add__", "__radd__", "__sub__", "__rsub__", "__mul__", "__rmul__", "__truediv__", "__rtruediv__",
+    "__floordiv__", "__rfloordiv__", "__mod__", "__rmod__", "__pow__", "__rpow__",
+    "__matmul__", "__rmatmul__", "__and__", "__rand__", "__or__", "__ror__", "__xor__", "__rxor__",
+    "__lshift__", "__rlshift__", "__rshift__", "__rrshift__",
+    "__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
+    "__getitem__", "__iter__", "__divmod__", "__rdivmod__",
+    "reshape", "ravel", "flatten", "transpose", "swapaxes", "squeeze", "astype", "repeat",
+    "sum", "prod", "mean", "std", "var", "max", "min", "all", "any", "argmax", "argmin",
+    "argsort", "sort", "cumsum", "cumprod", "dot", "clip", "round", "take", "diagonal", "trace",
+    "searchsorted", "nonzero", "compress", "choose",
+})
+
+# Attributes of `jax.Array`, by the numpy attribute whose hook reads them.
+JAX_ATTRIBUTES = {
+    "shape": "numpy.ndarray.shape",
+    "size": "numpy.ndarray.size",
+    "ndim": "numpy.ndarray.ndim",
+    "T": "numpy._ArrayOrScalarCommon.T",
+    "mT": "numpy.ndarray.mT",
+}
+
+# Methods and attributes JAX's stubs type as `Self` whose result does
+# have the receiver's shape and dtype.
+_SELF_KEEPS = frozenset({"conj", "conjugate", "copy", "block_until_ready", "to_device", "addressable_data"})
+# `Self` in the stubs, and the receiver's shape and dtype unless its
+# dtype is of this kind: `z.real` and `z.imag` of complex64 are float32,
+# and JAX refuses to round a bool array.
+_SELF_KEEPS_UNLESS = {"real": "c", "imag": "c", "round": "b"}
+_SELF_KEEPS_REAL = frozenset({"real", "imag"})
+
+
+def imports_jax(node: ImportBase) -> bool:
+    """Whether an import statement names JAX."""
+    if isinstance(node, Import):
+        return any(name == "jax" or name.startswith("jax.") for name, _ in node.ids)
+    if isinstance(node, (ImportFrom, ImportAll)):
+        return node.relative == 0 and (node.id == "jax" or node.id.startswith("jax."))
+    return False
+
+
+def _carrier(api: Any, shape: Type, dtype: Type) -> Instance | None:
+    """`numty.jax.Array[shape, dtype]`, None when the module is not in the build.
+
+    Read from the module table: `numty` does not import its `jax`
+    submodule, so the checker's lookup by dotted name does not find it.
+    """
+    modules = getattr(api, "modules", None)
+    module = modules.get(JAX_MODULE) if modules is not None else None
+    sym = module.names.get("Array") if module is not None else None
+    info = sym.node if sym is not None else None
+    if not isinstance(info, TypeInfo):
+        return None
+    return Instance(info, [shape, dtype])
+
+
+def unknown_array(api: Any) -> Instance | None:
+    """`numty.jax.Array[Any, Any]`: a JAX array of which nothing is known."""
+    return _carrier(api, AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form))
+
+
+def widened(api: Any, tp: Type, *, erase: bool = False) -> Type:
+    """`tp` with each plain `jax.Array` made `numty.jax.Array[Any, Any]`.
+
+    JAX's stubs return `jax.Array`. `numty.jax.Array` is a subclass, so
+    mypy refuses the plain array where a head is declared: `return
+    jnp.unique(x)` in a function declared `-> F32[N]`. An array nothing
+    is known of must fit every head, as `ndarray[Any, Any]` fits every
+    ndarray. With `erase`, a `numty.jax.Array` loses what it says too.
+    """
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance):
+        fullname = proper.type.fullname
+        if fullname == JAX_BASE_FULLNAME or (erase and fullname == JAX_ARRAY_FULLNAME):
+            made = unknown_array(api)
+            return tp if made is None else made
+        if proper.args and fullname != JAX_ARRAY_FULLNAME:
+            args = [widened(api, arg, erase=erase) for arg in proper.args]
+            if any(new is not old for new, old in zip(args, proper.args)):
+                return proper.copy_modified(args=args)
+        return tp
+    if isinstance(proper, TupleType):
+        items = [widened(api, item, erase=erase) for item in proper.items]
+        if any(new is not old for new, old in zip(items, proper.items)):
+            return proper.copy_modified(items=items)
+        return tp
+    if isinstance(proper, UnionType):
+        items = [widened(api, item, erase=erase) for item in proper.items]
+        if any(new is not old for new, old in zip(items, proper.items)):
+            return UnionType.make_union(items, proper.line, proper.column)
+    return tp
+
+
+def widen_hook(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
+    """The hook of a JAX name no solver answers: the stubs' type, with `jax.Array` made to fit a head."""
+    return widened(ctx.api, _default(ctx))
+
+
+def _jax_dtype(ctx: FunctionContext | MethodContext | AttributeContext, dtype: Type) -> Type:
+    """A dtype as JAX makes it: `dtype[float64]` is `dtype[float32]` in the 32-bit mode."""
+    name = _dtype_fullname(dtype)
+    if name is None:
+        return dtype
+    made = _library_fullname(name)
+    if made == name:
+        return dtype
+    # Only the context's `api` is read, which an attribute's context has too.
+    built = _construct_dtype(cast("FunctionContext", ctx), made)
+    return dtype if built is None else built
+
+
+def as_jax(ctx: FunctionContext | MethodContext | AttributeContext, tp: Type) -> Type:
+    """A solver's answer as JAX returns it.
+
+    `numpy.ndarray[S, D]` is `numty.jax.Array[S, D]`, a numpy scalar is
+    an array of no axes (JAX has no scalar types), and each element type
+    is the one JAX makes. Tuples, unions and the arguments of a generic
+    (`list[ndarray]` from a split) are read through. Call it in JAX
+    mode.
+    """
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance):
+        fullname = proper.type.fullname
+        if fullname in (NDARRAY_FULLNAME, JAX_ARRAY_FULLNAME) and len(proper.args) == 2:
+            dtype = _jax_dtype(ctx, proper.args[1])
+            if fullname == JAX_ARRAY_FULLNAME and dtype is proper.args[1]:
+                return tp
+            made = _carrier(ctx.api, proper.args[0], dtype)
+            return tp if made is None else made
+        if _is_numpy_scalar(proper):
+            if _dtype_kind_size(_scalar_dtype(ctx, proper)) is None:
+                # A scalar of no one element type (`np.floating[Any]`): an
+                # array of no axes whose dtype is not known.
+                dtype = AnyType(TypeOfAny.special_form)
+            else:
+                dtype = _jax_dtype(ctx, _scalar_dtype(ctx, proper))
+            empty = TupleType([], ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]))
+            made = _carrier(ctx.api, empty, dtype)
+            return tp if made is None else made
+        if proper.args and fullname != JAX_BASE_FULLNAME:
+            args = [as_jax(ctx, arg) for arg in proper.args]
+            if any(new is not old for new, old in zip(args, proper.args)):
+                return proper.copy_modified(args=args)
+        return tp
+    if isinstance(proper, TupleType):
+        items = [as_jax(ctx, item) for item in proper.items]
+        if any(new is not old for new, old in zip(items, proper.items)):
+            return proper.copy_modified(items=items)
+        return tp
+    if isinstance(proper, UnionType):
+        items = [as_jax(ctx, item) for item in proper.items]
+        if any(new is not old for new, old in zip(items, proper.items)):
+            return UnionType.make_union(items, proper.line, proper.column)
+        return tp
+    return tp
+
+
+def _scalar_dtype(ctx: FunctionContext | MethodContext | AttributeContext, scalar: Instance) -> Type:
+    return ctx.api.named_generic_type(DTYPE_FULLNAME, [scalar])
+
+
+def _default(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
+    return ctx.default_attr_type if isinstance(ctx, AttributeContext) else ctx.default_return_type
+
+
+def jax_hook(
+    hook: Callable[..., Type] | None,
+    *,
+    name: str = "",
+    bail: Callable[..., Type] | None = None,
+) -> Callable[..., Type] | None:
+    """A NumPy hook, answering for JAX: run in JAX mode, its answer made JAX's.
+
+    Args:
+        hook: The NumPy hook.
+        name: The JAX function or method, for the calls JAX takes
+            otherwise than NumPy (`_JAX_GUARDS`).
+        bail: What answers where the hook has no answer, in place of the
+            stubs' type: a member the stubs type as `Self` must not keep
+            the receiver's shape when the solver could not say.
+    """
+    if bail is None:
+        bail = widen_hook
+    if hook is None:
+        return bail
+    guard = _JAX_GUARDS.get(name)
+
+    def solved(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
+        LIB.loaded = True
+        default = _default(ctx)
+        with jax_mode():
+            try:
+                if guard is not None and not isinstance(ctx, AttributeContext) and guard(ctx):
+                    result = default
+                else:
+                    result = hook(ctx)
+                if result is default:
+                    return bail(ctx)
+                return widened(ctx.api, as_jax(ctx, result))
+            except Exception:
+                _swallowed(ctx, "jax_hook")
+                return bail(ctx)
+
+    return solved
+
+
+def _receiver_and_args(ctx: FunctionContext | MethodContext) -> list[Type]:
+    types = [tp for group in ctx.arg_types for tp in group]
+    return [ctx.type, *types] if isinstance(ctx, MethodContext) else types
+
+
+def _first_array(ctx: FunctionContext | MethodContext) -> tuple[list[int | Type], Type] | None:
+    types = _receiver_and_args(ctx)
+    return _parts_or_unpack(types[0]) if types else None
+
+
+def _guard_round(ctx: FunctionContext | MethodContext) -> bool:
+    """JAX refuses to round a bool array, where NumPy answers float16."""
+    parts = _first_array(ctx)
+    kind = None if parts is None else _dtype_kind_size(parts[1])
+    return kind is None or kind[0] == "b"
+
+
+def _guard_no_axes(ctx: FunctionContext | MethodContext) -> bool:
+    """JAX refuses an axis of an array with no axes, where NumPy takes axis 0 and -1."""
+    parts = _first_array(ctx)
+    return parts is not None and not parts[0] and _formal_pair(ctx, "axis") is not None
+
+
+def _guard_getitem(ctx: FunctionContext | MethodContext) -> bool:
+    """`x[[0, 2]]`: JAX refuses a list as the whole key, where NumPy reads an array of positions."""
+    exprs = [expr for group in ctx.args for expr in group]
+    if len(exprs) == 1 and isinstance(exprs[0], ListExpr):
+        ctx.api.fail(
+            "JAX does not take a list as an index: write a tuple or an array (x[jnp.array([0, 2])])",
+            ctx.context,
+            code=NUMTY_SHAPE,
+        )
+        return True
+    return False
+
+
+def _guard_complex(ctx: FunctionContext | MethodContext) -> bool:
+    """`clip` and `divmod`: JAX refuses a complex operand of either."""
+    for tp in _receiver_and_args(ctx):
+        parts = _parts_or_unpack(tp)
+        kind = _dtype_kind_size(parts[1]) if parts is not None else None
+        proper = get_proper_type(tp)
+        if kind is not None and kind[0] == "c":
+            return True
+        if isinstance(proper, Instance) and proper.type.fullname == "builtins.complex":
+            return True
+    return False
+
+
+def _positional_ranks(ctx: FunctionContext | MethodContext) -> list[int | None]:
+    """The number of axes of each positional argument, None where it is not known."""
+    ranks: list[int | None] = []
+    for types, kinds in zip(ctx.arg_types, ctx.arg_kinds):
+        for tp, kind in zip(types, kinds):
+            if kind != ARG_POS:
+                continue
+            parts = _parts_or_unpack(tp)
+            variadic = parts is None or any(isinstance(dim, UnpackType) for dim in parts[0])
+            ranks.append(None if parts is None or variadic else len(parts[0]))
+    return ranks
+
+
+def _guard_matrix(ctx: FunctionContext | MethodContext) -> bool:
+    """`tril`, `triu`: JAX wants two axes or more, where NumPy makes a vector a matrix."""
+    ranks = _positional_ranks(ctx)
+    return not ranks or ranks[0] is None or ranks[0] < 2
+
+
+def _guard_vectors(ctx: FunctionContext | MethodContext) -> bool:
+    """`meshgrid`, `convolve`, `correlate`: JAX wants each array to have one axis."""
+    return any(rank != 1 for rank in _positional_ranks(ctx))
+
+
+def _array_kinds(ctx: FunctionContext | MethodContext) -> list[tuple[str, int] | None]:
+    """The dtype kind and size of each array among the receiver and the arguments."""
+    found = [_parts_or_unpack(tp) for tp in _receiver_and_args(ctx)]
+    return [_dtype_kind_size(parts[1]) for parts in found if parts is not None]
+
+
+def _guard_convolve(ctx: FunctionContext | MethodContext) -> bool:
+    """`convolve`, `correlate`: one axis each, and JAX makes integer arrays its default float."""
+    if _guard_vectors(ctx):
+        return True
+    return not any(kind is not None and kind[0] in "fc" for kind in _array_kinds(ctx))
+
+
+def _guard_cross(ctx: FunctionContext | MethodContext) -> bool:
+    """`cross` of bool arrays: JAX refuses the subtraction in it."""
+    kinds = _array_kinds(ctx)
+    return bool(kinds) and all(kind is None or kind[0] == "b" for kind in kinds)
+
+
+def _guard_fft(ctx: FunctionContext | MethodContext) -> bool:
+    """JAX transforms an array of no axes as it is, and refuses float16.
+
+    With 64-bit types on, it makes an integer array complex64 where
+    NumPy makes it complex128.
+    """
+    parts = _first_array(ctx)
+    if parts is None or not parts[0]:
+        return True
+    kind = _dtype_kind_size(parts[1])
+    return kind is None or kind == ("f", 2) or (jax_x64() and kind[0] not in "fc")
+
+
+def _guard_float_result(ctx: FunctionContext | MethodContext) -> bool:
+    """`linalg.norm`, `inv`, `det`: the element types JAX answers otherwise than NumPy.
+
+    With 64-bit types on, JAX makes an integer array float32 or float64
+    by its width, where NumPy makes it float64.
+    """
+    kinds = _array_kinds(ctx)
+    if any(kind is None or kind == ("f", 2) for kind in kinds):
+        # float16: JAX takes it in `det` and refuses it in `svd`, NumPy refuses it in both.
+        return True
+    return jax_x64() and any(kind is not None and kind[0] not in "fc" for kind in kinds)
+
+
+def _guard_wide_integers(ctx: FunctionContext | MethodContext) -> bool:
+    """`angle`, `gradient` of an integer array with 64-bit types on.
+
+    JAX makes `angle` of any integer float64 and `gradient` of one below
+    64 bits float32; NumPy goes by the integer's width in the first and
+    answers float64 in the second.
+    """
+    return jax_x64() and any(kind is None or kind[0] not in "fc" for kind in _array_kinds(ctx))
+
+
+def _guard_arange(ctx: FunctionContext | MethodContext) -> bool:
+    """`arange(n, dtype=bool)`: JAX refuses it, NumPy counts in bools."""
+    pair = _formal_pair(ctx, "dtype")
+    expr = None if pair is None else pair[1]
+    return isinstance(expr, RefExpr) and expr.fullname in (
+        "builtins.bool", "numpy.bool", "numpy.bool_", "jax.numpy.bool_", "jax.numpy.bool",
+    )
+
+
+def _guard_covariance(ctx: FunctionContext | MethodContext) -> bool:
+    """`cov`, `corrcoef`: JAX keeps float16, and float32 with 64-bit types on, where NumPy widens both."""
+    kinds = _array_kinds(ctx)
+    if jax_x64():
+        return any(kind != ("f", 8) for kind in kinds)
+    return any(kind is None or kind == ("f", 2) for kind in kinds)
+
+
+def _guard_positions(ctx: FunctionContext | MethodContext) -> bool:
+    """`searchsorted`, `digitize`: JAX answers int32 positions with 64-bit types on too."""
+    return jax_x64()
+
+
+def _guard_scalar(ctx: FunctionContext | MethodContext) -> bool:
+    """`sort`, `argsort`: JAX refuses an array of no axes, where NumPy sorts its one element."""
+    parts = _first_array(ctx)
+    return parts is None or not parts[0]
+
+
+def _guard_inverse_real(ctx: FunctionContext | MethodContext) -> bool:
+    """`irfft` of one point along an axis: JAX returns no points, NumPy refuses."""
+    parts = _first_array(ctx)
+    return _guard_fft(ctx) or parts is None or any(dim == 1 for dim in parts[0])
+
+
+def _guard_power(ctx: FunctionContext | MethodContext) -> bool:
+    """A bool array in a power: JAX answers its default integer, NumPy int8."""
+    return any(kind is None or kind[0] == "b" for kind in _array_kinds(ctx))
+
+
+def _guard_einsum(ctx: FunctionContext | MethodContext) -> bool:
+    """A label repeated in one operand (`'ii'`): JAX broadcasts the two axes, NumPy wants them equal."""
+    exprs = [expr for group in ctx.args for expr in group]
+    if not exprs or not isinstance(exprs[0], StrExpr):
+        return True
+    operands = exprs[0].value.partition("->")[0].split(",")
+    return any(len(set(letters)) != len(letters) for letters in (
+        [ch for ch in operand if ch.isalpha()] for operand in operands
+    ))
+
+
+# Calls JAX takes otherwise than NumPy and no rule of shaperules decides:
+# True keeps the solver's answer for NumPy out. Each runs before the
+# solver, so it reports nothing either.
+_JAX_GUARDS: dict[str, Callable[[Any], bool]] = {
+    "round": _guard_round,
+    "around": _guard_round,
+    "take": _guard_no_axes,
+    "cumsum": _guard_no_axes,
+    "cumprod": _guard_no_axes,
+    "nancumsum": _guard_no_axes,
+    "nancumprod": _guard_no_axes,
+    "__getitem__": _guard_getitem,
+    "clip": _guard_complex,
+    "divmod": _guard_complex,
+    "__divmod__": _guard_complex,
+    "__rdivmod__": _guard_complex,
+    "tril": _guard_matrix,
+    "triu": _guard_matrix,
+    "meshgrid": _guard_vectors,
+    "convolve": _guard_convolve,
+    "correlate": _guard_convolve,
+    "cross": _guard_cross,
+    "angle": _guard_wide_integers,
+    "gradient": _guard_wide_integers,
+    "einsum": _guard_einsum,
+    "argmax": _guard_complex,
+    "argmin": _guard_complex,
+    "nanargmax": _guard_complex,
+    "nanargmin": _guard_complex,
+    "sort": _guard_scalar,
+    "argsort": _guard_scalar,
+    "arange": _guard_arange,
+    "searchsorted": _guard_positions,
+    "digitize": _guard_positions,
+    "cov": _guard_covariance,
+    "corrcoef": _guard_covariance,
+    "power": _guard_power,
+    "pow": _guard_power,
+    "float_power": _guard_power,
+    "__pow__": _guard_power,
+    "__rpow__": _guard_power,
+    **{name: _guard_fft for name in JAX_FFT - {"fftfreq", "rfftfreq"}},
+    **{name: _guard_inverse_real for name in ("irfft", "irfft2", "irfftn")},
+    **{name: _guard_float_result for name in JAX_LINALG - {
+        "cross", "diagonal", "matmul", "matrix_power", "multi_dot", "outer", "tensordot", "trace",
+    }},
+}
+
+# The ufunc each unary operator of an array is.
+JAX_UNARY_OPERATORS = {"__neg__": "negative", "__pos__": "positive", "__abs__": "absolute", "__invert__": "invert"}
+
+
+def unary_operator_hook(name: str) -> Callable[..., Type]:
+    """`-x`, `+x`, `abs(x)`, `~x`: the ufunc's answer for the receiver.
+
+    JAX's stubs type them as `Self`, which is the wrong dtype for
+    `abs` of a complex array and no error for `~` of a float one.
+    """
+    ufunc = JAX_UNARY_OPERATORS[name]
+
+    def solve(ctx: MethodContext) -> Type:
+        return _ufunc_types(ctx, ufunc, ctx.type)
+
+    hook = jax_hook(solve, bail=self_typed_hook("view"))
+    assert hook is not None
+    return hook
+
+
+def numpy_hook(hook: Callable[..., Type] | None) -> Callable[..., Type] | None:
+    """A NumPy hook, kept NumPy's when a JAX hook is checking one of its arguments."""
+    if hook is None:
+        return None
+
+    def solved(ctx: Any) -> Any:
+        if not (LIB.jax or LIB.carriers):
+            return hook(ctx)
+        with numpy_mode():
+            return hook(ctx)
+
+    return solved
+
+
+def user_hook(hook: Callable[..., Any] | None) -> Callable[..., Any] | None:
+    """A hook for a user's own function: `numty.jax.Array` binds sizes as `ndarray` does."""
+    if hook is None:
+        return None
+
+    def solved(ctx: Any) -> Any:
+        if not LIB.loaded:
+            return hook(ctx)
+        with both_arrays_mode():
+            return hook(ctx)
+
+    return solved
+
+
+def _mentions_carrier(tp: Type) -> bool:
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance):
+        return proper.type.fullname == JAX_ARRAY_FULLNAME or proper.type.has_base(JAX_BASE_FULLNAME)
+    if isinstance(proper, UnionType):
+        return any(_mentions_carrier(item) for item in proper.items)
+    return False
+
+
+def _abs_hook(ctx: FunctionContext) -> Type:
+    """`abs(x)`: what `jnp.absolute` answers, float32 for a complex64 array."""
+    if not ctx.arg_types or len(ctx.arg_types[0]) != 1:
+        return ctx.default_return_type
+    return _ufunc_types(ctx, "absolute", ctx.arg_types[0][0])
+
+
+def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[..., Type] | None:
+    """A hook of `len`, `list`, `iter`: JAX's when an argument is a JAX array.
+
+    `abs` has no hook for NumPy, whose stubs answer it. For a JAX array
+    the stubs answer the array's own type, so it is solved here.
+    """
+    numpy = hook
+    if hook is None:
+        if name != "abs":
+            return None
+        hook = _abs_hook
+    as_jax_hook = jax_hook(hook, name=name, bail=lambda ctx: widened(ctx.api, ctx.default_return_type, erase=True))
+    assert as_jax_hook is not None
+
+    def solved(ctx: FunctionContext) -> Type:
+        if LIB.loaded and any(_mentions_carrier(tp) for group in ctx.arg_types for tp in group):
+            return as_jax_hook(ctx)
+        return ctx.default_return_type if numpy is None else numpy(ctx)
+
+    return solved
+
+
+def self_typed_hook(name: str) -> Callable[..., Type] | None:
+    """The hook for a member of `jax.Array` no solver reads.
+
+    JAX's stubs type many members as `Self`. On `numty.jax.Array` that
+    says the result has the receiver's shape and dtype, which is true of
+    `-x` and `x.copy()` and false of `x.view(...)` or a member a later
+    JAX adds. So a member not known to keep both gets
+    `numty.jax.Array[Any, Any]` in place of `Self`.
+    """
+    if name in _SELF_KEEPS:
+        return None
+
+    def erase(ctx: MethodContext | AttributeContext) -> Type:
+        default = _default(ctx)
+        refused = _SELF_KEEPS_UNLESS.get(name)
+        if refused is not None:
+            receiver = get_proper_type(ctx.type)
+            if isinstance(receiver, Instance) and len(receiver.args) == 2:
+                kind = _dtype_kind_size(receiver.args[1])
+                if kind is not None and kind[0] != refused:
+                    return default
+        return widened(ctx.api, default, erase=True)
+
+    return erase
+
+
+def callee_name(ctx: MethodContext) -> str | None:
+    """The name a ufunc object was called by: `add` for `jnp.add(a, b)`."""
+    call = ctx.context
+    if not isinstance(call, CallExpr):
+        return None
+    callee = call.callee
+    name = callee.name if isinstance(callee, (MemberExpr, NameExpr)) else None
+    fullname = getattr(callee, "fullname", None)
+    if fullname and fullname.startswith(JAX_NUMPY):
+        name = fullname[len(JAX_NUMPY):]
+    return name if name in JAX_UFUNC_FUNCTIONS else None
+
+
+# What a function `jax.jit` wrapped is: a call of it goes to `__call__`
+# of one of these, typed `(*args, **kwargs) -> Any`.
+JAX_JIT_CALLS = frozenset({"jax._src.pjit.JitWrapped.__call__", "jax._src.stages.Wrapped.__call__"})
+
+
+def random_hook(zeros: Callable[..., Type] | None) -> Callable[..., Type] | None:
+    """`jax.random.normal(key, shape, dtype)`: an array of `shape`, as `zeros(shape, dtype)` builds."""
+    if zeros is None:
+        return None
+
+    def solve(ctx: FunctionContext) -> Type:
+        names = list(ctx.callee_arg_names)
+        keep = [names.index(name) for name in ("shape", "dtype") if name in names]
+        if not keep or names[keep[0]] != "shape" or not ctx.arg_types[keep[0]]:
+            return ctx.default_return_type
+        built = zeros(ctx._replace(
+            arg_types=[ctx.arg_types[i] for i in keep],
+            arg_kinds=[ctx.arg_kinds[i] for i in keep],
+            arg_names=[ctx.arg_names[i] for i in keep],
+            args=[ctx.args[i] for i in keep],
+            callee_arg_names=[names[i] for i in keep],
+        ))
+        parts = _parts_or_unpack(built)
+        kind = None if parts is None else _dtype_kind_size(parts[1])
+        # A sampler refuses a dtype that is not a float.
+        return built if kind is not None and kind[0] == "f" else ctx.default_return_type
+
+    return solve
+
+
+def activation_hook(ctx: FunctionContext) -> Type:
+    """`jax.nn.relu(x)`: a float array of one axis or more comes back with its shape and dtype."""
+    if not ctx.arg_types or len(ctx.arg_types[0]) != 1:
+        return ctx.default_return_type
+    parts = _parts_or_unpack(ctx.arg_types[0][0])
+    kind = None if parts is None else _dtype_kind_size(parts[1])
+    if parts is None or not parts[0] or kind is None or kind[0] != "f":
+        return ctx.default_return_type
+    return ctx.arg_types[0][0]
+
+
+def _jitted(ctx: MethodContext) -> tuple[CallExpr, str, CallableType] | None:
+    """The call, name and written signature of the jitted function `ctx` calls."""
+    call = ctx.context
+    if not isinstance(call, CallExpr) or not isinstance(call.callee, RefExpr):
+        return None
+    node = call.callee.node
+    if not isinstance(node, Decorator) or node.func.info:
+        return None
+    signature = get_proper_type(node.func.type)
+    if not isinstance(signature, CallableType) or not node.func.fullname:
+        return None
+    return call, node.func.fullname, signature
+
+
+def jit_call_hook(ctx: MethodContext) -> Type:
+    """A call of a function under `@jax.jit`: checked as a call of the function itself.
+
+    `jit` returns an object whose call takes anything and returns `Any`,
+    so the arguments go unchecked and the shape is lost: of the user's
+    own functions, and of JAX's (`jnp.linalg.solve`, `inv`, `norm`).
+    `jit` changes neither what a function takes nor what it returns, so
+    the call is checked against the signature as written, hooks included.
+    """
+    found = _jitted(ctx)
+    checker = getattr(ctx.api, "expr_checker", None)
+    if found is None or checker is None:
+        return widen_hook(ctx)
+    call, fullname, signature = found
+    try:
+        callee = checker.transform_callee_type(fullname, signature, call.args, call.arg_kinds, call, call.arg_names)
+        return checker.check_call(
+            callee, call.args, call.arg_kinds, call, call.arg_names, callable_name=fullname
+        )[0]
+    except Exception:
+        _swallowed(ctx, "jit_call_hook")
+        return ctx.default_return_type
+
+
+class JaxRouter:
+    """Which solver answers each JAX name.
+
+    _hooks owns dispatch, and its lookups come in here as arguments:
+    this layer is below it.
+
+    Args:
+        numpy_fullname: The name mypy reports for a public numpy name.
+        function_hook: The hook of a numpy function, by that name.
+        method_hook: The hook of an ndarray method.
+        attribute_hook: The hook of an ndarray attribute.
+        ufunc_hook: The hook of the ufunc of a short name (`add`).
+    """
+
+    def __init__(
+        self,
+        *,
+        numpy_fullname: Callable[[str], str | None],
+        function_hook: Callable[[str], Callable[..., Type] | None],
+        method_hook: Callable[[str], Callable[..., Type] | None],
+        attribute_hook: Callable[[str], Callable[..., Type] | None],
+        ufunc_hook: Callable[[str], Callable[..., Type] | None],
+    ) -> None:
+        self._numpy_fullname = numpy_fullname
+        self._function_hook = function_hook
+        self._method_hook = method_hook
+        self._attribute_hook = attribute_hook
+        self._ufunc_hook = ufunc_hook
+
+    def _named(self, numpy_name: str, short: str) -> Callable[..., Type] | None:
+        canonical = self._numpy_fullname(numpy_name)
+        return None if canonical is None else jax_hook(self._function_hook(canonical), name=short)
+
+    def _solver(self, fullname: str) -> Callable[..., Type] | None:
+        """The hook of the NumPy function a JAX function is named after."""
+        for prefix, names, numpy_prefix in JAX_SUBMODULES:
+            if fullname.startswith(prefix):
+                short = fullname[len(prefix):]
+                return self._named(numpy_prefix + short, short) if short in names else None
+        if fullname.startswith(JAX_RANDOM_MODULE):
+            if fullname[len(JAX_RANDOM_MODULE):] not in JAX_RANDOM:
+                return None
+            canonical = self._numpy_fullname("numpy.zeros")
+            return None if canonical is None else jax_hook(random_hook(self._function_hook(canonical)))
+        if fullname.startswith(JAX_NN_MODULE):
+            return jax_hook(activation_hook) if fullname[len(JAX_NN_MODULE):] in JAX_NN else None
+        if not fullname.startswith(JAX_NUMPY):
+            return None
+        short = fullname[len(JAX_NUMPY):]
+        if short in JAX_UFUNC_FUNCTIONS:
+            return jax_hook(self._ufunc_hook(short), name=short)
+        return self._named("numpy." + short, short) if short in JAX_FUNCTIONS else None
+
+    def function(self, fullname: str) -> Callable[..., Type] | None:
+        """The hook of a JAX function: a solver's, else the stubs' type made to fit a head."""
+        return self._solver(fullname) or widen_hook
+
+    def method(self, fullname: str) -> Callable[..., Type] | None:
+        """The hook of a method of a JAX class."""
+        if fullname in JAX_JIT_CALLS:
+            return jit_call_hook
+        if fullname in JAX_UFUNC_CALLS:
+            return self._ufunc_call
+        if not fullname.startswith(JAX_CARRIER_METHOD):
+            return widen_hook
+        short = fullname[len(JAX_CARRIER_METHOD):]
+        if short in JAX_UNARY_OPERATORS:
+            return unary_operator_hook(short)
+        if short in JAX_METHODS:
+            return jax_hook(self._method_hook("numpy.ndarray." + short), name=short, bail=self_typed_hook(short))
+        return self_typed_hook(short)
+
+    def _ufunc_call(self, ctx: MethodContext) -> Type:
+        """`jnp.add(a, b)`: a call of one of JAX's ufunc objects, named by the callee."""
+        name = callee_name(ctx)
+        hook = None if name is None else jax_hook(self._ufunc_hook(name), name=name)
+        return widen_hook(ctx) if hook is None else hook(ctx)
+
+    def attribute(self, fullname: str) -> Callable[..., Type] | None:
+        """The hook of an attribute `jax.Array` declares."""
+        if not fullname.startswith(JAX_METHOD):
+            return widen_hook
+        short = fullname[len(JAX_METHOD):]
+        twin = JAX_ATTRIBUTES.get(short)
+        if twin is not None:
+            return jax_hook(self._attribute_hook(twin), bail=self_typed_hook(short))
+        return self_typed_hook(short) if short in _SELF_KEEPS_REAL else widen_hook
+
+
+# The names a user writes the JAX array type by.
+JAX_ARRAY_NAMES = frozenset({JAX_BASE_FULLNAME, "jax.Array", "jax.numpy.ndarray"})
+
+
+def array_annotation_hook(ctx: Any) -> Type:
+    """`jax.Array` written in an annotation: `numty.jax.Array[Any, Any]`.
+
+    A function declared `-> jax.Array` returns an array of which nothing
+    is known. Read as the plain class, mypy refuses its result where a
+    head is declared, so code that already says `jax.Array` could not
+    call code that says `F32[N]`. Only in a file that imports JAX (the
+    file then depends on `numty.jax`, `get_additional_deps`), and not in
+    JAX's own modules, where `Array` is the class itself.
+    """
+    analyzer = ctx.api
+    semanal = getattr(analyzer, "api", None)
+    plain = analyzer.named_type(JAX_BASE_FULLNAME, [], ctx.context.line, ctx.context.column)
+    module = getattr(semanal, "cur_mod_id", "")
+    if ctx.type.args or module not in LIB.jax_files:
+        return plain
+    made = unknown_array(semanal)
+    return plain if made is None else made

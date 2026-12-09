@@ -99,3 +99,58 @@ needs two sizes equal.
 A found rule is evidence on the sizes tried, not a proof, so it checks
 numty's rules and does not replace them. It runs on the numpy under
 test, so both numpy versions in CI check it.
+
+## And against JAX
+
+`tests/jax_differential.py` is the same oracle for JAX. `jax.numpy`
+keeps NumPy's names, so each concrete expression the generator writes
+is also a JAX expression once `np.` is read as `jnp.`. Text JAX has no
+reading of (an `out=` argument, an in-place write, a NumPy-only module)
+is dropped. mypy+numty gives the type of the rest and JAX evaluates it.
+A run fails when
+
+- numty claims a shape or dtype JAX does not produce,
+- JAX rejects an expression that numty gave a fully concrete type with
+  no diagnostic, or
+- numty reports a shape error on an expression JAX accepts.
+
+The generator cannot write the calls only JAX has, so a fixed list
+(`library_cases`) covers them: the activations of `jax.nn` and the
+samplers of `jax.random` over eight dtypes and four shapes, the
+functions of `jnp.linalg` that JAX defines under `jax.jit`, and each
+call JAX takes otherwise than NumPy that an earlier run found (`abs` of
+a complex array, a power with a bool array, `argsort` of an array of no
+axes, a list as an index).
+
+JAX has two modes, and the oracle runs in both. `JAX_ENABLE_X64=1` turns
+the 64-bit types on for JAX and for the plugin alike; JAX reads it at
+import, so that mode runs in a process of its own.
+
+The latest long run (seeds 101-130 at 400 expressions each, JAX 0.12.1,
+NumPy 2.5.4, mypy 2.4.1, shaperules 0.14.0) compared 11,504 expressions
+in each mode and had **no disagreements**. In the 32-bit mode 7,077
+types matched JAX's, and of the 3,654 expressions JAX rejects 2,804 were
+reported before running. In the 64-bit mode 6,934 matched and 2,713
+were reported. For the rest (773 and 916 expressions JAX accepts) numty
+claimed no concrete type. The fixed list is 1,422 expressions, with no
+disagreements in either mode.
+
+The suite runs a small fixed-seed sample (`tests/test_jax.py`, skipped
+without JAX; CI installs it). For a longer hunt:
+
+```bash
+NUMTY_JAX_SEEDS=1-20 NUMTY_JAX_COUNT=400 uv run --with jax pytest tests/test_jax.py
+```
+
+```bash
+PYTHONPATH=. uv run --with jax python -m tests.jax_differential --seeds 1-20 --count 400
+```
+
+```bash
+JAX_ENABLE_X64=1 PYTHONPATH=. uv run --with jax python -m tests.jax_differential --seeds 1-20 --count 400
+```
+
+What it does not cover: named sizes (the symbolic mode of the NumPy
+oracle is not run for JAX; the solvers are the same code, and the JAX
+fixtures pin a few annotated functions), and the transformations
+(`jax.grad`, `jax.vmap`), whose results numty does not type.

@@ -13,6 +13,7 @@ from mypy.subtypes import is_same_type
 
 from collections.abc import Sequence
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BROADCAST, NUMTY_NAMES, _swallowed
 from ._rules import Doubt, Known, Refused, Run, Unknown, _run, _sr
 from ._types import (
@@ -59,7 +60,7 @@ def _array_dtype(tp: Type) -> Type | None:
         return None
     if not isinstance(proper, Instance):
         return None
-    if proper.type.fullname == NDARRAY_FULLNAME and len(proper.args) == 2:
+    if _is_array_class(proper.type.fullname) and len(proper.args) == 2:
         return proper.args[1]
     if proper.type.fullname == DTYPE_FULLNAME:
         return tp
@@ -558,7 +559,7 @@ def _whole_shape_var(tp: Type) -> tuple[TypeVarType, Type] | None:
     proper = get_proper_type(tp)
     if (
         not isinstance(proper, Instance)
-        or proper.type.fullname != NDARRAY_FULLNAME
+        or not _is_array_class(proper.type.fullname)
         or len(proper.args) != 2
     ):
         return None

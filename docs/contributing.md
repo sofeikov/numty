@@ -13,6 +13,13 @@ uvx ty@0.0.97 check numty/__init__.py demo.py  # the same 2 errors, none in numt
 uv run pytest                         # full suite: runtime, mypy- and ty-driven
 ```
 
+JAX is optional, as polars and numba are. The JAX tests skip without
+it, so run them with it installed:
+
+```sh
+uv run --with jax pytest tests/test_jax.py
+```
+
 The ty run ends in `Found 2 diagnostics`, both `invalid-argument-type`
 on `demo.py:30` and `demo.py:34`; `uvx pyright@1.1.408 --pythonpath
 .venv/bin/python numty/__init__.py demo.py` reports the same two (without
@@ -104,7 +111,14 @@ uv pip install --reinstall ../shaperules/dist/shaperules-*.whl
   shape-preserving `ident`, loose `matmul` fallback, familiar-style heads
   (`F64` and friends) with ready-made dims (`batch`, `features`, …)
   plus the PEP 561 `py.typed` marker.
+- [numty/jax.py](https://github.com/sofeikov/numty/tree/main/numty/jax.py) — `numty.jax`: the
+  array type `Array[shape, dtype]` and the heads for JAX. Importing it imports JAX; `import numty`
+  does not.
 - [numty_plugin](https://github.com/sofeikov/numty/tree/main/numty_plugin/) — the solver.
+- [tests/test_jax.py](https://github.com/sofeikov/numty/tree/main/tests/test_jax.py) — the JAX
+  fixtures ([tests/jax_fixtures](https://github.com/sofeikov/numty/tree/main/tests/jax_fixtures)),
+  pinned line by line, and the differential test against JAX
+  ([tests/jax_differential.py](https://github.com/sofeikov/numty/tree/main/tests/jax_differential.py)).
 - [demo.py](https://github.com/sofeikov/numty/tree/main/demo.py) — good and bad usages, clean under
   both checkers except the two intentional errors.
 - [bench/](https://github.com/sofeikov/numty/tree/main/bench) — realistic benchmark (MLP training,

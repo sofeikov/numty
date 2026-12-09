@@ -634,6 +634,13 @@ See [Symbolic arithmetic](../guide/symbolic.md).
 
 See [polars and numba](../guide/integrations.md).
 
+## JAX
+
+The `jax.numpy` functions, array methods, and the parts of
+`jnp.linalg`, `jnp.fft`, `jax.random` and `jax.nn` that are solved are
+listed in [JAX](../guide/jax.md#what-is-solved). Each is solved by the
+hook of the NumPy operation on this page, with JAX's dtype rules.
+
 ## Elementwise, einsum, linalg, random
 
 An `einsum` operand with an `int` axis is read too: that label is `int`

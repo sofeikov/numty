@@ -1,13 +1,14 @@
 <h1 align="center">numty</h1>
 
 <p align="center">
-  <b>Static shape checking for NumPy.</b><br>
+  <b>Static shape checking for NumPy and JAX.</b><br>
   Wrong-shaped arrays become mypy errors, before anything runs.
 </p>
 
 <p align="center">
   <a href="https://sofeikov.github.io/numty/"><b>Documentation</b></a> ·
   <a href="https://sofeikov.github.io/numty/get-started/">Get started</a> ·
+  <a href="https://sofeikov.github.io/numty/guide/jax/">JAX</a> ·
   <a href="https://sofeikov.github.io/numty/examples/bug-gallery/">Bug gallery</a> ·
   <a href="https://sofeikov.github.io/numty/internals/limitations/">Limitations</a>
 </p>
@@ -16,6 +17,7 @@
   <a href="https://github.com/sofeikov/numty/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/sofeikov/numty/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-blue">
   <img alt="NumPy 2.5+" src="https://img.shields.io/badge/numpy-2.5%2B-blue">
+  <img alt="JAX 0.12+" src="https://img.shields.io/badge/jax-0.12%2B-blue">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -55,6 +57,61 @@ train.py:12: error: true_divide shapes disagree: broadcast shapes disagree at tr
 ```
 
 </details>
+
+## Not only NumPy: JAX
+
+The same plugin checks `jax.numpy` code, by JAX's rules. A file that
+imports `jax` needs no other setup:
+
+```python
+import jax
+import jax.numpy as jnp
+from numty.jax import F32
+
+
+@jax.jit
+def predict(
+    w: F32["features classes"], b: F32["1 classes"], x: F32["batch features"],
+) -> F32["batch classes"]:
+    return jax.nn.softmax(x @ w + b)
+
+
+key = jax.random.key(0)
+w = jax.random.normal(key, (784, 10))           # (784, 10), float32
+b = jnp.zeros((1, 10))
+images = jnp.ones((32, 28, 28))
+
+probs = predict(w, b, images.reshape(32, -1))   # (32, 10), float32
+predict(w.T, b, images.reshape(32, -1))         # transposed weights
+probs / probs.sum(axis=1)                       # forgot keepdims=True
+```
+
+```text
+model.py:19: error: call-site shape conflict for 'features': 10 (argument 'w', axis 0) vs 784 (argument 'x', axis 1)  [numty-callsite]
+model.py:19: error: call-site shape conflict for 'classes': 784 (argument 'w', axis 1) vs 10 (argument 'b', axis 1)  [numty-callsite]
+model.py:20: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 32 (shapes (32, 10) vs (32,))  [numty-broadcast]
+```
+
+JAX's stubs type every array as `jax.Array`, with no shape and no dtype,
+and a call of a function under `jax.jit` as `Any`. mypy alone reports
+none of the three.
+
+- **JAX's rules, not NumPy's.** `jnp.zeros((2, 3))` is float32,
+  `jnp.arange(6)` is int32, and `x.sum()` is an array of no axes, not a
+  scalar. Run mypy with `JAX_ENABLE_X64=1` and the defaults are the
+  64-bit ones, as in JAX.
+- **`jax.jit` is seen through.** A call of a jitted function is checked
+  against the signature as written.
+- **What is covered.** `jax.numpy` constructors, reshapes, joins,
+  products, reductions, ufuncs and indexing, `jnp.linalg`, `jnp.fft`,
+  the float samplers of `jax.random` and the activations of `jax.nn`.
+  A call outside that set is an array of unknown shape, and nothing is
+  reported about it.
+- **NumPy and JAX in one file.** Each call is answered by its own
+  library's rules.
+
+[The JAX guide](https://sofeikov.github.io/numty/guide/jax/) lists every
+solved name and where JAX and NumPy differ.
 
 ## Name the sizes once and it does the algebra
 
@@ -98,6 +155,11 @@ whatever `time` is.
   expressions and compares numty's shape and dtype with what NumPy
   returns. The latest long run covered 42,000 expressions with no
   disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/)
+- **Checked against JAX itself.** The same test, run on `jax.numpy`
+  expressions and evaluated by JAX in its 32-bit and 64-bit modes. The
+  latest long run compared 11,504 expressions in each mode with no
+  disagreements.
+  [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/#and-against-jax)
 - **It finds seeded bugs.** [bench/](bench) hides 18 realistic mistakes in
   MLP-training and math-library code. 17 are reported before anything runs.
 - **It runs on real library code.** scikit-learn's Cholesky ridge solver
@@ -107,8 +169,9 @@ whatever `time` is.
   numty says nothing and keeps checking the dims around it, so
   unannotated code stays quiet.
 
-The examples above are files in [tests/fixtures](tests/fixtures), pinned by
-the test suite message for message.
+The examples above are files in [tests/fixtures](tests/fixtures) and
+[tests/jax_fixtures](tests/jax_fixtures), pinned by the test suite message
+for message.
 
 ## Install
 
@@ -127,6 +190,12 @@ allow_redefinition = True
 
 Run `mypy` as usual. Needs Python 3.13+, NumPy 2.5+ and mypy 2.4.
 
+For JAX code, install the `jax` extra. The configuration is the same:
+
+```sh
+pip install "numty[jax] @ git+https://github.com/sofeikov/numty" mypy
+```
+
 Two different named sizes where one size is needed (`F64[N] + F64[M]`
 in a function generic in both) are reported by the `numty-names` code,
 which is on by default since
@@ -140,6 +209,7 @@ which is on by default since
 |---|---|
 | [Get started](https://sofeikov.github.io/numty/get-started/) | Install, configure, first check |
 | [Guide](https://sofeikov.github.io/numty/guide/annotations/) | Annotating shapes, named sizes, symbolic arithmetic, unknown dims, indexing |
+| [JAX](https://sofeikov.github.io/numty/guide/jax/) | `jax.numpy`, `jax.jit`, the heads of `numty.jax`, where JAX and NumPy differ |
 | [Examples](https://sofeikov.github.io/numty/examples/bug-gallery/) | Bug gallery, attention, sklearn ridge regression, rank-generic helpers |
 | [Coming from jaxtyping](https://sofeikov.github.io/numty/jaxtyping/) | The same look, checked statically, with a converter for existing files |
 | [Reference](https://sofeikov.github.io/numty/reference/operations/) | Supported operations, error codes, tracing and strict mode |

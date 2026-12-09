@@ -22,8 +22,9 @@ from mypy.nodes import CallExpr, Expression, MemberExpr
 from mypy.plugin import MethodContext
 from mypy.types import AnyType, CallableType, Instance, Type, TypeOfAny, get_proper_type
 
+from ._library import is_array_class as _is_array_class
 from ._errors import _swallowed
-from ._types import DTYPE_FULLNAME, INT_FULLNAME, NDARRAY_FULLNAME, _ndarray_type
+from ._types import DTYPE_FULLNAME, INT_FULLNAME, _ndarray_type
 from ._reshape import _construct_dtype, _formal_pair, _is_none_type
 
 POLARS_SERIES_TO_NUMPY = "polars.series.series.Series.to_numpy"
@@ -91,7 +92,7 @@ def _visible_cast(ctx: MethodContext) -> str | None:
 def frame_to_numpy_hook(ctx: MethodContext, rank: int) -> Type:
     try:
         default = get_proper_type(ctx.default_return_type)
-        if not isinstance(default, Instance) or default.type.fullname != NDARRAY_FULLNAME:
+        if not isinstance(default, Instance) or not _is_array_class(default.type.fullname):
             return ctx.default_return_type
         for name in ("structured", "masked"):
             pair = _formal_pair(ctx, name)

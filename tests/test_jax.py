@@ -1,0 +1,428 @@
+"""JAX support: `jax.numpy` code checked by the solvers written for NumPy.
+
+Three kinds of test:
+
+- fixtures under tests/jax_fixtures, with each revealed type and each
+  error pinned by line;
+- the differential oracle (tests/jax_differential.py): generated
+  `jax.numpy` expressions, and a fixed list of calls only JAX has,
+  type-checked by numty and evaluated by JAX. The two must agree;
+- the runtime side of `numty.jax`.
+
+JAX is optional: without it every test here is skipped. CI installs it
+for this file (`uv run --with jax pytest tests/test_jax.py`).
+
+A longer hunt:
+
+    NUMTY_JAX_SEEDS=1-20 NUMTY_JAX_COUNT=400 uv run --with jax pytest tests/test_jax.py
+    PYTHONPATH=. uv run --with jax python -m tests.jax_differential --seeds 1-20 --count 400
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("jax")
+
+from tests import jax_differential as jd  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "tests" / "jax_fixtures"
+
+_NBIT = "numpy._typing._nbit_base."
+A = "numty.jax.Array"
+ND = "numpy.ndarray"
+F32 = f"numpy.dtype[numpy.floating[{_NBIT}_32Bit]]"
+F64 = "numpy.dtype[numpy.float64]"
+I32 = f"numpy.dtype[numpy.signedinteger[{_NBIT}_32Bit]]"
+I64 = f"numpy.dtype[numpy.signedinteger[{_NBIT}_64Bit]]"
+BOOL = "numpy.dtype[numpy.bool[bool]]"
+
+
+def _shape(*dims: object) -> str:
+    if not dims:
+        return "tuple[()]"
+    return "tuple[" + ", ".join(f"Literal[{d}]" if isinstance(d, int) else str(d) for d in dims) + "]"
+
+
+def _arr(dtype: str, *dims: object) -> str:
+    return f'"{A}[{_shape(*dims)}, {dtype}]"'
+
+
+def _mypy(path: Path, cache: Path, *, x64: bool = False) -> "subprocess.CompletedProcess[str]":
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    env.pop("JAX_ENABLE_X64", None)
+    if x64:
+        env["JAX_ENABLE_X64"] = "1"
+    return subprocess.run(
+        [sys.executable, "-m", "mypy", "--cache-dir", str(cache), str(path)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=600,
+    )
+
+
+def _reveals(result: "subprocess.CompletedProcess[str]") -> dict[int, str]:
+    out: dict[int, str] = {}
+    for text in result.stdout.splitlines():
+        if "Revealed type is" in text:
+            out[int(text.split(":")[1])] = text.split("Revealed type is", 1)[1].strip()
+    return out
+
+
+def _errors(result: "subprocess.CompletedProcess[str]") -> dict[int, list[str]]:
+    out: dict[int, list[str]] = {}
+    for text in result.stdout.splitlines():
+        if ": error:" in text:
+            out.setdefault(int(text.split(":")[1]), []).append(text.split(": error: ", 1)[1])
+    return out
+
+
+def test_jax_numpy_calls(tmp_path: Path) -> None:
+    # float32 and int32 are JAX's defaults, a reduction over every axis
+    # is an array of no axes (JAX has no scalar types), and what numty
+    # solves is a `numty.jax.Array`, which is a `jax.Array`.
+    result = _mypy(FIXTURES / "arrays.py", tmp_path)
+    assert _reveals(result) == {
+        10: _arr(F32, 2, 3),
+        11: _arr(I32, 6),
+        12: _arr(F32, 2, 4),
+        13: _arr(F32, 2, 3),
+        14: _arr(F32, 6),
+        15: _arr(F32, 3, 2),
+        16: _arr(F32, 3),
+        17: _arr(F32),
+        18: _arr(I32, 2, 3),
+        19: _arr(F32, 6),
+        20: _arr(F32, 3),
+        21: _arr(F32, 2, 2),
+        22: '"tuple[Literal[2]?, Literal[3]?]"',
+        23: _arr(F32, 2, 3),
+        24: _arr(F32, 2, 3),
+        25: _arr(F32, 4, 3),
+        26: _arr(F32, 2, 2, 3),
+        27: _arr(I32, 2, 3),
+        28: _arr(F32, 2, 3),
+        29: _arr(BOOL, 2, 3),
+        30: _arr(F32, 2, 3),
+        31: _arr(F32, 2, 3),
+        32: _arr(F32, 2),
+        33: _arr(F32, 2, 4),
+        34: _arr(F32, 2),
+        35: _arr(F32, 3, 3),
+        36: _arr(F32, 5, 2),
+        37: _arr(F32, 2, 3),
+        38: _arr(F32, 2, 4),
+        39: _arr(F32, 2, 2),
+        40: _arr(F32, 2, 3),
+        # float64 is asked for and float32 is made: 64-bit types are off.
+        41: _arr(F32, 2, 3),
+        42: '"Literal[2]?"',
+        # An index past the end is clamped by JAX, not refused.
+        43: _arr(F32),
+        44: _arr(F32, "?U@44"),
+        # `-> jax.Array`: an array of which nothing is known.
+        51: f'"{A}[Any, Any]"',
+    }, result.stdout
+    assert _errors(result) == {
+        53: ["matmul inner dimensions disagree: 3 vs 2  [numty-shape]"],
+        54: ["broadcast shapes disagree at trailing axis 0: 3 vs 4 (shapes (2, 3) vs (4,))  [numty-broadcast]"],
+        55: ["reshape changes total size: 6 -> 8 (shapes (2, 3) vs (4, 2))  [numty-shape]"],
+        56: ["concatenate dimension 1 differs: 3 vs 4 (shapes (2, 3) vs (3, 4))  [numty-shape]"],
+        57: ["sum axis 2 is out of range for 2 dimensions (shape (2, 3))  [numty-axis]"],
+        58: ["JAX does not take a list as an index: write a tuple or an array (x[jnp.array([0, 2])])  [numty-shape]"],
+        59: ["linalg.solve inner dimensions disagree: 3 vs 4 (shapes (3, 3) vs (4,))  [numty-shape]"],
+        60: ["linalg.inv requires a square (..., N, N) array, got shape (2, 3)  [numty-shape]"],
+        61: ["einsum label 'j' has conflicting sizes: 3 vs 2 (shapes (2, 3) vs (2, 3))  [numty-shape]"],
+    }, result.stdout
+
+
+def test_annotated_functions_and_jit(tmp_path: Path) -> None:
+    # The heads of numty.jax bind sizes at a call as numty's do, and a
+    # call of a function under `jax.jit` is checked as a call of the
+    # function: without that it takes anything and returns `Any`.
+    result = _mypy(FIXTURES / "functions.py", tmp_path)
+    assert _reveals(result) == {
+        19: _arr(F32, "batch", "classes"),
+        # No solver answers take_along_axis of named sizes: the result
+        # fits the declared `F32[()]` and nothing is reported.
+        21: f'"{A}[Any, Any]"',
+        38: _arr(F32, 3, 4),
+        39: _arr(F32, 4, 3),
+        47: _arr(F32, 8, 3),
+        48: _arr(F32),
+        49: _arr("numpy.dtype[numpy.floating[Any]]", 2, 5, 4),
+        50: _arr(BOOL, 8, 4),
+        # `jax.Array` in an annotation goes where a head is declared.
+        66: f'"{A}[Any, Any]"',
+        67: _arr(BOOL, "Any", "Any"),
+    }, result.stdout
+    errors = _errors(result)
+    assert sorted(errors) == [26, 52, 53, 54, 55], result.stdout
+    assert errors[26] == [
+        'Incompatible return value type (got "Array[tuple[features], dtype[floating[_32Bit]]]", '
+        'expected "Array[tuple[batch], dtype[floating[_32Bit]]]")  [return-value]'
+    ]
+    assert errors[52] == [
+        "call-site shape conflict for 'features': 4 (argument 'w', axis 0) vs 5 (argument 'x', axis 1)  "
+        "[numty-callsite]"
+    ]
+    assert errors[53] == [
+        "call-site shape conflict for 'features': 8 (argument 'w', axis 0) vs 3 (argument 'x', axis 1)  "
+        "[numty-callsite]",
+        "call-site shape conflict for 'classes': 4 (argument 'w', axis 1) vs 3 (argument 'b', axis 0)  "
+        "[numty-callsite]",
+    ]
+    assert errors[54] == [
+        "call-site shape conflict for 'batch': 8 (argument 'x', axis 0) vs 7 (argument 'y', axis 0)  [numty-callsite]"
+    ]
+    assert len(errors[55]) == 1 and errors[55][0].startswith('Argument 4 to "loss" has incompatible type'), (
+        result.stdout
+    )
+    assert errors[55][0].endswith("[arg-type]"), result.stdout
+
+
+def test_numpy_and_jax_in_one_file(tmp_path: Path) -> None:
+    # Each call is answered by its own library's rules: float64 and a
+    # numpy scalar for NumPy, float32 and an array of no axes for JAX.
+    result = _mypy(FIXTURES / "mixed.py", tmp_path)
+    reveals = _reveals(result)
+    assert reveals.pop(21).startswith(f'"{ND}['), result.stdout  # np.asarray(jax array): numpy's stubs
+    assert reveals == {
+        10: f'"{ND}[{_shape(2, 3)}, {F64}]"',
+        11: _arr(F32, 2, 3),
+        12: f'"{ND}[{_shape(4)}, {I64}]"',
+        13: _arr(I32, 4),
+        14: '"numpy.float64"',
+        15: _arr(F32),
+        16: f'"{ND}[{_shape(3)}, {F64}]"',
+        17: _arr(F32, 3),
+        18: f'"{ND}[{_shape(2, 5)}, {F64}]"',
+        19: _arr(F32, 2, 5),
+        20: _arr(F32, 2, 3),
+        32: f'"{ND}[{_shape(2)}, {F64}]"',
+        33: _arr(F32, 2),
+    }, result.stdout
+    assert _errors(result) == {
+        34: ["matmul inner dimensions disagree: 3 vs 2  [numty-shape]"],
+        35: ["matmul inner dimensions disagree: 3 vs 2  [numty-shape]"],
+    }, result.stdout
+
+
+_DOCUMENTED = {
+    "doc_model.py": (("README.md", "docs/index.md"), [
+        "19: error: call-site shape conflict for 'features': 10 (argument 'w', axis 0) vs 784 (argument "
+        "'x', axis 1)  [numty-callsite]",
+        "19: error: call-site shape conflict for 'classes': 784 (argument 'w', axis 1) vs 10 (argument "
+        "'b', axis 1)  [numty-callsite]",
+        "20: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 32 "
+        "(shapes (32, 10) vs (32,))  [numty-broadcast]",
+    ]),
+    "doc_train.py": (("docs/guide/jax.md",), [
+        "10: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]",
+        "14: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 64 "
+        "(shapes (64, 10) vs (64,))  [numty-broadcast]",
+    ]),
+    "doc_predict.py": (("docs/guide/jax.md",), [
+        "23: error: call-site shape conflict for 'classes': 10 (argument 'w', axis 1) vs 12 (argument "
+        "'b', axis 1)  [numty-callsite]",
+        "24: error: call-site shape conflict for 'batch': 32 (argument 'probs', axis 0) vs 16 (argument "
+        "'labels', axis 0)  [numty-callsite]",
+    ]),
+    "doc_first.py": (("docs/get-started.md",), [
+        "5: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]",
+    ]),
+}
+
+
+def test_documented_examples(tmp_path: Path) -> None:
+    """The JAX examples of the README and the docs: the code and the messages, as printed there."""
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    env.pop("JAX_ENABLE_X64", None)
+    paths = [str(FIXTURES / name) for name in (*_DOCUMENTED, "doc_rules.py")]
+    result = subprocess.run(
+        [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), *paths],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=600,
+    )
+    lines: dict[str, list[str]] = {}
+    for text in result.stdout.splitlines():
+        if ".py:" in text:
+            path, rest = text.split(".py:", 1)
+            lines.setdefault(Path(path).name + ".py", []).append(rest)
+    for name, (pages, expected) in _DOCUMENTED.items():
+        assert lines.get(name) == expected, (name, result.stdout)
+        source = (FIXTURES / name).read_text()
+        for page in pages:
+            text = (ROOT / page).read_text()
+            assert source in text, f"{page} no longer shows {name}"
+            for message in expected:
+                assert message.split(": ", 1)[1] in text, (page, message)
+
+    # doc_rules.py: the table "JAX's rules, not NumPy's" of docs/guide/jax.md.
+    rules = lines["doc_rules.py"]
+    reveal = {int(r.split(":")[0]): r.split("Revealed type is ", 1)[1] for r in rules if "Revealed type" in r}
+    errors = {int(r.split(":")[0]): r.split("error: ", 1)[1] for r in rules if "error: " in r}
+    assert reveal == {
+        5: _arr(F32, 2, 3), 6: _arr(F32, 3, 2), 7: _arr(F32), 8: _arr(I32, 6),
+        9: _arr(F32, 2, 3), 10: _arr(I32, 3),
+        11: f'"{A}[{_shape(3)}, numpy.dtype[numpy.floating[{_NBIT}_16Bit]]]"',
+        12: _arr(F32),
+        16: f'"{ND}[{_shape(2, 3)}, {F64}]"', 17: '"numpy.float64"',
+        18: f'"{ND}[{_shape(3)}, {I64}]"', 19: f'"{ND}[{_shape(3)}, {F64}]"',
+    }, result.stdout
+    assert errors == {
+        13: "JAX does not take a list as an index: write a tuple or an array (x[jnp.array([0, 2])])  [numty-shape]",
+        20: "index 7 is out of range for axis 1 with size 3 (shape (2, 3))  [numty-axis]",
+    }, result.stdout
+
+
+def test_x64_mode(tmp_path: Path) -> None:
+    # JAX_ENABLE_X64 is the variable JAX reads. Set for the mypy run, the
+    # defaults are float64 and int64 and a 64-bit type stays one.
+    result = _mypy(FIXTURES / "mixed.py", tmp_path, x64=True)
+    reveals = _reveals(result)
+    assert reveals[11] == _arr(F64, 2, 3), result.stdout
+    assert reveals[13] == _arr(I64, 4), result.stdout
+    assert reveals[15] == _arr(F64), result.stdout
+    assert reveals[17] == _arr(F64, 3), result.stdout
+    assert reveals[10] == f'"{ND}[{_shape(2, 3)}, {F64}]"', result.stdout
+
+
+def test_x64_is_part_of_the_cache_key(tmp_path: Path) -> None:
+    # One cache directory, the mode switched between runs: the second run
+    # must not serve the first one's float32.
+    fixture = FIXTURES / "mixed.py"
+    assert _reveals(_mypy(fixture, tmp_path))[11] == _arr(F32, 2, 3)
+    assert _reveals(_mypy(fixture, tmp_path, x64=True))[11] == _arr(F64, 2, 3)
+    assert _reveals(_mypy(fixture, tmp_path))[11] == _arr(F32, 2, 3)
+
+
+@pytest.mark.parametrize("name", ["arrays.py", "functions.py", "mixed.py"])
+def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
+    # `numty.jax.Array` is in the types of a file that never imports
+    # numty.jax; the plugin adds the dependency so the cache can load it.
+    cold = _mypy(FIXTURES / name, tmp_path)
+    warm = _mypy(FIXTURES / name, tmp_path)
+    assert "INTERNAL ERROR" not in cold.stdout + cold.stderr + warm.stdout + warm.stderr
+    assert warm.stdout == cold.stdout
+
+
+def _seeds() -> list[int]:
+    spec = os.environ.get("NUMTY_JAX_SEEDS", "1-2")
+    lo, _, hi = spec.partition("-")
+    return list(range(int(lo), int(hi or lo) + 1))
+
+
+COUNT = int(os.environ.get("NUMTY_JAX_COUNT", "300"))
+
+
+@pytest.mark.parametrize("seed", _seeds())
+def test_numty_agrees_with_jax(seed: int, tmp_path: Path) -> None:
+    cases = jd.jax_cases(seed, COUNT)
+    report = jd.check(cases, tmp_path)
+    assert not report.findings, (
+        f"{len(report.findings)} disagreement(s) with JAX (seed {seed}):\n"
+        + "\n".join(str(f) for f in report.findings)
+    )
+    # The oracle must be looking at real answers: if reveals stopped
+    # parsing, or the plugin stopped solving, everything would "agree".
+    assert report.counts["agree"] >= len(cases) // 3, dict(report.counts)
+    assert report.counts["error, both"] >= len(cases) // 20, dict(report.counts)
+
+
+def test_calls_only_jax_has(tmp_path: Path) -> None:
+    # jax.nn, jax.random, the jitted functions of jnp.linalg, and the
+    # calls JAX takes otherwise than NumPy.
+    cases = jd.library_cases()
+    report = jd.check(cases, tmp_path)
+    assert not report.findings, "\n".join(str(f) for f in report.findings)
+    assert report.counts["agree"] >= len(cases) // 3, dict(report.counts)
+    assert report.counts["agree: nn"] >= 100, dict(report.counts)
+    assert report.counts["agree: random"] >= 60, dict(report.counts)
+
+
+def test_numty_agrees_with_jax_in_x64_mode(tmp_path: Path) -> None:
+    # JAX reads JAX_ENABLE_X64 when it is imported, so this mode runs in
+    # a process of its own.
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "JAX_ENABLE_X64": "1"}
+    for args in (["--library"], ["--seeds", "1", "--count", str(COUNT)]):
+        result = subprocess.run(
+            [sys.executable, "-m", "tests.jax_differential", *args, "--workdir", str(tmp_path)],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=1200,
+        )
+        assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-2000:]
+        assert " 0 findings" in result.stdout, result.stdout[-2000:]
+
+
+def test_generated_text_is_jax() -> None:
+    assert jd.to_jax("np.zeros((2, 3)).sum(axis=0)") == "jnp.zeros((2, 3)).sum(axis=0)"
+    # NumPy-only: a random generator, an `out=` argument, an in-place sort.
+    assert jd.to_jax("np.random.rand(3)") is None
+    assert jd.to_jax("np.add(a, b, out=c)") is None
+    assert jd.to_jax("np.ones(3).sort()") is None
+
+
+def test_runtime_heads_match_jax_arrays() -> None:
+    import jax.numpy as jnp
+    import numpy as np
+
+    import numty.jax as nj
+
+    x = jnp.zeros((2, 3))
+    assert isinstance(x, nj.Array)
+    assert isinstance(x, nj.F32) and not isinstance(x, nj.I32)
+    assert isinstance(x, nj.Floating) and not isinstance(x, nj.Integer)
+    assert isinstance(jnp.arange(3), nj.I32) and isinstance(jnp.arange(3), nj.Integer)
+    assert isinstance(x > 0, nj.Bool)
+    assert isinstance(x, nj.Arr)
+    # A numpy array is not a JAX array.
+    assert not isinstance(np.zeros((2, 3), dtype=np.float32), nj.F32)
+    assert not isinstance(np.zeros(3), nj.Array)
+    # Subscripts are annotations: they do not build anything.
+    assert nj.F32.__class_getitem__("batch features") is nj.F32
+    assert nj.Array[tuple[int], np.dtype[np.float32]] is nj.Array
+    with pytest.raises(TypeError, match="annotation, not a constructor"):
+        nj.F32(3)
+    with pytest.raises(TypeError, match="not a constructor"):
+        nj.Array()
+    assert nj.batch is __import__("numty").batch
+
+
+def test_import_numty_does_not_import_jax() -> None:
+    code = "import sys, numty, numty_plugin; assert 'jax' not in sys.modules, 'jax imported'"
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_allowlists_name_real_functions() -> None:
+    # Every name numty answers for must exist in JAX and have a NumPy
+    # hook: a typo here would be a function silently left unsolved.
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from numty_plugin import _jax
+
+    import numty_plugin
+
+    for name in _jax.JAX_FUNCTIONS | _jax.JAX_UFUNC_FUNCTIONS:
+        assert hasattr(np, name), name
+    hooked: dict[str, set[str]] = {}
+    for fullname in numty_plugin._NUMPY_FUNCTION_HOOKS:
+        module, _, short = fullname.rpartition(".")
+        hooked.setdefault(short, set()).add(module)
+    assert not sorted(name for name in _jax.JAX_FUNCTIONS if name not in hooked)
+    for names, prefix in ((_jax.JAX_LINALG, "numpy.linalg"), (_jax.JAX_FFT, "numpy.fft")):
+        assert not sorted(n for n in names if not any(m.startswith(prefix) for m in hooked.get(n, ())))
+    missing = sorted(name for name in _jax.JAX_FUNCTIONS if not hasattr(jnp, name))
+    assert not missing, missing
+    assert not [name for name in _jax.JAX_LINALG if not hasattr(jnp.linalg, name)]
+    assert not [name for name in _jax.JAX_FFT if not hasattr(jnp.fft, name)]
+    assert not [name for name in _jax.JAX_NN if not hasattr(jax.nn, name)]
+    assert not [name for name in _jax.JAX_RANDOM if not hasattr(jax.random, name)]
+    array = jnp.zeros((1,))
+    assert not [name for name in _jax.JAX_METHODS if not (hasattr(np.ndarray, name) and hasattr(array, name))]

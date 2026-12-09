@@ -25,11 +25,12 @@ from mypy.nodes import (
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _WEAK_DEFAULT
 from ._rules import AnyDim, Known, Run, _names, _sr
 from ._types import (
-    NDARRAY_FULLNAME, _dim_add2, _dim_add_const, _dim_div, _dim_eq, _dim_mul_const, _dim_value, _dims_fit_intp,
+    _dim_add2, _dim_add_const, _dim_div, _dim_eq, _dim_mul_const, _dim_value, _dims_fit_intp,
     _dims_provably_ne, _dims_str, _distribute_solve, _has_unpack, _in_loop_body, _int_shape_from_arg, _int_value,
     _is_scalar_member, _mul_dims, _ndarray_parts, _ndarray_type, _parts_or_unpack, _rule_size, shape_attribute_hook,
 )
@@ -179,7 +180,7 @@ def indices_function_hook(ctx: FunctionContext) -> Type:
             if isinstance(default, Instance) and default.type.fullname == "builtins.tuple" and default.args:
                 items = [default.args[0]]
             first = get_proper_type(items[0]) if items and dims else None
-            if not isinstance(first, Instance) or first.type.fullname != NDARRAY_FULLNAME or len(first.args) != 2:
+            if not isinstance(first, Instance) or not _is_array_class(first.type.fullname) or len(first.args) != 2:
                 return ctx.default_return_type
             grids: list[Type] = [
                 _ndarray_type(ctx, [d if j == i else 1 for j, d in enumerate(dims)], first.args[1])
@@ -208,7 +209,7 @@ def fromiter_function_hook(ctx: FunctionContext) -> Type:
             size is None
             or (isinstance(size, int) and size < 0)
             or not isinstance(default, Instance)
-            or default.type.fullname != NDARRAY_FULLNAME
+            or not _is_array_class(default.type.fullname)
             or len(default.args) != 2
         ):
             return ctx.default_return_type
@@ -345,7 +346,7 @@ def unravel_index_function_hook(ctx: FunctionContext) -> Type:
         element = get_proper_type(default.args[0])
         if not dims:
             item: Type = element
-        elif isinstance(element, Instance) and element.type.fullname == NDARRAY_FULLNAME:
+        elif isinstance(element, Instance) and _is_array_class(element.type.fullname):
             item = _ndarray_type(ctx, dims, element.args[1])
         else:
             return ctx.default_return_type
@@ -408,7 +409,7 @@ def ravel_multi_index_function_hook(ctx: FunctionContext) -> Type:
                 return ctx.default_return_type
             if _coordinate_refused(ctx, sizes, multi, pair[1] if pair is not None else None):
                 return ctx.default_return_type
-        if not isinstance(default, Instance) or default.type.fullname != NDARRAY_FULLNAME:
+        if not isinstance(default, Instance) or not _is_array_class(default.type.fullname):
             return ctx.default_return_type
         if sizes is None or not isinstance(multi, TupleType) or len(multi.items) != len(sizes):
             return ctx.default_return_type
@@ -448,7 +449,7 @@ def lexsort_function_hook(ctx: FunctionContext) -> Type:
         pair = _formal_pair(ctx, "keys")
         if pair is None or _formal_pair(ctx, "axis") is not None:
             return ctx.default_return_type
-        if not isinstance(default, Instance) or default.type.fullname != NDARRAY_FULLNAME:
+        if not isinstance(default, Instance) or not _is_array_class(default.type.fullname):
             return ctx.default_return_type
         keys = get_proper_type(pair[0])
         dims: list[int | Type] | None
@@ -526,7 +527,7 @@ def _index_tuple(ctx: FunctionContext, size: int | Type, count: int) -> Type:
     first = get_proper_type(default.items[0]) if isinstance(default, TupleType) and default.items else None
     if isinstance(default, Instance) and default.args:
         first = get_proper_type(default.args[0])
-    if not isinstance(first, Instance) or first.type.fullname != NDARRAY_FULLNAME or count < 1:
+    if not isinstance(first, Instance) or not _is_array_class(first.type.fullname) or count < 1:
         return ctx.default_return_type
     fallback = default.partial_fallback if isinstance(default, TupleType) else default
     assert isinstance(fallback, Instance)

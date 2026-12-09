@@ -17,6 +17,12 @@
   coincide): assignment-proof misses fail as `MISSED_ERROR` (0 in the
   suite; `cross`/`repeat`/`vdot`/stacking cross-position, helpers,
   formulas and `*Ts` need follow-up).
+- **It is checked against JAX itself.** The same test runs on
+  `jax.numpy` expressions, evaluated by JAX in its 32-bit and 64-bit
+  modes, with a fixed list for the calls only JAX has.
+  The latest long run (seeds 101-130, JAX 0.12.1) compared 11,504
+  expressions in each mode with **no disagreements**. See
+  [Checked against numpy](checked-against-numpy.md#and-against-jax).
 - **It finds seeded bugs.** [bench/](https://github.com/sofeikov/numty/tree/main/bench) hides 18 realistic
   mistakes in MLP-training and math-library code; 17 are reported
   before anything runs. The 18th passes a bare `np.ndarray`, so there

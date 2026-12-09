@@ -32,6 +32,20 @@ library of NumPy's shape and dtype rules with no mypy in it. The plugin's
 own part is reading shapes out of mypy's types, deciding what an
 unknown size is, and writing the result back as a type.
 
+JAX code runs through the same solvers. `jax.numpy` keeps NumPy's
+names and arguments, and shaperules answers for JAX under NumPy's rule
+names (`shaperules.library("jax")`). So a `jax.numpy` call is solved by
+the hook of the NumPy function of the same name, run in a JAX mode in
+which the rules and the element types are JAX's. What the hook returns
+is then made JAX's: `numpy.ndarray[S, D]` becomes `numty.jax.Array[S, D]`
+(a subclass of `jax.Array` that exists for the type checker, since
+`jax.Array` takes no parameters), a numpy scalar becomes an array of no
+axes, and each 64-bit element type becomes the one JAX makes. Only the
+names in an allowlist are solved
+([numty_plugin/_jax.py](https://github.com/sofeikov/numty/tree/main/numty_plugin/_jax.py));
+each was held against JAX itself before it was listed. See
+[JAX](../guide/jax.md).
+
 The plugin is registered in [mypy.ini](https://github.com/sofeikov/numty/tree/main/mypy.ini) and
 needs `PYTHONPATH=.` so mypy can import it (`MYPYPATH` does not work for
 plugins). Without the plugin, only annotations spelled with the first
