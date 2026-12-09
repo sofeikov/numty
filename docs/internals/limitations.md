@@ -13,6 +13,19 @@ The full list is in the [JAX guide](../guide/jax.md#what-stays-unknown). In shor
 - A call of a function under `jax.jit` is checked against the signature as written, so an argument the annotation refuses is an `[arg-type]` error that mypy alone does not report (it types the call as `Any`).
 - numty's answers were held against JAX 0.12.1. An older or newer JAX whose stubs name a function differently leaves that function unsolved, not wrong.
 
+## PyTorch
+
+The full list is in the [PyTorch guide](../guide/torch.md#what-stays-unknown). In short:
+
+- Layers with parameters (`nn.Linear`, `nn.Conv2d`, `nn.Embedding`, `nn.Sequential`) return a tensor of unknown shape: their sizes are arguments of the constructor, which is not read. A `forward` declared with heads carries the shape past them, and its body is not held to the declared return where it ends in such a layer.
+- `torch.linalg`, `torch.fft`, the convolution and loss functions of `torch.nn.functional`, `split` and `chunk` keep the type of torch's stubs: no shape, no report.
+- An in-place reshape (`x.unsqueeze_(0)`, `x.t_()`) is not followed: the variable keeps the type it had.
+- `torch.set_default_dtype` is not read; a float made with no dtype is float32. Devices and `requires_grad` are not modelled.
+- The annotation `torch.Tensor` is read as `numty.torch.Tensor[Any, Any]` in a file that imports torch, so that code annotated either way can call the other. A reveal or an error message names that type.
+- `model(x)` of an `nn.Module` is checked against the `forward` of its class, so an argument the annotation refuses is an `[arg-type]` error that mypy alone does not report (it types the call as `Any`).
+- A dtype is named in a type as NumPy names it (`numpy.dtype[numpy.float32]`). torch has no type for an element type that mypy could hold.
+- numty's answers were held against torch 2.15.0, and the fixtures pass back to torch 2.6. An older release is typed as 2.15 answers: `nansum` of a complex tensor has a type, though torch 2.6 refuses it. A torch whose stubs name a function differently leaves that function unsolved, not wrong.
+
 ## Other type checkers
 
 - The plugin is mypy-only and pinned to mypy internals that occasionally shift. `ty` and pyright users get layers 1–2, which still catch rank and fixed-size bugs. They do not get the `F64`-style heads: ty 0.0.97 rejects correct calls into head-annotated functions too (a `(2, 3)` array passed to `F64[batch, features]` is an `invalid-argument-type` error; [#5](https://github.com/sofeikov/numty/issues/5)).

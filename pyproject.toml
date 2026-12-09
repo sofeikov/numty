@@ -1,7 +1,7 @@
 [project]
 name = "numty"
 version = "0.1.0"
-description = "Static shape checking for NumPy and JAX"
+description = "Static shape checking for NumPy, JAX and PyTorch"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "LICENSES/*"]
@@ -20,6 +20,8 @@ classifiers = [
 # `numty.jax` imports JAX; the plugin itself does not, and checks
 # `jax.numpy` code only in files that import it.
 jax = ["jax>=0.12"]
+# The same for `numty.torch` and files that import torch.
+torch = ["torch>=2.6"]
 
 [project.urls]
 Documentation = "https://sofeikov.github.io/numty/"
@@ -65,7 +67,7 @@ addopts = "-n 4"
 line-length = 120
 # The fixtures and the bug-hunt benchmark are inputs for mypy and ty. Many
 # of them are wrong on purpose, so the linter does not read them.
-extend-exclude = ["tests/fixtures", "tests/jax_fixtures", "bench/hunt"]
+extend-exclude = ["tests/fixtures", "tests/jax_fixtures", "tests/torch_fixtures", "bench/hunt"]
 
 [tool.ruff.lint]
 # Pyflakes (unused imports, undefined names, unused variables) and the
@@ -78,12 +80,29 @@ ignore = ["F722"]
 # Files that need the numty plugin to type-check, or that are wrong on
 # purpose: the fixtures, the runtime test (string dims and int dims in
 # annotations) and the demo (2 expected errors, pinned by test_ty.py).
-exclude = ["tests/fixtures", "tests/jax_fixtures", "tests/test_runtime.py", "demo.py", "bench/hunt"]
+exclude = [
+    "tests/fixtures", "tests/jax_fixtures", "tests/torch_fixtures", "tests/test_runtime.py", "demo.py", "bench/hunt",
+]
 
-# JAX is optional, as polars and numba are: `numty.jax` and its tests
-# import it, and ty runs without it.
+# JAX and torch are optional, as polars and numba are: `numty.jax`,
+# `numty.torch` and their tests import them, and ty runs without them.
 [[tool.ty.overrides]]
-include = ["numty/jax.py", "tests/test_jax.py", "tests/jax_differential.py"]
+include = [
+    "numty/jax.py", "tests/test_jax.py", "tests/jax_differential.py",
+    "numty/torch.py", "tests/test_torch.py", "tests/torch_differential.py",
+]
 
 [tool.ty.overrides.rules]
 unresolved-import = "ignore"
+
+# The `torch` extra, when installed from this checkout (CI, development),
+# takes torch's CPU wheels: nothing here runs on a GPU, and the default
+# Linux wheel brings the CUDA libraries with it. This is uv's own
+# setting; `pip install numty[torch]` installs torch as pip finds it.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

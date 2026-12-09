@@ -19,6 +19,12 @@ JAX is optional, as polars and numba are. The JAX tests skip without it, so run 
 uv run --with jax pytest tests/test_jax.py
 ```
 
+The same holds for PyTorch. The `torch` extra takes torch's CPU wheel when installed from this checkout:
+
+```sh
+uv run --extra torch --with jax pytest tests/test_torch.py
+```
+
 The ty run ends in `Found 2 diagnostics`, both `invalid-argument-type` on `demo.py:30` and `demo.py:34`; `uvx pyright@1.1.408 --pythonpath .venv/bin/python numty/__init__.py demo.py` reports the same two (without `--pythonpath` it cannot find numpy). ty 0.0.97 is pinned in the dev group, and `tests/test_ty.py` holds the ty line to exactly those two.
 
 ## Writing Markdown
@@ -50,8 +56,10 @@ uv pip install --reinstall ../shaperules/dist/shaperules-*.whl
 
 - [numty](https://github.com/sofeikov/numty/tree/main/numty/__init__.py) — rank aliases, generic shape bases, `FlexArray` rank-polymorphic base, `narrow` witness helper, shape-preserving `ident`, loose `matmul` fallback, familiar-style heads (`F64` and friends) with ready-made dims (`batch`, `features`, …) plus the PEP 561 `py.typed` marker.
 - [numty/jax.py](https://github.com/sofeikov/numty/tree/main/numty/jax.py) — `numty.jax`: the array type `Array[shape, dtype]` and the heads for JAX. Importing it imports JAX; `import numty` does not.
+- [numty/torch.py](https://github.com/sofeikov/numty/tree/main/numty/torch.py) — `numty.torch`: the tensor type `Tensor[shape, dtype]` and the heads for PyTorch. Importing it imports torch; `import numty` does not.
 - [numty_plugin](https://github.com/sofeikov/numty/tree/main/numty_plugin/) — the solver.
 - [tests/test_jax.py](https://github.com/sofeikov/numty/tree/main/tests/test_jax.py) — the JAX fixtures ([tests/jax_fixtures](https://github.com/sofeikov/numty/tree/main/tests/jax_fixtures)), pinned line by line, and the differential test against JAX ([tests/jax_differential.py](https://github.com/sofeikov/numty/tree/main/tests/jax_differential.py)).
+- [tests/test_torch.py](https://github.com/sofeikov/numty/tree/main/tests/test_torch.py) — the PyTorch fixtures ([tests/torch_fixtures](https://github.com/sofeikov/numty/tree/main/tests/torch_fixtures)), pinned line by line, and the differential test against torch ([tests/torch_differential.py](https://github.com/sofeikov/numty/tree/main/tests/torch_differential.py)).
 - [demo.py](https://github.com/sofeikov/numty/tree/main/demo.py) — good and bad usages, clean under both checkers except the two intentional errors.
 - [bench/](https://github.com/sofeikov/numty/tree/main/bench) — realistic benchmark (MLP training, math library, 17 of 18 seeded mistakes caught), with its own scorecard in [bench/README.md](https://github.com/sofeikov/numty/tree/main/bench/README.md).
 - [bench/hunt/](https://github.com/sofeikov/numty/tree/main/bench/hunt) — the bug-hunt bench: code extracted from six libraries with 674 seeded shape bugs. It is scored on demand, locally with `score.py --jobs N` or with the `Bug-hunt bench` workflow, and is not part of CI; see [bench/hunt/README.md](https://github.com/sofeikov/numty/tree/main/bench/hunt/README.md).

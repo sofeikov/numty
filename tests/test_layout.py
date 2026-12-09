@@ -571,6 +571,7 @@ _LAYERS = (
     "_frames",
     "_table",
     "_jax",
+    "_torch",
     "_hooks",
 )
 

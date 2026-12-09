@@ -12,6 +12,7 @@ from mypy.types import (
     AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type,
 )
 
+from ._library import LIB
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import (
@@ -211,6 +212,9 @@ def _reduction_inputs_bool(
     dtype = _construct_dtype(ctx, "numpy.bool")
     if dtype is None:
         return ctx.default_return_type
+    given = _parts_or_unpack(array) if LIB.torch else None
+    if given is not None and _dtype_fullname(given[1]) == "numpy.uint8":
+        dtype = given[1]  # torch's `all` and `any` of uint8 are uint8
     dist = _distribute_solve(
         [array], lambda t: _reduction_bool_types(ctx, t, axis, keepdims, has_dtype, dtype, op)
     )
@@ -878,6 +882,12 @@ def _record_argsort_positions(
     _record_single_axis_positions(ctx, dims, norm, result_dims, exact=True)
 
 
+def _positions_dtype(ctx: FunctionContext | MethodContext) -> Type:
+    """The dtype of positions: the one numpy's stubs name, the library's default int under JAX or torch."""
+    made = _construct_dtype(ctx, "numpy.int64") if LIB.other else None
+    return _default_dtype(ctx) if made is None else made
+
+
 def _solve_argdrop(
     ctx: FunctionContext | MethodContext,
     dims: list[int | Type],
@@ -903,8 +913,9 @@ def _solve_argdrop(
             if keepdims:
                 out: list[int | Type] = [1] * len(dims)
                 _record_single_axis_positions(ctx, dims, 0 if len(dims) == 1 else None, out)
-                return _ndarray_type(ctx, out, _default_dtype(ctx))
-            return ctx.default_return_type
+                return _ndarray_type(ctx, out, _positions_dtype(ctx))
+            # No axes left: a scalar to numpy, which the stubs name; an array of none elsewhere.
+            return _ndarray_type(ctx, [], _positions_dtype(ctx)) if LIB.other else ctx.default_return_type
         return ctx.default_return_type
     if keepdims is None:
         return ctx.default_return_type
@@ -913,7 +924,7 @@ def _solve_argdrop(
         return ctx.default_return_type
     single = _normalized_axis(axis[0], len(dims)) if len(axis) == 1 and dims and not run else None
     _record_single_axis_positions(ctx, dims, single, left)
-    return _ndarray_type(ctx, left, _default_dtype(ctx))
+    return _ndarray_type(ctx, left, _positions_dtype(ctx))
 
 
 def _solve_same_or_flat(
@@ -925,19 +936,19 @@ def _solve_same_or_flat(
     op: str = "sort",
 ) -> Type:
     """sort/partition (same shape) and argsort/argpartition (integer out)."""
-    if int_out and not dims:
+    if int_out and not dims and not LIB.torch:
         # argsort/argpartition treat a 0-d array as one element and
         # return (1,); sort and partition reject it (axis out of range).
         dims = [1]
     if axis == "absent":
         # The default axis is -1, which never changes the shape.
         _record_argsort_positions(ctx, dims, len(dims) - 1, dims, int_out)
-        return _ndarray_type(ctx, dims, _default_dtype(ctx) if int_out else dtype)
+        return _ndarray_type(ctx, dims, _positions_dtype(ctx) if int_out else dtype)
     if not isinstance(axis, list):
         if axis == "none":
             total = _mul_dims(ctx, "sort", 0, dims)
             _record_argsort_positions(ctx, dims, 0 if len(dims) == 1 else None, [total], int_out)
-            return _ndarray_type(ctx, [total], _default_dtype(ctx) if int_out else dtype)
+            return _ndarray_type(ctx, [total], _positions_dtype(ctx) if int_out else dtype)
         return ctx.default_return_type
     normed = _validate_axes(ctx, op, axis, dims, unique=False)
     if normed is None:
@@ -945,7 +956,7 @@ def _solve_same_or_flat(
     _record_argsort_positions(
         ctx, dims, normed[0] if len(normed) == 1 else None, dims, int_out
     )
-    return _ndarray_type(ctx, dims, _default_dtype(ctx) if int_out else dtype)
+    return _ndarray_type(ctx, dims, _positions_dtype(ctx) if int_out else dtype)
 
 
 def _kth_in_bounds(
@@ -1370,7 +1381,7 @@ def _cumsum_solve(
         if _check_axis(ctx, f"{op} axis", axis[0], dims, zero_d=True) is None:
             return ctx.default_return_type
         # A 0-d input with axis 0/-1 accumulates to one element (issue #62).
-        out_dims = [1] if not dims else list(dims)
+        out_dims = [1] if not dims and not LIB.torch else list(dims)
     else:
         return ctx.default_return_type
     dtype_pair = _formal_pair(ctx, "dtype")

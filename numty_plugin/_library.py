@@ -1,19 +1,22 @@
 """Which array library the hook being run answers for.
 
-numty's solvers were written for NumPy. A JAX call runs the same
-solvers with three things switched for the length of the hook:
+numty's solvers were written for NumPy. A JAX or torch call runs the
+same solvers with three things switched for the length of the hook:
 
-- the rules: shaperules answers for JAX through `shaperules.library("jax")`,
-  with every rule under NumPy's name and signature, so `RULES.matmul`
-  and `DTYPES.promote` are JAX's while a JAX hook runs;
-- what counts as an array: `numty.jax.Array`, the type that carries a
-  JAX array's shape and dtype, is read like `numpy.ndarray`;
+- the rules: shaperules answers for JAX through `shaperules.library("jax")`
+  and for torch through `shaperules.library("torch")`, with every rule
+  under NumPy's name and signature, so `RULES.matmul` and
+  `DTYPES.promote` are the library's while its hook runs;
+- what counts as an array: `numty.jax.Array` and `numty.torch.Tensor`,
+  the types that carry an array's shape and dtype, are read like
+  `numpy.ndarray`;
 - the element types: JAX makes a 64-bit type as the 32-bit one unless
   `jax_enable_x64` is set, so a 64-bit name is read as JAX reads it.
+  torch keeps every width, and its default float is float32.
 
-Outside a JAX hook nothing here changes an answer: `LIB.jax` is False,
-the rules are the module functions of shaperules, and only
-`numpy.ndarray` is an array.
+Outside such a hook nothing here changes an answer: `LIB.jax` and
+`LIB.torch` are False, the rules are the module functions of shaperules,
+and only `numpy.ndarray` is an array.
 
 No mypy import, no package imports.
 """
@@ -33,6 +36,22 @@ NDARRAY_FULLNAME = "numpy.ndarray"
 # class of JAX's own stubs it derives from.
 JAX_ARRAY_FULLNAME = "numty.jax.Array"
 JAX_BASE_FULLNAME = "jax._src.basearray.Array"
+# The same pair for torch (numty/torch.py).
+TORCH_TENSOR_FULLNAME = "numty.torch.Tensor"
+TORCH_BASE_FULLNAME = "torch._tensor.Tensor"
+_CARRIERS = frozenset({JAX_ARRAY_FULLNAME, TORCH_TENSOR_FULLNAME})
+# torch's names for its element types (`torch.float32`, `torch.long`), by numpy's.
+TORCH_DTYPE_NAMES = {
+    "float16": "numpy.float16", "half": "numpy.float16",
+    "float32": "numpy.float32", "float": "numpy.float32",
+    "float64": "numpy.float64", "double": "numpy.float64",
+    "int8": "numpy.int8", "int16": "numpy.int16", "short": "numpy.int16",
+    "int32": "numpy.int32", "int": "numpy.int32", "int64": "numpy.int64", "long": "numpy.int64",
+    "uint8": "numpy.uint8", "uint16": "numpy.uint16", "uint32": "numpy.uint32", "uint64": "numpy.uint64",
+    "bool": "numpy.bool",
+    "complex64": "numpy.complex64", "cfloat": "numpy.complex64",
+    "complex128": "numpy.complex128", "cdouble": "numpy.complex128",
+}
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -55,74 +74,99 @@ class _Library:
     Attributes:
         jax: A JAX hook is running: the rules and the element types are
             JAX's.
-        carriers: `numty.jax.Array` reads as an array. On in a JAX hook,
-            and in the hooks of a user's own functions, which bind sizes
-            by NumPy's and JAX's annotations alike.
-        loaded: A checked file imports JAX. Until then no hook pays for
-            the switch.
+        torch: A torch hook is running: the rules and the element types
+            are torch's.
+        other: `jax` or `torch`: the rules are not NumPy's.
+        carriers: `numty.jax.Array` and `numty.torch.Tensor` read as
+            arrays. On in a JAX or torch hook, and in the hooks of a
+            user's own functions, which bind sizes by every library's
+            annotations alike.
+        loaded: A checked file imports JAX or torch. Until then no hook
+            pays for the switch.
         jax_files: The modules that import JAX and so depend on
             `numty.jax`: their annotations may name `numty.jax.Array`.
+        torch_files: The same for torch and `numty.torch`.
     """
 
-    __slots__ = ("jax", "carriers", "loaded", "jax_files", "_facade")
+    __slots__ = ("jax", "torch", "other", "carriers", "loaded", "jax_files", "torch_files", "_jax", "_torch")
 
     def __init__(self) -> None:
         self.jax = False
+        self.torch = False
+        self.other = False
         self.carriers = False
         self.loaded = False
         self.jax_files: set[str] = set()
-        self._facade: Any = None
+        self.torch_files: set[str] = set()
+        self._jax: Any = None
+        self._torch: Any = None
 
     def facade(self) -> Any:
-        """shaperules' rules for JAX, in the mode `jax_x64` names."""
-        if self._facade is None:
-            self._facade = _shaperules.library("jax", x64=jax_x64())
-        return self._facade
+        """shaperules' rules for the library of the hook: torch's, or JAX's in the mode `jax_x64` names."""
+        if self.torch:
+            if self._torch is None:
+                self._torch = _shaperules.library("torch")
+            return self._torch
+        if self._jax is None:
+            self._jax = _shaperules.library("jax", x64=jax_x64())
+        return self._jax
 
     def key(self) -> int:
-        """A cache key part: 0 for NumPy, 1 for JAX."""
-        return 1 if self.jax else 0
+        """A cache key part: 0 for NumPy, 1 for JAX, 2 for torch."""
+        return 2 if self.torch else 1 if self.jax else 0
+
+    def array(self) -> str:
+        """The class a head of the library being analyzed is: `numpy.ndarray` for `numty.F64`."""
+        return TORCH_TENSOR_FULLNAME if self.torch else JAX_ARRAY_FULLNAME if self.jax else NDARRAY_FULLNAME
 
 
 LIB = _Library()
 
 
 @contextmanager
-def _mode(jax: bool, carriers: bool) -> Generator[None]:
-    before = (LIB.jax, LIB.carriers)
-    LIB.jax, LIB.carriers = jax, carriers
+def _mode(jax: bool, torch: bool, carriers: bool) -> Generator[None]:
+    before = (LIB.jax, LIB.torch, LIB.other, LIB.carriers)
+    LIB.jax, LIB.torch, LIB.other, LIB.carriers = jax, torch, jax or torch, carriers
     try:
         yield
     finally:
-        LIB.jax, LIB.carriers = before
+        LIB.jax, LIB.torch, LIB.other, LIB.carriers = before
 
 
 def jax_mode() -> Any:
     """The rules, the arrays and the element types are JAX's inside."""
-    return _mode(True, True)
+    return _mode(True, False, True)
+
+
+def torch_mode() -> Any:
+    """The rules, the arrays and the element types are torch's inside."""
+    return _mode(False, True, True)
 
 
 def numpy_mode() -> Any:
     """NumPy's rules, and only `numpy.ndarray` is an array, inside."""
-    return _mode(False, False)
+    return _mode(False, False, False)
 
 
 def both_arrays_mode() -> Any:
-    """NumPy's rules, with `numty.jax.Array` read as an array, inside."""
-    return _mode(False, True)
+    """NumPy's rules, with `numty.jax.Array` and `numty.torch.Tensor` read as arrays, inside."""
+    return _mode(False, False, True)
 
 
 def is_array_class(fullname: str) -> bool:
     """Whether a class is an array the solvers read a shape and a dtype from."""
-    return fullname == NDARRAY_FULLNAME or (LIB.carriers and fullname == JAX_ARRAY_FULLNAME)
+    return fullname == NDARRAY_FULLNAME or (LIB.carriers and fullname in _CARRIERS)
 
 
 # The rules of the facade that answer for a library. `name`, `held`,
-# `bugs` and `dtypes` describe the facade itself.
+# `bugs` and `dtypes` describe the facade itself. `slice_length` is the
+# module's for every library: the length of `x[a:b:c]` is Python's slice
+# arithmetic, which JAX and torch share, and the facades do not hold the
+# rule yet (a step below zero, which torch refuses, is `index`'s to say).
 _FACADE_RULES = frozenset(
     name
     for name in dir(_shaperules.library("jax"))
-    if not name.startswith("_") and name not in ("name", "held", "bugs", "dtypes")
+    if not name.startswith("_") and name not in ("name", "held", "bugs", "dtypes", "slice_length")
 )
 
 
@@ -134,7 +178,7 @@ class _Rules:
     """
 
     def __getattr__(self, name: str) -> Any:
-        if LIB.jax and name in _FACADE_RULES:
+        if LIB.other and name in _FACADE_RULES:
             return getattr(LIB.facade(), name)
         return getattr(_shaperules, name)
 
@@ -154,7 +198,7 @@ class _Dtypes:
     """
 
     def __getattr__(self, name: str) -> Any:
-        if LIB.jax:
+        if LIB.other:
             if name in _LIBRARY_DTYPES:
                 return getattr(LIB.facade().dtypes, name)
             if name in _FACADE_RULES:
@@ -169,17 +213,17 @@ def canonical(name: str) -> str | None:
     """An element type's name as the library makes it.
 
     Under JAX's 32-bit mode `int64` is `int32` and `float64` is
-    `float32`; a name JAX has no type for (`longdouble`) is None. Under
-    NumPy every name is itself.
+    `float32`; a name the library has no type for (`longdouble`) is None.
+    Under NumPy every name is itself.
     """
-    if not LIB.jax:
+    if not LIB.other:
         return name
     return LIB.facade().dtypes.canonical(name)
 
 
 def library_cache(function: Callable[_P, _R]) -> Callable[_P, _R]:
     """`functools.cache`, with one table per library."""
-    tables: tuple[dict[Any, _R], dict[Any, _R]] = ({}, {})
+    tables: tuple[dict[Any, _R], dict[Any, _R], dict[Any, _R]] = ({}, {}, {})
 
     @wraps(function)
     def cached(*args: _P.args, **kwargs: _P.kwargs) -> _R:

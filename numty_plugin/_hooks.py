@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import cached_property, partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
     ARG_POS, CallExpr, Decorator, Expression, FuncDef, ImportBase, ListExpr, MypyFile, NameExpr, OpExpr,
@@ -110,10 +110,14 @@ from ._frames import POLARS_FRAME_TO_NUMPY, POLARS_SERIES_TO_NUMPY, frame_to_num
 from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hook
 from ._aliases import masked_function_hook, masked_method_hook
 from ._table import _NUMPY_FUNCTION_HOOKS
-from ._library import LIB, jax_mode, jax_x64
+from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
     imports_jax as _imports_jax, numpy_hook, user_hook,
+)
+from ._torch import (
+    TORCH_CARRIER_METHOD, TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_TENSOR_NAMES, TorchRouter, imports_torch,
+    torch_annotation_hook,
 )
 
 
@@ -312,7 +316,7 @@ class NumtyPlugin(Plugin):
             return partial(join_signature_hook, op=join)
         if fullname.startswith(("numpy.", "numty.")):
             return contraction_signature_hook(fullname)  # np.dot, np.inner (issue 326), else None
-        if fullname.startswith("jax."):
+        if fullname.startswith(("jax.", "torch.")):
             return None
         return user_hook(self.callsite_signature_hook)
 
@@ -382,7 +386,7 @@ class NumtyPlugin(Plugin):
             "numpy.ndarray.__imatmul__",
         }:
             return _matmul_signature_hook
-        if fullname.startswith(("numpy.", "numty.", "jax.")):
+        if fullname.startswith(("numpy.", "numty.", "jax.", "torch.")):
             return None
         # mypy names the call after the class of the callee, not after
         # the class that declares `__call__` (numba._dispatcher.Dispatcher).
@@ -430,7 +434,8 @@ class NumtyPlugin(Plugin):
             items = tp.items
         else:
             return True
-        return any(_mentions_ndarray(arg) for item in items for arg in [*item.arg_types, item.ret_type])
+        with both_arrays_mode():  # a JAX array or a torch tensor declared with a head counts
+            return any(_mentions_ndarray(arg) for item in items for arg in [*item.arg_types, item.ret_type])
 
     def dispatcher_signature_hook(self, fullname: str, ctx: MethodSigContext) -> FunctionLike:
         """A call of a numba-jitted function, checked as a call of the function itself.
@@ -681,25 +686,24 @@ class NumtyPlugin(Plugin):
             return hook
         if fullname in JAX_ARRAY_NAMES:
             return array_annotation_hook
-        jax_dtype = JAX_HEAD_DTYPES.get(fullname)
-        if jax_dtype is not None:
-            # The heads of numty.jax: the same spelling, and the type is
-            # numty.jax.Array (see _fam_build).
+        if fullname in TORCH_TENSOR_NAMES:
+            return torch_annotation_hook
+        for heads, arr, mode in (
+            (JAX_HEAD_DTYPES, "numty.jax.Arr", jax_mode), (TORCH_HEAD_DTYPES, "numty.torch.Arr", torch_mode),
+        ):
+            # The heads of numty.jax and numty.torch: the same spelling, and
+            # the type is the library's (see _fam_build).
+            dtype = heads.get(fullname)
+            if dtype is not None or fullname == arr:
 
-            def jax_head_hook(ctx: AnalyzeTypeContext) -> Type:
-                LIB.loaded = True
-                with jax_mode():
-                    return self._fam_head(ctx, jax_dtype)
+                def library_head_hook(
+                    ctx: AnalyzeTypeContext, dtype: str | None = dtype, mode: Callable[[], Any] = mode
+                ) -> Type:
+                    LIB.loaded = True
+                    with mode():
+                        return self._arr_head(ctx) if dtype is None else self._fam_head(ctx, dtype)
 
-            return jax_head_hook
-        if fullname == "numty.jax.Arr":
-
-            def jax_arr_hook(ctx: AnalyzeTypeContext) -> Type:
-                LIB.loaded = True
-                with jax_mode():
-                    return self._arr_head(ctx)
-
-            return jax_arr_hook
+                return library_head_hook
         if fullname == "numty.Arr":
             # The generic head (issue #278): the dtype rides the first
             # arg, the dims ride the rest flat.
@@ -875,25 +879,33 @@ class NumtyPlugin(Plugin):
         return {"numty_strict": _numty_strict(), "jax_x64": jax_x64()}
 
     def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
-        """`numty.jax` for a file that imports JAX.
+        """`numty.jax` for a file that imports JAX, `numty.torch` for one that imports torch.
 
         The plugin gives `jax.numpy` calls the type `numty.jax.Array`,
         which must be in the build for a file that never names it.
         """
-        if file.fullname.partition(".")[0] in ("jax", "jaxlib", "numty"):
-            # JAX's own modules need nothing of numty's, and a dependency
-            # from them would tie JAX and numty.jax into one import cycle.
+        if file.fullname.partition(".")[0] in ("jax", "jaxlib", "numty", "torch", "functorch", "torchgen"):
+            # A library's own modules need nothing of numty's, and a
+            # dependency from them would tie it and numty into one cycle.
             return []
+        deps = []
         for node in file.imports:
-            if isinstance(node, ImportBase) and _imports_jax(node):
-                LIB.loaded = True
+            if not isinstance(node, ImportBase):
+                continue
+            if _imports_jax(node) and file.fullname not in LIB.jax_files:
                 LIB.jax_files.add(file.fullname)
-                return [(PRI_MED, JAX_MODULE, -1)]
-        return []
+                deps.append((PRI_MED, JAX_MODULE, -1))
+            if imports_torch(node) and file.fullname not in LIB.torch_files:
+                LIB.torch_files.add(file.fullname)
+                deps.append((PRI_MED, TORCH_MODULE, -1))
+        LIB.loaded = LIB.loaded or bool(deps)
+        return deps
 
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         if fullname.startswith("jax."):
             return self._jax.function(fullname)
+        if fullname.startswith("torch."):
+            return self._torch.function(fullname)
         hook = self._solved_function_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
@@ -913,8 +925,8 @@ class NumtyPlugin(Plugin):
         return fullname if isinstance(fullname, str) and fullname else None
 
     @cached_property
-    def _jax(self) -> JaxRouter:
-        """The JAX names, routed to the hooks below (_jax)."""
+    def _solvers(self) -> dict[str, Any]:
+        """The lookups a library's router takes: the hooks below, by NumPy's names."""
         def ufunc_hook(short: str) -> Callable[..., Type] | None:
             solve = displays_as_arrays_hook(partial(ufunc_named_hook, name=short), reports=True)
             return _guard_mixed("numpy." + short, solve)
@@ -922,13 +934,23 @@ class NumtyPlugin(Plugin):
         def function_hook(canonical: str) -> Callable[..., Type] | None:
             return self._solved_function_hook(canonical) if canonical in _NUMPY_FUNCTION_HOOKS else None
 
-        return JaxRouter(
+        return dict(
             numpy_fullname=self._numpy_fullname,
             function_hook=function_hook,
             method_hook=self._solved_method_hook,
             attribute_hook=self._solved_attribute_hook,
             ufunc_hook=ufunc_hook,
         )
+
+    @cached_property
+    def _jax(self) -> JaxRouter:
+        """The JAX names, routed to the hooks below (_jax)."""
+        return JaxRouter(**self._solvers)
+
+    @cached_property
+    def _torch(self) -> TorchRouter:
+        """The torch names, routed to the hooks below (_torch)."""
+        return TorchRouter(**self._solvers, lookup=self.lookup_fully_qualified)
 
     def _solved_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         self._ensure_startup_check(fullname)
@@ -943,6 +965,8 @@ class NumtyPlugin(Plugin):
     ) -> Callable[[AttributeContext], Type] | None:
         if fullname.startswith("jax."):
             return self._jax.attribute(fullname)
+        if fullname.startswith("torch."):
+            return self._torch.attribute(fullname)
         hook = self._solved_attribute_hook(fullname)
         return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
 
@@ -958,6 +982,12 @@ class NumtyPlugin(Plugin):
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         if fullname.startswith(("jax.", JAX_CARRIER_METHOD)):
             return self._jax.method(fullname)
+        if fullname.startswith(("torch.", TORCH_CARRIER_METHOD)):
+            return self._torch.method(fullname)
+        if LIB.torch_files and fullname.endswith(".__call__"):
+            called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module
+            if called is not None:
+                return called
         hook = self._solved_method_hook(fullname)
         return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
 

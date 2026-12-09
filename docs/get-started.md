@@ -93,6 +93,28 @@ model.py:5: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]
 
 Annotate with the heads of `numty.jax` (`from numty.jax import F32`). The answers follow JAX's rules: float32 by default, and 64-bit types when mypy runs with `JAX_ENABLE_X64=1`. See [JAX](guide/jax.md).
 
+## PyTorch
+
+The same plugin checks `torch` code. Install the `torch` extra; the `mypy.ini` above is unchanged:
+
+```sh
+pip install "numty[torch] @ git+https://github.com/sofeikov/numty" mypy
+```
+
+```python title="model.py"
+import torch
+
+x = torch.zeros(32, 784)
+w = torch.zeros(10, 784)  # transposed: should be (784, 10)
+logits = x @ w
+```
+
+```text
+model.py:5: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]
+```
+
+Annotate with the heads of `numty.torch` (`from numty.torch import F32`), on plain functions and on the `forward` of an `nn.Module`. The answers follow torch's rules: float32 and int64 by default, and a tensor of no axes where NumPy returns a scalar. See [PyTorch](guide/torch.md).
+
 ## Recommended mypy settings
 
 **`allow_redefinition = True`.** Ordinary NumPy code rebinds names to new shapes (`x = x.sum(axis=1)`, `a = a.T`). Under default mypy each is an `[assignment]` error. With the flag on, the solver stays precise through the rebinding.

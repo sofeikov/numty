@@ -1222,6 +1222,8 @@ def _index_refusal(
         )
     elif kind == "slice-step-zero":
         message = "slice step is zero"
+    elif kind == "index-negative-step":
+        message = "torch does not take a negative slice step: reverse an axis with torch.flip(x, dims)"
     elif kind == "index-out-of-bounds" and len(refusal.sizes) == 2:
         # An integer: the axis as numpy's message counts it, its size, and the integer as written.
         size = _rule_dim(refusal.sizes[0], held)

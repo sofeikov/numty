@@ -80,6 +80,10 @@ See [polars and numba](../guide/integrations.md).
 
 The `jax.numpy` functions, array methods, and the parts of `jnp.linalg`, `jnp.fft`, `jax.random` and `jax.nn` that are solved are listed in [JAX](../guide/jax.md#what-is-solved). Each is solved by the hook of the NumPy operation on this page, with JAX's dtype rules.
 
+## PyTorch
+
+The `torch` functions, tensor methods, and the parts of `torch.nn.functional` and `torch.nn` that are solved are listed in [PyTorch](../guide/torch.md#what-is-solved). Each torch name has a NumPy twin on this page (`cat` is `concatenate`, `permute` is `transpose`, `unsqueeze` is `expand_dims`, `view` is `reshape`) and is solved by its hook, with torch's rules.
+
 ## Elementwise, einsum, linalg, random
 
 An `einsum` operand with an `int` axis is read too: that label is `int` in the result (the literal, where it meets one), and the other labels are compared as usual.
