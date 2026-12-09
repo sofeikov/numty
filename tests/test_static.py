@@ -494,7 +494,7 @@ def test_index_ts_prefix_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_index_ts_prefix.py"),
         "index 99 is out of range for axis 0 with size 5",
-        "((5, *Ts, 7))",
+        "(shape (5, *Ts, 7))",
     )
 
 
@@ -628,7 +628,7 @@ def test_tail2_range_mismatch() -> None:
     result = run_mypy(FIXTURES / "bad_tail2_range.py")
     assert result.returncode == 1, result.stdout
     assert "index 99 is out of range for axis -1 with size 2" in result.stdout, result.stdout
-    assert "((*Ts, 2))" in result.stdout, result.stdout
+    assert "(shape (*Ts, 2))" in result.stdout, result.stdout
 
 
 def test_where_union_member_mismatch() -> None:
@@ -12516,3 +12516,20 @@ def test_broadcast_to_over_ts() -> None:
         ],
     }, result.stdout
     assert _run_fixture("broadcast_to_over_ts.py") == ["(2, 7, 3) (2, 7, 3)", "ValueError", "ValueError"]
+
+
+def test_index_rule_keys() -> None:
+    # The getitem solver is shaperules' `index` (shaperules#92): index
+    # arrays beside a `*Ts` are placed, a 0-d mask beside an array is
+    # solved, and positions on an axis of size 0 are numpy's IndexError.
+    result = run_mypy(FIXTURES / "index_rule_keys.py")
+    ts = '"numpy.ndarray[tuple[Literal[2], *Ts], numpy.dtype[numpy.float64]]"'
+    assert reveals_by_line(result) == {
+        12: ts,
+        13: ts,
+        14: '"numpy.ndarray[tuple[Literal[2], Literal[4]], numpy.dtype[numpy.float64]]"',
+    }, result.stdout
+    assert _messages_by_line(result) == {
+        15: ["an index array indexes axis 0, of size 0 (shape (0, 3))  [numty-axis]"],
+    }, result.stdout
+    assert _run_fixture("index_rule_keys.py") == ["(2, 6, 6) (2, 6, 6) (2, 4)", "IndexError"]

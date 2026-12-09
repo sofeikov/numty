@@ -78,9 +78,16 @@ is given to the rule as a fact. The length of a slice with literal bounds over
 a named axis is the rule's `slice_length` (`_sliced_size`). A reshape
 asks the rule what -1 stands for and whether the element counts can
 ever be equal (`_reshape_inferred`, `_reshape_never_fits`); how a
-request that cannot be checked is tracked stays the plugin's. Slices
-with bounds that are variables, and indexing by arrays and masks, are
-still decided in the plugin.
+request that cannot be checked is tracked stays the plugin's. `a[key]`
+is the rule's `index` (`_solve_getitem`), for a fixed rank and around a
+`*Ts` alike: which axes the key takes, where the block of index arrays
+and masks goes, integer bounds, mask fits and too many indices. The
+plugin reads the key out of mypy's types and keeps four things: the
+length of a slice it has a reading of its own for (bounds that are
+sizes or variables, literal bounds on a named axis), given to the rule
+as a whole axis of a size that comes back as that length; the broadcast
+of the index arrays and mask counts (`_broadcast_result`); a mask's
+count; and the check of the positions an index array holds.
 
 To try a change to shaperules against numty before it is released, build
 its wheel and install it over the published one:

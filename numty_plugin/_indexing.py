@@ -34,7 +34,10 @@ from ._bindings import (
     _assignment_lines, _bound_in_loop, _count_var_assignments, _enclosing_func, _mask_var_key, _single_rvalue,
     _value_of_rebound_name,
 )
-from ._types import _int_expr_dim
+from ._types import _int_expr_dim, _rule_back, _rule_dim, _rule_size
+from ._rules import Dim, Known, Refusal, Refused, Run, Unknown, _sr
+from shaperules import IntArray, Mask
+from shaperules.indexing import IndexItem
 from ._reshape import (
     _all_positionals, _check_axis, _dims_str, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts,
     _movable_parts, _normalize_axis, _normalize_axis_0d, _parse_axis_arg, _scalar_key,
@@ -968,277 +971,6 @@ def _parse_index_items(
     return items
 
 
-def _consume_one(
-    ctx: MethodContext,
-    item: tuple,
-    size: int | Type,
-    axis: str,
-    shape_repr: str,
-    pos: int = 0,
-    role: str = "slice",
-) -> list[int | Type] | None:
-    """Apply one parsed index item to a known dim: kept dims, or None.
-
-    None means bail out silently, except provable errors (out-of-range
-    int, zero step, bad index type), which fail inside and also yield
-    None. Dropped dims contribute nothing. A slice bound the parser
-    could not prove ("unknown", issue #57) mints a fresh unknown for a
-    concrete axis instead of bailing the whole shape; over a symbolic
-    axis only a full-range unit-stride slice keeps the dim.
-    """
-    from numty_plugin import _fresh_unknown
-    kind = item[0]
-    if kind in ("int", "int_any"):
-        if kind == "int" and isinstance(size, int):
-            norm = item[1] + size if item[1] < 0 else item[1]
-            if not 0 <= norm < size:
-                ctx.api.fail(
-                    f"index {item[1]} is out of range for axis {axis} "
-                    f"with size {size} (shape {shape_repr})",
-                    ctx.context,
-                    code=NUMTY_AXIS,
-                )
-        return []
-    if kind == "fancy0d":
-        return []
-    if kind in ("fancy", "mask"):
-        # Needs concrete ranks to place; with *Ts that is unknowable.
-        return None
-    if kind == "badindex":
-        ctx.api.fail(
-            "arrays used as indices must be of integer (or boolean) type",
-            ctx.context,
-            code=NUMTY_AXIS,
-        )
-        return None
-    _, begin, end, stride = item
-    if _is_size_bound(begin) or _is_size_bound(end):
-        return [_fresh_unknown(ctx, role, pos)]  # a symbolic bound: not followed on this path
-    if isinstance(size, int):
-        if "unknown" in (begin, end, stride):
-            return [_fresh_unknown(ctx, role, pos)]
-        bounds = tuple(None if b == "missing" else b for b in (begin, end, stride))
-        try:
-            return [len(range(*slice(*bounds).indices(size)))]
-        except ValueError:
-            ctx.api.fail("slice step is zero", ctx.context, code=NUMTY_AXIS)
-            return None
-    if stride == 0:
-        ctx.api.fail("slice step is zero", ctx.context, code=NUMTY_AXIS)
-        return None
-    sliced = _sliced_size(ctx, pos, size, begin, end, stride)
-    return [sliced if sliced is not None else _fresh_unknown(ctx, role, pos)]
-
-
-def _consume_prefix(
-    ctx: MethodContext,
-    items: list[tuple],
-    prefix: list[int | Type],
-    shape_repr: str,
-    exprs: list[Expression | None] | None = None,
-) -> tuple[list[int | Type], list[int | Type]] | None:
-    """Items before ... consume the known prefix; (kept, unmatched)."""
-    out: list[int | Type] = []
-    i = 0
-    for pos, item in enumerate(items):
-        if item[0] == "newaxis":
-            out.append(1)
-            continue
-        if i >= len(prefix):
-            # Reaches into *Ts: the dim is unknowable, so bail out.
-            return None
-        if item[0] in ("fancy", "mask"):
-            # The caller admits only a lone advanced index, which stays
-            # in place: a gather over the known prefix keeps *Ts and the
-            # rest untouched. A k-d mask consumes k prefix axes for one
-            # data-dependent count; one reaching into *Ts bails like any
-            # other index.
-            if item[0] == "fancy":
-                out.extend(item[1])
-                i += 1
-                continue
-            mask_dims: list[int | Type] = list(item[1])
-            rank = len(mask_dims)
-            if rank == 0 or i + rank > len(prefix):
-                return None
-            for off, (md, pd) in enumerate(zip(mask_dims, prefix[i : i + rank])):
-                if _dim_eq(md, pd):
-                    continue
-                if isinstance(md, int) and isinstance(pd, int):
-                    ctx.api.fail(
-                        f"boolean index did not match indexed array along axis {i + off}; "
-                        f"size of axis is {pd} but size of corresponding boolean axis is {md} "
-                        f"(shape {shape_repr})",
-                        ctx.context,
-                        code=NUMTY_AXIS,
-                    )
-                    return None
-                # Issue #228: symbolic lengths that are provably different
-                # (N-1 vs N) must be reported like literal mismatches.
-                if _dims_provably_ne(md, pd):
-                    ctx.api.fail(
-                        f"boolean index did not match indexed array along axis {i + off}; "
-                        f"size of axis is {_dims_str([pd])} but size of corresponding "
-                        f"boolean axis is {_dims_str([md])} (shape {shape_repr})",
-                        ctx.context,
-                        code=NUMTY_AXIS,
-                    )
-                    return None
-                _report_names(ctx, md, pd, f"boolean index on axis {i + off} (shape {shape_repr})")
-            mask_expr = exprs[pos] if exprs is not None and pos < len(exprs) else None
-            out.append(_mask_count_for(ctx, mask_expr, i))
-            i += rank
-            continue
-        frag = _consume_one(ctx, item, prefix[i], str(i), shape_repr, i, "slice")
-        if frag is None:
-            return None
-        out.extend(frag)
-        i += 1
-    return out, prefix[i:]
-
-
-def _consume_suffix(
-    ctx: MethodContext,
-    items: list[tuple],
-    suffix: list[int | Type],
-    shape_repr: str,
-) -> tuple[list[int | Type], list[int | Type]] | None:
-    """Items after ... consume the known suffix; (unmatched, kept)."""
-    slot: list[list[int | Type] | None] = [None] * len(items)
-    p = len(suffix) - 1
-    for idx in range(len(items) - 1, -1, -1):
-        item = items[idx]
-        if item[0] == "newaxis":
-            continue
-        if p < 0:
-            return None
-        frag = _consume_one(
-            ctx, item, suffix[p], f"-{len(suffix) - p}", shape_repr, p, "slicesuf"
-        )
-        if frag is None:
-            return None
-        slot[idx] = frag
-        p -= 1
-    out: list[int | Type] = []
-    for idx, item in enumerate(items):
-        if item[0] == "newaxis":
-            out.append(1)
-        else:
-            frag = slot[idx]
-            assert frag is not None
-            out.extend(frag)
-    return suffix[: p + 1], out
-
-
-def _gather_after_ellipsis(
-    ctx: MethodContext,
-    items: list[tuple],
-    prefix: list[int | Type],
-    unpack: UnpackType,
-    suffix: list[int | Type],
-    shape_repr: str,
-) -> list[int | Type] | None:
-    """`c[..., ii, ii]` on `(*Ts, K, K)` is `(*Ts, K)` (issue 411), else None.
-
-    Index arrays and integers next to one another after a leading
-    ellipsis are one block of advanced indices, which numpy leaves in
-    place, the arrays broadcast together. Any other spelling with
-    several advanced indices is None.
-    """
-    from numty_plugin import _broadcast_result
-    after = items[1:]
-    run = [n for n, item in enumerate(after) if item[0] in ("fancy", "int", "int_any", "fancy0d")]
-    if (
-        not items or items[0][0] != "ellipsis" or not run or len(after) > len(suffix)
-        or run != list(range(run[0], run[-1] + 1))
-        or any(item[0] in ("mask", "ellipsis", "newaxis") for item in after)
-    ):
-        return None
-    base = len(suffix) - len(after)
-    frags: list[list[int | Type]] = []
-    for n, item in enumerate(after):
-        p = base + n
-        frag = (
-            list(item[1]) if item[0] == "fancy"
-            else _consume_one(ctx, item, suffix[p], f"-{len(suffix) - p}", shape_repr, p, "slicesuf")
-        )
-        if frag is None:
-            return None
-        frags.append(frag)
-    block: list[int | Type] = []
-    for n in run:
-        merged, cause = _broadcast_result(block, frags[n], ctx)
-        if cause is not None or merged is None:
-            return None
-        block = merged
-    kept = [d for frag in frags[: run[0]] for d in frag] + block + [d for frag in frags[run[-1] + 1 :] for d in frag]
-    return prefix + [unpack] + suffix[:base] + kept
-
-
-def _solve_getitem_unpack(
-    ctx: MethodContext,
-    prefix: list[int | Type],
-    unpack: UnpackType,
-    suffix: list[int | Type],
-    dtype: Type,
-    pair: tuple[Type, Expression | None],
-    shape_repr: str,
-) -> Type:
-    """Index into a (*prefix, *Ts, *suffix) shape.
-
-    An ellipsis aligns the index with the unknown middle; without one,
-    leading items consume the known prefix (a `None` inserts 1 in
-    place, exactly like the fixed-rank path) and the unknown block plus
-    the suffix pass through. Anything reaching into *Ts bails out. A
-    lone integer array or boolean mask on the known prefix gathers in
-    place (`frames[idx]` on (total, *Ts) is (K, *Ts)); several advanced
-    indices, an integer beside one, or one on the suffix bails, since
-    numpy may move their block to the front.
-    """
-    pairs = _index_pairs(ctx, pair)
-    if pairs is None:
-        return ctx.default_return_type
-    items = _parse_index_items(ctx, pairs)
-    if items is None:
-        return ctx.default_return_type
-    if sum(1 for item in items if item[0] == "ellipsis") > 1:
-        ctx.api.fail(
-            "only one Ellipsis (...) is allowed in an index",
-            ctx.context,
-            code=NUMTY_AXIS,
-        )
-        return ctx.default_return_type
-    if any(item[0] in ("fancy", "mask") for item in items) and (
-        sum(1 for item in items if item[0] in ("fancy", "mask", "int", "int_any", "fancy0d"))
-        > 1
-    ):
-        # Beside an array index numpy treats integers as advanced indices
-        # too, and a block split by a slice or ellipsis moves to the
-        # front: only a lone array index, or one block of them right
-        # after a leading ellipsis, has a place we can name.
-        gathered = _gather_after_ellipsis(ctx, items, prefix, unpack, suffix, shape_repr)
-        return ctx.default_return_type if gathered is None else _ndarray_type(ctx, gathered, dtype)
-    positions = [n for n, item in enumerate(items) if item[0] == "ellipsis"]
-    if not positions:
-        exprs = [p[1] for p in pairs]
-        leading = _consume_prefix(ctx, items, prefix, shape_repr, exprs)
-        if leading is None:
-            return ctx.default_return_type
-        return _ndarray_type(ctx, leading[0] + leading[1] + [unpack] + suffix, dtype)
-    pos = positions[0]
-    if pos == 0 and any(item[0] == "fancy" for item in items):
-        gathered = _gather_after_ellipsis(ctx, items, prefix, unpack, suffix, shape_repr)
-        return ctx.default_return_type if gathered is None else _ndarray_type(ctx, gathered, dtype)
-    left = _consume_prefix(ctx, items[:pos], prefix, shape_repr, [p[1] for p in pairs[:pos]])
-    if left is None:
-        return ctx.default_return_type
-    right = _consume_suffix(ctx, items[pos + 1 :], suffix, shape_repr)
-    if right is None:
-        return ctx.default_return_type
-    out = left[0] + left[1] + [unpack] + right[0] + right[1]
-    return _ndarray_type(ctx, out, dtype)
-
-
 def _literal_positions_overrun(
     ctx: MethodContext, expr: Expression | None, size: int | Type, axis: int, dims: list[int | Type]
 ) -> bool:
@@ -1375,275 +1107,269 @@ def _check_index_positions(
         return True
 
 
+def _key_axes(items: list[tuple], dims: list[int | Type]) -> list[int | None] | None:
+    """The axis of `dims` each item of a key starts at; None for `None` and `...`.
+
+    Items before `...` (all of them, without one) count from the front,
+    items after it from the back, as the rule places them. None when the
+    key has two `...`, takes more axes than there are, or reaches into a
+    `*Ts`: the rule answers those, and no axis needs a size of the
+    plugin's.
+    """
+    takes = [
+        0 if item[0] in ("newaxis", "ellipsis") else len(item[1]) if item[0] == "mask" else 1 for item in items
+    ]
+    ellipses = [n for n, item in enumerate(items) if item[0] == "ellipsis"]
+    if len(ellipses) > 1:
+        return None
+    split = ellipses[0] if ellipses else len(items)
+    before, after = sum(takes[:split]), sum(takes[split + 1 :])
+    run = next((n for n, d in enumerate(dims) if isinstance(d, UnpackType)), None)
+    if before + after > len(dims) - (run is not None):
+        return None
+    if run is not None and (before > run or after > len(dims) - run - 1):
+        return None
+    axes: list[int | None] = []
+    at = 0
+    for n, item in enumerate(items):
+        if n == split:
+            at = len(dims) - after
+        axes.append(None if item[0] in ("newaxis", "ellipsis") else at)
+        at += takes[n]
+    return axes
+
+
+def _slice_length(
+    ctx: MethodContext, axis: int, size: int | Type, item: tuple, slice_expr: Expression | None
+) -> int | Type:
+    """The plugin's length of a slice whose bounds or axis are not all literals.
+
+    A bound that is a size (`_symbolic_slice`), a step that is a size
+    (`_strided_count`), bounds with a product of sizes (`_product_slice`),
+    literal bounds on a named axis (`_sliced_size`), one count for a
+    slice shared through a variable (`_slice_var_count`), else an unknown
+    for the axis (issue #57).
+    """
+    from numty_plugin import _fresh_unknown
+    _, begin, end, stride = item
+    symbolic = None
+    if _is_size_bound(begin) or _is_size_bound(end):
+        try:
+            symbolic = _symbolic_slice(ctx, axis, size, begin, end, stride)
+        except Exception:
+            _swallowed(ctx, "_slice_length")
+        begin = "unknown" if _is_size_bound(begin) else begin
+        end = "unknown" if _is_size_bound(end) else end
+    shared = _slice_var_count(ctx, slice_expr, size)
+    if stride == "unknown" and begin == end == "missing" and isinstance(slice_expr, SliceExpr):
+        try:  # a step that is a size (`::f + 1`, issue 333)
+            step = _int_expr_dim(ctx, slice_expr.stride)
+            if isinstance(step, Type):
+                symbolic = _strided_count(ctx, axis, size, step)
+        except Exception:
+            _swallowed(ctx, "_slice_length")
+    if symbolic is None and isinstance(slice_expr, SliceExpr) and stride in ("missing", 1):
+        try:  # bounds with a product of sizes (`k * m:(k + 1) * m`, issue 359)
+            symbolic = _product_slice(ctx, axis, slice_expr)
+        except Exception:
+            _swallowed(ctx, "_slice_length")
+    if symbolic is not None:
+        return symbolic
+    if not isinstance(size, int):
+        sliced = _sliced_size(ctx, axis, size, begin, end, stride)
+        if sliced is not None:
+            return sliced
+    return _fresh_unknown(ctx, "slice", axis) if shared is None else shared
+
+
+def _literal_slice(item: tuple, size: int | Type) -> slice | None:
+    """The slice itself, for literal bounds on an axis of a literal size: the rule sizes it."""
+    bounds = item[1:]
+    if not isinstance(size, int) or not all(b == "missing" or type(b) is int for b in bounds):
+        return None
+    return slice(*(None if b == "missing" else b for b in bounds))
+
+
+def _mask_side(size: int | Type) -> str:
+    """A size in the mask message: a literal as itself, a named size as a shape (as before)."""
+    return str(size) if isinstance(size, int) else _dims_str([size])
+
+
+def _index_refusal(
+    ctx: MethodContext,
+    refusal: Refusal,
+    items: list[tuple],
+    axes: list[int | None] | None,
+    dims: list[int | Type],
+    held: dict[object, int | Type],
+) -> None:
+    """Report what the rule refused, in the plugin's words."""
+    shape = _dims_str(dims)
+    kind = refusal.kind
+    if kind == "index-ellipsis":
+        message = "only one Ellipsis (...) is allowed in an index"
+    elif kind == "index-too-many":
+        taken = sum(len(item[1]) if item[0] == "mask" else item[0] not in ("newaxis", "ellipsis") for item in items)
+        message = f"too many indices for {len(dims)} dimensions (got {taken}, shape {shape})"
+    elif kind == "index-mask-shape" and len(refusal.sizes) == 2:
+        mask, have = (_rule_dim(size, held) for size in refusal.sizes)
+        message = (
+            f"boolean index did not match indexed array along axis {refusal.axis}; "
+            f"size of axis is {_mask_side(have)} but size of corresponding boolean axis is {_mask_side(mask)} "
+            f"(shape {shape})"
+        )
+    elif kind == "index-out-of-bounds":
+        # The refusal names no axis (shaperules gives it in its message
+        # only): the item is the first that does not fit its axis.
+        message = f"an index is out of range (shape {shape})"
+        run = next((n for n, d in enumerate(dims) if isinstance(d, UnpackType)), len(dims))
+        for item, axis in zip(items, axes or []):
+            if axis is None or item[0] not in ("int", "int_any", "fancy", "fancy0d"):
+                continue
+            size = dims[axis]
+            label = axis if axis < run else axis - len(dims)
+            if item[0] == "int" and isinstance(size, int) and not -size <= item[1] < size:
+                message = f"index {item[1]} is out of range for axis {label} with size {size} (shape {shape})"
+                break
+            if item[0] != "int" and size == 0:
+                what = "an integer" if item[0] == "int_any" else "an index array"
+                message = f"{what} indexes axis {label}, of size 0 (shape {shape})"
+                break
+    elif kind == "index-broadcast":
+        message = f"indexing arrays could not be broadcast together (shape {shape})"
+    else:
+        return
+    ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST if kind == "index-broadcast" else NUMTY_AXIS)
+
+
 def _solve_getitem(
     ctx: MethodContext,
     dims: list[int | Type],
     dtype: Type,
     pair: tuple[Type, Expression | None],
 ) -> Type:
-    from numty_plugin import _broadcast_result, _fresh_unknown
+    """`a[key]` for `a` of shape `dims`, a `*Ts` among them or not.
+
+    The rule is shaperules' `index`: which axes the key takes, where the
+    block of index arrays and masks goes, the bounds of an integer,
+    whether a mask fits its axes, how many indices are too many, and a
+    `*Ts` the key goes around. The plugin reads the key out of mypy's
+    types (`_parse_index_item`) and keeps what is its own:
+
+    - a slice it has a length for (a bound that is a size, literal bounds
+      on a named axis, a slice shared through a variable) goes in as a
+      whole axis of a size of its own, which comes back as that length;
+    - the index arrays and the mask counts are broadcast together by
+      `_broadcast_result`, the plugin's reading of sizes in doubt, and
+      the arrays go in at that shape;
+    - a mask's count is the plugin's (`_mask_count_for`), and so is the
+      check of the positions an index array holds against its axis;
+    - a mask on an axis of another name is a [numty-names] report.
+    """
+    from numty_plugin import _broadcast_result
     pairs = _index_pairs(ctx, pair)
     if pairs is None:
         return ctx.default_return_type
     items = _parse_index_items(ctx, pairs)
     if items is None:
         return ctx.default_return_type
-    if sum(1 for item in items if item[0] == "ellipsis") > 1:
-        ctx.api.fail(
-            "only one Ellipsis (...) is allowed in an index",
-            ctx.context,
-            code=NUMTY_AXIS,
-        )
+    if any(item[0] == "badindex" for item in items):
+        ctx.api.fail("arrays used as indices must be of integer (or boolean) type", ctx.context, code=NUMTY_AXIS)
         return ctx.default_return_type
-    ndim = len(dims)
-    # A k-d mask consumes k axes for one count (issue #49); a 0-d mask
-    # adds a leading axis like newaxis.
-    consuming = 0
-    for item in items:
-        if item[0] in ("int", "int_any", "slice", "fancy", "fancy0d"):
-            consuming += 1
-        elif item[0] == "mask":
-            consuming += len(item[1])
-    if consuming > ndim:
-        ctx.api.fail(
-            f"too many indices for {ndim} dimensions "
-            f"(got {consuming}, shape {_dims_str(dims)})",
-            ctx.context,
-            code=NUMTY_AXIS,
-        )
-        return ctx.default_return_type
-
-    def _is_advanced(item: tuple) -> bool:
-        if item[0] in ("int", "int_any", "fancy", "fancy0d"):
-            return True
-        return item[0] == "mask" and len(item[1]) > 0
-
-    has_trigger = any(
-        item[0] == "fancy" or (item[0] == "mask" and len(item[1]) > 0)
-        for item in items
-    )
-    if has_trigger and any(item[0] == "mask" and len(item[1]) == 0 for item in items):
-        # 0-d mask plus another advanced index: placement is unclear.
-        return ctx.default_return_type
-    front = False
-    first_adv = -1
-    last_adv = -1
-    if has_trigger:
-        adv_positions = [n for n, item in enumerate(items) if _is_advanced(item)]
-        first_adv, last_adv = adv_positions[0], adv_positions[-1]
-        # NumPy moves the advanced block to the front whenever a slice,
-        # ellipsis, newaxis (or any other non-advanced index) separates
-        # two advanced indices.
-        front = any(
-            not _is_advanced(items[n]) for n in range(first_adv, last_adv + 1)
-        )
-    span = ndim - consuming
-    # First pass: validate (int bounds, mask lengths, slice steps) and
-    # collect kept dims plus the broadcast advanced block.
-    kept_before: list[int | Type] = []
-    kept_after: list[int | Type] = []
-    adv_block: list[int | Type] = []
-    adv_seen = False
+    axes = _key_axes(items, dims)
+    fixed = not any(isinstance(d, UnpackType) for d in dims)
+    # The index arrays and the mask counts, broadcast as the plugin reads sizes in doubt.
+    counts: dict[int, int | Type] = {}
+    block: list[int | Type] | None = None
     pos_failed = False
-    dim = 0
     for n, item in enumerate(items):
-        kind = item[0]
-        is_adv = _is_advanced(item) if has_trigger else False
-        # Kept fragments before the first advanced index stay before the
-        # block in place; everything else non-advanced goes after it.
-        # Under front placement the split is irrelevant (block leads).
-        target = kept_after if (has_trigger and not front and adv_seen) else kept_before
-        if kind == "newaxis":
-            # A newaxis inside a contiguous block cannot happen (it
-            # would force front); under front it stays with the kept
-            # dims in order.
-            (kept_after if (has_trigger and not front and adv_seen) else kept_before).append(1)
-        elif kind == "ellipsis":
-            target.extend(dims[dim : dim + span])
-            dim += span
-        elif kind in ("int", "int_any"):
-            size = dims[dim]
-            if kind == "int" and isinstance(size, int):
-                norm = item[1] + size if item[1] < 0 else item[1]
-                if not 0 <= norm < size:
-                    ctx.api.fail(
-                        f"index {item[1]} is out of range for axis {dim} "
-                        f"with size {size} (shape {_dims_str(dims)})",
-                        ctx.context,
-                        code=NUMTY_AXIS,
-                    )
-                    return ctx.default_return_type
-            dim += 1
-            if has_trigger:
-                adv_seen = adv_seen or is_adv
-        elif kind == "fancy0d":
-            dim += 1
-            if has_trigger:
-                adv_seen = adv_seen or is_adv
-        elif kind == "fancy":
-            shape: list[int | Type] = list(item[1])
-            # A failed positions check still runs the remaining axes
-            # (all errors are reported); the result below is error-Any
-            # like every older index error, so no mechanical [operator]
-            # duplicate lands on an enclosing expression (issue #148's
-            # widening, applied at the source instead of the operator).
-            if _check_index_positions(ctx, pairs[n], dims[dim], dim, dims):
-                pos_failed = True
-            if not adv_block:
-                adv_block = shape
-            else:
-                merged, cause = _broadcast_result(adv_block, shape, ctx)
-                if cause is not None:
-                    ctx.api.fail(
-                        f"indexing arrays could not be broadcast together: {cause}",
-                        ctx.context,
-                        code=NUMTY_BROADCAST,
-                    )
-                    return ctx.default_return_type
-                if merged is None:
-                    return ctx.default_return_type
-                adv_block = merged
-            dim += 1
-            if has_trigger:
-                adv_seen = True
-        elif kind == "mask":
-            mask_dims: list[int | Type] = list(item[1])
-            if not mask_dims:
-                (kept_after if (has_trigger and not front and adv_seen) else kept_before).append(1)
-            else:
-                k = len(mask_dims)
-                if dim + k > len(dims):
-                    return ctx.default_return_type
-                for off, (md, pd) in enumerate(zip(mask_dims, dims[dim : dim + k])):
-                    if _dim_eq(md, pd):
-                        continue
-                    if isinstance(md, int) and isinstance(pd, int):
-                        ctx.api.fail(
-                            f"boolean index did not match indexed array along axis {dim + off}; "
-                            f"size of axis is {pd} but size of corresponding boolean axis is {md} "
-                            f"(shape {_dims_str(dims)})",
-                            ctx.context,
-                            code=NUMTY_AXIS,
-                        )
-                        return ctx.default_return_type
-                    # Issue #228: symbolic lengths that are provably
-                    # different (N-1 vs N) report like literal mismatches.
-                    if _dims_provably_ne(md, pd):
-                        ctx.api.fail(
-                            f"boolean index did not match indexed array along axis {dim + off}; "
-                            f"size of axis is {_dims_str([pd])} but size of corresponding "
-                            f"boolean axis is {_dims_str([md])} (shape {_dims_str(dims)})",
-                            ctx.context,
-                            code=NUMTY_AXIS,
-                        )
-                        return ctx.default_return_type
-                    _report_names(ctx, md, pd, f"boolean index on axis {dim + off} (shape {_dims_str(dims)})")
-                mask_expr = pairs[n][1] if n < len(pairs) else None
-                listed = _true_count(mask_expr)
-                unk = listed if listed is not None else _mask_count_for(ctx, mask_expr, dim)
-                if not adv_block:
-                    adv_block = [unk]
-                else:
-                    merged, cause = _broadcast_result(adv_block, [unk], ctx)
-                    if cause is not None:
-                        ctx.api.fail(
-                            f"indexing arrays could not be broadcast together: {cause}",
-                            ctx.context,
-                            code=NUMTY_BROADCAST,
-                        )
-                        return ctx.default_return_type
-                    if merged is None:
-                        return ctx.default_return_type
-                    adv_block = merged
-                dim += k
-                if has_trigger:
-                    adv_seen = True
-        elif kind == "badindex":
-            ctx.api.fail(
-                "arrays used as indices must be of integer (or boolean) type",
-                ctx.context,
-                code=NUMTY_AXIS,
-            )
+        at = axes[n] if axes is not None else None
+        if item[0] == "mask" and item[1]:
+            listed = _true_count(pairs[n][1])
+            counts[n] = listed if listed is not None else _mask_count_for(ctx, pairs[n][1], at or 0)
+        if item[0] == "fancy" and fixed and at is not None:
+            # The other axes are still checked; the result is error-Any (below).
+            pos_failed = _check_index_positions(ctx, pairs[n], dims[at], at, dims) or pos_failed
+        if item[0] != "fancy" and n not in counts:
+            continue
+        shape = list(item[1]) if item[0] == "fancy" else [counts[n]]
+        if block is None:
+            block = shape
+            continue
+        merged, cause = _broadcast_result(block, shape, ctx)
+        if cause is not None:
+            ctx.api.fail(f"indexing arrays could not be broadcast together: {cause}", ctx.context, code=NUMTY_BROADCAST)
             return ctx.default_return_type
-        else:
-            # Slice: an unprovable bound ("unknown", issue #57) mints a
-            # fresh unknown for a concrete axis instead of bailing the
-            # whole shape; over a symbolic axis only a full-range
-            # unit-stride slice keeps the dim.
-            _, begin, end, stride = item
-            size = dims[dim]
-            frag: int | Type
-            symbolic = None
-            if _is_size_bound(begin) or _is_size_bound(end):
-                try:
-                    symbolic = _symbolic_slice(ctx, dim, size, begin, end, stride)
-                except Exception:
-                    _swallowed(ctx, "_solve_getitem")
-                begin = "unknown" if _is_size_bound(begin) else begin
-                end = "unknown" if _is_size_bound(end) else end
-            slice_expr = pairs[n][1] if n < len(pairs) else None
-            shared = _slice_var_count(ctx, slice_expr, size)
-            if stride == "unknown" and begin == end == "missing" and isinstance(slice_expr, SliceExpr):
-                try:  # a step that is a size (`::f + 1`, issue 333)
-                    step = _int_expr_dim(ctx, slice_expr.stride)
-                    if isinstance(step, Type):
-                        symbolic = _strided_count(ctx, dim, size, step)
-                except Exception:
-                    _swallowed(ctx, "_solve_getitem")
-            if symbolic is None and isinstance(slice_expr, SliceExpr) and stride in ("missing", 1):
-                try:  # bounds with a product of sizes (`k * m:(k + 1) * m`, issue 359)
-                    symbolic = _product_slice(ctx, dim, slice_expr)
-                except Exception:
-                    _swallowed(ctx, "_solve_getitem")
-            if symbolic is not None:
-                frag = symbolic
-            elif isinstance(size, int):
-                if "unknown" in (begin, end, stride):
-                    frag = _fresh_unknown(ctx, "slice", dim) if shared is None else shared
-                else:
-                    bounds = tuple(
-                        None if b == "missing" else b for b in (begin, end, stride)
-                    )
-                    try:
-                        frag = len(range(*slice(*bounds).indices(size)))
-                    except ValueError:
-                        ctx.api.fail(
-                            "slice step is zero", ctx.context, code=NUMTY_AXIS
-                        )
-                        return ctx.default_return_type
-            elif stride == 0:
-                ctx.api.fail(
-                    "slice step is zero", ctx.context, code=NUMTY_AXIS
-                )
-                return ctx.default_return_type
+        if merged is None:
+            return ctx.default_return_type
+        block = merged
+    held: dict[object, int | Type] = {}
+    sizes: list[Dim | Run] = [_rule_size(d, held) for d in dims]
+    key: list[IndexItem] = []
+    try:
+        for n, item in enumerate(items):
+            kind = item[0]
+            axis = axes[n] if axes is not None else None
+            if kind == "newaxis":
+                key.append(None)
+            elif kind == "ellipsis":
+                key.append(Ellipsis)
+            elif kind == "int":
+                key.append(item[1])
+            elif kind in ("int_any", "fancy0d"):
+                key.append(IntArray(()))  # an integer of unknown value takes its axis as a 0-d array does
+            elif kind == "fancy":
+                key.append(IntArray(tuple(_rule_size(d, held) for d in (block if block is not None else item[1]))))
+            elif kind == "mask":
+                count = _rule_size(counts[n], held) if item[1] else 1
+                if isinstance(count, Run):
+                    return ctx.default_return_type
+                key.append(Mask(tuple(_rule_size(d, held) for d in item[1]), count))
             else:
-                # Literal bounds on an axis that is not a literal: the
-                # length is shaperules' (`_sliced_size`), else unknown.
-                sliced = _sliced_size(ctx, dim, size, begin, end, stride)
-                if sliced is not None:
-                    frag = sliced
-                else:
-                    frag = _fresh_unknown(ctx, "slice", dim) if shared is None else shared
-            (kept_after if (has_trigger and not front and adv_seen) else kept_before).append(frag)
-            dim += 1
-    if not has_trigger:
-        kept_before.extend(dims[dim:])
-        out = kept_before
-    elif front:
-        out = [*adv_block, *kept_before, *kept_after, *dims[dim:]]
-    else:
-        out = [*kept_before, *adv_block, *kept_after, *dims[dim:]]
+                if item[3] == 0:
+                    ctx.api.fail("slice step is zero", ctx.context, code=NUMTY_AXIS)
+                    return ctx.default_return_type
+                size = dims[axis] if axis is not None else None
+                literal = _literal_slice(item, size) if size is not None else slice(None)
+                if literal is not None or axis is None or size is None:
+                    key.append(literal if literal is not None else slice(None))
+                    continue
+                # The plugin's length, on an axis of a size of its own.
+                stand_in = _sr.fresh("s")
+                held[stand_in] = _slice_length(ctx, axis, size, item, pairs[n][1] if n < len(pairs) else None)
+                sizes[axis] = stand_in
+                key.append(slice(None))
+        answer = _sr.index(tuple(sizes), tuple(key))
+    except (TypeError, ValueError):
+        # An index array or mask over a `*Ts` (shaperules takes none yet).
+        return ctx.default_return_type
+    likely = answer.likely if isinstance(answer, Unknown) else answer
+    if isinstance(likely, Refused):
+        _index_refusal(ctx, likely.refusal, items, axes, dims, held)
+        return ctx.default_return_type
+    for doubt in answer.doubts if isinstance(answer, Unknown) else ():
+        if doubt.kind != "index-mask-shape":
+            continue
+        mask, have = (_rule_dim(size, held) for size in doubt.sizes)
+        if _dims_provably_ne(mask, have):
+            # One count against itself plus a constant (issue 328).
+            refusal = Refusal("index-mask-shape", "", "IndexError", axis=doubt.axis, sizes=doubt.sizes)
+            _index_refusal(ctx, refusal, items, axes, dims, held)
+            return ctx.default_return_type
+        _report_names(ctx, mask, have, f"boolean index on axis {doubt.axis} (shape {_dims_str(dims)})")
+    if not isinstance(likely, Known):
+        return ctx.default_return_type
+    out = [_rule_back(ctx, "index", i, size, held) for i, size in enumerate(likely.value)]
+    if pos_failed:
+        # Like every older index error: no mechanical [operator] duplicate
+        # on an enclosing expression (issue #148).
+        return AnyType(TypeOfAny.from_error)
     if not out and not any(item[0] == "ellipsis" for item in items):
-        # Every axis consumed by integers: a numpy scalar, not an array.
-        # The dtype is known even when the bound is not (issue #230:
-        # np.r_[x[0], x] needs the float64 scalar, not Any). With an
-        # ellipsis numpy returns a 0-d array instead (`z[...]`, `m[0, 1, ...]`).
-        if pos_failed:
-            return AnyType(TypeOfAny.from_error)
+        # Every axis taken by integers: a numpy scalar, not an array. The
+        # dtype is known even when the bound is not (issue #230). With an
+        # ellipsis numpy returns a 0-d array (`z[...]`, `m[0, 1, ...]`).
         scalar = _scalar_of_dtype(dtype)
         return scalar if scalar is not None else ctx.default_return_type
-    if pos_failed:
-        return AnyType(TypeOfAny.from_error)
     return _ndarray_type(ctx, out, dtype)
 
 
@@ -1939,8 +1665,7 @@ def _getitem_types(
     if split is None:
         return ctx.default_return_type
     (prefix, unpack, suffix), dtype = split
-    shape_repr = f"({_dims_str(prefix + [unpack] + suffix)})"
-    return _solve_getitem_unpack(ctx, prefix, unpack, suffix, dtype, pair, shape_repr)
+    return _solve_getitem(ctx, [*prefix, unpack, *suffix], dtype, pair)
 
 
 def take_along_axis_function_hook(ctx: FunctionContext) -> Type:
