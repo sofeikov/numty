@@ -1,8 +1,6 @@
 # scipy.signal: Savitzky-Golay and filter initial conditions
 
-Sub-issue sofeikov/numty#339 of the bug hunt in #25. Upstream: scipy v1.18.1
-(e4e854e). numty: worktree branch `claude/hunt-filterpy-scipy-statsmodels` at
-f60c2d8. Checked with mypy 2.4.1, numpy 2.5.4.
+Sub-issue sofeikov/numty#339 of the bug hunt in #25. Upstream: scipy v1.18.1 (e4e854e). numty: worktree branch `claude/hunt-filterpy-scipy-statsmodels` at f60c2d8. Checked with mypy 2.4.1, numpy 2.5.4.
 
 ## What was extracted
 
@@ -23,123 +21,57 @@ f60c2d8. Checked with mypy 2.4.1, numpy 2.5.4.
 
 numpy stand-ins for scipy routines the code calls:
 
-- `_lstsq` / `scipy.linalg.lstsq(a, b, cond=eps)` is `np.linalg.lstsq(a, b,
-  rcond=eps)` inline at both sites (same LAPACK driver and cutoff).
-- `scipy.ndimage.convolve1d` along the last axis is `_convolve1d`: pad by
-  `(W - 1 - W//2, W//2)` (ndimage `mirror/nearest/wrap/constant` are numpy
-  `reflect/edge/wrap/constant`), then `sliding_window_view(...) @ w[::-1]`.
-  Matches ndimage for odd and even W, also for W longer than the signal.
-- `lfilter(b, a, x, axis=-1, zi=zi)` is `_lfilter`, a direct-form-II
-  transposed loop; `sosfilt` is `_sosfilt`, the sections in cascade.
+- `_lstsq` / `scipy.linalg.lstsq(a, b, cond=eps)` is `np.linalg.lstsq(a, b, rcond=eps)` inline at both sites (same LAPACK driver and cutoff).
+- `scipy.ndimage.convolve1d` along the last axis is `_convolve1d`: pad by `(W - 1 - W//2, W//2)` (ndimage `mirror/nearest/wrap/constant` are numpy `reflect/edge/wrap/constant`), then `sliding_window_view(...) @ w[::-1]`. Matches ndimage for odd and even W, also for W longer than the signal.
+- `lfilter(b, a, x, axis=-1, zi=zi)` is `_lfilter`, a direct-form-II transposed loop; `sosfilt` is `_sosfilt`, the sections in cascade.
 
-Left out: `axis` (every routine works along the last axis of a 2-D
-`(n_channels, n_samples)` signal, scipy's default `axis=-1`), the
-array-API plumbing (`xp`, `device`, dtype promotion of non-float input),
-`filtfilt(method="gust")` (`_filtfilt_gust`, not zi shaping), `zero_ext`.
+Left out: `axis` (every routine works along the last axis of a 2-D `(n_channels, n_samples)` signal, scipy's default `axis=-1`), the array-API plumbing (`xp`, `device`, dtype promotion of non-float input), `filtfilt(method="gust")` (`_filtfilt_gust`, not zi shaping), `zero_ext`.
 
-`ref_check.py` compares against the installed scipy on 56 cases: odd/even
-windows, `pos`, `use="dot"`, derivatives, `deriv > polyorder`, every
-`savgol_filter` mode, `n_b > n_a` and `n_a > n_b`, `a[0] != 1`, 3 and 6
-sections, odd-order sos (`sos[:, 2] == sos[:, 5] == 0`), every padtype, and
-four error paths. All pass.
+`ref_check.py` compares against the installed scipy on 56 cases: odd/even windows, `pos`, `use="dot"`, derivatives, `deriv > polyorder`, every `savgol_filter` mode, `n_b > n_a` and `n_a > n_b`, `a[0] != 1`, 3 and 6 sections, odd-order sos (`sos[:, 2] == sos[:, 5] == 0`), every padtype, and four error paths. All pass.
 
 ## Annotation choices
 
-- Signals are `F64["n_channels n_samples"]`; filters `F64[n_b]`, `F64[n_a]`;
-  `sos` is `F64["n_sections 6"]`, its zi `F64["n_sections 2"]` and the
-  per-channel zi for `_sosfilt` `F64["n_sections n_channels 2"]`.
-- Sizes the function chooses are free names: `savgol_coeffs -> F64[window]`
-  (`window_length` is a plain `int`, so the coefficients' length cannot be
-  tied to it), `lfilter_zi -> F64[n_zi]` (`max(n_a, n_b) - 1` has no
-  spelling), `_polyfit -> F64["n_coef n_cols"]`. Body-only names: `x:
-  F64[window]`, `order: F64["n_coef 1"]`, `y: F64[n_coef]` in
-  `savgol_coeffs` (so `A = x**order` is `(n_coef, window)` and `lstsq` checks
-  its rows), `xx_edge: F64["n_win n_channels"]` and `t_win: F64["n_win"]` in
-  `_fit_edge`, `padded: F64["n_channels n_padded"]` in `_convolve1d`.
-- `int` where a size has no honest name: `_polyder -> F64["int n_cols"]`
-  (n_coef, 1 or n_coef - m rows), `odd_ext/even_ext/const_ext -> F64["n_channels
-  int"]` and `_validate_pad -> tuple[int, F64["n_channels int"]]` (the size is
-  `n_samples + 2*n` for a runtime int `n`).
-- Rewrites against numty or mypy, runtime-identical (checked by ref_check):
-  `_polyval` starts from `zeros((n_pts, n_cols))` instead of `zeros_like(x)`
-  (upstream's accumulator changes shape on the first step, an `[assignment]`
-  error for plain mypy too); `lfilter_zi` pads into `b_pad`/`a_pad` instead of
-  rebinding the parameters; `filtfilt` reshapes into `zi_row`, `sosfiltfilt`
-  into `zi_3d` (upstream rebinds `zi` to another rank); the unused final
-  states are bound to `_` instead of `zf` twice (numty FP, finding 2);
-  `sosfiltfilt` reshapes with `zi.shape[0]` instead of the `n_sections` int
-  that `_validate_sos` returns.
-- Declared local `padded: F64["n_channels n_padded"]` and `poly_coeffs:
-  F64["int n_channels"]` and `t_win: F64["n_win"]` are workarounds for
-  findings 1 and 2 (unannotated, the code is refused).
+- Signals are `F64["n_channels n_samples"]`; filters `F64[n_b]`, `F64[n_a]`; `sos` is `F64["n_sections 6"]`, its zi `F64["n_sections 2"]` and the per-channel zi for `_sosfilt` `F64["n_sections n_channels 2"]`.
+- Sizes the function chooses are free names: `savgol_coeffs -> F64[window]` (`window_length` is a plain `int`, so the coefficients' length cannot be tied to it), `lfilter_zi -> F64[n_zi]` (`max(n_a, n_b) - 1` has no spelling), `_polyfit -> F64["n_coef n_cols"]`. Body-only names: `x: F64[window]`, `order: F64["n_coef 1"]`, `y: F64[n_coef]` in `savgol_coeffs` (so `A = x**order` is `(n_coef, window)` and `lstsq` checks its rows), `xx_edge: F64["n_win n_channels"]` and `t_win: F64["n_win"]` in `_fit_edge`, `padded: F64["n_channels n_padded"]` in `_convolve1d`.
+- `int` where a size has no honest name: `_polyder -> F64["int n_cols"]` (n_coef, 1 or n_coef - m rows), `odd_ext/even_ext/const_ext -> F64["n_channels int"]` and `_validate_pad -> tuple[int, F64["n_channels int"]]` (the size is `n_samples + 2*n` for a runtime int `n`).
+- Rewrites against numty or mypy, runtime-identical (checked by ref_check): `_polyval` starts from `zeros((n_pts, n_cols))` instead of `zeros_like(x)` (upstream's accumulator changes shape on the first step, an `[assignment]` error for plain mypy too); `lfilter_zi` pads into `b_pad`/`a_pad` instead of rebinding the parameters; `filtfilt` reshapes into `zi_row`, `sosfiltfilt` into `zi_3d` (upstream rebinds `zi` to another rank); the unused final states are bound to `_` instead of `zf` twice (numty FP, finding 2); `sosfiltfilt` reshapes with `zi.shape[0]` instead of the `n_sections` int that `_validate_sos` returns.
+- Declared local `padded: F64["n_channels n_padded"]` and `poly_coeffs: F64["int n_channels"]` and `t_win: F64["n_win"]` are workarounds for findings 1 and 2 (unannotated, the code is refused).
 
 ## NUMTY ignores (4)
 
-- `filtfilt` and `sosfiltfilt` `return y` (`[return-value]`): `ext` holds
-  `n_samples + 2*edge` samples for the runtime int `edge`; no annotation can
-  spell that, so `y[:, edge:-edge]` cannot come back to `n_samples`
-  (finding 6).
-- `sosfiltfilt`, both `_sosfilt(..., zi=zi_3d * x_0)` calls (`[arg-type]`):
-  `(n_sections, 1, 2) * (n_channels, ?U)` is typed `(n_sections, n_channels,
-  ?U)`. When it broadcasts at all, the last axis is 2 (finding 3).
+- `filtfilt` and `sosfiltfilt` `return y` (`[return-value]`): `ext` holds `n_samples + 2*edge` samples for the runtime int `edge`; no annotation can spell that, so `y[:, edge:-edge]` cannot come back to `n_samples` (finding 6).
+- `sosfiltfilt`, both `_sosfilt(..., zi=zi_3d * x_0)` calls (`[arg-type]`): `(n_sections, 1, 2) * (n_channels, ?U)` is typed `(n_sections, n_channels, ?U)`. When it broadcasts at all, the last axis is 2 (finding 3).
 
 ## Imprecision probes (reveal_type in a copy of clean.py)
 
-Precise: `x**order` is `(n_coef, window)`; `np.linalg.lstsq(A, y)[0]` is
-`(window,)`; in `_polyfit`, `lhs` is `(window, n_coef)`, `scale` is
-`(n_coef,)` and `c` is `(n_coef, n_cols)`; `sos[s, :3]` is `(3,)`; `zi_3d`
-is `(n_sections, 1, 2)`; in `odd_ext`, the concatenate is `n_samples+?U+?U`.
+Precise: `x**order` is `(n_coef, window)`; `np.linalg.lstsq(A, y)[0]` is `(window,)`; in `_polyfit`, `lhs` is `(window, n_coef)`, `scale` is `(n_coef,)` and `c` is `(n_coef, n_cols)`; `sos[s, :3]` is `(3,)`; `zi_3d` is `(n_sections, 1, 2)`; in `odd_ext`, the concatenate is `n_samples+?U+?U`.
 
 Lost:
 
-- `np.pad(b, (0, n - n_b))` in `lfilter_zi` and `_lfilter` is
-  `ndarray[Any, Any]`, dtype included. So the whole `_lfilter` loop (`yt`,
-  `np.outer(xt, b_pad[1:-1])`) and `lfilter_zi`'s return are unchecked
-  (finding i1).
-- `np.pad(x, ((0, 0), (left, right)))` is `(n_channels, ?U)`, not
-  `n_samples + n_w - 1` (i1).
-- `sliding_window_view(padded, n_w, axis=1)` is `Any` even though
-  `n_w = weights.shape[0]` is the named `window` (i2). So `_convolve1d`
-  returns `Any`.
+- `np.pad(b, (0, n - n_b))` in `lfilter_zi` and `_lfilter` is `ndarray[Any, Any]`, dtype included. So the whole `_lfilter` loop (`yt`, `np.outer(xt, b_pad[1:-1])`) and `lfilter_zi`'s return are unchecked (finding i1).
+- `np.pad(x, ((0, 0), (left, right)))` is `(n_channels, ?U)`, not `n_samples + n_w - 1` (i1).
+- `sliding_window_view(padded, n_w, axis=1)` is `Any` even though `n_w = weights.shape[0]` is the named `window` (i2). So `_convolve1d` returns `Any`.
 - `np.reshape(zi, (1, zi.size))` is `(1, Any)` (i3).
-- `np.reshape(rng, (n - m,) + (1,) * (p.ndim - 1))` in `_polyder` is
-  `tuple[int, ...]`, rank lost (i3).
-- `np.arange(0, window_stop - window_start)` is `(int,)` while
-  `x[:, window_start:window_stop]` is `(?stop-?start,)`; `p[:-m]` is `?U`
-  while `p[m:]` is `k-?m` (i4).
-- `np.reshape(xx, (xx.shape[0], -1))` on `(?stop-?start, n_channels)` is
-  `(?stop-?start, ?U)` (i5). The annotated `n_win` local avoids it.
-- `ext[:, :1]` on an `int` or unknown axis is `?U` (numpy clips; documented),
-  which leads to finding 3.
+- `np.reshape(rng, (n - m,) + (1,) * (p.ndim - 1))` in `_polyder` is `tuple[int, ...]`, rank lost (i3).
+- `np.arange(0, window_stop - window_start)` is `(int,)` while `x[:, window_start:window_stop]` is `(?stop-?start,)`; `p[:-m]` is `?U` while `p[m:]` is `k-?m` (i4).
+- `np.reshape(xx, (xx.shape[0], -1))` on `(?stop-?start, n_channels)` is `(?stop-?start, ?U)` (i5). The annotated `n_win` local avoids it.
+- `ext[:, :1]` on an `int` or unknown axis is `?U` (numpy clips; documented), which leads to finding 3.
 
 ## Findings (repros in the scratch dir `repros/`)
 
-1. FP: calling a function whose return has a free name, with an `int`-sized
-   argument and a named-size argument for one TypeVar, gives `Value of type
-   variable "w" ... cannot be "object"`. The message is misleading too.
-2. FP: a local first bound to an unknown size refuses a later binding of
-   another unknown (if/else branches, or `(y, zf) = f(); (y, zf) = f()`)
-   or of an `int` size.
-3. FP/imprecision: a literal size > 1 broadcast against an unknown gives
-   `?U`, not the literal (consequence of the #138 fix).
-4. FP: an annotated local with an `int` axis is refused where the return
-   declares a free name (an unannotated one is accepted).
-5. Expressiveness: an early `return x` where the return declares a free
-   name (documented as out of scope).
+1. FP: calling a function whose return has a free name, with an `int`-sized argument and a named-size argument for one TypeVar, gives `Value of type variable "w" ... cannot be "object"`. The message is misleading too.
+2. FP: a local first bound to an unknown size refuses a later binding of another unknown (if/else branches, or `(y, zf) = f(); (y, zf) = f()`) or of an `int` size.
+3. FP/imprecision: a literal size > 1 broadcast against an unknown gives `?U`, not the literal (consequence of the #138 fix).
+4. FP: an annotated local with an `int` axis is refused where the return declares a free name (an unannotated one is accepted).
+5. Expressiveness: an early `return x` where the return declares a free name (documented as out of scope).
 6. Expressiveness: a size over a runtime int (`n + 2*k`) has no spelling.
 
 i1 to i5: imprecision, as listed above.
 
 ## Upstream
 
-- Even `window_length` in `savgol_filter(mode="interp")`: the interior is
-  evaluated half a sample off (`pos = halflen - 0.5`), while the edges are
-  evaluated at whole samples. A parabola with `polyorder=2` and window 6 is
-  wrong by `i + 0.25` inside and exact at the edges. Already open upstream as
-  scipy/scipy#24512.
-- The `filtfilt`/`sosfiltfilt` docstring says `padlen` "must be less than
-  `x.shape[axis] - 1`", but `padlen == x.shape[axis] - 1` is accepted. A
-  negative `padlen` is accepted silently and behaves like `padlen=0`.
+- Even `window_length` in `savgol_filter(mode="interp")`: the interior is evaluated half a sample off (`pos = halflen - 0.5`), while the edges are evaluated at whole samples. A parabola with `polyorder=2` and window 6 is wrong by `i + 0.25` inside and exact at the edges. Already open upstream as scipy/scipy#24512.
+- The `filtfilt`/`sosfiltfilt` docstring says `padlen` "must be less than `x.shape[axis] - 1`", but `padlen == x.shape[axis] - 1` is accepted. A negative `padlen` is accepted silently and behaves like `padlen=0`.
 
 ## Seeded bugs
 

@@ -1,7 +1,6 @@
 # Symbolic arithmetic
 
-One signature, no annotations in the body. Every comment below is the
-shape numty infers, as a formula over the names in the signature:
+One signature, no annotations in the body. Every comment below is the shape numty infers, as a formula over the names in the signature:
 
 ```python
 import numpy as np
@@ -28,15 +27,11 @@ def features(
 error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (batch, time-1) vs (batch, time))  [numty-broadcast]
 ```
 
-`batch`, `time`, `chan`, `height` and `width` are never declared: the
-strings mint them. The sizes are unknown until the function is called,
-and the off-by-one on the last line is still an error, because
-`time-1` cannot equal `time` whatever `time` is.
+`batch`, `time`, `chan`, `height` and `width` are never declared: the strings mint them. The sizes are unknown until the function is called, and the off-by-one on the last line is still an error, because `time-1` cannot equal `time` whatever `time` is.
 
 ## What is tracked
 
-Sizes stay exact through arithmetic, and a mismatch is reported with
-the formulas.
+Sizes stay exact through arithmetic, and a mismatch is reported with the formulas.
 
 - **Operations that change a size:**
     - `repeat` and `tile` multiply (`N*2`).
@@ -44,33 +39,16 @@ the formulas.
     - `convolve` adds the lengths (`N+M-1`).
     - `rfft` halves (`N//2+1`).
     - `split` divides (`N//2`).
-- **Products of names** stay products (`H*D`, `C*H*W`). Flattening
-  `(B, C, H, W)` with `-1` gives `(B, C*H*W)`, `(N, K)` reshaped to
-  `(N, -1)` gives `(N, K)`, and the reshape back is proven by
-  commutativity.
-- **Products of sums** multiply out: `(m + 1) * (n + 1)` on sizes `M`
-  and `N` is `M*N+M+N+1`, and flattening `(N+1, 2)` gives `(2*N+2,)`.
-- **`reshape`** proves `N*2` equal to `2*N` and fills a `-1` by exact
-  division. A target may be written as arithmetic over known sizes:
-  `x.reshape(x.shape[0] * x.shape[1], -1)` on `(N, M, K)` is
-  `(M*N, K)`, and `2 * n`, `n + 1` and `n // 2` are read the same way.
-- **`sliding_window_view`** puts the window after the shortened axes
-  (`N-w+1`, for symbolic sizes too; with a literal window this is the
-  convolution output size).
-    - A window that is a size (`w.shape[0]` of `(W,)`) is `W` on the
-      window axis and leaves the shortened axis `int`. Code pads the
-      input to a size with its own name first (`n_padded`, really
-      `n + w - 1`), and `n_padded - W + 1` would not be `n`.
+- **Products of names** stay products (`H*D`, `C*H*W`). Flattening `(B, C, H, W)` with `-1` gives `(B, C*H*W)`, `(N, K)` reshaped to `(N, -1)` gives `(N, K)`, and the reshape back is proven by commutativity.
+- **Products of sums** multiply out: `(m + 1) * (n + 1)` on sizes `M` and `N` is `M*N+M+N+1`, and flattening `(N+1, 2)` gives `(2*N+2,)`.
+- **`reshape`** proves `N*2` equal to `2*N` and fills a `-1` by exact division. A target may be written as arithmetic over known sizes: `x.reshape(x.shape[0] * x.shape[1], -1)` on `(N, M, K)` is `(M*N, K)`, and `2 * n`, `n + 1` and `n // 2` are read the same way.
+- **`sliding_window_view`** puts the window after the shortened axes (`N-w+1`, for symbolic sizes too; with a literal window this is the convolution output size).
+    - A window that is a size (`w.shape[0]` of `(W,)`) is `W` on the window axis and leaves the shortened axis `int`. Code pads the input to a size with its own name first (`n_padded`, really `n + w - 1`), and `n_padded - W + 1` would not be `n`.
     - An `int` window keeps the rank, with `int` sizes.
-- **Annotations** take linear formulas: `I64["N+1"]` is one more than
-  `N`.
-    - Accepted for each axis: `N+1`, `N-1`, `2*N`, `N+M`, and constants
-      (`"5"` is `Literal[5]`).
+- **Annotations** take linear formulas: `I64["N+1"]` is one more than `N`.
+    - Accepted for each axis: `N+1`, `N-1`, `2*N`, `N+M`, and constants (`"5"` is `Literal[5]`).
     - Anything else (`N*M`, `N//2`) is an error, not a silent `Any`.
-    - Offsets and lengths check both ways with no `type: ignore`:
-      `np.diff` of `I64["N+1"]` is `I64[N]`, and
-      `np.concatenate([[0], np.cumsum(lengths)])` of `I64[N]` is
-      `I64["N+1"]`.
+    - Offsets and lengths check both ways with no `type: ignore`: `np.diff` of `I64["N+1"]` is `I64[N]`, and `np.concatenate([[0], np.cumsum(lengths)])` of `I64[N]` is `I64["N+1"]`.
 
 ## What that unlocks
 

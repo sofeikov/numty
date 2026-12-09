@@ -1,7 +1,6 @@
 # Error codes
 
-Every numty diagnostic carries one of ten mypy error codes, so each kind
-can be silenced or selected on its own:
+Every numty diagnostic carries one of ten mypy error codes, so each kind can be silenced or selected on its own:
 
 | Code | Covers | Example message |
 |---|---|---|
@@ -44,8 +43,7 @@ codes.py:13: error: axis 2 is out of range for 2 dimensions (shape (4, 3))  [num
 codes.py:14: error: stack: the items have no known shape; annotate the items or ignore  [numty-bail]
 ```
 
-Code that stacks or concatenates lists built at runtime can turn the
-bails off and keep every real shape error:
+Code that stacks or concatenates lists built at runtime can turn the bails off and keep every real shape error:
 
 ```ini
 [mypy]
@@ -53,24 +51,11 @@ plugins = numty_plugin
 disable_error_code = numty-bail
 ```
 
-or per line, `np.stack([b for b in blocks])  # type: ignore[numty-bail]`, which still
-reports a shape error on that line. All but `numty-names` and `numty-cast` are sub-codes of
-`misc`, so an existing `# type: ignore[misc]` or `disable_error_code = misc`
-keeps covering them (and does not cover `numty-names`). Under `--warn-unused-ignores` (part of `--strict`), mypy
-then asks for the narrower code (`Unused "type: ignore" comment, use
-narrower [numty-shape] instead of [misc] code`), so switch those
-comments to the `numty-*` code when upgrading.
+or per line, `np.stack([b for b in blocks])  # type: ignore[numty-bail]`, which still reports a shape error on that line. All but `numty-names` and `numty-cast` are sub-codes of `misc`, so an existing `# type: ignore[misc]` or `disable_error_code = misc` keeps covering them (and does not cover `numty-names`). Under `--warn-unused-ignores` (part of `--strict`), mypy then asks for the narrower code (`Unused "type: ignore" comment, use narrower [numty-shape] instead of [misc] code`), so switch those comments to the `numty-*` code when upgrading.
 
 ## A call that matches no overload
 
-When a call to an overloaded function or method with an array in its
-items matches no item, mypy reports the argument against the first
-item that fits by erased types and gives the call that item's return
-type, so an operator or a `return` around the call would fail on it as
-well. numty makes the call's type `Any` instead: mypy's error is the
-only one, and a note names the item whose parameter has
-the argument's rank when that item declares another shape (issue 416,
-`tests/fixtures/bad_overload_no_match.py`):
+When a call to an overloaded function or method with an array in its items matches no item, mypy reports the argument against the first item that fits by erased types and gives the call that item's return type, so an operator or a `return` around the call would fail on it as well. numty makes the call's type `Any` instead: mypy's error is the only one, and a note names the item whose parameter has the argument's rank when that item declares another shape (issue 416, `tests/fixtures/bad_overload_no_match.py`):
 
 ```python
 class Cov(Generic[D]):
@@ -89,34 +74,14 @@ error: Argument 1 to "colorize" of "Cov" has incompatible type "ndarray[tuple[D,
 note: the overload of "colorize" of "Cov" that takes rank 2 declares parameter "x" with shape (P, D); the argument has shape (D, P)
 ```
 
-The note shares the error's code. A call that matches an item keeps
-that item's return type, and numpy's own overloads are left as they
-are.
+The note shares the error's code. A call that matches an item keeps that item's return type, and numpy's own overloads are left as they are.
 
 ## Different names: the `numty-names` code
 
 !!! note "Behaviour change: on by default"
-    `numty-names` used to be opt-in (`enable_error_code = numty-names`)
-    and is now on by default (issue #327). On about 3,600 lines of
-    annotated scikit-learn code it caught 41 more of 149 seeded shape
-    bugs (66 to 107), for 3 false positives on the correct code. Code
-    that checked clean before may now get `[numty-names]` errors; to keep
-    the old behaviour, [turn the code off](#turning-it-off). An existing
-    `enable_error_code = numty-names` is harmless.
+    `numty-names` used to be opt-in (`enable_error_code = numty-names`) and is now on by default (issue #327). On about 3,600 lines of annotated scikit-learn code it caught 41 more of 149 seeded shape bugs (66 to 107), for 3 false positives on the correct code. Code that checked clean before may now get `[numty-names]` errors; to keep the old behaviour, [turn the code off](#turning-it-off). An existing `enable_error_code = numty-names` is harmless.
 
-`F64[N] + F64[M]` runs when `N == M`, so it is not provably wrong. A
-function generic in `N` and `M` has to work when they differ, though,
-and most plausible mistakes in such a body pair two different names: a
-mask on the wrong axis, a transposed matrix, a per-row array against a
-per-group one. numty reports them (issue #280), including selection counts
-(issue #288) and the sizes a function or an object chose (`?K@12`,
-`?ctx.E`, see [A size the function chooses](../guide/unknown-dims.md#a-size-the-function-chooses)), and one unknown
-against itself plus a constant (`?U@12 and ?U@12-1 are 1 apart`). One
-selection count or one size a function chose against itself plus a
-constant (`?K@12-1` against `?K@12-2`) is wrong for every size, like
-`N-1` against `N-2`, and is a default `[numty-broadcast]` error; only
-where it is minted in a loop or a comprehension, and so stands for a
-size per run, is it left to this code (issue 328).
+`F64[N] + F64[M]` runs when `N == M`, so it is not provably wrong. A function generic in `N` and `M` has to work when they differ, though, and most plausible mistakes in such a body pair two different names: a mask on the wrong axis, a transposed matrix, a per-row array against a per-group one. numty reports them (issue #280), including selection counts (issue #288) and the sizes a function or an object chose (`?K@12`, `?ctx.E`, see [A size the function chooses](../guide/unknown-dims.md#a-size-the-function-chooses)), and one unknown against itself plus a constant (`?U@12 and ?U@12-1 are 1 apart`). One selection count or one size a function chose against itself plus a constant (`?K@12-1` against `?K@12-2`) is wrong for every size, like `N-1` against `N-2`, and is a default `[numty-broadcast]` error; only where it is minted in a loop or a comprehension, and so stands for a size per run, is it left to this code (issue 328).
 
 
 ```python
@@ -135,24 +100,9 @@ error: assignment of shape (A,) into target of shape (B,): A and B are different
 error: concatenate dimension 0 (shapes (A, B) vs (B, A)): A and B are different names  [numty-names]
 ```
 
-When a side is a formula the report ends in `different sizes`:
-`N and N*N are different sizes`.
+When a side is a formula the report ends in `different sizes`: `N and N*N are different sizes`.
 
-It covers a broadcast (operators, comparisons, ufuncs, `where`), a
-boolean mask, an indexed assignment, `concatenate` and `stack`, a
-contraction (`@`, `matmul`, `dot` and `ndarray.dot`, `inner`,
-`tensordot`, an `einsum` label), where two different names on the
-contracted axes are the forgotten `.T`, and a call that binds one name
-of the callee to two names of the caller
-(`score(ids: I64[K], d: F64[P, K])` given an `I64[B]` and an
-`F64[B, A]`). Only a
-name the call binds counts: in a `Callable[[F64[N], F64[N]], ...]`
-parameter `N` is the caller's, so an argument of another size is
-mypy's `[arg-type]` alone (issue 363). A report inside an operand is
-the operator's only error: `v - np.dot(A, x)` gets no `Unsupported
-operand types` follow-on; another error in an operand (a wrong call in
-it) keeps mypy's own check of the operator
-(`tests/fixtures/bad_names_messages.py`):
+It covers a broadcast (operators, comparisons, ufuncs, `where`), a boolean mask, an indexed assignment, `concatenate` and `stack`, a contraction (`@`, `matmul`, `dot` and `ndarray.dot`, `inner`, `tensordot`, an `einsum` label), where two different names on the contracted axes are the forgotten `.T`, and a call that binds one name of the callee to two names of the caller (`score(ids: I64[K], d: F64[P, K])` given an `I64[B]` and an `F64[B, A]`). Only a name the call binds counts: in a `Callable[[F64[N], F64[N]], ...]` parameter `N` is the caller's, so an argument of another size is mypy's `[arg-type]` alone (issue 363). A report inside an operand is the operator's only error: `v - np.dot(A, x)` gets no `Unsupported operand types` follow-on; another error in an operand (a wrong call in it) keeps mypy's own check of the operator (`tests/fixtures/bad_names_messages.py`):
 
 ```python
 def f(a: F64[N, H], w: F64[K, H]) -> None:
@@ -163,29 +113,13 @@ def f(a: F64[N, H], w: F64[K, H]) -> None:
 error: matmul inner dimensions (shapes (N, H) vs (K, H)): H and K are different names  [numty-names]
 ```
 
-A report on `hstack`, `vstack`, `stack`, `column_stack` or `dstack` of a
-list of arrays is the call's only error too: mypy adds no `list[object]`
-`[arg-type]` error for the list (issue 409).
+A report on `hstack`, `vstack`, `stack`, `column_stack` or `dstack` of a list of arrays is the call's only error too: mypy adds no `list[object]` `[arg-type]` error for the list (issue 409).
 
-With the code off a contraction over two names is silent and keeps the
-outer dims, `(N, H)` here, which are the result's whenever the call
-runs (`tests/fixtures/bad_matmul_names_optin.py`). It does not cover
-shapes with `*Ts`, nor a contraction with an operand that is a union
-of arrays (mypy checks its members with errors held back). A literal, an `int` and an `Any` against a name stay silent, and
-so do two names of a callee that a call binds to one size. An unknown
-(`?U`) stays silent too, with one exception: the count of a boolean
-mask is a size of its own under this code, so it is reported against a
-named size and against another mask's count (see
-[Unknown dims](../guide/unknown-dims.md)). The code
-also covers index positions: positions on one named size used on an
-axis of another, and positions that may run past the axis. Where two names are known to be one
-size, give them one name. The fixture is `tests/fixtures/names_opt_in.py`.
+With the code off a contraction over two names is silent and keeps the outer dims, `(N, H)` here, which are the result's whenever the call runs (`tests/fixtures/bad_matmul_names_optin.py`). It does not cover shapes with `*Ts`, nor a contraction with an operand that is a union of arrays (mypy checks its members with errors held back). A literal, an `int` and an `Any` against a name stay silent, and so do two names of a callee that a call binds to one size. An unknown (`?U`) stays silent too, with one exception: the count of a boolean mask is a size of its own under this code, so it is reported against a named size and against another mask's count (see [Unknown dims](../guide/unknown-dims.md)). The code also covers index positions: positions on one named size used on an axis of another, and positions that may run past the axis. Where two names are known to be one size, give them one name. The fixture is `tests/fixtures/names_opt_in.py`.
 
 ### A size a test has fixed at 1
 
-Code that handles one state, one input or one output on its own path
-tests the size first. Where such a test certainly holds, the size is 1
-(issue 404):
+Code that handles one state, one input or one output on its own path tests the size first. Where such a test certainly holds, the size is 1 (issue 404):
 
 ```python
 def one_state(C: F64[P, N], B: F64[N, M], x: F64[K]) -> F64[P, M, K]:
@@ -201,25 +135,9 @@ def one_input_row(u: F64[K], B: F64[N, M]) -> F64[M, K]:
     return u.reshape(1, -1)      # (1, K) is (M, K): M is 1 here
 ```
 
-The tests read are `E == 1` and `1 == E`, joined by `and`, and on the
-branch where the test fails, `E != 1` and `not E == 1`, joined by `or`.
-`E` is an expression mypy types as a named size: `X.shape[i]` of `X: F64[..., N, ...]`, a parameter
-`n: N`, a local or an attribute that holds `X.shape[i]`, or a property
-whose body is `return self.X.shape[i]`. They count in the branch of an
-`if` (or `elif`) that holds, after an `assert`, and after an `if` whose
-branch ends in `raise`, `return`, `continue` or `break`, for the rest
-of that block. A test does not count in the other branch, after its
-`if` block ends, in a nested function, lambda or generator expression,
-or when the tested name (or a prefix of the tested expression, as
-`self.nstates`) is assigned between the test and the use, or anywhere
-in a loop that holds the use and not the test.
+The tests read are `E == 1` and `1 == E`, joined by `and`, and on the branch where the test fails, `E != 1` and `not E == 1`, joined by `or`. `E` is an expression mypy types as a named size: `X.shape[i]` of `X: F64[..., N, ...]`, a parameter `n: N`, a local or an attribute that holds `X.shape[i]`, or a property whose body is `return self.X.shape[i]`. They count in the branch of an `if` (or `elif`) that holds, after an `assert`, and after an `if` whose branch ends in `raise`, `return`, `continue` or `break`, for the rest of that block. A test does not count in the other branch, after its `if` block ends, in a nested function, lambda or generator expression, or when the tested name (or a prefix of the tested expression, as `self.nstates`) is assigned between the test and the use, or anywhere in a loop that holds the use and not the test.
 
-Where it counts, a broadcast reads the size as 1 (the other operand's
-size is the result), two names both fixed at 1 are one size for every
-`numty-names` check, and a literal 1 in a returned value (or the value
-of an annotated assignment) stands for the declared name on its axis.
-The fixtures are `tests/fixtures/size_at_one_ok.py`
-and `tests/fixtures/bad_size_at_one.py`.
+Where it counts, a broadcast reads the size as 1 (the other operand's size is the result), two names both fixed at 1 are one size for every `numty-names` check, and a literal 1 in a returned value (or the value of an annotated assignment) stands for the declared name on its axis. The fixtures are `tests/fixtures/size_at_one_ok.py` and `tests/fixtures/bad_size_at_one.py`.
 
 ### Turning it off
 
@@ -229,31 +147,13 @@ plugins = numty_plugin
 disable_error_code = numty-names
 ```
 
-or `--disable-error-code numty-names` on the command line, a per-module
-section (`[mypy-mypackage.legacy]` with `disable_error_code =
-numty-names`), a `# mypy: disable-error-code="numty-names"` comment at
-the top of one file, or `# type: ignore[numty-names]` on one line.
-mypy's usual rules apply: an enable beats a disable at the same level,
-and a per-module setting beats the global one.
+or `--disable-error-code numty-names` on the command line, a per-module section (`[mypy-mypackage.legacy]` with `disable_error_code = numty-names`), a `# mypy: disable-error-code="numty-names"` comment at the top of one file, or `# type: ignore[numty-names]` on one line. mypy's usual rules apply: an enable beats a disable at the same level, and a per-module setting beats the global one.
 
-With the code off, two different names meet silently, as before issue
-#327: nothing is reported (not even mypy's own `[operator]` error), and
-an axis where they meet is a fresh unknown, so `x - y` with
-`x: F64[N, 3]` and `y: F64[M, 3]` is `(?U, 3)`. A wrong shape then
-shows up later if at all: at a `return` or an annotated local that
-declares a name (`?U@12 vs N`), or at a provable clash further on. A
-contraction keeps its outer dims, selection counts and the sizes a
-function chose are plain unknowns, and positions that may run past an
-axis are silent.
+With the code off, two different names meet silently, as before issue #327: nothing is reported (not even mypy's own `[operator]` error), and an axis where they meet is a fresh unknown, so `x - y` with `x: F64[N, 3]` and `y: F64[M, 3]` is `(?U, 3)`. A wrong shape then shows up later if at all: at a `return` or an annotated local that declares a name (`?U@12 vs N`), or at a provable clash further on. A contraction keeps its outer dims, selection counts and the sizes a function chose are plain unknowns, and positions that may run past an axis are silent.
 
 ## Lossy indexed assignment: the opt-in `numty-cast` code
 
-numpy's indexed assignment (`a[:] = v`, a mask or fancy index, a single
-position) casts with `casting="unsafe"`, so floats written into an
-integer array are truncated with no error at run time:
-`rows[:] = [0.5, 1.7, 2.2, 3.9]` leaves `[0, 1, 2, 3]`. Every shape is
-right, so the default checks say nothing. Turn the check on to have the
-dtype of the write compared too (issue 308):
+numpy's indexed assignment (`a[:] = v`, a mask or fancy index, a single position) casts with `casting="unsafe"`, so floats written into an integer array are truncated with no error at run time: `rows[:] = [0.5, 1.7, 2.2, 3.9]` leaves `[0, 1, 2, 3]`. Every shape is right, so the default checks say nothing. Turn the check on to have the dtype of the write compared too (issue 308):
 
 ```ini
 [mypy]
@@ -275,26 +175,10 @@ error: assignment casts float32 into int64 (values are truncated); use .astype(.
 error: assignment casts float into int64 (values are truncated); use .astype(...) if this is meant  [numty-cast]
 ```
 
-A write is reported when numpy's `np.can_cast(value, target,
-casting="same_kind")` is false, that is when the value's kind comes
-later than the target's in bool, unsigned, signed, float, complex:
+A write is reported when numpy's `np.can_cast(value, target, casting="same_kind")` is false, that is when the value's kind comes later than the target's in bool, unsigned, signed, float, complex:
 
-- float or complex into an integer or bool array (values are truncated,
-  or become `True`/`False`);
+- float or complex into an integer or bool array (values are truncated, or become `True`/`False`);
 - complex into float (the imaginary part is dropped);
-- integer into bool, and signed into unsigned (negative values wrap
-  around).
+- integer into bool, and signed into unsigned (negative values wrap around).
 
-Integer into float, unsigned into signed, bool into anything and a
-change of width within one kind (`float64` into `float32`, `int64` into
-`int32`) stay silent, as does a value whose dtype is unknown or `Any`.
-Python scalars count by their kind: a `float` into an integer array is
-reported, an `int` into a float or integer array is not, and an `int`
-into a bool array is reported unless it is the literal `0` or `1`. A
-list of Python scalars (`[0.5, 1.7]`) counts by its element. An
-intended truncation (`counts[:] = np.floor(x)`) says so with
-`.astype(...)` on the value. The in-place operators (`rows += times`)
-are refused by the numpy stubs already and are not reported again;
-`rows[0] += 1.5` is an assignment of `rows[0] + 1.5` and is reported.
-The fixtures are `tests/fixtures/bad_setitem_cast.py` and
-`tests/fixtures/setitem_cast_ok.py`.
+Integer into float, unsigned into signed, bool into anything and a change of width within one kind (`float64` into `float32`, `int64` into `int32`) stay silent, as does a value whose dtype is unknown or `Any`. Python scalars count by their kind: a `float` into an integer array is reported, an `int` into a float or integer array is not, and an `int` into a bool array is reported unless it is the literal `0` or `1`. A list of Python scalars (`[0.5, 1.7]`) counts by its element. An intended truncation (`counts[:] = np.floor(x)`) says so with `.astype(...)` on the value. The in-place operators (`rows += times`) are refused by the numpy stubs already and are not reported again; `rows[0] += 1.5` is an assignment of `rows[0] + 1.5` and is reported. The fixtures are `tests/fixtures/bad_setitem_cast.py` and `tests/fixtures/setitem_cast_ok.py`.

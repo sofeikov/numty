@@ -1,54 +1,26 @@
 # statsmodels VAR: annotated benchmark notes
 
-Upstream: statsmodels v0.15.0 (278ff99). Extracted into `clean.py` (numpy, numty,
-stdlib only). `ref_check.py` compares against the installed statsmodels 0.15.0
-(ALL PASS: trends n/c/ct/ctt, user exog, offset, default lags, df_resid = 0,
-error branches). `harness.py` runs in about 0.1 s. `score.py --static-only`:
-0 errors in default and in numty-names mode.
+Upstream: statsmodels v0.15.0 (278ff99). Extracted into `clean.py` (numpy, numty, stdlib only). `ref_check.py` compares against the installed statsmodels 0.15.0 (ALL PASS: trends n/c/ct/ctt, user exog, offset, default lags, df_resid = 0, error branches). `harness.py` runs in about 0.1 s. `score.py --static-only`: 0 errors in default and in numty-names mode.
 
 ## What was extracted
 
-- `tsa/vector_ar/var_model.py`: `ma_rep` (50-88), `is_stable` (91-114),
-  `var_acf` (117-155), `_var_acf` (158-186), `forecast_cov`/`mse` (189-223),
-  `forecast` (226-283), `_forecast_vars` (286-308), `forecast_interval`
-  (311-348), `var_loglike` (351-383); `VAR.__init__`/`fit`/`_estimate_var`
-  (595-844, no `ic=` order selection, no pandas/names); `VARProcess`
-  (903-1355); `VARResults` (1382-2560: residuals, acov/acorr, cov_params,
-  `_cov_alpha`, `_cov_sigma`, llf, stderr, tvalues, `forecast_cov` with
-  `method="auto"`, `_omega_forc_cov`, `_bmat_forc_cov`, info criteria, roots);
-  `_compute_acov` (2698-2710), `_acovs_to_acorrs` (2713-2715). `orth_ma_rep`
-  is kept as the `VARProcess` method.
-- `tsa/vector_ar/util.py`: `get_var_endog`, `get_trendorder`, `comp_matrix`,
-  `norm_signif_level`, `acf_to_acorr`.
-- `tsa/tsatools.py`: `add_trend` (ndarray path, prepend), `vec`, `unvec`,
-  `unvech`, `duplication_matrix`.
+- `tsa/vector_ar/var_model.py`: `ma_rep` (50-88), `is_stable` (91-114), `var_acf` (117-155), `_var_acf` (158-186), `forecast_cov`/`mse` (189-223), `forecast` (226-283), `_forecast_vars` (286-308), `forecast_interval` (311-348), `var_loglike` (351-383); `VAR.__init__`/`fit`/`_estimate_var` (595-844, no `ic=` order selection, no pandas/names); `VARProcess` (903-1355); `VARResults` (1382-2560: residuals, acov/acorr, cov_params, `_cov_alpha`, `_cov_sigma`, llf, stderr, tvalues, `forecast_cov` with `method="auto"`, `_omega_forc_cov`, `_bmat_forc_cov`, info criteria, roots); `_compute_acov` (2698-2710), `_acovs_to_acorrs` (2713-2715). `orth_ma_rep` is kept as the `VARProcess` method.
+- `tsa/vector_ar/util.py`: `get_var_endog`, `get_trendorder`, `comp_matrix`, `norm_signif_level`, `acf_to_acorr`.
+- `tsa/tsatools.py`: `add_trend` (ndarray path, prepend), `vec`, `unvec`, `unvech`, `duplication_matrix`.
 - `tools/linalg.py`: `logdet_symm`.
 
-numpy replacements: `scipy.linalg.cho_factor` -> `np.linalg.cholesky` (same
-diagonal), `scipy.stats.norm.ppf` -> `statistics.NormalDist().inv_cdf`,
-`cache_readonly` -> `functools.cached_property`. Left out: IRF, FEVD,
-causality tests, `select_order`, plotting, summary, pandas wrapping, `VARResults`
-bootstrap.
+numpy replacements: `scipy.linalg.cho_factor` -> `np.linalg.cholesky` (same diagonal), `scipy.stats.norm.ppf` -> `statistics.NormalDist().inv_cdf`, `cache_readonly` -> `functools.cached_property`. Left out: IRF, FEVD, causality tests, `select_order`, plotting, summary, pandas wrapping, `VARResults` bootstrap.
 
 ## Annotation choices
 
-Sizes: `n_totobs` (rows of endog), `neqs`, `k_ar` (lags), `k_exog` (trend +
-user exog columns), `k_exog_user`, `n_steps` (horizon), `n_y` (rows of the
-history given to forecast), `n_lags`. Run sizes in harness/ref_check: neqs=3,
-k_ar=2, n_totobs=60, steps=5, k_exog_user=2.
+Sizes: `n_totobs` (rows of endog), `neqs`, `k_ar` (lags), `k_exog` (trend + user exog columns), `k_exog_user`, `n_steps` (horizon), `n_y` (rows of the history given to forecast), `n_lags`. Run sizes in harness/ref_check: neqs=3, k_ar=2, n_totobs=60, steps=5, k_exog_user=2.
 
-- Products of two names (`neqs*k_ar`, the companion matrix and `params` rows
-  `neqs*k_ar + k_exog`) have no spelling in an annotation (f09); they are
-  free names (`"kp kp"`) or `int`.
+- Products of two names (`neqs*k_ar`, the companion matrix and `params` rows `neqs*k_ar + k_exog`) have no spelling in an annotation (f09); they are free names (`"kp kp"`) or `int`.
 - `get_var_endog` returns `F64["n_totobs-k_ar", int]` with `lags: k_ar`.
-- `ma_rep`/`acf` return `F64[int, neqs, neqs]` (maxn+1 / nlags+1 rows; an
-  `int` parameter cannot carry a size into `int + 1`; with a TypeVar `maxn`
-  numty gives `?U` at a literal call site, f18).
+- `ma_rep`/`acf` return `F64[int, neqs, neqs]` (maxn+1 / nlags+1 rows; an `int` parameter cannot carry a size into `int + 1`; with a TypeVar `maxn` numty gives `?U` at a literal call site, f18).
 - `forecast_cov` (VARResults) has an overload for the `steps=1` default.
-- `VARProcess.coefs_exog` is `F64[neqs, int] | F64[neqs] | None`: upstream
-  passes both the 2-D (neqs, k_exog) matrix and the 1-D intercept.
-- The class attributes `exog`, `trend`, `n_totobs` on `VARProcess` are
-  declared but set only by `VARResults` (as upstream).
+- `VARProcess.coefs_exog` is `F64[neqs, int] | F64[neqs] | None`: upstream passes both the 2-D (neqs, k_exog) matrix and the 1-D intercept.
+- The class attributes `exog`, `trend`, `n_totobs` on `VARProcess` are declared but set only by `VARResults` (as upstream).
 
 ## NUMTY ignores (all re-checked by stripping them: each still errors)
 
@@ -65,39 +37,21 @@ k_ar=2, n_totobs=60, steps=5, k_exog_user=2.
 
 ## Imprecision probes (scratch probe/reveal.py)
 
-- `comp_matrix`: `kp = k*p` local becomes `int` (f14) although
-  `np.zeros((k*p, k*p))` inline is `(k_ar*neqs, k_ar*neqs)`;
-  `np.concatenate(coefs, axis=1)` on a 3-D array is `Any` (f13).
-- `_var_acf`: `np.kron` is `Any` (f10); `np.linalg.solve` of it is `Any`;
-  `SigU.ravel("F")` keeps `k_ar*k_ar*neqs*neqs` (good); `SigU[:k, :k]` is
-  `(?U, ?U)`.
+- `comp_matrix`: `kp = k*p` local becomes `int` (f14) although `np.zeros((k*p, k*p))` inline is `(k_ar*neqs, k_ar*neqs)`; `np.concatenate(coefs, axis=1)` on a 3-D array is `Any` (f13).
+- `_var_acf`: `np.kron` is `Any` (f10); `np.linalg.solve` of it is `Any`; `SigU.ravel("F")` keeps `k_ar*k_ar*neqs*neqs` (good); `SigU[:k, :k]` is `(?U, ?U)`.
 - `is_stable`: `np.linalg.eigvals` is `Any`, `eig(A)[0]` is `(kp,)` (f12).
-- `_estimate_var`: `np.linalg.lstsq(...)[0]` is `Any` and everything after it
-  (fitted values, residuals, `sse`) is `Any` (f17).
-- `cov_params`/`_cov_sigma`/`_omega_forc_cov`: `inv`, `pinv`, `matrix_power`,
-  `cholesky`, `solve` on `int` dims lose the rank (`tuple[Any, ...]`) (f11).
-- `VARResults.__init__`: `params[k:].reshape((lag_order, n_eq, n_eq))` is
-  `(int, int, int)`, `np.reshape` is `Any` (f15).
-- `VARProcess.forecast`: `np.arange(n_totobs + 1, n_totobs + 1 + steps)` is
-  `(int,)` not `(n_steps,)` (f16).
-- `get_var_endog`: `np.array([y[t-lags:t][::-1].ravel() for t in ...])` loses
-  rank and dtype (f19).
-- `_bmat_forc_cov`: `vstack((params.T, lower))` with `lower` of `?U` rows is
-  `Any` (f20).
-- Good: `ma_rep` recursion, `forecast` loop, `phi @ sigma_u @ phi.T`,
-  `covs[:, inds, inds]`, `np.outer(diag, diag)`, `x[lag:].T @ x[:-lag]`,
-  `np.diff(z[:, 0])`, `endog[offset:]` (`n_totobs-?offset`).
+- `_estimate_var`: `np.linalg.lstsq(...)[0]` is `Any` and everything after it (fitted values, residuals, `sse`) is `Any` (f17).
+- `cov_params`/`_cov_sigma`/`_omega_forc_cov`: `inv`, `pinv`, `matrix_power`, `cholesky`, `solve` on `int` dims lose the rank (`tuple[Any, ...]`) (f11).
+- `VARResults.__init__`: `params[k:].reshape((lag_order, n_eq, n_eq))` is `(int, int, int)`, `np.reshape` is `Any` (f15).
+- `VARProcess.forecast`: `np.arange(n_totobs + 1, n_totobs + 1 + steps)` is `(int,)` not `(n_steps,)` (f16).
+- `get_var_endog`: `np.array([y[t-lags:t][::-1].ravel() for t in ...])` loses rank and dtype (f19).
+- `_bmat_forc_cov`: `vstack((params.T, lower))` with `lower` of `?U` rows is `Any` (f20).
+- Good: `ma_rep` recursion, `forecast` loop, `phi @ sigma_u @ phi.T`, `covs[:, inds, inds]`, `np.outer(diag, diag)`, `x[lag:].T @ x[:-lag]`, `np.diff(z[:, 0])`, `endog[offset:]` (`n_totobs-?offset`).
 
 ## Upstream observations (see structured result)
 
-- `VARProcess.__init__` (var_model.py:938) counts `k_ex` from
-  `coefs_exog.shape[0]` but `VARResults` passes `(neqs, k_exog)`; without
-  `_params_info` a bare `VARProcess` gets `k_trend = neqs` and with
-  `k_exog = 0` raises `IndexError`.
-- Docstrings: `ma_rep`/`orth_ma_rep` return `(maxn+1, k, k)` (doc
-  `maxn x k x k`), `var_acf`/`acf` return `(nlags+1, k, k)` (doc `p, k, k`),
-  `forecast`'s `exog` is `(steps, trend_coefs.shape[0])` (doc
-  `trend_coefs.shape[1] x neqs`, var_model.py:236).
+- `VARProcess.__init__` (var_model.py:938) counts `k_ex` from `coefs_exog.shape[0]` but `VARResults` passes `(neqs, k_exog)`; without `_params_info` a bare `VARProcess` gets `k_trend = neqs` and with `k_exog = 0` raises `IndexError`.
+- Docstrings: `ma_rep`/`orth_ma_rep` return `(maxn+1, k, k)` (doc `maxn x k x k`), `var_acf`/`acf` return `(nlags+1, k, k)` (doc `p, k, k`), `forecast`'s `exog` is `(steps, trend_coefs.shape[0])` (doc `trend_coefs.shape[1] x neqs`, var_model.py:236).
 - `VARProcess.forecast` reads `self.exog`, set only by `VARResults`.
 
 ## Seeded bugs

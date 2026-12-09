@@ -1,8 +1,6 @@
 # filterpy / linear Kalman filter
 
-Upstream: filterpy v2.0.0, commit `1337082` (single-commit clone; installed
-library = the same tree). numty: worktree `claude/hunt-filterpy-scipy-statsmodels`
-at `f60c2d8`. mypy 2.4.1, numpy 2.5.4.
+Upstream: filterpy v2.0.0, commit `1337082` (single-commit clone; installed library = the same tree). numty: worktree `claude/hunt-filterpy-scipy-statsmodels` at `f60c2d8`. mypy 2.4.1, numpy 2.5.4.
 
 ## What was extracted
 
@@ -27,53 +25,20 @@ at `f60c2d8`. mypy 2.4.1, numpy 2.5.4.
 | module `batch_filter` | 1664-1791 (saver dropped) |
 | module `rts_smoother` | 1792-1858 |
 
-Helpers: `reshape_z` from `filterpy/common/helpers.py:324` (column state
-only, so the `ndim` argument is gone), `logpdf` from
-`filterpy/stats/stats.py:131` re-implemented with numpy (scipy's `_PSD`:
-eigh, cut-off `1e6 * eps * max|s|`, pseudo-inverse, pseudo-determinant, and
-the `-inf` outside the support of a singular normal). ref_check compares it
-with the scipy-backed original.
+Helpers: `reshape_z` from `filterpy/common/helpers.py:324` (column state only, so the `ndim` argument is gone), `logpdf` from `filterpy/stats/stats.py:131` re-implemented with numpy (scipy's `_PSD`: eigh, cut-off `1e6 * eps * max|s|`, pseudo-inverse, pseudo-determinant, and the `-inf` outside the support of a singular normal). ref_check compares it with the scipy-backed original.
 
-Left out: `__repr__`, `alpha` property/setter, `test_matrix_dimensions`,
-`Saver` plumbing, module `predict_steadystate`. The 1-D / 0-D state branches
-(`x.ndim == 1` in `batch_filter`, `reshape_z(..., ndim)`,
-`update_correlated`'s two scalar special cases) are dead once the state is
-declared `(n_x, 1)`. Module `update`/`update_steadystate` take a matrix `H`
-(their `H=None` scalar default builds a 1-D `[1]` and only works for 1x1
-problems; it also returns `P` as a 0-d array, see upstream suspicions), and
-module `predict` takes a matrix `F` (its `np.isscalar(F)` branch is dropped).
+Left out: `__repr__`, `alpha` property/setter, `test_matrix_dimensions`, `Saver` plumbing, module `predict_steadystate`. The 1-D / 0-D state branches (`x.ndim == 1` in `batch_filter`, `reshape_z(..., ndim)`, `update_correlated`'s two scalar special cases) are dead once the state is declared `(n_x, 1)`. Module `update`/`update_steadystate` take a matrix `H` (their `H=None` scalar default builds a 1-D `[1]` and only works for 1x1 problems; it also returns `P` as a 0-d array, see upstream suspicions), and module `predict` takes a matrix `F` (its `np.isscalar(F)` branch is dropped).
 
 ## Annotation choices
 
-- Sizes: `n_x` (dim_x), `n_z` (dim_z), `n_u` (dim_u), `n_steps` (epochs, a
-  free name in the batch/smoother returns), `n_i` (measurements of one
-  sequential update), `k` for the size-generic helpers.
-- `KalmanFilter(Generic[n_x, n_z, n_u])`. `__init__` is overloaded so that
-  `dim_u` keeps its default: `KalmanFilter(5, 3)` is `KalmanFilter[.., .., Literal[0]]`
-  (a TypeVar parameter cannot have a default `0` in mypy).
-- Every attribute is declared in `__init__`: `x: F64[n_x, 1]`, `P/Q/F/_I`
-  `(n_x, n_x)`, `H (n_z, n_x)`, `R/S/SI (n_z, n_z)`, `K/M (n_x, n_z)`,
-  `B: F64[n_x, n_u] | None`, `z` an object array `(n_z, 1)` (it holds `None`s).
-- `self.inv` / `rts_smoother(inv=...)` are typed with a generic `Inverse`
-  Protocol (`F64[k, k] -> F64[k, k]`), which `np.linalg.inv` satisfies; without
-  it `self.inv(S)` is `ndarray[Any, Any]` (finding).
-- `update` / `update_correlated` take `z: F64[n_z, 1] | None` only. Upstream
-  also accepts a scalar or 1-D `z`, but only when `H` is not passed: with an
-  explicit `H` the reshape is skipped and a 1-D `z` turns `y` into
-  `(n_z, n_z)` and `x` into `(n_x, n_z)` (upstream suspicion 1). Declaring the
-  wider type makes numty report exactly that bug in the body, so the honest
-  clean contract is the column. `update_steadystate`, `get_update`,
-  `residual_of` always reshape and keep the wide type.
-- `predict(u: F64[n_u, 1] | float | None)`: upstream's `batch_filter` passes
-  `u=0`; kept as is (see the false negative below).
-- `update_sequential`: `z_i: F64[n_i] | float` ties the block size, while the
-  optional overrides are `R_i: F64[int, int]`, `H_i: F64[int, n_x]`. Tying
-  them to `n_i` too needs six ignores: upstream rebinds them to
-  `self.R[start:stop, start:stop]` (`(?length, ?length)`) and
-  `eye(length) * R_i` (`(int, int)`), which a name a parameter binds refuses,
-  and the failed rebinding leaves `None` in the type for every later use.
-- Module functions: `update` has `return_all` overloads (`Literal[False]` ->
-  pair, `Literal[True]` -> 6-tuple).
+- Sizes: `n_x` (dim_x), `n_z` (dim_z), `n_u` (dim_u), `n_steps` (epochs, a free name in the batch/smoother returns), `n_i` (measurements of one sequential update), `k` for the size-generic helpers.
+- `KalmanFilter(Generic[n_x, n_z, n_u])`. `__init__` is overloaded so that `dim_u` keeps its default: `KalmanFilter(5, 3)` is `KalmanFilter[.., .., Literal[0]]` (a TypeVar parameter cannot have a default `0` in mypy).
+- Every attribute is declared in `__init__`: `x: F64[n_x, 1]`, `P/Q/F/_I` `(n_x, n_x)`, `H (n_z, n_x)`, `R/S/SI (n_z, n_z)`, `K/M (n_x, n_z)`, `B: F64[n_x, n_u] | None`, `z` an object array `(n_z, 1)` (it holds `None`s).
+- `self.inv` / `rts_smoother(inv=...)` are typed with a generic `Inverse` Protocol (`F64[k, k] -> F64[k, k]`), which `np.linalg.inv` satisfies; without it `self.inv(S)` is `ndarray[Any, Any]` (finding).
+- `update` / `update_correlated` take `z: F64[n_z, 1] | None` only. Upstream also accepts a scalar or 1-D `z`, but only when `H` is not passed: with an explicit `H` the reshape is skipped and a 1-D `z` turns `y` into `(n_z, n_z)` and `x` into `(n_x, n_z)` (upstream suspicion 1). Declaring the wider type makes numty report exactly that bug in the body, so the honest clean contract is the column. `update_steadystate`, `get_update`, `residual_of` always reshape and keep the wide type.
+- `predict(u: F64[n_u, 1] | float | None)`: upstream's `batch_filter` passes `u=0`; kept as is (see the false negative below).
+- `update_sequential`: `z_i: F64[n_i] | float` ties the block size, while the optional overrides are `R_i: F64[int, int]`, `H_i: F64[int, n_x]`. Tying them to `n_i` too needs six ignores: upstream rebinds them to `self.R[start:stop, start:stop]` (`(?length, ?length)`) and `eye(length) * R_i` (`(int, int)`), which a name a parameter binds refuses, and the failed rebinding leaves `None` in the type for every later use.
+- Module functions: `update` has `return_all` overloads (`Literal[False]` -> pair, `Literal[True]` -> 6-tuple).
 
 ## Ignores
 
@@ -84,31 +49,18 @@ module `predict` takes a matrix `F` (its `np.isscalar(F)` branch is dropped).
 
 ## Imprecision probes (reveal_type on clean.py)
 
-Exact, as hoped: every product in `predict`, `update`, `update_correlated`,
-`get_update`, the module `update` (`Hx.shape[0]` is `n_z`, so `reshape_z(z,
-Hx.shape[0])` is `(n_z, 1)`; `np.eye(KH.shape[0])` is `(n_x, n_x)`),
-`batch_filter`'s buffers (`(n_steps, n_x, 1)` from `n = len(zs)` under the free
-name), `rts_smoother`'s `Fs[k + 1]`, `P[k]`, `inv(Pp[k])`, gain and residual,
-`self.R[start:stop, start:stop]` (`(?length, ?length)`, one unknown on both
-axes) and `self.K[:, start:stop]` (`(n_x, ?length)`).
+Exact, as hoped: every product in `predict`, `update`, `update_correlated`, `get_update`, the module `update` (`Hx.shape[0]` is `n_z`, so `reshape_z(z, Hx.shape[0])` is `(n_z, 1)`; `np.eye(KH.shape[0])` is `(n_x, n_x)`), `batch_filter`'s buffers (`(n_steps, n_x, 1)` from `n = len(zs)` under the free name), `rts_smoother`'s `Fs[k + 1]`, `P[k]`, `inv(Pp[k])`, gain and residual, `self.R[start:stop, start:stop]` (`(?length, ?length)`, one unknown on both axes) and `self.K[:, start:stop]` (`(n_x, ?length)`).
 
 Lost:
 
 - `np.atleast_2d(z)` of a union (`reshape_z`): `ndarray[Any, Any]`.
 - `np.array([[None] * dim_z]).T`: `tuple[Any, ...]`, dtype `Any` (numpy: `(n_z, 1)` object).
-- `logpdf`: `np.array([... for v in s])` over `s: (k,)` is `(?U,)` dtype `Any`,
-  so `U = u * sqrt(s_pinv)` is `(k, ?U)` (annotation `F64[k, k]` removed
-  instead of an ignore).
-- `dot(B, u)` with `u: F64[n_u, 1] | float`: `(n_x, 1) | Any`, and
-  `dot(F, x) + dot(B, u)` is `ndarray[Any, Any]`: the `u = 0` member (which is
-  `(n_x, n_u)` at runtime) is never checked.
-- `np.reshape(z_i, [length, 1])` (list shape): `tuple[Any, ...]`; the tuple
-  spelling gives `(int, 1)`.
+- `logpdf`: `np.array([... for v in s])` over `s: (k,)` is `(?U,)` dtype `Any`, so `U = u * sqrt(s_pinv)` is `(k, ?U)` (annotation `F64[k, k]` removed instead of an ignore).
+- `dot(B, u)` with `u: F64[n_u, 1] | float`: `(n_x, 1) | Any`, and `dot(F, x) + dot(B, u)` is `ndarray[Any, Any]`: the `u = 0` member (which is `(n_x, n_u)` at runtime) is never checked.
+- `np.reshape(z_i, [length, 1])` (list shape): `tuple[Any, ...]`; the tuple spelling gives `(int, 1)`.
 - `S_i = (n_i, n_i) + (int, int)`: `(?U, ?U)` (#333).
 - `self.inv(S)` when `self.inv = np.linalg.inv` is not annotated: `ndarray[Any, Any]`.
-- Not numty: the `batch_filter` loops `zip` seven sequences, past typeshed's
-  overloads, so `z, F, Q, H, R, B, u` are all `Any` and the loop bodies check
-  nothing about which matrix goes where.
+- Not numty: the `batch_filter` loops `zip` seven sequences, past typeshed's overloads, so `z, F, Q, H, R, B, u` are all `Any` and the loop bodies check nothing about which matrix goes where.
 
 ## Findings (repros in the scratch dir `work/filterpy__kalman/f*.py`)
 
@@ -127,53 +79,22 @@ Lost:
 
 ## Upstream (filterpy 2.0.0)
 
-No annotations ship (no `py.typed`, no return annotations in
-`kalman_filter.py`); `changelog.txt` stops at 1.4.5 and no entry mentions
-`update_sequential`; the clone has one commit, so no 1.4.5 diff was made. Shape behaviour found by running the installed
-library (scripts `up1.py`-`up3.py` in the scratch dir):
+No annotations ship (no `py.typed`, no return annotations in `kalman_filter.py`); `changelog.txt` stops at 1.4.5 and no entry mentions `update_sequential`; the clone has one commit, so no 1.4.5 diff was made. Shape behaviour found by running the installed library (scripts `up1.py`-`up3.py` in the scratch dir):
 
-1. `KalmanFilter.batch_filter(zs)` with `dim_z > 1` and `zs` an `(n, dim_z)`
-   array crashes (`could not broadcast (5,3) into (5,1)`); with `dim_z == 1`
-   it works. Cause: it always passes `H=H` to `update`, which skips
-   `reshape_z`, so `y = z - Hx` is `(dim_z, dim_z)`. `kf.update(z_1d, H=kf.H)`
-   silently makes `x` `(dim_x, dim_z)`; the same `z` without `H` is fine.
-2. `batch_filter(us=None)` with `self.B` set uses `u = 0` (the docstring says
-   `None`); `predict(u=0)` and `predict_steadystate()` (default `u=0`) add
-   `dot(B, 0)`, an `(dim_x, dim_u)` zero matrix: `x` becomes `(5, 2)` for
-   `dim_u = 2` (silent in `predict`, a crash in `batch_filter`); fine for `dim_u = 1`.
-3. Module `batch_filter`: `us` given with `Bs=None` raises `TypeError`; `Bs`
-   given with `us=None` is silently replaced by zeros; the docstring speaks of
-   `self.B` in a module function.
-4. Module `rts_smoother` uses `Fs[k]`, `Qs[k]`; `KalmanFilter.rts_smoother`
-   uses `Fs[k+1]`, `Qs[k+1]`. Same inputs with time-varying `F`: max |dx| 0.16
-   (0.0 for constant F/Q). The class version matches the predict step that
-   produced `x[k+1]`.
-5. Module `update(..., return_all=True)` computes the log-likelihood at the
-   posterior mean (`logpdf(z, H @ x_post, S)`), the class property at the
-   prior residual (`logpdf(y, S)`): -5.37 vs -6.54 on the same step.
-6. Module `update` with the default `H=None` returns `P` with shape `()` for
-   an input `P` of `(1, 1)`.
-7. Module `update`'s bare `except:` around `linalg.inv(S)` also swallows
-   `LinAlgError` for a singular `S` and uses the elementwise `1./S`: measuring
-   `x0 = 1` twice with `R = 0` gives `x0 = 4`, silently.
-8. Docstrings: module `update`/`update_steadystate` give `H` as
-   `(dim_x, dim_x)`; it is `(dim_z, dim_x)`.
+1. `KalmanFilter.batch_filter(zs)` with `dim_z > 1` and `zs` an `(n, dim_z)` array crashes (`could not broadcast (5,3) into (5,1)`); with `dim_z == 1` it works. Cause: it always passes `H=H` to `update`, which skips `reshape_z`, so `y = z - Hx` is `(dim_z, dim_z)`. `kf.update(z_1d, H=kf.H)` silently makes `x` `(dim_x, dim_z)`; the same `z` without `H` is fine.
+2. `batch_filter(us=None)` with `self.B` set uses `u = 0` (the docstring says `None`); `predict(u=0)` and `predict_steadystate()` (default `u=0`) add `dot(B, 0)`, an `(dim_x, dim_u)` zero matrix: `x` becomes `(5, 2)` for `dim_u = 2` (silent in `predict`, a crash in `batch_filter`); fine for `dim_u = 1`.
+3. Module `batch_filter`: `us` given with `Bs=None` raises `TypeError`; `Bs` given with `us=None` is silently replaced by zeros; the docstring speaks of `self.B` in a module function.
+4. Module `rts_smoother` uses `Fs[k]`, `Qs[k]`; `KalmanFilter.rts_smoother` uses `Fs[k+1]`, `Qs[k+1]`. Same inputs with time-varying `F`: max |dx| 0.16 (0.0 for constant F/Q). The class version matches the predict step that produced `x[k+1]`.
+5. Module `update(..., return_all=True)` computes the log-likelihood at the posterior mean (`logpdf(z, H @ x_post, S)`), the class property at the prior residual (`logpdf(y, S)`): -5.37 vs -6.54 on the same step.
+6. Module `update` with the default `H=None` returns `P` with shape `()` for an input `P` of `(1, 1)`.
+7. Module `update`'s bare `except:` around `linalg.inv(S)` also swallows `LinAlgError` for a singular `S` and uses the elementwise `1./S`: measuring `x0 = 1` twice with `R = 0` gives `x0 = 4`, silently.
+8. Docstrings: module `update`/`update_steadystate` give `H` as `(dim_x, dim_x)`; it is `(dim_z, dim_x)`.
 
 ## Seeded bugs
 
-32 mutants in `mutants/` (written before any scoring, by an earlier tester
-run; this pass only scored and classified them, none were edited). Score:
-`score.py bench/hunt/filterpy/kalman` with numty at `f60c2d8`. All 32 change
-the harness output (no `same`). Caught in default mode 15, names mode only
-+1, silent 11 (4 of them caught). 9 are out of reach for any shape checker,
-7 are numty gaps.
+32 mutants in `mutants/` (written before any scoring, by an earlier tester run; this pass only scored and classified them, none were edited). Score: `score.py bench/hunt/filterpy/kalman` with numty at `f60c2d8`. All 32 change the harness output (no `same`). Caught in default mode 15, names mode only +1, silent 11 (4 of them caught). 9 are out of reach for any shape checker, 7 are numty gaps.
 
-Scorer note: the first scoring run (cwd `/tmp`) reported m29 and m31 as
-uncaught in default mode. mypy replays cached errors with the path relative
-to the cwd of the run that wrote the cache (`bench/hunt/...`), and
-`score.py` resolves that path against its own cwd, so the errors were
-dropped. Rerun from the worktree root, both are caught in default mode (also
-with a cold cache). Run the scorer from the worktree root.
+Scorer note: the first scoring run (cwd `/tmp`) reported m29 and m31 as uncaught in default mode. mypy replays cached errors with the path relative to the cwd of the run that wrote the cache (`bench/hunt/...`), and `score.py` resolves that path against its own cwd, so the errors were dropped. Rerun from the worktree root, both are caught in default mode (also with a cold cache). Run the scorer from the worktree root.
 
 | file | bug kind | runtime | default | names | class |
 | --- | --- | --- | --- | --- | --- |
@@ -212,25 +133,11 @@ with a cold cache). Run the scorer from the worktree root.
 
 Repros (scratch `work/filterpy__kalman/r0*.py`, outputs in `repro_outputs.txt`):
 
-- r01: `means[i, :] = P` with `(N, N)` into `(N, 1)` is silent in both modes;
-  the same into `(N, Z)` is reported in names mode (m24, m26).
-- r02: `np.dot(B, 0.0)` and `np.dot(2.0, 3.0)` are `Any`, so
-  `dot(u, B)` with `u: F64[U, 1] | float` is `(U, U) | Any` and
-  `x + dot(u, B)` checks nothing (m16; upstream's own `u=0` default goes
-  through the same `Any`).
-- r03: `(U, 1) @ (X, U)` is `(U, U)` in both modes (a literal against a name
-  is silent by the documented rule, but a literal 1 on the left operand's
-  contraction axis is almost always the swapped-operands bug).
-- r04: `logpdf(z, P)` binds `k` to `Z` and `X`; reported in names mode when
-  the `x` parameter is `F64[k, 1]`, silent when it is `F64[k, 1] | F64[k]`
-  (m12; cf. #331).
-- r05: `np.reshape(H, [d, n])` (list) is `ndarray[Any, Any]`; the tuple form
-  reports the swapped dims (m17).
-- r06: `d = Xs.shape[2]` on a `Literal[1]` axis is `int` (mypy widens the
-  literal), `np.zeros((n, d, d))` is `(T, Any, Any)` and is returned as
-  `(T, N, N)` silently (m28).
-- r07: a `for` over `zip` of more than 5 sequences gives `Any` loop
-  variables (typeshed), so `update(z, H=F)` is silent (m32).
-- r08: a `np.dot` inner-dim mismatch also emits mypy's
-  `Argument 1 to "dot" ... expected "ndarray[tuple[Never, Never, Never, Never], ...]"`
-  next to numty's error (seen in m08, names mode); `np.matmul`/`@` do not.
+- r01: `means[i, :] = P` with `(N, N)` into `(N, 1)` is silent in both modes; the same into `(N, Z)` is reported in names mode (m24, m26).
+- r02: `np.dot(B, 0.0)` and `np.dot(2.0, 3.0)` are `Any`, so `dot(u, B)` with `u: F64[U, 1] | float` is `(U, U) | Any` and `x + dot(u, B)` checks nothing (m16; upstream's own `u=0` default goes through the same `Any`).
+- r03: `(U, 1) @ (X, U)` is `(U, U)` in both modes (a literal against a name is silent by the documented rule, but a literal 1 on the left operand's contraction axis is almost always the swapped-operands bug).
+- r04: `logpdf(z, P)` binds `k` to `Z` and `X`; reported in names mode when the `x` parameter is `F64[k, 1]`, silent when it is `F64[k, 1] | F64[k]` (m12; cf. #331).
+- r05: `np.reshape(H, [d, n])` (list) is `ndarray[Any, Any]`; the tuple form reports the swapped dims (m17).
+- r06: `d = Xs.shape[2]` on a `Literal[1]` axis is `int` (mypy widens the literal), `np.zeros((n, d, d))` is `(T, Any, Any)` and is returned as `(T, N, N)` silently (m28).
+- r07: a `for` over `zip` of more than 5 sequences gives `Any` loop variables (typeshed), so `update(z, H=F)` is silent (m32).
+- r08: a `np.dot` inner-dim mismatch also emits mypy's `Argument 1 to "dot" ... expected "ndarray[tuple[Never, Never, Never, Never], ...]"` next to numty's error (seen in m08, names mode); `np.matmul`/`@` do not.

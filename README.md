@@ -25,13 +25,9 @@
   <img src="docs/assets/hero.svg" width="920" alt="Twelve lines of plain NumPy in an editor. numty infers each shape and mypy reports a transposed weight matrix and a missing keepdims before the code runs.">
 </p>
 
-That file imports nothing from numty and annotates nothing. numty worked
-out that `reshape(64, -1)` of `(64, 28, 28)` is `(64, 784)`, carried it
-into the `@`, and saw that `sum(axis=1)` drops an axis the division needs.
+That file imports nothing from numty and annotates nothing. numty worked out that `reshape(64, -1)` of `(64, 28, 28)` is `(64, 784)`, carried it into the `@`, and saw that `sum(axis=1)` drops an axis the division needs.
 
-The second bug is the dangerous kind. With 10 samples instead of 64, NumPy
-would broadcast `(10, 10) / (10,)` without complaint and return
-probabilities normalised along the wrong axis.
+The second bug is the dangerous kind. With 10 samples instead of 64, NumPy would broadcast `(10, 10) / (10,)` without complaint and return probabilities normalised along the wrong axis.
 
 <details>
 <summary>The same example as text</summary>
@@ -60,8 +56,7 @@ train.py:12: error: true_divide shapes disagree: broadcast shapes disagree at tr
 
 ## Not only NumPy: JAX
 
-The same plugin checks `jax.numpy` code, by JAX's rules. A file that
-imports `jax` needs no other setup:
+The same plugin checks `jax.numpy` code, by JAX's rules. A file that imports `jax` needs no other setup:
 
 ```python
 import jax
@@ -92,32 +87,18 @@ model.py:19: error: call-site shape conflict for 'classes': 784 (argument 'w', a
 model.py:20: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 32 (shapes (32, 10) vs (32,))  [numty-broadcast]
 ```
 
-JAX's stubs type every array as `jax.Array`, with no shape and no dtype,
-and a call of a function under `jax.jit` as `Any`. mypy alone reports
-none of the three.
+JAX's stubs type every array as `jax.Array`, with no shape and no dtype, and a call of a function under `jax.jit` as `Any`. mypy alone reports none of the three.
 
-- **JAX's rules, not NumPy's.** `jnp.zeros((2, 3))` is float32,
-  `jnp.arange(6)` is int32, and `x.sum()` is an array of no axes, not a
-  scalar. Run mypy with `JAX_ENABLE_X64=1` and the defaults are the
-  64-bit ones, as in JAX.
-- **`jax.jit` is seen through.** A call of a jitted function is checked
-  against the signature as written.
-- **What is covered.** `jax.numpy` constructors, reshapes, joins,
-  products, reductions, ufuncs and indexing, `jnp.linalg`, `jnp.fft`,
-  the float samplers of `jax.random` and the activations of `jax.nn`.
-  A call outside that set is an array of unknown shape, and nothing is
-  reported about it.
-- **NumPy and JAX in one file.** Each call is answered by its own
-  library's rules.
+- **JAX's rules, not NumPy's.** `jnp.zeros((2, 3))` is float32, `jnp.arange(6)` is int32, and `x.sum()` is an array of no axes, not a scalar. Run mypy with `JAX_ENABLE_X64=1` and the defaults are the 64-bit ones, as in JAX.
+- **`jax.jit` is seen through.** A call of a jitted function is checked against the signature as written.
+- **What is covered.** `jax.numpy` constructors, reshapes, joins, products, reductions, ufuncs and indexing, `jnp.linalg`, `jnp.fft`, the float samplers of `jax.random` and the activations of `jax.nn`. A call outside that set is an array of unknown shape, and nothing is reported about it.
+- **NumPy and JAX in one file.** Each call is answered by its own library's rules.
 
-[The JAX guide](https://sofeikov.github.io/numty/guide/jax/) lists every
-solved name and where JAX and NumPy differ.
+[The JAX guide](https://sofeikov.github.io/numty/guide/jax/) lists every solved name and where JAX and NumPy differ.
 
 ## Name the sizes once and it does the algebra
 
-Write shapes in the signature, [jaxtyping](https://docs.kidger.site/jaxtyping/)
-style. Every comment below is the shape numty infers, as a formula over
-those names:
+Write shapes in the signature, [jaxtyping](https://docs.kidger.site/jaxtyping/) style. Every comment below is the shape numty infers, as a formula over those names:
 
 ```python
 import numpy as np
@@ -144,34 +125,17 @@ def features(
 error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (batch, time-1) vs (batch, time))  [numty-broadcast]
 ```
 
-`batch`, `time`, `chan`, `height` and `width` are never declared: the
-strings mint them. The sizes are unknown until the function is called, and
-the off-by-one is still an error, because `time-1` cannot equal `time`
-whatever `time` is.
+`batch`, `time`, `chan`, `height` and `width` are never declared: the strings mint them. The sizes are unknown until the function is called, and the off-by-one is still an error, because `time-1` cannot equal `time` whatever `time` is.
 
 ## Why trust it
 
-- **Checked against NumPy itself.** A differential test generates NumPy
-  expressions and compares numty's shape and dtype with what NumPy
-  returns. The latest long run covered 42,000 expressions with no
-  disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/)
-- **Checked against JAX itself.** The same test, run on `jax.numpy`
-  expressions and evaluated by JAX in its 32-bit and 64-bit modes. The
-  latest long run compared 11,504 expressions in each mode with no
-  disagreements.
-  [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/#and-against-jax)
-- **It finds seeded bugs.** [bench/](bench) hides 18 realistic mistakes in
-  MLP-training and math-library code. 17 are reported before anything runs.
-- **It runs on real library code.** scikit-learn's Cholesky ridge solver
-  is annotated, checks clean, and agrees with scikit-learn's own results.
-  [See it](https://sofeikov.github.io/numty/examples/ridge/)
-- **Unknown is not an error.** When a size cannot be known statically,
-  numty says nothing and keeps checking the dims around it, so
-  unannotated code stays quiet.
+- **Checked against NumPy itself.** A differential test generates NumPy expressions and compares numty's shape and dtype with what NumPy returns. The latest long run covered 42,000 expressions with no disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/)
+- **Checked against JAX itself.** The same test, run on `jax.numpy` expressions and evaluated by JAX in its 32-bit and 64-bit modes. The latest long run compared 11,504 expressions in each mode with no disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/#and-against-jax)
+- **It finds seeded bugs.** [bench/](bench) hides 18 realistic mistakes in MLP-training and math-library code. 17 are reported before anything runs.
+- **It runs on real library code.** scikit-learn's Cholesky ridge solver is annotated, checks clean, and agrees with scikit-learn's own results. [See it](https://sofeikov.github.io/numty/examples/ridge/)
+- **Unknown is not an error.** When a size cannot be known statically, numty says nothing and keeps checking the dims around it, so unannotated code stays quiet.
 
-The examples above are files in [tests/fixtures](tests/fixtures) and
-[tests/jax_fixtures](tests/jax_fixtures), pinned by the test suite message
-for message.
+The examples above are files in [tests/fixtures](tests/fixtures) and [tests/jax_fixtures](tests/jax_fixtures), pinned by the test suite message for message.
 
 ## Install
 
@@ -179,8 +143,7 @@ for message.
 pip install "numty @ git+https://github.com/sofeikov/numty" mypy
 ```
 
-The name `numty` on PyPI belongs to an unrelated project, so install from
-GitHub. Then turn the plugin on in `mypy.ini`:
+The name `numty` on PyPI belongs to an unrelated project, so install from GitHub. Then turn the plugin on in `mypy.ini`:
 
 ```ini
 [mypy]
@@ -196,12 +159,7 @@ For JAX code, install the `jax` extra. The configuration is the same:
 pip install "numty[jax] @ git+https://github.com/sofeikov/numty" mypy
 ```
 
-Two different named sizes where one size is needed (`F64[N] + F64[M]`
-in a function generic in both) are reported by the `numty-names` code,
-which is on by default since
-[#327](https://github.com/sofeikov/numty/issues/327). Add
-`disable_error_code = numty-names` to turn it off; see
-[Error codes](https://sofeikov.github.io/numty/reference/error-codes/).
+Two different named sizes where one size is needed (`F64[N] + F64[M]` in a function generic in both) are reported by the `numty-names` code, which is on by default since [#327](https://github.com/sofeikov/numty/issues/327). Add `disable_error_code = numty-names` to turn it off; see [Error codes](https://sofeikov.github.io/numty/reference/error-codes/).
 
 ## Documentation
 
@@ -223,12 +181,8 @@ uv run --only-group docs mkdocs serve
 
 ## Good to know
 
-The shape solver is a mypy plugin. pyright and ty have no plugin API, so
-they get rank and fixed-size checks through plain `ndarray` types, but not
-the solver. [How it works](https://sofeikov.github.io/numty/internals/how-it-works/)
-explains the layers.
+The shape solver is a mypy plugin. pyright and ty have no plugin API, so they get rank and fixed-size checks through plain `ndarray` types, but not the solver. [How it works](https://sofeikov.github.io/numty/internals/how-it-works/) explains the layers.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [LICENSES/](LICENSES) for third-party
-excerpts.
+MIT. See [LICENSE](LICENSE) and [LICENSES/](LICENSES) for third-party excerpts.

@@ -1,7 +1,6 @@
 # scipy.stats multivariate_normal, multivariate_t and Covariance: notes
 
-Upstream: scipy v1.18.1, commit e4e854eaa8f18d807cd3496028e257e36caa93cc.
-numty: branch `claude/hunt-scipy-stats`, commit 28c2530 (mypy 2.4.1, numpy 2.5.4).
+Upstream: scipy v1.18.1, commit e4e854eaa8f18d807cd3496028e257e36caa93cc. numty: branch `claude/hunt-scipy-stats`, commit 28c2530 (mypy 2.4.1, numpy 2.5.4).
 
 ## What was extracted
 
@@ -24,31 +23,21 @@ Left out:
 
 - `cdf` / `logcdf` (they call the Fortran/C integrators) and the frozen distributions.
 - The `Covariance.from_*` static constructors: the classes are built directly.
-- `scipy.linalg.eigh` is numpy's; `solve_triangular` and `cho_solve` are `np.linalg.solve`;
-  `scipy.special.gammaln` of a scalar is `math.lgamma`.
+- `scipy.linalg.eigh` is numpy's; `solve_triangular` and `cho_solve` are `np.linalg.solve`; `scipy.special.gammaln` of a scalar is `math.lgamma`.
 - `marginal` returns the parameters of the marginal instead of a frozen distribution.
 
-`ref_check.py` compares 186 cases against the installed scipy 1.18.1, all PASS: every Covariance
-class on one point and on a 2-D array of points, the scalar / diagonal / full / Covariance-object
-forms of `cov`, singular covariances with `allow_singular`, `fit` with fixed mean or covariance,
-marginals, draws with a fixed seed, `df = inf` for multivariate_t, and the error branches.
+`ref_check.py` compares 186 cases against the installed scipy 1.18.1, all PASS: every Covariance class on one point and on a 2-D array of points, the scalar / diagonal / full / Covariance-object forms of `cov`, singular covariances with `allow_singular`, `fit` with fixed mean or covariance, marginals, draws with a fixed seed, `df = inf` for multivariate_t, and the error branches.
 
 ## Annotation choices
 
-- Sizes: `dim` (the event size), `n_pts` (quantiles), `n_draws` (size), `n_keep` (the dimensions a
-  marginal keeps).
-- `Covariance` and its subclasses are `Generic[dim]`. `whiten` and `colorize` are overloaded on one
-  point (`F64[dim]`) and on points (`F64[n_pts, dim]`); the `_whiten` / `_colorize` implementations
-  take and return the union.
+- Sizes: `dim` (the event size), `n_pts` (quantiles), `n_draws` (size), `n_keep` (the dimensions a marginal keeps).
+- `Covariance` and its subclasses are `Generic[dim]`. `whiten` and `colorize` are overloaded on one point (`F64[dim]`) and on points (`F64[n_pts, dim]`); the `_whiten` / `_colorize` implementations take and return the union.
 - `cov` is `F64[dim, dim] | F64[dim] | float | Covariance[dim]`, `mean` is `F64[dim] | None`.
 - `mvn_process_quantiles` is overloaded: one point gives `F64[1, dim]`.
 - `mvn_marginal` returns `tuple[F64[n_keep], F64[n_keep, n_keep]]`.
-- `mvt_process_parameters` declares its working arrays as `ndarray[Any, dtype[float64]]`, because
-  each branch rebuilds them at another rank; the return is checked through one final annotated pair.
+- `mvt_process_parameters` declares its working arrays as `ndarray[Any, dtype[float64]]`, because each branch rebuilds them at another rank; the return is checked through one final annotated pair.
 
-Code changes that are mypy-isms, not numty: `np.asarray(log_det_cov)[..., np.newaxis]` and
-`np.asarray(rank)[..., np.newaxis]` in `mvn_logpdf` (the numpy stubs refuse `(..., None)` as an
-index of a scalar); new names for locals rebound to a new shape.
+Code changes that are mypy-isms, not numty: `np.asarray(log_det_cov)[..., np.newaxis]` and `np.asarray(rank)[..., np.newaxis]` in `mvn_logpdf` (the numpy stubs refuse `(..., None)` as an index of a scalar); new names for locals rebound to a new shape.
 
 ## NUMTY ignores
 
@@ -63,42 +52,27 @@ index of a scalar); new names for locals rebound to a new shape.
 
 ## Imprecision probes (reveal_type on clean.py intermediates)
 
-Exact: `x @ self.U` and `np.sum(np.square(...), axis=-1)` in `mvn_logpdf_core` `(n_pts,)`;
-`centered_data.T @ centered_data` `(dim, dim)`; `np.mean(x, axis=0)` `(dim,)`;
-`mean_f[dims]` with `dims: I64[n_keep]` `(n_keep,)`; `np.expand_dims(d, -2)` `(1, dim)`;
-`random_state.normal(size=(size, dim))` with two named sizes `(n_draws, dim)`.
+Exact: `x @ self.U` and `np.sum(np.square(...), axis=-1)` in `mvn_logpdf_core` `(n_pts,)`; `centered_data.T @ centered_data` `(dim, dim)`; `np.mean(x, axis=0)` `(dim,)`; `mean_f[dims]` with `dims: I64[n_keep]` `(n_keep,)`; `np.expand_dims(d, -2)` `(1, dim)`; `random_state.normal(size=(size, dim))` with two named sizes `(n_draws, dim)`.
 
 Lost:
 
-- `np.linalg.solve(a, b)` with `b` a union (`F64[dim, 1] | F64[dim, n_pts]`, from
-  `x.T.reshape(m, -1)` of the union `x`) is `ndarray[Any, Any]`, so `CovViaPrecision._colorize` and
-  `CovViaCholesky._whiten` are `Any` from the solve on.
+- `np.linalg.solve(a, b)` with `b` a union (`F64[dim, 1] | F64[dim, n_pts]`, from `x.T.reshape(m, -1)` of the union `x`) is `ndarray[Any, Any]`, so `CovViaPrecision._colorize` and `CovViaCholesky._whiten` are `Any` from the solve on.
 - `np.ix_(dims, dims)` and the indexing with it: `(Any, ...)`.
-- `RandomState.multivariate_normal(mean, cov, size)` and `Generator.multivariate_normal`: the stub
-  type, no shape; the arguments are not compared.
-- `np.broadcast_arrays(a, b)` items and `np.broadcast_to(x, d)` with a scalar `d` (the tuple form
-  `(d,)` is solved): `ndarray[Any, Any]`.
-- `np.asarray(cov)` of `F64[dim, dim] | F64[dim] | float`: the `float` member is
-  `ndarray[(Any, ...), dtype[Any]]`; `np.asarray(1.0)` alone is `()`.
+- `RandomState.multivariate_normal(mean, cov, size)` and `Generator.multivariate_normal`: the stub type, no shape; the arguments are not compared.
+- `np.broadcast_arrays(a, b)` items and `np.broadcast_to(x, d)` with a scalar `d` (the tuple form `(d,)` is solved): `ndarray[Any, Any]`.
+- `np.asarray(cov)` of `F64[dim, dim] | F64[dim] | float`: the `float` member is `ndarray[(Any, ...), dtype[Any]]`; `np.asarray(1.0)` alone is `()`.
 - `cov_a.reshape(1, 1)` of `(dim, dim)` is `(int, int)`, not `(1, 1)`.
 - `np.zeros((d, d))` with `d: int` prints as `(Any, Any)` in messages.
 - `isinstance(cov, Covariance)` narrows to `Covariance[Any]` (mypy, not numty).
 
 ## Upstream observations (scipy 1.18.1)
 
-1. `multivariate_normal(mean=None, cov=<1-D array of length 4>)` fails with
-   `ValueError: cannot reshape array of size 4 into shape (1,1)`: with no mean the dimension is taken
-   as 1 unless `cov` is 2-D, and the diagonal form is reshaped as if it were a scalar. `matrix_normal`
-   takes the size from a 1-D covariance in the same position. Not reported.
+1. `multivariate_normal(mean=None, cov=<1-D array of length 4>)` fails with `ValueError: cannot reshape array of size 4 into shape (1,1)`: with no mean the dimension is taken as 1 unless `cov` is 2-D, and the diagonal form is reshaped as if it were a scalar. `matrix_normal` takes the size from a 1-D covariance in the same position. Not reported.
 2. `mean=None` with a scalar `cov` gives a one-dimensional distribution, as the docstring says.
 
 ## Seeded bugs
 
-32 mutants, each with one bug in a function body, written before numty was run on any of them.
-Scored with `bench/hunt/score.py`: clean.py has 0 errors in both modes, all 32 mutants change
-behaviour on the harness (21 crash, 11 silent). numty catches 21 (both modes; numty-names is on by
-default). It catches 7 of the 11 silent ones. 3 cannot be caught by any shape checker, and 8 are
-numty false negatives.
+32 mutants, each with one bug in a function body, written before numty was run on any of them. Scored with `bench/hunt/score.py`: clean.py has 0 errors in both modes, all 32 mutants change behaviour on the harness (21 crash, 11 silent). numty catches 21 (both modes; numty-names is on by default). It catches 7 of the 11 silent ones. 3 cannot be caught by any shape checker, and 8 are numty false negatives.
 
 | file | bug kind | runtime | default | names | class |
 | --- | --- | --- | --- | --- | --- |
@@ -138,16 +112,9 @@ numty false negatives.
 What the misses come from:
 
 - `np.linalg.solve(a, b)` where `b` is a union of two 2-D shapes: `Any`, no check (m05, m08, m09).
-- `multivariate_normal(mean, cov, size)` of `RandomState` and `Generator`: `mean` `(d,)` against
-  `cov` `(d, d)` is not compared and the result has no shape (m18, m29).
+- `multivariate_normal(mean, cov, size)` of `RandomState` and `Generator`: `mean` `(d,)` against `cov` `(d, d)` is not compared and the result has no shape (m18, m29).
 - `np.ix_` (m31). The marginal of `mvn` is caught only because the mean is indexed too.
 - The lift in place of the parameter `x` needs an ignore, which hides one mutant (m14).
 - m24 is on the annotation: a branch-rebuilt local declared with `Any` shape.
 
-Message quality: most catches are an assignment or return error with both shapes, or a
-numty-names message with the two sizes. m16 is reported two lines after the bug as
-`Unsupported operand types for + ("ndarray[tuple[dim], ...]" and "ndarray[tuple[dim], ...]")`: the two
-printed types are the same, and the second error (`Argument 1 to "colorize" ... has incompatible type
-"ndarray[tuple[dim, n_draws], ...]"; expected "ndarray[tuple[dim], ...]"`) names only the first
-overload. m12 prints `(Any, Any)` for `np.zeros((d, d))` with `d: int`. m23 prints `?U@620` for the
-slice count and `(Any, ...)` for the `np.ix_` result in the same tuple.
+Message quality: most catches are an assignment or return error with both shapes, or a numty-names message with the two sizes. m16 is reported two lines after the bug as `Unsupported operand types for + ("ndarray[tuple[dim], ...]" and "ndarray[tuple[dim], ...]")`: the two printed types are the same, and the second error (`Argument 1 to "colorize" ... has incompatible type "ndarray[tuple[dim, n_draws], ...]"; expected "ndarray[tuple[dim], ...]"`) names only the first overload. m12 prints `(Any, Any)` for `np.zeros((d, d))` with `d: int`. m23 prints `?U@620` for the slice count and `(Any, ...)` for the `np.ix_` result in the same tuple.
