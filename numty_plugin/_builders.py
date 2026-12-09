@@ -36,7 +36,7 @@ from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
     _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _report_names,
-    _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _dims_fit_intp,
+    _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _dims_fit_intp,
     NDARRAY_FULLNAME, INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
 from ._returns import _return_any_for_dynamic
@@ -44,7 +44,7 @@ from ._bindings import _is_conditional_branch
 from ._reshape import (
     _check_axis, _fail_axis,
     _all_positionals, _construct_datetime_dtype, _dims_str, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
-    _join_pins_twice, _known_rank_parts, _nbit_bits, _promote_all, _scalar_key,
+    _known_rank_parts, _nbit_bits, _promote_all, _scalar_key,
 )
 from ._types import (
     _enum_member_count,
@@ -1565,8 +1565,6 @@ def _concat_merge(
             return ctx.default_return_type
         ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
-    if _join_pins_twice(ctx, op, shapes, held, norm, [dims for dims, _ in items]):
-        return ctx.default_return_type
     settled = answer.value if isinstance(answer, Known) else answer.partial
     # The axes the rule proved hold one size; the others are the plugin's
     # to settle, below.
@@ -1599,6 +1597,18 @@ def _concat_merge(
     return _ndarray_type(ctx, out, dtype)
 
 
+def _given_other_axes(x: int | Type, y: int | Type) -> str:
+    """The note for two sizes that differ only once the other axes fix a name.
+
+    The rule refuses `(M, 2)` with `(3, M)`: axis 0 makes `M` 3, so axis
+    1 never fits (shaperules#98). Its sizes there, 2 and `M`, are not
+    different on their own, so the message says what made them so.
+    """
+    if (isinstance(x, int) and isinstance(y, int)) or _dims_provably_ne(x, y):
+        return ""
+    return " given the other axes"
+
+
 def _join_clash(
     op: str,
     refusal: Refusal,
@@ -1615,8 +1625,9 @@ def _join_clash(
         return None
     first = next(i for i, shape in enumerate(shapes) if shape[axis] == refusal.sizes[0])
     second = next(i for i, shape in enumerate(shapes) if shape[axis] == refusal.sizes[1])
+    x, y = dims[first][axis], dims[second][axis]
     return (
-        f"{op} dimension {axis} differs: {_dim_str(dims[first][axis])} vs {_dim_str(dims[second][axis])} "
+        f"{op} dimension {axis} differs: {_dim_str(x)} vs {_dim_str(y)}{_given_other_axes(x, y)} "
         f"(shapes {_dims_str(dims[first])} vs {_dims_str(dims[second])})"
     )
 

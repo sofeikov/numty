@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 
 from mypy.maptype import map_instance_to_supertype
 from mypy.types import Instance, LiteralType, Type, get_proper_type
+from shaperules import Known
+from shaperules import dtypes as _rules
 
 from ._dtypes import _DTYPE_INFO
 from ._errors import NUMTY_CAST
@@ -22,12 +24,11 @@ from ._reshape import _dtype_fullname, _weak_name
 if TYPE_CHECKING:
     from mypy.plugin import MethodContext
 
-# numpy's kind order: `np.can_cast(a, b, casting="same_kind")` holds for
-# two kinds exactly when the first is not later than the second here
-# (bool into anything, unsigned into signed, any integer into float,
-# float into complex). Widths do not matter to it: float64 into float32
-# and int64 into int8 are same_kind and stay silent.
-_KIND_ORDER = {"b": 0, "u": 1, "i": 2, "f": 3, "c": 4}
+# One dtype of each kind, to ask shaperules' `can_cast(a, b, "same_kind")`
+# about two kinds: its answer depends on the kinds alone (bool into
+# anything, unsigned into signed, any integer into float, float into
+# complex), so float64 into float32 and int64 into int8 stay silent.
+_KIND_DTYPE = {"b": "bool", "u": "uint8", "i": "int8", "f": "float16", "c": "complex64"}
 
 _FAMILY_NAME = {
     "b": "bool",
@@ -149,7 +150,7 @@ def _report_cast(ctx: MethodContext, target: Type, value: Type) -> None:
     if found is None:
         return
     value_kind, value_name, weak = found
-    if _KIND_ORDER[value_kind] <= _KIND_ORDER[target_kind]:
+    if _rules.can_cast(_KIND_DTYPE[value_kind], _KIND_DTYPE[target_kind], "same_kind") != Known(False):
         return
     if weak and value_kind == "i":
         if target_kind == "u":

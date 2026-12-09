@@ -56,7 +56,8 @@ Broadcasting and the products are shaperules' as well
 (`_broadcast_result`, `_matmul_result`, and `_product_result` for `dot`,
 `inner`, `vecdot` and `tensordot`, whose operands may hold a `*Ts`), and
 so is which tensordot axes are refused and which source shapes
-`broadcast_to` refuses. These rules compare sizes, so a
+`broadcast_to` refuses, a `*Ts` in the array or the target included.
+These rules compare sizes, so a
 size goes in as what the plugin knows of it (`_rule_size`): a literal as
 itself, a named size or a formula as its canonical form, and an unknown
 minted at a call site, a plain `int` or `Any` as a name of its own, from
@@ -64,9 +65,16 @@ which nothing is proven. The rule answers with the proven axes, the
 sizes that never fit, and a `Doubt` for each axis it could not decide.
 What a doubtful axis becomes is the plugin's policy (`_doubtful_axis`):
 the `[numty-names]` report for two different names, the named side
-against an unknown, a fresh unknown otherwise. `concatenate`, `stack`
+against an unknown, a fresh unknown otherwise; for `broadcast_to` the
+rule's doubts name the axes. `concatenate`, `stack`
 and the stacking helpers ask the rule the same way which sizes never
-agree across the items. The length of a slice with literal bounds over
+agree across the items, one name that two axes need to be two different
+sizes included. `tile`, `repeat` and `pad` ask the rule for the shape,
+counts and widths that are sizes included, and whether a negative one
+is refused; a size the rule computes comes back through `_rule_back`.
+The `[numty-cast]` report asks the rule's `can_cast` with
+`casting="same_kind"`, and a test that fixes a size at 1 (`if n == 1:`)
+is given to the rule as a fact. The length of a slice with literal bounds over
 a named axis is the rule's `slice_length` (`_sliced_size`). A reshape
 asks the rule what -1 stands for and whether the element counts can
 ever be equal (`_reshape_inferred`, `_reshape_never_fits`); how a
