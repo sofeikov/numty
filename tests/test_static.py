@@ -665,6 +665,14 @@ def test_slice_step_mismatch() -> None:
     )
 
 
+def test_slice_step_after_an_index_out_of_range() -> None:
+    # numpy checks the integers and the steps in the order written (shaperules#109).
+    assert_single_error(
+        run_mypy(FIXTURES / "bad_slice_step_after_index.py"),
+        "index 5 is out of range for axis 0 with size 2 (shape (2, 3))",
+    )
+
+
 def test_compare_broadcast_mismatch() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_compare_broadcast.py"),

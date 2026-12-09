@@ -10,7 +10,7 @@ dependencies = [
     "numpy>=2.5",
     # NumPy's shape and dtype rules with no type checker in them: the dim
     # algebra and the dtype promotion the plugin runs on.
-    "shaperules>=0.14.0,<0.15",
+    "shaperules>=0.15.0,<0.16",
 ]
 classifiers = [
     "License :: OSI Approved :: MIT License",
