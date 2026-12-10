@@ -11,8 +11,10 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 import ast
+import math
 import os
 from collections.abc import Callable
+from mypy.errorcodes import ErrorCode
 
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 from mypy.types import (
@@ -28,22 +30,39 @@ from mypy.types import (
 )
 
 from mypy.nodes import (
-    AssignmentStmt, Block, ClassDef, FuncDef, IndexExpr, LambdaExpr, ListExpr, NameExpr, TupleExpr, Var,
+    AssignmentExpr,
+    AssignmentStmt,
+    Block,
+    CallExpr,
+    ClassDef,
+    Expression,
+    FuncDef,
+    IndexExpr,
+    LambdaExpr,
+    ListExpr,
+    MemberExpr,
+    NameExpr,
+    OpExpr,
+    StarExpr,
+    TupleExpr,
+    UnaryExpr,
+    Var,
 )
 from mypy.types import LiteralType
 
 from ._library import is_array_class as _is_array_class
-from ._errors import _swallowed
+from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _past_overload_trial, _swallowed, _trial_failed
 from ._exprs import (
-    _EXPR_PREFIX, _form_names, _form_of, _implicit_scope_vars, _iter_tvarlikes, _ns_of_ctx, _resolve_dim,
-    _signature_names,
+    _EXPR_PREFIX, _expr_str, _form_names, _form_of, _implicit_scope_vars, _iter_tvarlikes, _ns_of_ctx, _resolve_dim,
+    _short_var, _signature_names,
 )
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
-from ._forms import _form_has_unknown, _is_unknown_fullname, _scaled_name
+from ._bindings import _is_conditional_branch, _single_rvalue_of
+from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname, _linear_coeffs, _scaled_name
 from ._guards import _one_there, _sizes_at_one
-from ._types import _OWN_NAME_OF, INT_FULLNAME
+from ._types import _OWN_NAME_OF, INT_FULLNAME, _dim_str, _fold_int, _names_enabled, _ndarray_parts
 from ._unknowns import _AST_REPEATED, _module_ast
 
 
@@ -1102,8 +1121,536 @@ def _ones_as_declared(
         return tp
 
 
+# Transient atom prefix for `int` count expressions checked inside a single
+# builder call against its declared shape (issue #306). Never enters STATE.
+_COUNT_PREFIX = "__numty_count__."
+
+_SHAPE_BUILDERS = frozenset({"zeros", "ones", "empty", "full", "broadcast_to"})
+_LIKE_BUILDERS = frozenset({"zeros_like", "ones_like", "empty_like", "full_like"})
+_EYE_BUILDERS = frozenset({"eye", "tri"})
+_RESHAPE_BUILDERS = frozenset({"reshape", "view"})
+_TORCH_SIZE_BUILDERS = frozenset({"zeros", "ones", "empty", "full", "rand", "randn", "randint"})
+
+
+def _formal_exprs(ctx: FunctionContext | MethodContext, name: str) -> list[Expression] | None:
+    """Actual expressions bound to formal `name`, else None."""
+    try:
+        index = ctx.callee_arg_names.index(name)
+    except ValueError:
+        return None
+    if index >= len(ctx.args) or not ctx.args[index]:
+        return None
+    return list(ctx.args[index])
+
+
+def _unwrap_shape_exprs(
+    ctx: FunctionContext | MethodContext, exprs: list[Expression], rank: int | None
+) -> list[Expression] | None:
+    """Per-axis expressions from a shape/size argument (tuple, list, single int, or varargs)."""
+    if len(exprs) > 1:
+        if (rank is not None and len(exprs) != rank) or any(isinstance(e, StarExpr) for e in exprs):
+            return None
+        return exprs
+    if len(exprs) != 1:
+        return None
+    expr = exprs[0]
+    if isinstance(expr, NameExpr):
+        rvalue = _single_rvalue_of(ctx, expr)
+        if isinstance(rvalue, (TupleExpr, ListExpr)):
+            expr = rvalue
+    if isinstance(expr, (TupleExpr, ListExpr)):
+        if (rank is not None and len(expr.items) != rank) or any(isinstance(e, StarExpr) for e in expr.items):
+            return None
+        return list(expr.items) if expr.items else None
+    if (rank is None or rank == 1) and not isinstance(expr, StarExpr):
+        # For unknown rank, accept a single expression only if mypy types it as int (not a tuple variable).
+        if rank is None:
+            lookup = getattr(ctx.api, "lookup_type_or_none", None)
+            tp = get_proper_type(lookup(expr)) if lookup is not None else None
+            if not (isinstance(tp, Instance) and tp.type.fullname == INT_FULLNAME):
+                return None
+        return [expr]
+    return None
+
+
+def _is_none_expr(ctx: FunctionContext | MethodContext, expr: Expression) -> bool:
+    lookup = getattr(ctx.api, "lookup_type_or_none", None)
+    tp = get_proper_type(lookup(expr)) if lookup is not None else None
+    return tp is not None and type(tp).__name__ == "NoneType"
+
+
+def _builder_axis_exprs(
+    ctx: FunctionContext | MethodContext, fullname: str, rank: int | None
+) -> tuple[list[Expression], bool] | None:
+    """`(axis_exprs, is_reshape)` for a known builder/reshape call, else None."""
+    if not fullname or not fullname.startswith(("numpy.", "jax.", "torch.")):
+        return None
+    short = fullname.rsplit(".", 1)[-1]
+    if short in _SHAPE_BUILDERS:
+        exprs = _formal_exprs(ctx, "shape")
+        if exprs is None and fullname.startswith("torch."):
+            exprs = _formal_exprs(ctx, "size")
+        if exprs is None and ctx.args and ctx.args[0]:
+            exprs = list(ctx.args[0])
+        if exprs is not None:
+            unwrapped = _unwrap_shape_exprs(ctx, exprs, rank)
+            if unwrapped is not None:
+                return unwrapped, False
+        return None
+    if short in _LIKE_BUILDERS:
+        exprs = _formal_exprs(ctx, "shape")
+        if exprs is None or (len(exprs) == 1 and _is_none_expr(ctx, exprs[0])):
+            return None
+        unwrapped = _unwrap_shape_exprs(ctx, exprs, rank)
+        return (unwrapped, False) if unwrapped is not None else None
+    if short in _EYE_BUILDERS and (rank is None or rank == 2):
+        n_exprs = _formal_exprs(ctx, "N") or _formal_exprs(ctx, "n")
+        if not n_exprs or len(n_exprs) != 1:
+            return None
+        m_exprs = _formal_exprs(ctx, "M") or _formal_exprs(ctx, "m")
+        if not m_exprs or (len(m_exprs) == 1 and _is_none_expr(ctx, m_exprs[0])):
+            return [n_exprs[0], n_exprs[0]], False
+        if len(m_exprs) == 1:
+            return [n_exprs[0], m_exprs[0]], False
+        return None
+    if short in _RESHAPE_BUILDERS:
+        exprs = _formal_exprs(ctx, "shape") or _formal_exprs(ctx, "newshape")
+        if exprs is None and isinstance(ctx, MethodContext):
+            exprs = [
+                e
+                for name, group in zip(ctx.callee_arg_names, ctx.args)
+                if name is None or name in ("shape", "newshape")
+                for e in group
+            ]
+            if not exprs and ctx.args and ctx.args[0]:
+                exprs = list(ctx.args[0])
+        if exprs is not None:
+            unwrapped = _unwrap_shape_exprs(ctx, exprs, rank)
+            if unwrapped is not None:
+                return unwrapped, True
+        return None
+    if "random." in fullname or (fullname.startswith("torch.") and short in _TORCH_SIZE_BUILDERS):
+        exprs = _formal_exprs(ctx, "size")
+        if exprs is not None and not (len(exprs) == 1 and _is_none_expr(ctx, exprs[0])):
+            unwrapped = _unwrap_shape_exprs(ctx, exprs, rank)
+            if unwrapped is not None:
+                return unwrapped, False
+    return None
+
+
+def _expr_path(expr: Expression) -> str | None:
+    """Dotted path for a variable or attribute chain (`n`, `self._dim_x`), else None."""
+    if isinstance(expr, NameExpr):
+        return expr.name
+    if isinstance(expr, MemberExpr):
+        base = _expr_path(expr.expr)
+        return f"{base}.{expr.name}" if base is not None else None
+    return None
+
+
+def _count_expr_form(
+    ctx: FunctionContext | MethodContext,
+    expr: Expression,
+    display: dict[str, str],
+    *,
+    is_reshape: bool = False,
+    is_cond: bool = False,
+    depth: int = 0,
+    seen: frozenset[str] = frozenset(),
+) -> PolyForm | None:
+    """Linear `PolyForm` of an `int` builder-axis expression over known sizes and count atoms."""
+    if depth > 6 or isinstance(expr, AssignmentExpr):
+        return None
+    val = _fold_int(expr)
+    if val is not None:
+        if (is_reshape and val == -1) or (is_cond and val == 0):
+            return None
+        return _sf.const(val)
+    if isinstance(expr, UnaryExpr):
+        if expr.op == "+":
+            return _count_expr_form(
+                ctx, expr.expr, display, is_reshape=is_reshape, is_cond=is_cond, depth=depth + 1, seen=seen
+            )
+        if expr.op == "-":
+            inner = _count_expr_form(
+                ctx, expr.expr, display, is_reshape=is_reshape, is_cond=is_cond, depth=depth + 1, seen=seen
+            )
+            return None if inner is None else _sf.neg(inner)
+        return None
+    if isinstance(expr, OpExpr):
+        if expr.op in ("+", "-"):
+            left = _count_expr_form(ctx, expr.left, display, depth=depth + 1, seen=seen)
+            right = _count_expr_form(ctx, expr.right, display, depth=depth + 1, seen=seen)
+            if left is None or right is None:
+                return None
+            return _sf.add(left, right) if expr.op == "+" else _sf.sub(left, right)
+        if expr.op == "*":
+            for factor, other in ((expr.left, expr.right), (expr.right, expr.left)):
+                k = _fold_int(factor)
+                if k is not None:
+                    inner = _count_expr_form(ctx, other, display, depth=depth + 1, seen=seen)
+                    return None if inner is None else _sf.scale(inner, k)
+            return None
+        return None
+    lookup = getattr(ctx.api, "lookup_type_or_none", None)
+    tp = get_proper_type(lookup(expr)) if lookup is not None else None
+    if isinstance(tp, TypeVarType) and not _is_unknown_fullname(tp.fullname):
+        return _resolve_dim(tp)
+    if tp is not None:
+        lit = _literal_value(tp)
+        if lit is not None:
+            if (is_reshape and lit == -1) or (is_cond and lit == 0):
+                return None
+            return _sf.const(lit)
+    if isinstance(expr, CallExpr):
+        callee = expr.callee
+        if isinstance(callee, NameExpr) and callee.fullname == "builtins.len" and len(expr.args) == 1:
+            arg = expr.args[0]
+            arg_tp = lookup(arg) if lookup is not None else None
+            parts = _ndarray_parts(arg_tp) if arg_tp is not None else None
+            if parts is not None and parts[0]:
+                first = parts[0][0]
+                if isinstance(first, int):
+                    return _sf.const(first)
+                if isinstance(first, TypeVarType) and not _is_unknown_fullname(first.fullname):
+                    return _resolve_dim(first)
+            path = _expr_path(arg)
+            if path is not None:
+                key = f"{_COUNT_PREFIX}len:{path}"
+                display[key] = f"len({path})"
+                return _sf.atom(key)
+        return None
+    if isinstance(expr, IndexExpr) and isinstance(expr.base, MemberExpr) and expr.base.name == "shape":
+        idx = _fold_int(expr.index)
+        path = _expr_path(expr.base.expr)
+        if idx is not None and path is not None:
+            if idx < 0 and lookup is not None:
+                arr_tp = lookup(expr.base.expr)
+                parts = _ndarray_parts(arr_tp) if arr_tp is not None else None
+                if parts is not None and -len(parts[0]) <= idx < 0:
+                    idx += len(parts[0])
+            key = f"{_COUNT_PREFIX}shape:{path}[{idx}]"
+            display[key] = f"{path}.shape[{idx}]"
+            return _sf.atom(key)
+        return None
+    if not (isinstance(tp, Instance) and tp.type.fullname == INT_FULLNAME):
+        return None
+    if isinstance(expr, NameExpr):
+        if expr.name not in seen:
+            rvalue = _single_rvalue_of(ctx, expr)
+            if rvalue is not None:
+                inner = _count_expr_form(ctx, rvalue, display, depth=depth + 1, seen=seen | {expr.name})
+                if inner is not None:
+                    return inner
+        key = f"{_COUNT_PREFIX}var:{expr.name}"
+        display[key] = expr.name
+        return _sf.atom(key)
+    if isinstance(expr, MemberExpr):
+        path = _expr_path(expr)
+        if path is not None:
+            key = f"{_COUNT_PREFIX}attr:{path}"
+            display[key] = path
+            return _sf.atom(key)
+    return None
+
+
+def _split_count_form(form: PolyForm) -> tuple[PolyForm, PolyForm]:
+    """Split `form` into `(count_part, rest_part)` where `form == count_part + rest_part`."""
+    count = _sf.ZERO
+    rest = _sf.ZERO
+    for mono, coeff in form.terms:
+        has_count = any(isinstance(a, str) and a.startswith(_COUNT_PREFIX) for a in mono)
+        term = PolyForm(((mono, coeff),))
+        if has_count:
+            count = _sf.add(count, term)
+        else:
+            rest = _sf.add(rest, term)
+    return count, rest
+
+
+def _proportional_factors(a: PolyForm, b: PolyForm) -> tuple[int, int] | None:
+    """Nonzero `(ka, kb)` with `kb * a == ka * b`, else None."""
+    if not a.terms or not b.terms or len(a.terms) != len(b.terms):
+        return None
+    m0, c0 = a.terms[0]
+    m1, c1 = b.terms[0]
+    if m0 != m1:
+        return None
+    g = math.gcd(abs(c0), abs(c1))
+    ka, kb = c0 // g, c1 // g
+    if _sf.scale(a, kb) == _sf.scale(b, ka):
+        return ka, kb
+    return None
+
+
+def _no_int_solution(diff: PolyForm) -> bool:
+    """Whether linear `diff == 0` has no integer solution (gcd of coefficients does not divide constant)."""
+    coeffs = _linear_coeffs(diff)
+    if not coeffs:
+        return False
+    g = math.gcd(*(abs(c) for c in coeffs.values()))
+    return g > 1 and _sf.constant(diff) % g != 0
+
+
+def _forms_equal_at_one(a: PolyForm, b: PolyForm, ones: frozenset[str]) -> bool:
+    if not ones:
+        return False
+    vals = {name: 1 for name in ones}
+    return _sf.substitute(a, vals) == _sf.substitute(b, vals)
+
+
+def _format_count_form(form: PolyForm, display: dict[str, str]) -> str:
+    return _sf.format_form(form, lambda n: display.get(n) or _short_var(n))
+
+
+def _builder_shape_problem(
+    have_items: list[Type],
+    axis_forms: list[PolyForm | None],
+    want: list[Type],
+    display: dict[str, str],
+    names_on: bool,
+    ones: frozenset[str],
+) -> tuple[ErrorCode, str] | None:
+    """Check a builder's `int`-expression axes against one declared shape (issue #306).
+
+    Returns `(NUMTY_SHAPE, message)` for a provable algebraic contradiction
+    (e.g. `(2 * n, n)` for `("2*N+1", N)` or `2 * n` for `"2*N+1"`),
+    `(NUMTY_NAMES, message)` when `names_on` and two axes assign distinct
+    counts to the same declared name or one count to two different names,
+    else None.
+    """
+    constrained: list[tuple[int, PolyForm, PolyForm, PolyForm, PolyForm]] = []
+    for i, (a_form, w) in enumerate(zip(axis_forms, want)):
+        if a_form is None or not isinstance(w, TypeVarType):
+            continue
+        w_form = _resolve_dim(w)
+        if w_form is None or _form_has_unknown(w_form):
+            continue
+        count, rest = _split_count_form(a_form)
+        if count == _sf.ZERO:
+            continue
+        rhs = _sf.sub(w_form, rest)
+        constrained.append((i, a_form, count, rhs, w_form))
+    if not constrained:
+        return None
+
+    actual_parts = [
+        _format_count_form(f, display) if f is not None else _dim_str(h)
+        for f, h in zip(axis_forms, have_items)
+    ]
+    want_parts = [_dim_str(w) for w in want]
+    actual_str = f"({actual_parts[0]},)" if len(actual_parts) == 1 else f"({', '.join(actual_parts)})"
+    want_str = f"({want_parts[0]},)" if len(want_parts) == 1 else f"({', '.join(want_parts)})"
+
+    # 1a. Pairwise elimination of proportional count parts: provable contradiction.
+    for pos_a, (i, _ai, count_i, rhs_i, _wi) in enumerate(constrained):
+        for j, _aj, count_j, rhs_j, _wj in constrained[pos_a + 1:]:
+            factors = _proportional_factors(count_i, count_j)
+            if factors is None:
+                continue
+            ki, kj = factors
+            lhs = _sf.scale(rhs_i, kj)
+            rhs = _sf.scale(rhs_j, ki)
+            if _forms_provably_ne(lhs, rhs, nonzero=False):
+                return (
+                    NUMTY_SHAPE,
+                    f"shape {actual_str} cannot match declared {want_str}: "
+                    f"axes {i} and {j} require {_expr_str(lhs)} == {_expr_str(rhs)}",
+                )
+            if _no_int_solution(_sf.sub(lhs, rhs)):
+                return (
+                    NUMTY_SHAPE,
+                    f"shape {actual_str} cannot match declared {want_str}: "
+                    f"axes {i} and {j} have no integer solution for {_expr_str(lhs)} == {_expr_str(rhs)}",
+                )
+
+    # 1b. Single-axis integer divisibility (e.g. `2 * n` for `"2*N+1"`).
+    for i, a_form, _count, _rhs, w_form in constrained:
+        if _no_int_solution(_sf.sub(a_form, w_form)):
+            return (
+                NUMTY_SHAPE,
+                f"shape {actual_str} cannot match declared {want_str}: "
+                f"axis {i} has no integer solution for {_format_count_form(a_form, display)} == {_expr_str(w_form)}",
+            )
+
+    if not names_on:
+        return None
+
+    # 2a. Two axes giving different counts for the same declared name/formula.
+    for pos_a, (i, ai, _ci, _ri, wi) in enumerate(constrained):
+        si = _scaled_name(wi)
+        for j, aj, _cj, _rj, wj in constrained[pos_a + 1:]:
+            if wi == wj and ai != aj:
+                return (
+                    NUMTY_NAMES,
+                    f"shape {actual_str} for declared {want_str}: "
+                    f"axes {i} and {j} give different sizes for {_expr_str(wi)} "
+                    f"({_format_count_form(ai, display)} vs {_format_count_form(aj, display)})",
+                )
+            sj = _scaled_name(wj)
+            if si is not None and sj is not None and si[0] == sj[0]:
+                name, c_i = si
+                _, c_j = sj
+                ei = _sf.scale(_sf.sub(ai, _sf.const(_sf.constant(wi))), c_j)
+                ej = _sf.scale(_sf.sub(aj, _sf.const(_sf.constant(wj))), c_i)
+                if ei != ej:
+                    return (
+                        NUMTY_NAMES,
+                        f"shape {actual_str} for declared {want_str}: "
+                        f"axes {i} and {j} give different sizes for {_short_var(name)} "
+                        f"({_format_count_form(ai, display)} vs {_format_count_form(aj, display)})",
+                    )
+
+    # 2b. Two axes equating different declared names through one count.
+    for pos_a, (i, _ai, count_i, rhs_i, _wi) in enumerate(constrained):
+        for j, _aj, count_j, rhs_j, _wj in constrained[pos_a + 1:]:
+            factors = _proportional_factors(count_i, count_j)
+            if factors is None:
+                continue
+            ki, kj = factors
+            lhs = _sf.scale(rhs_i, kj)
+            rhs = _sf.scale(rhs_j, ki)
+            if lhs != rhs and not _forms_equal_at_one(lhs, rhs, ones):
+                return (
+                    NUMTY_NAMES,
+                    f"shape {actual_str} for declared {want_str}: "
+                    f"axes {i} and {j} equate different names ({_expr_str(lhs)} vs {_expr_str(rhs)})",
+                )
+
+    return None
+
+
+def _target_shapes_for_builder(
+    ctx: FunctionContext | MethodContext, path: str, line: int, col: int, rank: int
+) -> list[list[Type]]:
+    """Declared array shapes of `rank` that the builder at `(line, col)` flows into."""
+    sites = _return_sites_of(path)
+    if sites is None:
+        return []
+    returns, assigns = sites
+    ret_stack = getattr(ctx.api, "return_types", None)
+    want_ret = get_proper_type(ret_stack[-1]) if ret_stack else None
+    here = _at_site(line, col)
+    out: list[list[Type]] = []
+    if want_ret is not None:
+        for ret, _ in returns:
+            if ret.value is None:
+                continue
+            for p in _return_positions(ret.value, lambda n: here(n) and not isinstance(n, (ast.Tuple, ast.List))):
+                for shape in _shapes_at(want_ret, p, rank):
+                    if shape not in out:
+                        out.append(shape)
+        if not out:
+            name = _assigned_name_returned(returns, assigns, line, col)
+            if name is not None:
+                # Match only returns in the same function as the assignment.
+                fstack = next(
+                    (
+                        fs
+                        for a, fs in assigns
+                        if (a.value.lineno, a.value.col_offset) == (line, col)
+                    ),
+                    None,
+                )
+                for ret, rstack in returns:
+                    if rstack != fstack or ret.value is None:
+                        continue
+                    for p in _return_positions(ret.value, lambda n: isinstance(n, ast.Name) and n.id == name):
+                        for shape in _shapes_at(want_ret, p, rank):
+                            if shape not in out:
+                                out.append(shape)
+    if not out and _is_annotated_value(path, line, col):
+        stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+        out = _array_shapes(stack[-1] if stack else None, rank)
+    return out
+
+
+def _is_any_shape(shape: Type) -> bool:
+    """Whether `shape` is `Any` or `tuple[Any, ...]` (the catch-all overload of all-`int` builders)."""
+    if isinstance(shape, AnyType):
+        return True
+    return (
+        isinstance(shape, Instance)
+        and shape.type.fullname == "builtins.tuple"
+        and len(shape.args) == 1
+        and isinstance(get_proper_type(shape.args[0]), AnyType)
+    )
+
+
+def _check_builder_consistency(
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    tp: Type,
+    fullname: str,
+) -> None:
+    """Report provably inconsistent or mismatched `int` counts in a builder against its declared shape (issue #306)."""
+    if not fullname or not isinstance(ctx, (FunctionContext, MethodContext)):
+        return
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
+        return
+    shape = get_proper_type(proper.args[0])
+    known_rank: int | None = None
+    have_items: list[Type] | None = None
+    if isinstance(shape, TupleType) and shape.items:
+        have_items = [get_proper_type(item) for item in shape.items]
+        if not any(_is_dynamic_return_dim(item) or isinstance(item, AnyType) for item in have_items):
+            return
+        known_rank = len(have_items)
+    elif not _is_any_shape(shape):
+        return
+    if _trial_failed(ctx):
+        return
+    try:
+        extracted = _builder_axis_exprs(ctx, fullname, known_rank)
+        if extracted is None:
+            return
+        axis_exprs, is_reshape = extracted
+        rank = len(axis_exprs)
+        if have_items is None:
+            int_tp = ctx.api.named_generic_type(INT_FULLNAME, [])
+            have_items = [int_tp] * rank
+        tree = getattr(ctx.api, "tree", None)
+        path = getattr(tree, "path", None) if tree is not None else None
+        line = getattr(ctx.context, "line", None)
+        col = getattr(ctx.context, "column", None)
+        if not isinstance(path, str) or not isinstance(line, int) or not isinstance(col, int):
+            return
+        targets = _target_shapes_for_builder(ctx, path, line, col, rank)
+        if not targets:
+            return
+        is_cond = _is_conditional_branch(ctx, ctx.context)
+        display: dict[str, str] = {}
+        axis_forms = [
+            _count_expr_form(ctx, expr, display, is_reshape=is_reshape, is_cond=is_cond)
+            for expr in axis_exprs
+        ]
+        if not any(f is not None for f in axis_forms):
+            return
+        names_on = _names_enabled(ctx)
+        ones = _sizes_at_one(ctx)
+        problems = [
+            _builder_shape_problem(have_items, axis_forms, want, display, names_on, ones)
+            for want in targets
+        ]
+        if any(p is None for p in problems):
+            return
+        # Report only when every declared target member disagrees.
+        first = problems[0]
+        assert first is not None
+        code, message = first
+        if code is NUMTY_SHAPE and any(p is not None and p[0] is NUMTY_NAMES for p in problems):
+            names_msg = next(p for p in problems if p is not None and p[0] is NUMTY_NAMES)
+            code, message = names_msg
+        with _past_overload_trial(ctx):
+            ctx.api.fail(message, ctx.context, code=code)
+    except Exception:
+        _swallowed(ctx, "_check_builder_consistency")
+
+
 def _return_any_for_dynamic(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext, tp: Type
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    tp: Type,
+    fullname: str = "",
 ) -> Type:
     """`tp` with returned dynamic dims written as Any (issues #269/#271).
 
@@ -1116,6 +1663,7 @@ def _return_any_for_dynamic(
     an unknown, or a named dim disagrees. Literals, unknowns, named
     and formula TypeVars, unpacks and dtypes are untouched.
     """
+    _check_builder_consistency(ctx, tp, fullname)
     tp = _name_born_sizes(ctx, tp)
     tp = _ones_as_declared(ctx, tp)
     proper = get_proper_type(tp)

@@ -12578,3 +12578,70 @@ def test_value_operands() -> None:
 def test_value_code_can_be_disabled() -> None:
     result = run_mypy(FIXTURES / "bad_value_operands.py", flags=("--disable-error-code", "numty-value"))
     assert "error:" not in result.stdout, result.stdout
+
+
+def test_builder_count_consistency_ok() -> None:
+    # Issue 306: consistent `int` count expressions in builders pass at
+    # annotated locals and returns, in both default and names-off modes,
+    # and unannotated rebinding stays plain `int`.
+    fixture = FIXTURES / "builder_count_consistency_ok.py"
+    for flags in ((), NAMES_OFF):
+        result = run_mypy(fixture, flags=flags)
+        assert result.returncode == 0, result.stdout
+
+
+def test_builder_count_consistency_catch() -> None:
+    # Issue 306: provable contradictions between `int` count expressions and
+    # the declared shape of an annotated local or return (`(2 * n, n)` for
+    # `("2*N+1", N)`) are `[numty-shape]` errors in both modes; distinct counts
+    # given to one declared name (or one count equating two declared names)
+    # are `[numty-names]` reports, silent with `numty-names` disabled.
+    fixture = FIXTURES / "bad_builder_count_consistency.py"
+    shape_errors = {
+        17: [
+            "shape (2*dim_x,) cannot match declared (2*N+1,): "
+            "axis 0 has no integer solution for 2*dim_x == 2*N+1  [numty-shape]"
+        ],
+        22: [
+            "shape (2*self._dim_x, self._dim_x) cannot match declared (2*N+1, N): "
+            "axes 0 and 1 require 2*N+1 == 2*N  [numty-shape]"
+        ],
+        32: ["shape (2*n, n) cannot match declared (2*N+1, N): axes 0 and 1 require 2*N+1 == 2*N  [numty-shape]"],
+        33: ["shape (n, n+1) cannot match declared (N+1, N): axes 0 and 1 require N+1 == N-1  [numty-shape]"],
+        34: ["shape (n, n+1) cannot match declared (N, N): axes 0 and 1 require N == N-1  [numty-shape]"],
+        35: ["shape (n, n) cannot match declared (N, N+1): axes 0 and 1 require N == N+1  [numty-shape]"],
+        36: ["shape (2*n, n) cannot match declared (2*N+1, N): axes 0 and 1 require 2*N+1 == 2*N  [numty-shape]"],
+        37: [
+            "shape (2*len(items), len(items)) cannot match declared (2*N+1, N): "
+            "axes 0 and 1 require 2*N+1 == 2*N  [numty-shape]"
+        ],
+        39: ["shape (2*n, n) cannot match declared (2*N+1, N): axes 0 and 1 require 2*N+1 == 2*N  [numty-shape]"],
+        44: ["shape (2*n, n) cannot match declared (2*K+1, K): axes 0 and 1 require 2*K+1 == 2*K  [numty-shape]"],
+        48: ["shape (2*n, n) cannot match declared (2*N+1, N): axes 0 and 1 require 2*N+1 == 2*N  [numty-shape]"],
+        53: ["shape (2*n, n) cannot match declared (2*N+1, N): axes 0 and 1 require 2*N+1 == 2*N  [numty-shape]"],
+    }
+    names_errors = {
+        18: ["shape (dim_x, dim_x) for declared (N, M): axes 0 and 1 equate different names (N vs M)  [numty-names]"],
+        27: [
+            "shape (S, self._dim_x, self._dim_z) for declared (S, N, N): "
+            "axes 1 and 2 give different sizes for N (self._dim_x vs self._dim_z)  [numty-names]"
+        ],
+        57: [
+            "shape (2*a+1, b) for declared (2*N+1, N): "
+            "axes 0 and 1 give different sizes for N (2*a+1 vs b)  [numty-names]"
+        ],
+        58: [
+            "shape (len(xs), len(ys)) for declared (N, N): "
+            "axes 0 and 1 give different sizes for N (len(xs) vs len(ys))  [numty-names]"
+        ],
+        59: [
+            "shape (data.shape[0], data.shape[1]) for declared (N, N): "
+            "axes 0 and 1 give different sizes for N (data.shape[0] vs data.shape[1])  [numty-names]"
+        ],
+        60: ["shape (a, b) for declared (N, N): axes 0 and 1 give different sizes for N (a vs b)  [numty-names]"],
+        61: ["shape (a, b) for declared (K, K): axes 0 and 1 give different sizes for K (a vs b)  [numty-names]"],
+    }
+    on = run_mypy(fixture)
+    assert _messages_by_line(on) == {**shape_errors, **names_errors}, on.stdout
+    off = run_mypy(fixture, flags=NAMES_OFF)
+    assert _messages_by_line(off) == shape_errors, off.stdout
