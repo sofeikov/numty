@@ -12541,3 +12541,40 @@ def test_index_rule_keys() -> None:
         15: ["an index array indexes axis 0, of size 0 (shape (0, 3))  [numty-axis]"],
     }, result.stdout
     assert _run_fixture("index_rule_keys.py") == ["(2, 6, 6) (2, 6, 6) (2, 4)", "IndexError"]
+
+
+# A Python number NumPy refuses for its value beside an array is a
+# `numty-value` error (shaperules 0.16.0 answers by the value). The
+# script run of the fixture is the oracle: each reported call raises,
+# each silent one runs. `bool ** 2` is int8 by the operator's rule.
+def test_value_operands() -> None:
+    result = run_mypy(FIXTURES / "bad_value_operands.py")
+    overflow = "raises OverflowError: the Python int {} does not fit the type NumPy casts it to  [numty-value]"
+    assert _messages_by_line(result) == {
+        24: ["`+` " + overflow.format(1000)],
+        28: ["`+` " + overflow.format(1000)],
+        32: ["`-` " + overflow.format(-200)],
+        36: ["`&` " + overflow.format(-1)],
+        40: ["`<<` " + overflow.format(200)],
+        44: ["`+` " + overflow.format(2**40)],
+        48: ["`*` " + overflow.replace("the Python int {}", "a Python int of 65 bits")],
+        52: ["`**` raises ValueError: integers to negative integer powers are not allowed  [numty-value]"],
+        56: ["add " + overflow.format(1000)],
+        60: ["power raises ValueError: integers to negative integer powers are not allowed  [numty-value]"],
+        65: ["`+=` " + overflow.format(1000)],
+    }, result.stdout
+    int8 = f"numpy.dtype[numpy.signedinteger[{_NB}_8Bit]]"
+    assert reveals_by_line(result) == {
+        86: f'"{_ND}[tuple[Literal[3]], {int8}]"',
+        87: f'"{_ND}[tuple[Literal[3]], {_I64}]"',
+        88: f'"{_ND}[tuple[Literal[3]], {_I64}]"',
+    }, result.stdout
+    assert _run_fixture("bad_value_operands.py") == [
+        " ".join(["OverflowError"] * 7 + ["ValueError", "OverflowError", "ValueError", "OverflowError"] + ["ok"] * 4),
+        "int8 int64 int64",
+    ]
+
+
+def test_value_code_can_be_disabled() -> None:
+    result = run_mypy(FIXTURES / "bad_value_operands.py", flags=("--disable-error-code", "numty-value"))
+    assert "error:" not in result.stdout, result.stdout

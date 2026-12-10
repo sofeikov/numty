@@ -80,6 +80,12 @@ NUMTY_CAST = ErrorCode(
     "numty",
     default_enabled=False,
 )
+NUMTY_VALUE = ErrorCode(
+    "numty-value",
+    "The value of a Python number is refused beside an array of its type",
+    "numty",
+    sub_code_of=MISC,
+)
 NUMTY_INTERNAL = ErrorCode(
     "numty-internal",
     "numty itself failed on this expression; the result is unchecked",

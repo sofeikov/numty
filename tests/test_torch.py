@@ -538,3 +538,33 @@ def test_tables_name_real_functions() -> None:
         formals = _torch._FORMALS.get(twin.numpy)
         if formals is not None:
             assert not [to for _, to in twin.rename if to and to not in formals], name
+
+
+def _script(path: Path) -> list[str]:
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stderr
+    return run.stdout.strip().splitlines()
+
+
+def test_python_numbers_by_value(tmp_path: Path) -> None:
+    # `numty-value`: torch wraps an int that fits int64 into an int8
+    # tensor and refuses one from 2**64, and refuses some exponents by
+    # their value. The script run of the fixture is the oracle.
+    path = FIXTURES / "values.py"
+    result = _mypy(tmp_path, path)
+    wide = "raises OverflowError: a Python int of 65 bits does not fit the type torch casts it to  [numty-value]"
+    refused = "raises RuntimeError: torch refuses the Python int 128 among int8, 128  [numty-value]"
+    assert _errors(result) == {
+        15: ["`+` " + wide],
+        19: ["`+` " + wide],
+        23: ["`**` " + refused],
+        27: ["`**` raises RuntimeError: torch refuses the Python float 1e+300 among float16, 1e+300  [numty-value]"],
+        31: ["`**` raises RuntimeError: integers to negative integer powers are not allowed  [numty-value]"],
+        35: ["power " + refused],
+        40: ["`+=` " + wide],
+    }, result.stdout
+    assert _reveals(result) == {45: _t(I64, 3)}, result.stdout
+    assert _script(path) == [
+        "ok OverflowError OverflowError RuntimeError RuntimeError RuntimeError RuntimeError OverflowError",
+        "torch.int64",
+    ]

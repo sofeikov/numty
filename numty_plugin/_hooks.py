@@ -99,6 +99,7 @@ from ._unions import (
     _UNION_PAIR_METHODS, _reflected_name, _union_pair_hook, _union_reflected_hook,
     _union_signature_clash,
 )
+from ._values import value_checked_method
 from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_index_call_site, minmax_function_hook
 from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
@@ -995,6 +996,7 @@ class NumtyPlugin(Plugin):
         self._ensure_startup_check(fullname)
         hook = masked_method_hook(fullname, self._method_hook(fullname), self._method_hook)
         short = fullname[len("numpy.ndarray."):] if fullname.startswith("numpy.ndarray.") else ""
+        hook = value_checked_method(short, hook)
         if hook is not None and (short in _UNION_PAIR_METHODS or fullname in _UFUNC_CALLS):
             hook = displays_as_arrays_hook(hook, reports=not short)
         elif hook is not None and short in _DISPLAY_METHODS:
