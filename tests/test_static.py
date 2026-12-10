@@ -12557,7 +12557,7 @@ def test_value_operands() -> None:
         36: ["`&` " + overflow.format(-1)],
         40: ["`<<` " + overflow.format(200)],
         44: ["`+` " + overflow.format(2**40)],
-        48: ["`*` raises OverflowError: a Python int of 65 bits does not fit the type NumPy casts it to  [numty-value]"],
+        48: ["`*` " + overflow.replace("the Python int {}", "a Python int of 65 bits")],
         52: ["`**` raises ValueError: integers to negative integer powers are not allowed  [numty-value]"],
         56: ["add " + overflow.format(1000)],
         60: ["power raises ValueError: integers to negative integer powers are not allowed  [numty-value]"],
