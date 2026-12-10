@@ -1,6 +1,6 @@
 # Error codes
 
-Every numty diagnostic carries one of ten mypy error codes, so each kind can be silenced or selected on its own:
+Every numty diagnostic carries one of eleven mypy error codes, so each kind can be silenced or selected on its own:
 
 | Code | Covers | Example message |
 |---|---|---|
@@ -12,6 +12,7 @@ Every numty diagnostic carries one of ten mypy error codes, so each kind can be 
 | `numty-annotation` | malformed `F64[...]`-style annotations | `F64 needs its dims, e.g. F64[N, M], or F64[()] for a 0-d array` |
 | `numty-names` | on by default (turn off with `disable_error_code = numty-names`): two different named sizes where one size is needed, inside a function generic in both (broadcast, mask, assignment, call) | `broadcast at trailing axis 0 (shapes (B,) vs (A,)): B and A are different names` |
 | `numty-cast` | opt-in (`enable_error_code = numty-cast`): an indexed assignment whose value has a kind the target cannot hold without loss (floats into an integer array) | `assignment casts float32 into int64 (values are truncated); use .astype(...) if this is meant` |
+| `numty-value` | a Python number written as a constant that NumPy, torch or JAX refuses for its value beside an array of its type: an int that does not fit, an integer to a negative power, an exponent torch refuses | `` `+` raises OverflowError: the Python int 1000 does not fit the type NumPy casts it to `` |
 | `numty-unsolved` | opt-in `NUMTY_STRICT=1` report: a hooked call numty could not prove, so the result is unchecked | `numty could not prove __call__: unsolved (result is unchecked)` |
 | `numty-internal` | numty itself failed on this expression (a plugin bug), so the result is unchecked | `numty internal error in numpy.ndarray.__add__: RuntimeError: ... (result is unchecked; please report this)` |
 
@@ -182,3 +183,36 @@ A write is reported when numpy's `np.can_cast(value, target, casting="same_kind"
 - integer into bool, and signed into unsigned (negative values wrap around).
 
 Integer into float, unsigned into signed, bool into anything and a change of width within one kind (`float64` into `float32`, `int64` into `int32`) stay silent, as does a value whose dtype is unknown or `Any`. Python scalars count by their kind: a `float` into an integer array is reported, an `int` into a float or integer array is not, and an `int` into a bool array is reported unless it is the literal `0` or `1`. A list of Python scalars (`[0.5, 1.7]`) counts by its element. An intended truncation (`counts[:] = np.floor(x)`) says so with `.astype(...)` on the value. The in-place operators (`rows += times`) are refused by the numpy stubs already and are not reported again; `rows[0] += 1.5` is an assignment of `rows[0] + 1.5` and is reported. The fixtures are `tests/fixtures/bad_setitem_cast.py` and `tests/fixtures/setitem_cast_ok.py`.
+
+## A Python number refused for its value: the `numty-value` code
+
+NumPy casts a Python int to the type of the array beside it and raises when the int does not fit: `int8_array + 1000` is an `OverflowError`, as are `uint8_array & -1` and `int8_array << 200`. An integer array to a negative power is a `ValueError`. torch and JAX take more and refuse other values: torch wraps an int that fits int64 into an `int8` tensor and refuses one from 2\*\*64, and it refuses some exponents by their value (`int8_tensor ** 128`, `float16_tensor ** 1e300`); JAX wraps an int that fits its default integer, int32 or int64 by `JAX_ENABLE_X64`, and refuses one past it. Every shape is right, so the other checks say nothing; numty asks shaperules for the call with the number's value and reports the refusal:
+
+```python
+from typing import Final
+
+BIG: Final = 2**40
+
+
+def f(a: I8[N], i: I64[N]) -> None:
+    a + 1000
+    1000 + a
+    a + BIG
+    i ** -1
+    np.add(a, 1000)
+    a + 100            # fine
+    a < 1000           # fine: a comparison takes any Python int
+```
+
+```text
+error: `+` raises OverflowError: the Python int 1000 does not fit the type NumPy casts it to  [numty-value]
+error: `+` raises OverflowError: the Python int 1000 does not fit the type NumPy casts it to  [numty-value]
+error: `+` raises OverflowError: the Python int 1099511627776 does not fit the type NumPy casts it to  [numty-value]
+error: `**` raises ValueError: integers to negative integer powers are not allowed  [numty-value]
+error: add raises OverflowError: the Python int 1000 does not fit the type NumPy casts it to  [numty-value]
+```
+
+The value is read where mypy's constant folding reads one: a literal, a negative literal, a sum, product, power or shift of literals (`2**64`, `1 << 40`), and a `Final` name bound to one. A number mypy types without a value (`n: int`, or a name that is not `Final`) is not read, and nothing is reported for it. The check covers the arithmetic, bitwise and comparison operators of an array, their reflected and in-place forms, and a call of a two-input ufunc (`np.add`, `np.power`, `torch.pow`, `jnp.add`). The array's element type has to be known. A NumPy scalar on the left (`np.int8(1) + 1000`) is not checked. The fixtures are `tests/fixtures/bad_value_operands.py`, `tests/torch_fixtures/values.py` and `tests/jax_fixtures/values.py`.
+
+The same answer by value gives the element type of `bool_array ** 2`: NumPy sends the operator with the exponent 2 to `square`, which answers int8, where `np.power(b, 2)` and any other exponent give int64. torch gives int64 for both, and JAX its default integer.
+

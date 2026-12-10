@@ -425,3 +425,21 @@ def test_allowlists_name_real_functions() -> None:
     assert not [name for name in _jax.JAX_RANDOM if not hasattr(jax.random, name)]
     array = jnp.zeros((1,))
     assert not [name for name in _jax.JAX_METHODS if not (hasattr(np.ndarray, name) and hasattr(array, name))]
+
+
+def test_python_numbers_by_value(tmp_path: Path) -> None:
+    # `numty-value`: JAX wraps an int that fits its default integer and
+    # refuses one past it, int32 in the 32-bit mode and int64 in x64.
+    # `bool ** 2` is JAX's default integer by the operator's rule.
+    path = FIXTURES / "values.py"
+    result = _mypy(path, tmp_path)
+    wide = "raises OverflowError: the Python int 1099511627776 does not fit the type JAX casts it to  [numty-value]"
+    negative = "`**` raises TypeError: integers to negative integer powers are not allowed  [numty-value]"
+    assert _errors(result) == {14: ["`+` " + wide], 18: [negative], 22: ["add " + wide]}, result.stdout
+    assert _reveals(result) == {26: _arr(I32, 3), 27: _arr(I32, 3)}, result.stdout
+    x64 = _mypy(path, tmp_path / "x64", x64=True)
+    assert _errors(x64) == {18: [negative]}, x64.stdout
+    env = {key: value for key, value in os.environ.items() if key != "JAX_ENABLE_X64"}
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip().splitlines() == ["ok OverflowError TypeError OverflowError", "int32 int32"]

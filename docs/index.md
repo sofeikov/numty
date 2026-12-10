@@ -280,6 +280,6 @@ Every example on this page is a file in [tests/fixtures](https://github.com/sofe
 
 -   :material-format-list-checks: **[Reference](reference/operations.md)**
 
-    Every supported operation, the ten error codes, tracing and strict mode.
+    Every supported operation, the eleven error codes, tracing and strict mode.
 
 </div>

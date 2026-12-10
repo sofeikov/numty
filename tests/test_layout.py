@@ -544,6 +544,7 @@ _LAYERS = (
     "_reshape",
     "_sequences",
     "_builders",
+    "_values",
     "_joins",
     "_arange",
     "_einsum",

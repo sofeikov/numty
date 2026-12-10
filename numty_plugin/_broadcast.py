@@ -12,7 +12,6 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
-from ._library import LIB
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
@@ -65,6 +64,7 @@ from ._reshape import _is_numpy_scalar
 from ._linalg import (
     _dtype_base, _dtype_family, _kind_of,
 )
+from ._values import _value_refused
 from ._broadcast_core import (
     _datetime_scalar_dtype, _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name,
     _broadcast_operand, _rank_in_doubt_dims, _report_run_doubts,
@@ -224,14 +224,41 @@ def subtract_method_hook(ctx: MethodContext, reflected: bool = False) -> Type:
     return _solve_broadcast(ctx, ctx.type, args[0], "subtract")
 
 
+def _bool_power(ctx: MethodContext, exponent: tuple[Type, Expression | None]) -> Type | None:
+    """`bool_array ** k` for a Python int `k` written as a literal, else None.
+
+    The operator is not the function here: NumPy sends `** 2` to `square`,
+    which answers int8 like bool ** bool, where `np.power(b, 2)` and any
+    other exponent lift to int64. torch gives int64 and JAX its default
+    integer. shaperules answers for the operator by the exponent's value.
+    """
+    tp, expr = exponent
+    value = _int_value(tp)
+    if (
+        not isinstance(ctx.context, OpExpr)
+        or ctx.context.op != "**"
+        or expr is not ctx.context.right
+        or _weak_name(tp) != "builtins.int"
+        or value is None
+        or not _is_bool_operand(ctx.type)
+    ):
+        return None
+    answer = _sr.ufunc_dtype("power", "bool", value, operator=True)
+    if not isinstance(answer, Known):
+        return None
+    dims = _broadcast_dims(ctx, ctx.type, tp)
+    dtype = _construct_dtype(ctx, "numpy." + answer.value)
+    if dims is None or dtype is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, dims, dtype)
+
+
 def floordiv_mod_pow_method_hook(ctx: MethodContext) -> Type:
     """`//`, `%`, `**`: bool+bool is int8, not bool (issue #61)."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
     arg = pairs[0][0]
-    # `bool_array ** 2` is numpy's square fast path, which answers int8
-    # like bool ** bool; any other Python int exponent lifts to int64.
     # floor_divide and remainder have no complex loop (TypeError).
     if _operator_no_loop(ctx, ctx.type, arg):
         return ctx.default_return_type
@@ -246,21 +273,9 @@ def floordiv_mod_pow_method_hook(ctx: MethodContext) -> Type:
             if dims is None or int64 is None:
                 return ctx.default_return_type
             return _ndarray_type(ctx, dims, int64)
-    squared = (
-        isinstance(ctx.context, OpExpr)
-        and ctx.context.op == "**"
-        and pairs[0][1] is ctx.context.right
-        and _weak_name(arg) == "builtins.int"
-        and _int_value(arg) == 2
-    )
-    if _is_bool_operand(ctx.type) and squared and not LIB.torch:
-        dims = _broadcast_dims(ctx, ctx.type, arg)
-        if dims is None:
-            return ctx.default_return_type
-        dtype = _construct_dtype(ctx, "numpy.int8")
-        if dtype is None:
-            return ctx.default_return_type
-        return _ndarray_type(ctx, dims, dtype)
+    powered = _bool_power(ctx, pairs[0])
+    if powered is not None:
+        return powered
     # Two bool operands are int8 in numpy's table, not bool.
     name = _operator_ufunc(ctx)
     exact = _table_result(ctx, name, ctx.type, arg) if name is not None else None
@@ -1584,6 +1599,8 @@ def _ufunc_named_solve(ctx: FunctionContext | MethodContext, name: str) -> Type:
     refusal = _binary_no_loop(name, left, right)
     if refusal is not None:
         ctx.api.fail(refusal, ctx.context, code=NUMTY_BROADCAST)
+        return ctx.default_return_type
+    if _value_refused(ctx, name, pairs, None):
         return ctx.default_return_type
     if name in {"divide", "true_divide"}:
         return _solve_truediv_pair(ctx, left, right)

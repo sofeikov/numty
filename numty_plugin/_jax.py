@@ -24,8 +24,8 @@ from collections.abc import Callable
 from typing import Any, NamedTuple, cast
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Decorator, Import, ImportAll, ImportBase, ImportFrom, ListExpr, MemberExpr, NameExpr, RefExpr,
-    StrExpr, TypeInfo,
+    ARG_POS, CallExpr, Decorator, Expression, Import, ImportAll, ImportBase, ImportFrom, IntExpr, ListExpr, MemberExpr,
+    NameExpr, OpExpr, RefExpr, StrExpr, TypeInfo, UnaryExpr,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
@@ -551,8 +551,28 @@ def _guard_inverse_real(ctx: FunctionContext | MethodContext) -> bool:
 
 
 def _guard_power(ctx: FunctionContext | MethodContext) -> bool:
-    """A bool array in a power: JAX answers its default integer, NumPy int8."""
-    return any(kind is None or kind[0] == "b" for kind in _array_kinds(ctx))
+    """A bool array in a power: JAX answers its default integer, NumPy int8.
+
+    `b ** k` for a Python int `k` written as a literal is answered by
+    the rule for JAX's operator (`_broadcast._bool_power`).
+    """
+    kinds = _array_kinds(ctx)
+    if (
+        isinstance(ctx, MethodContext)
+        and isinstance(ctx.context, OpExpr)
+        and ctx.context.op == "**"
+        and kinds == [("b", 1)]
+        and _literal_int(ctx.context.right)
+    ):
+        return False
+    return any(kind is None or kind[0] == "b" for kind in kinds)
+
+
+def _literal_int(expr: Expression) -> bool:
+    """Whether an expression is a Python int literal, negated or not."""
+    if isinstance(expr, UnaryExpr) and expr.op == "-":
+        expr = expr.expr
+    return isinstance(expr, IntExpr)
 
 
 def _guard_einsum(ctx: FunctionContext | MethodContext) -> bool:
