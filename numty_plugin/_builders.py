@@ -458,7 +458,7 @@ def _guard_mixed(
         # so it is `Any` there and the return checks. Everywhere else the
         # precise type is kept.
         try:
-            result = _return_any_for_dynamic(ctx, result)
+            result = _return_any_for_dynamic(ctx, result, fullname)
         except Exception:
             _swallowed(ctx, fullname)
             pass
