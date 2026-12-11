@@ -12677,3 +12677,17 @@ def test_layer_generic_derived_method() -> None:
     assert "29: error:" in result.stdout and "[numty-names]" in result.stdout, result.stdout
     assert result.stdout.count(": error:") == 2, result.stdout
 
+
+def test_model_demo_numpy() -> None:
+    # Issue #563 (#28): Generic NumPy Linear + MLP end-to-end demo.
+    result = run_mypy(FIXTURES / "model_demo_numpy.py")
+    assert result.returncode != 0, result.stdout
+    assert (
+        '32: note: Revealed type is "numpy.ndarray[tuple[Literal[32], Literal[10]], numpy.dtype[numpy.float64]]"'
+        in result.stdout
+    ), result.stdout
+    assert "33: error:" in result.stdout and "Literal[100]" in result.stdout and "Literal[784]" in result.stdout, (
+        result.stdout
+    )
+    assert result.stdout.count(": error:") == 1, result.stdout
+

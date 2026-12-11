@@ -76,6 +76,7 @@ nav:
       - Narrowing and runtime: guide/runtime.md
       - "JAX: jax.numpy": guide/jax.md
       - "PyTorch: torch": guide/torch.md
+      - Stateful layers and models: guide/layers.md
       - polars and numba: guide/integrations.md
       - Inferring annotations: guide/infer.md
       - Function size guards: guide/guards.md

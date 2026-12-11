@@ -10,7 +10,7 @@ python -m numty_infer src/                         # whole repo (prints unified 
 python -m numty_infer --default-dtype F64 model.py # single file with no callers
 ```
 
-By default it prints a unified diff and leaves files untouched. Add `--in-place` to edit files in place, `--stubs DIR` to emit `.pyi` stub files instead, and `--verify` (optionally with `--rollback`) to check the result with `mypy` + `numty_plugin`.
+By default it prints a unified diff and leaves files untouched. Add `--in-place` to edit files in place, `--stubs DIR` to emit `.pyi` stub files instead, and `--verify` (optionally with `--rollback`) to check the result with `mypy` + `numty_plugin`. On PyTorch `nn.Module` classes, `numty_infer` also reads `__init__`-bound stateful layers (`nn.Linear`, `nn.Embedding`, `nn.LayerNorm`, `nn.BatchNorm*`, `nn.Flatten`, `nn.Softmax`, `nn.Sequential`, spatial-preserving `nn.Conv*`) to infer `forward` signatures even without call sites.
 
 ## Before and after
 

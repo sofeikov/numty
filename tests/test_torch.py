@@ -712,6 +712,19 @@ def test_torch_spatial_and_sequential_carriers(tmp_path: Path) -> None:
     assert set(errors) == {11, 12, 22, 23, 69}, result.stdout
 
 
+def test_model_demo_torch(tmp_path: Path) -> None:
+    """End-to-end PyTorch CNN + TransformerFFN model demo (#563, #28)."""
+    result = _mypy(tmp_path, FIXTURES / "model_demo_torch.py")
+    assert _reveals(result) == {
+        44: _t(F32, 4, 10),
+        50: _t(F32, 8, 12, 64),
+    }, result.stdout
+    errors = _errors(result)
+    assert set(errors) == {45, 51}, result.stdout
+    assert any("[arg-type]" in m for m in errors[45]), result.stdout
+    assert any("[arg-type]" in m for m in errors[51]), result.stdout
+
+
 def test_python_numbers_by_value(tmp_path: Path) -> None:
     # `numty-value`: torch wraps an int that fits int64 into an int8
     # tensor and refuses one from 2**64, and refuses some exponents by
