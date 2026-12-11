@@ -66,6 +66,9 @@ if TYPE_CHECKING:
         def __rfloordiv__(self, other: torch.Tensor | int | float | bool) -> torch.Tensor: ...  # type: ignore[override]
         def __rmatmul__(self, other: torch.Tensor) -> torch.Tensor: ...
 
+    class Parameter(Tensor[_ShapeT_co, _DTypeT_co], torch.nn.Parameter):
+        """A `torch.nn.Parameter` whose type holds its shape and dtype."""
+
     class Linear(torch.nn.Linear, Generic[_InT, _OutT, _DTypeT_co, _BiasT]):
         """A `torch.nn.Linear` whose type holds its feature sizes, dtype, and bias flag.
 
@@ -91,6 +94,24 @@ else:
 
     class Tensor(metaclass=_TensorMeta):
         """A `torch.Tensor` whose type holds its shape and dtype (see the stub above)."""
+
+        def __class_getitem__(cls, params: Any) -> Any:
+            return cls
+
+    class _ParameterMeta(type):
+        """Runtime `Parameter`: every `torch.nn.Parameter` is one, whatever its shape."""
+
+        def __instancecheck__(cls, obj: object) -> bool:
+            return isinstance(obj, torch.nn.Parameter)
+
+        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+            raise TypeError(
+                "numty.torch.Parameter is a type for annotations, not a constructor; "
+                "build the parameter with torch.nn.Parameter(...)"
+            )
+
+    class Parameter(metaclass=_ParameterMeta):
+        """A `torch.nn.Parameter` whose type holds its shape and dtype (see the stub above)."""
 
         def __class_getitem__(cls, params: Any) -> Any:
             return cls
@@ -249,7 +270,7 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 __all__ = [
     "Arr", "Bool", "C64", "C128", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer", "Linear",
-    "Tensor", "U8",
+    "Parameter", "Tensor", "U8",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
     "width",
 ]

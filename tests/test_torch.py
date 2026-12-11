@@ -404,7 +404,7 @@ def test_mypy_alone_reports_nothing_on_the_plain_examples(tmp_path: Path) -> Non
     assert "Success: no issues found" in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("name", ["tensors.py", "functions.py", "mixed.py", "linear.py"])
+@pytest.mark.parametrize("name", ["tensors.py", "functions.py", "mixed.py", "linear.py", "parameter.py"])
 def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     # `numty.torch.Tensor` is in the types of a file that never imports
     # numty.torch; the plugin adds the dependency so the cache can load it.
@@ -487,12 +487,17 @@ def test_runtime_heads_match_torch_tensors() -> None:
     assert isinstance(torch.nn.Linear(3, 4), nt.Linear)
     assert not isinstance(torch.nn.ReLU(), nt.Linear)
     assert nt.Linear[int, int] is nt.Linear
+    assert isinstance(torch.nn.Parameter(torch.zeros(2, 3)), nt.Parameter)
+    assert not isinstance(torch.zeros(2, 3), nt.Parameter)
+    assert nt.Parameter[tuple[int], np.dtype[np.float32]] is nt.Parameter
     with pytest.raises(TypeError, match="annotation, not a constructor"):
         nt.F32(3)
     with pytest.raises(TypeError, match="not a constructor"):
         nt.Tensor()
     with pytest.raises(TypeError, match="not a constructor"):
         nt.Linear(3, 4)
+    with pytest.raises(TypeError, match="not a constructor"):
+        nt.Parameter(torch.zeros(2))
     assert nt.batch is __import__("numty").batch
 
 
@@ -582,6 +587,22 @@ def test_torch_linear_carrier(tmp_path: Path) -> None:
     assert errors[83] == ["Linear in_features must be non-negative, got -1  [numty-value]"], result.stdout
     assert errors[84] == ["Linear out_features must be non-negative, got -2  [numty-value]"], result.stdout
     assert set(errors) == {25, 35, 51, 81, 82, 83, 84}, result.stdout
+
+
+def test_torch_parameter_carrier(tmp_path: Path) -> None:
+    """`nn.Parameter` carrier preserves shape and dtype in custom `nn.Module` layers (#560)."""
+    result = _mypy(tmp_path, FIXTURES / "parameter.py")
+    p = "numty.torch.Parameter"
+    assert _reveals(result) == {
+        24: f'"{p}[{_shape(4, 3)}, {F32}]"',
+        25: f'"{p}[{_shape(3)}, {F32}]"',
+        26: _t(F32, 8, 3),
+        30: f'"{p}[{_shape(2, 5)}, {F64}]"',
+        31: _t(F64, 5, 2),
+    }, result.stdout
+    errors = _errors(result)
+    assert set(errors) == {27}, result.stdout
+    assert any("[arg-type]" in msg for msg in errors[27]), result.stdout
 
 
 def test_python_numbers_by_value(tmp_path: Path) -> None:

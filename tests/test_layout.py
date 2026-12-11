@@ -540,6 +540,7 @@ _LAYERS = (
     "_repairs",
     "_callbind",
     "_returns",
+    "_attrs",
     "_heads",
     "_reshape",
     "_sequences",

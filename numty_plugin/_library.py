@@ -38,8 +38,9 @@ JAX_ARRAY_FULLNAME = "numty.jax.Array"
 JAX_BASE_FULLNAME = "jax._src.basearray.Array"
 # The same pair for torch (numty/torch.py).
 TORCH_TENSOR_FULLNAME = "numty.torch.Tensor"
+TORCH_PARAMETER_FULLNAME = "numty.torch.Parameter"
 TORCH_BASE_FULLNAME = "torch._tensor.Tensor"
-_CARRIERS = frozenset({JAX_ARRAY_FULLNAME, TORCH_TENSOR_FULLNAME})
+_CARRIERS = frozenset({JAX_ARRAY_FULLNAME, TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME})
 # torch's names for its element types (`torch.float32`, `torch.long`), by numpy's.
 TORCH_DTYPE_NAMES = {
     "float16": "numpy.float16", "half": "numpy.float16",

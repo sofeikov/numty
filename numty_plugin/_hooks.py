@@ -10,20 +10,19 @@ from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ImportBase, ListExpr, MypyFile, NameExpr, OpExpr,
+    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ImportBase, ListExpr, MypyFile, OpExpr,
     OverloadedFuncDef, StarExpr, TupleExpr, TypeInfo, TypeVarLikeExpr,
 )
 from mypy.argmap import map_actuals_to_formals
 from mypy.build import PRI_MED
-from mypy.expandtype import expand_type
 from mypy.plugin import (
     AnalyzeTypeContext, AttributeContext, FunctionContext, FunctionSigContext, MethodContext,
     MethodSigContext, Plugin, ReportConfigContext,
 )
 from mypy.types import (
-    AnyType, CallableType, FunctionLike, Instance, LiteralType, Overloaded, RawExpressionType,
-    TupleType, Type,
-    TypeOfAny, TypeVarId, TypeVarLikeType, TypeVarType, UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, FunctionLike, Instance, Overloaded, RawExpressionType,
+    Type,
+    TypeOfAny, TypeVarLikeType, UnionType, get_proper_type,
 )
 
 if TYPE_CHECKING:
@@ -36,16 +35,12 @@ from ._errors import NUMTY_ANNOTATION, NUMTY_BROADCAST, _CANARY_BY_MODULE, _swal
 from ._errors import _checked_operand, _quiet_type
 from ._trace import _numty_strict
 from ._state import STATE
-from shaperules import forms as _sf
-from shaperules.forms import PolyForm
 
-from ._forms import _is_unknown_fullname
-from ._exprs import _EXPR_PREFIX, _LATE_PREFIXES, _expr_var, _form_of
-from ._unknowns import _fresh_unknown
+from ._exprs import _LATE_PREFIXES
 
 from ._types import (
-    _dim_value, _ndarray_parts, _parts_or_unpack, _distribute_solve, _mentions_ndarray,
-    _info_mentions_array, _note_rank_mismatches, _ndarray_type, _union_members, INT_FULLNAME, _OPERATOR_DUNDERS,
+    _ndarray_parts, _parts_or_unpack, _distribute_solve, _mentions_ndarray,
+    _info_mentions_array, _note_rank_mismatches, _ndarray_type, _union_members, _OPERATOR_DUNDERS,
 )
 from ._callbind import (
     TS_SHAPE_FUNCTIONS, _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _relax_free_unpack,
@@ -104,8 +99,10 @@ from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_
 from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
 from ._types import shape_attribute_hook
-from ._returns import _holder_key, _return_sig_for_dynamic
-from ._unknowns import _fresh_own_size
+from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
+    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, substituted_attribute_hook,
+)
+from ._returns import _return_sig_for_dynamic
 from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
 from ._frames import POLARS_FRAME_TO_NUMPY, POLARS_SERIES_TO_NUMPY, frame_to_numpy_hook
 from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hook
@@ -488,6 +485,9 @@ class NumtyPlugin(Plugin):
         # added (it stays class-bound).
         try:
             if isinstance(sig, CallableType):
+                # Substitute receiver class type args into expr dims (e.g. "I+2" -> 5)
+                # before collecting late-bound variables (#560).
+                sig = _subst_method_sig(ctx, sig)
                 class_fullname, _, _ = fullname.rpartition(".")
                 have = {v.fullname for v in sig.variables}
                 # Issue #220: a method of a generic class takes an ndarray
@@ -1739,228 +1739,6 @@ def _astype_type(ctx: FunctionContext | MethodContext, tp: Type, named: Type) ->
         return ctx.default_return_type
     dims, _ = parts
     return _ndarray_type(ctx, dims, named)
-
-
-def _has_expr_var(tp: Type, seen: set[int] | None = None) -> bool:
-    """Whether a type mentions a numty dim-expression var (issue #128)."""
-    if seen is None:
-        seen = set()
-    if id(tp) in seen:
-        return False
-    seen.add(id(tp))
-    proper = get_proper_type(tp)
-    if isinstance(proper, TypeVarType):
-        return proper.fullname.startswith(_EXPR_PREFIX)
-    if isinstance(proper, TupleType):
-        return any(_has_expr_var(item, seen) for item in proper.items)
-    if isinstance(proper, Instance):
-        return any(_has_expr_var(arg, seen) for arg in proper.args)
-    if isinstance(proper, UnionType):
-        return any(_has_expr_var(item, seen) for item in proper.relevant_items())
-    return False
-
-
-def _subst_expr_dim(
-    ctx: AttributeContext, dim: int | Type, mapping: dict[str, Type]
-) -> int | Type | None:
-    """An attribute dim with class args substituted (issue #128).
-
-    Expression vars (`N+2` stored on `self`) are rewritten from their
-    stored form; `N := 4` turns `N+2` into `6`. Returns None when the
-    result cannot be spelled (caller widens to a fresh unknown).
-    """
-    if isinstance(dim, int):
-        return dim
-    if not isinstance(dim, TypeVarType):
-        return dim
-    if not dim.fullname.startswith(_EXPR_PREFIX):
-        return dim
-    form = _form_of(dim)
-    if form is None:
-        return None
-    values: dict[str, int | PolyForm] = {}
-    for name in _sf.names(form):
-        if _is_unknown_fullname(name):
-            continue
-        actual = mapping.get(name)
-        if actual is None:
-            return None
-        value = _dim_value(actual)
-        if isinstance(value, int):
-            values[name] = value
-        elif isinstance(value, TypeVarType):
-            values[name] = _form_of(value) or _sf.atom(value.fullname)
-        else:
-            return None
-    result = _sf.substitute(form, values)
-    fixed = _sf.as_constant(result)
-    if fixed is not None:
-        return fixed
-    only = _sf.as_name(result)
-    if only is not None:
-        # A single substituted var: return the real object, not a lookalike.
-        for tp in mapping.values():
-            proper = get_proper_type(tp)
-            if isinstance(proper, TypeVarType) and proper.fullname == only:
-                return proper
-    return _expr_var(ctx, "attr", 0, result)
-
-
-def _subst_attr_type(
-    ctx: AttributeContext, tp: Type, mapping: dict[str, Type]
-) -> Type | None:
-    """Attribute type with class args substituted; None to widen instead."""
-    proper = get_proper_type(tp)
-    if isinstance(proper, TypeVarType):
-        if not proper.fullname.startswith(_EXPR_PREFIX):
-            return proper
-        dim = _subst_expr_dim(ctx, proper, mapping)
-        if dim is None:
-            return None
-        if isinstance(dim, int):
-            int_instance = ctx.api.named_generic_type(INT_FULLNAME, [])
-            return LiteralType(dim, fallback=int_instance)
-        return dim
-    if isinstance(proper, TupleType):
-        items: list[Type] = []
-        for item in proper.items:
-            if isinstance(item, UnpackType):
-                return None
-            sub = _subst_attr_type(ctx, item, mapping)
-            if sub is None:
-                return None
-            items.append(sub)
-        return proper.copy_modified(items=items)
-    if isinstance(proper, Instance):
-        args: list[Type] = []
-        for arg in proper.args:
-            if isinstance(arg, UnpackType):
-                return None
-            sub = _subst_attr_type(ctx, arg, mapping)
-            if sub is None:
-                return None
-            args.append(sub)
-        if args == list(proper.args):
-            return proper
-        return proper.copy_modified(args=args)
-    if isinstance(proper, UnionType):
-        items = []
-        for item in proper.relevant_items():
-            sub = _subst_attr_type(ctx, item, mapping)
-            if sub is None:
-                return None
-            items.append(sub)
-        # UnionType has no copy_modified (it raised AttributeError here).
-        return UnionType(items, proper.line, proper.column)
-    return proper
-
-
-def _own_sizes_unknown(ctx: AttributeContext, default: Type) -> Type:
-    """A property's type with the sizes only its getter names made unknown.
-
-    `def rows(self) -> I64[E]` in a class that is not generic in `E`:
-    nothing binds `E`, so the read has no known size. mypy leaves the
-    getter's own variable in the type, and it prints, and compares, like
-    a caller's `E`: `scores + c.rows` with `scores: F64[E]` checked as
-    two arrays of one size (issue 276). Each such variable becomes one
-    unknown for this read, as for a call of a function that names a size
-    in its return alone.
-    """
-    try:
-        if next(_iter_tvarlikes(default), None) is None:
-            return default
-        base = get_proper_type(ctx.type)
-        name = getattr(ctx.context, "name", None)
-        if not isinstance(name, str):
-            return default
-        # A union receiver (`k: A | B`) calls this once per member with
-        # the whole union as the type (issue 332): the size is the
-        # object's, whichever class it is of, so it is keyed by them all.
-        members = [get_proper_type(item) for item in base.relevant_items()] if isinstance(base, UnionType) else [base]
-        own: dict[str, int] = {}
-        classes: set[str] = set()
-        for inst in members:
-            if not isinstance(inst, Instance):
-                continue
-            member = inst.type.get(name)
-            node = member.node if member is not None else None
-            if isinstance(node, OverloadedFuncDef) and node.items:
-                node = node.items[0]
-            if not isinstance(node, Decorator) or not node.var.is_property:
-                continue
-            getter = get_proper_type(node.func.type)
-            if not isinstance(getter, CallableType):
-                continue
-            classes.add(inst.type.fullname)
-            for index, v in enumerate(getter.variables):
-                if isinstance(v, TypeVarType):
-                    own.setdefault(v.fullname, index)
-        if not own:
-            return default
-        owner = "|".join(sorted(classes))
-        # Read through a variable, the size belongs to the object in it:
-        # `c.xs` and `c.ys`, both declared with `E`, have one size, and
-        # so have two reads of `c.xs` (issue 306). Any other receiver
-        # (`f().xs`, `self.c.xs`) gives a size per read.
-        holder: tuple[str, str] | None = None
-        receiver = getattr(ctx.context, "expr", None)
-        if isinstance(receiver, NameExpr) and receiver.name:
-            tree = getattr(ctx.api, "tree", None)
-            hkey = _holder_key(getattr(tree, "path", None), ctx.context.line, receiver.name)
-            if hkey is not None:
-                holder = (receiver.name, hkey)
-        env: dict[TypeVarId, Type] = {}
-        for tv in _iter_tvarlikes(default):
-            # mypy gives the getter's variables new ids on each read
-            # (no namespace). A caller's variable of the same name has
-            # the caller's namespace, and a class one has the class's.
-            if isinstance(tv, TypeVarType) and tv.fullname in own and not tv.id.namespace and tv.id not in env:
-                if holder is None:
-                    env[tv.id] = _fresh_unknown(ctx, "property", own[tv.fullname])
-                else:
-                    env[tv.id] = _fresh_own_size(ctx, tv.name, f"{owner}::{tv.fullname}", holder)
-        if not env:
-            return default
-        return expand_type(default, env)
-    except Exception:
-        _swallowed(ctx, "_own_sizes_unknown")
-        return default
-
-
-def substituted_attribute_hook(ctx: AttributeContext) -> Type:
-    """Generic attribute access: substitute class args into expr dims.
-
-    Expression vars (`N+2`) mint a fresh id mypy never substitutes, so
-    `Padded[Literal[4]].p` leaks an unbound `N+2` (issue #128). Rewrite
-    from the stored form with the base's type arguments; widen to a
-    fresh unknown when the result cannot be spelled.
-    """
-    default = _own_sizes_unknown(ctx, ctx.default_attr_type)
-    if not _has_expr_var(default):
-        return default
-    base = get_proper_type(ctx.type)
-    if not isinstance(base, Instance):
-        return default
-    try:
-        tvars = base.type.defn.type_vars
-    except Exception:
-        _swallowed(ctx, "substituted_attribute_hook")
-        return default
-    if len(tvars) != len(base.args):
-        return default
-    mapping: dict[str, Type] = {}
-    for tvar, arg in zip(tvars, base.args):
-        fullname = getattr(tvar, "fullname", None)
-        if isinstance(fullname, str):
-            mapping[fullname] = arg
-    try:
-        sub = _subst_attr_type(ctx, default, mapping)
-    except Exception:
-        _swallowed(ctx, "substituted_attribute_hook")
-        return default
-    if sub is None:
-        return default
-    return sub
 
 
 def t_attribute_hook(ctx: AttributeContext) -> Type:

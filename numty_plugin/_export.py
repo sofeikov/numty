@@ -19,6 +19,7 @@ from ._errors import _swallowed
 from ._library import (
     JAX_ARRAY_FULLNAME,
     NDARRAY_FULLNAME,
+    TORCH_PARAMETER_FULLNAME,
     TORCH_TENSOR_FULLNAME,
     both_arrays_mode,
 )
@@ -113,7 +114,7 @@ def _describe_array(tp: Type) -> dict[str, Any] | None:
         lib = "numpy"
     elif fullname == JAX_ARRAY_FULLNAME:
         lib = "jax"
-    elif fullname == TORCH_TENSOR_FULLNAME:
+    elif fullname in (TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME):
         lib = "torch"
     else:
         return None
