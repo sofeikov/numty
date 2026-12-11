@@ -34,6 +34,7 @@ from ._ir import (
     InferredFunction as InferredFunction,
     InferResult as InferResult,
 )
+from ._layers import LayerSpec, extract_class_layers, module_int_constants, nn_aliases_of_module
 from ._repo import (
     RepoInferResult as RepoInferResult,
     RolledBackFunction as RolledBackFunction,
@@ -55,20 +56,24 @@ def _is_nn_module_class(cls: ast.ClassDef) -> bool:
 
 def _iter_functions(
     tree: ast.Module,
-) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool, bool]]:
+    aliases: LibAliases,
+) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool, bool, dict[str, LayerSpec]]]:
     """Top-level functions and direct methods of top-level classes.
 
-    Returns ``(node, qualname, is_method, is_nn_module_method)``.
+    Returns ``(node, qualname, is_method, is_nn_module_method, class_layers)``.
     """
-    found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool, bool]] = []
+    nn_alias, nn_direct = nn_aliases_of_module(tree)
+    mod_consts = module_int_constants(tree)
+    found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool, bool, dict[str, LayerSpec]]] = []
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            found.append((stmt, stmt.name, False, False))
+            found.append((stmt, stmt.name, False, False, {}))
         elif isinstance(stmt, ast.ClassDef):
             nn_mod = _is_nn_module_class(stmt)
+            layers = extract_class_layers(stmt, aliases, nn_alias, nn_direct, mod_consts)
             for member in stmt.body:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    found.append((member, f"{stmt.name}.{member.name}", True, nn_mod))
+                    found.append((member, f"{stmt.name}.{member.name}", True, nn_mod, layers))
     return found
 
 
@@ -124,7 +129,7 @@ def infer_source(
     functions: list[InferredFunction] = []
     warnings: list[str] = []
 
-    for fn, qualname, is_method, is_nn_mod in _iter_functions(tree):
+    for fn, qualname, is_method, is_nn_mod, class_layers in _iter_functions(tree, aliases):
         if qualname in skipped:
             continue
 
@@ -145,6 +150,7 @@ def infer_source(
             is_method=is_method,
             is_nn_module_method=is_nn_mod,
             callee_defs=merged_callees,
+            class_layers=class_layers,
         )
         if fc is None:
             if skip_reason:

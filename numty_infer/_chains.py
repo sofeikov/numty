@@ -13,6 +13,7 @@ Extracts:
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,6 +35,7 @@ from ._dialects import (
     jax_x64_enabled,
 )
 from ._ir import VALID_DTYPES, join_dtype_heads
+from ._layers import LayerSpec, LinearLayer, SameShapeLayer
 
 # Unary elementwise ufuncs/methods that preserve shape (and dtype for floats).
 _SHAPE_PRESERVING_NP_FUNCS = frozenset({
@@ -829,6 +831,7 @@ def lower_function(
     is_method: bool = False,
     is_nn_module_method: bool = False,
     callee_defs: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] | None = None,
+    class_layers: Mapping[str, LayerSpec] | None = None,
 ) -> tuple[FunctionChain | None, str | None]:
     """Lower one function AST into a ``FunctionChain``, or return ``(None, skip_reason)``."""
     if _is_overloaded(fn):
@@ -914,6 +917,7 @@ def lower_function(
     return_dtypes: list[str | None] = []
     return_non_array = False
     known_callees = callee_defs or {}
+    known_layers = class_layers or {}
     inline_stack: list[str] = [fn.name]
     cur_aliases = aliases
 
@@ -1017,6 +1021,23 @@ def lower_function(
             if base is None:
                 return None
             return add_step(Step("transpose", base), dtype_of(base))
+
+        if (
+            is_method
+            and known_layers
+            and isinstance(expr, ast.Attribute)
+            and expr.attr in ("weight", "bias")
+            and isinstance(expr.value, ast.Attribute)
+            and isinstance(expr.value.value, ast.Name)
+            and expr.value.value.id == "self"
+        ):
+            layer = known_layers.get(expr.value.attr)
+            if isinstance(layer, LinearLayer):
+                if expr.attr == "weight" and layer.in_features is not None and layer.out_features is not None:
+                    return add_step(Step("like", (layer.out_features, layer.in_features)), layer.dtype)
+                if expr.attr == "bias" and layer.out_features is not None and layer.bias is not False:
+                    return add_step(Step("like", (layer.out_features,)), layer.dtype)
+            return None
 
         if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
             return lower_expr(expr.operand)
@@ -1147,6 +1168,49 @@ def lower_function(
         return False
 
     def lower_call(call: ast.Call) -> Ref | tuple[Any, ...] | None:
+        # 0. Stateful `self.<layer>(x)` / `self.<layer>.forward(x)` calls (#559).
+        if is_method and known_layers and isinstance(call.func, ast.Attribute):
+            layer_attr: str | None = None
+            if isinstance(call.func.value, ast.Name) and call.func.value.id == "self":
+                layer_attr = call.func.attr
+            elif (
+                call.func.attr == "forward"
+                and isinstance(call.func.value, ast.Attribute)
+                and isinstance(call.func.value.value, ast.Name)
+                and call.func.value.value.id == "self"
+            ):
+                layer_attr = call.func.value.attr
+            if layer_attr is not None and layer_attr in known_layers:
+                layer = known_layers[layer_attr]
+                arg_node = call.args[0] if call.args else _kwarg(call, "input")
+                if arg_node is None:
+                    return None
+                arg_ref = lower_expr(arg_node)
+                if arg_ref is None:
+                    return None
+                if isinstance(layer, SameShapeLayer):
+                    return add_step(Step("like", arg_ref), dtype_of(arg_ref) or "F32")
+                if isinstance(layer, LinearLayer):
+                    if layer.in_features is None or layer.out_features is None:
+                        return None
+                    # Propagate the layer's weight dtype back to the originating input param if unobserved.
+                    cur: Ref | tuple[Any, ...] = arg_ref
+                    seen_steps: set[int] = set()
+                    while isinstance(cur, Ref) and isinstance(cur.to, int) and cur.to not in seen_steps:
+                        seen_steps.add(cur.to)
+                        st = steps[cur.to] if 0 <= cur.to < len(steps) else None
+                        if st is not None and st.rule in (
+                            "like", "reshape", "ravel", "transpose", "swapaxes", "moveaxis", "squeeze", "expand_dims"
+                        ) and st.args and isinstance(st.args[0], Ref):
+                            cur = st.args[0]
+                        else:
+                            break
+                    if isinstance(cur, Ref) and isinstance(cur.to, str) and param_dtypes.get(cur.to) is None:
+                        param_dtypes[cur.to] = layer.dtype
+                        ref_dtypes[cur.to] = layer.dtype
+                    return add_step(Step("matmul", arg_ref, (layer.in_features, layer.out_features)), layer.dtype)
+                return None
+
         # 1. Method calls on a tracked array/tensor: `a.reshape(...)`, `a.view(...)`, `a.sum(dim=1)`, ...
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):
             recv = lower_expr(call.func.value)

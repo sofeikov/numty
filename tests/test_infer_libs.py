@@ -456,3 +456,122 @@ def run():
     buggy = net_out + "\n\ndef bad() -> object:\n    return Block()(torch.randn(8, 4), torch.randn(5, 2))\n"
     ok, _ = verify_source(buggy)
     assert not ok
+
+
+# ---------------------------------------------------------------------------
+# Stateful __init__ nn.Linear lowering (#559)
+# ---------------------------------------------------------------------------
+
+
+def test_infer_nn_linear_zero_callsites() -> None:
+    src = """\
+import torch
+from torch import nn
+
+IN_DIM = 784
+
+
+class MLP(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(IN_DIM, 128)
+        self.act = nn.ReLU()
+        self.fc2 = nn.Linear(128, 10)
+
+    def forward(self, x):
+        b, d = x.shape
+        return self.fc2(self.act(self.fc1(x)))
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.qualname == "MLP.forward")
+    assert fn.library == "torch"
+    assert fn.params["x"].format() == 'F32["b 784"]'
+    assert fn.returns is not None and fn.returns.format() == 'F32["b 10"]'
+    assert "from numty.torch import F32" in res.source_out
+
+
+def test_infer_nn_linear_flatten_guard_and_constants() -> None:
+    src = """\
+import torch
+from torch import nn
+
+
+class Classifier(nn.Module):
+    HIDDEN = 128
+
+    def __init__(self) -> None:
+        super().__init__()
+        out_dim = 10
+        self.hidden = nn.Linear(784, HIDDEN)
+        self.out = nn.Linear(HIDDEN, out_dim)
+
+    def forward(self, images):
+        b, h, w = images.shape
+        flat = images.flatten(1)
+        return self.out(torch.relu(self.hidden(flat)))
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.qualname == "Classifier.forward")
+    assert fn.library == "torch"
+    assert fn.params["images"].format() == 'F32["b h w"]'
+    assert fn.returns is not None and fn.returns.format() == 'F32["b 10"]'
+    assert any("784" in g for g in fn.guard_notes), fn.guard_notes
+
+
+def test_infer_nn_linear_dynamic_and_weight_attr() -> None:
+    src = """\
+import torch
+from torch import nn
+
+
+class DynamicNet(nn.Module):
+    def __init__(self, d: int, h: int) -> None:
+        super().__init__()
+        self.fc = nn.Linear(d, h)
+
+    def forward(self, x):
+        b, n = x.shape
+        return self.fc(x)
+
+
+class WeightReader(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fc = nn.Linear(8, 4, dtype=torch.float64)
+
+    def forward(self, x):
+        b, d = x.shape
+        return x @ self.fc.weight.T + self.fc.bias
+"""
+    res = infer_source(src, default_dtype="F64")
+    dyn = next(f for f in res.functions if f.qualname == "DynamicNet.forward")
+    assert dyn.returns is None  # dynamic Linear degrades without guessing
+    wr = next(f for f in res.functions if f.qualname == "WeightReader.forward")
+    assert wr.params["x"].format() == 'F64["b 8"]'
+    assert wr.returns is not None and wr.returns.format() == 'F64["b 4"]'
+
+
+def test_infer_nn_linear_e2e_verify() -> None:
+    pytest.importorskip("torch")
+    src = """\
+import torch
+from torch import nn
+
+
+class MLP(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(784, 128)
+        self.fc2 = nn.Linear(128, 10)
+
+    def forward(self, x):
+        b, d = x.shape
+        return self.fc2(torch.relu(self.fc1(x)))
+"""
+    res = infer_source(src)
+    ok, out = verify_source(res.source_out)
+    assert ok, f"mypy rejected inferred output:\n{res.source_out}\n{out}"
+    # Passing wrong feature size to inferred MLP must now fail mypy.
+    bad = res.source_out + "\n\nMLP()(torch.zeros(4, 100))\n"
+    ok_bad, _ = verify_source(bad)
+    assert not ok_bad
