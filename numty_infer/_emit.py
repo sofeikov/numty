@@ -12,8 +12,9 @@ import io
 import keyword
 import tokenize
 
-from _numty_source import Edit, Source, import_insert_position, imported_names, splice
+from _numty_source import Edit, Source, import_insert_position, imported_names, numpy_alias, splice
 
+from ._chains import is_refinable_array_annotation
 from ._ir import PRELUDE_DIMS, InferredFunction
 
 _RESERVED = set(dir(builtins)) | set(keyword.kwlist) | {"TypeVar"}
@@ -104,6 +105,8 @@ def splice_inferred(
     src: str,
     tree: ast.Module,
     inferred_pairs: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, InferredFunction]],
+    *,
+    refine: bool = False,
 ) -> tuple[str, list[str]]:
     """Splice all inferred signatures and required imports into ``src``."""
     active = [(fn, inf) for fn, inf in inferred_pairs if inf.has_edits]
@@ -111,6 +114,7 @@ def splice_inferred(
         return src, []
 
     source = Source(src)
+    np_name = numpy_alias(tree)
     edits: list[Edit] = []
     warnings: list[str] = []
     needed_heads: set[str] = set()
@@ -142,10 +146,16 @@ def splice_inferred(
 
         for pname, spec in inf.params.items():
             arg_node = arg_by_name.get(pname)
-            if arg_node is None or arg_node.annotation is not None:
+            if arg_node is None:
                 continue
-            _, end = source.span(arg_node)
-            edits.append((end, end, f": {spec.format()}"))
+            if arg_node.annotation is None:
+                _, end = source.span(arg_node)
+                edits.append((end, end, f": {spec.format()}"))
+            elif refine and is_refinable_array_annotation(arg_node.annotation, np_name)[0]:
+                a_start, a_end = source.span(arg_node.annotation)
+                edits.append((a_start, a_end, spec.format()))
+            else:
+                continue
             needed_heads.add(spec.head)
             bare = spec.one_d_bare_name()
             if bare is not None:
@@ -154,17 +164,25 @@ def splice_inferred(
                 elif bare not in existing_tvars:
                     needed_typevars.add(bare)
 
-        if inf.returns is not None and fn.returns is None:
-            colon_off = _def_header_colon_offset(fn, source)
-            if colon_off is not None:
-                edits.append((colon_off, colon_off, f" -> {inf.returns.format()}"))
-                needed_heads.add(inf.returns.head)
-                bare = inf.returns.one_d_bare_name()
-                if bare is not None:
-                    if bare in PRELUDE_DIMS:
-                        needed_prelude_dims.add(bare)
-                    elif bare not in existing_tvars:
-                        needed_typevars.add(bare)
+        if inf.returns is not None:
+            if fn.returns is None:
+                colon_off = _def_header_colon_offset(fn, source)
+                if colon_off is not None:
+                    edits.append((colon_off, colon_off, f" -> {inf.returns.format()}"))
+                else:
+                    continue
+            elif refine and is_refinable_array_annotation(fn.returns, np_name)[0]:
+                r_start, r_end = source.span(fn.returns)
+                edits.append((r_start, r_end, inf.returns.format()))
+            else:
+                continue
+            needed_heads.add(inf.returns.head)
+            bare = inf.returns.one_d_bare_name()
+            if bare is not None:
+                if bare in PRELUDE_DIMS:
+                    needed_prelude_dims.add(bare)
+                elif bare not in existing_tvars:
+                    needed_typevars.add(bare)
 
     if not edits:
         return src, warnings

@@ -571,6 +571,7 @@ _LAYERS = (
     "_protocols",
     "_frames",
     "_table",
+    "_export",
     "_jax",
     "_torch",
     "_hooks",

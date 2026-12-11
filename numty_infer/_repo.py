@@ -1,0 +1,400 @@
+"""Whole-repo multi-round inference, stub generation, and per-function rollback."""
+from __future__ import annotations
+
+import ast
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from _numty_source import numpy_alias, read_source
+
+from ._chains import ObservedArray
+from ._harvest import MypyDiagnostic, harvest_repo, verify_repo
+from ._ir import InferResult
+from ._stubs import render_stub
+
+_SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox",
+    "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    ".hypothesis", "node_modules", "build", "dist", "site",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class RolledBackFunction:
+    """One inferred function rolled back because verification surfaced new error(s)."""
+
+    path: Path
+    rel_path: str
+    qualname: str
+    diagnostics: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.rel_path,
+            "qualname": self.qualname,
+            "diagnostics": list(self.diagnostics),
+        }
+
+
+@dataclass(slots=True)
+class RepoInferResult:
+    """Outcome of running ``infer_repo`` across one or more files/directories."""
+
+    repo_root: Path
+    files: dict[Path, InferResult] = field(default_factory=dict)
+    encodings: dict[Path, str] = field(default_factory=dict)
+    stubs: dict[Path, str] = field(default_factory=dict)
+    rounds: int = 1
+    verified: bool | None = None
+    verify_diagnostics: list[MypyDiagnostic] = field(default_factory=list)
+    rolled_back: list[RolledBackFunction] = field(default_factory=list)
+
+    @property
+    def combined_diff(self) -> str:
+        return "".join(
+            res.diff for _, res in sorted(self.files.items(), key=lambda kv: str(kv[0])) if res.diff
+        )
+
+    @property
+    def changed_files(self) -> list[Path]:
+        return [p for p, res in sorted(self.files.items(), key=lambda kv: str(kv[0])) if res.diff]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rounds": self.rounds,
+            "verified": self.verified,
+            "changed_files": [
+                str(p.resolve().relative_to(self.repo_root.resolve()).as_posix())
+                for p in self.changed_files
+            ],
+            "files": {
+                str(p.resolve().relative_to(self.repo_root.resolve()).as_posix()): res.to_dict()
+                for p, res in sorted(self.files.items(), key=lambda kv: str(kv[0]))
+            },
+            "rolled_back": [rb.to_dict() for rb in self.rolled_back],
+            "verify_errors": [d.raw for d in self.verify_diagnostics if d.kind == "error"],
+        }
+
+
+def discover_python_files(paths: Sequence[str | Path]) -> tuple[Path, list[Path]]:
+    """Expand files/directories into ``(repo_root, sorted_py_files)``."""
+    resolved_inputs = [Path(p).resolve() for p in paths]
+    found: set[Path] = set()
+    for p in resolved_inputs:
+        if p.is_file():
+            found.add(p)
+        elif p.is_dir():
+            for root_s, dirnames, filenames in os.walk(p):
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if d not in _SKIP_DIRS and not d.startswith(".mypy-")
+                )
+                for fname in filenames:
+                    if fname.endswith(".py"):
+                        found.add((Path(root_s) / fname).resolve())
+        else:
+            raise FileNotFoundError(str(p))
+
+    files = sorted(found)
+    if not files:
+        base = resolved_inputs[0] if resolved_inputs[0].is_dir() else resolved_inputs[0].parent
+        return base, []
+
+    if len(resolved_inputs) == 1 and resolved_inputs[0].is_dir():
+        repo_root = resolved_inputs[0]
+    else:
+        parents = [str(f.parent) for f in files]
+        repo_root = Path(os.path.commonpath(parents))
+    return repo_root, files
+
+
+def _diag_key(d: MypyDiagnostic) -> tuple[str, str]:
+    """Stable error identity ignoring line shifts from inserted imports."""
+    return (d.rel_path, d.message)
+
+
+def _new_errors(
+    baseline: list[MypyDiagnostic],
+    candidate: list[MypyDiagnostic],
+) -> list[MypyDiagnostic]:
+    base_keys = {_diag_key(d) for d in baseline if d.kind == "error"}
+    return [d for d in candidate if d.kind == "error" and _diag_key(d) not in base_keys]
+
+
+def _func_spans(src: str) -> list[tuple[str, int, int]]:
+    """``[(qualname, start_line, end_line), ...]`` for top-level defs and class methods."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    spans: list[tuple[str, int, int]] = []
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            spans.append((stmt.name, stmt.lineno, stmt.end_lineno or stmt.lineno))
+        elif isinstance(stmt, ast.ClassDef):
+            for member in stmt.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    spans.append((f"{stmt.name}.{member.name}", member.lineno, member.end_lineno or member.lineno))
+    return spans
+
+
+def _merge_callsites(
+    acc: dict[tuple[Path, str], dict[str, list[ObservedArray]]],
+    new_obs: dict[tuple[Path, str], dict[str, list[ObservedArray]]],
+) -> None:
+    """Merge harvested call-site observations without duplicating identical records."""
+    for key, params in new_obs.items():
+        bucket = acc.setdefault(key, {})
+        for pname, items in params.items():
+            existing = bucket.setdefault(pname, [])
+            seen = {(o.rank, o.dtype, o.shape) for o in existing}
+            for item in items:
+                sig = (item.rank, item.dtype, item.shape)
+                if sig not in seen:
+                    existing.append(item)
+                    seen.add(sig)
+
+
+def _resolve_repo_callees(
+    originals: dict[Path, str],
+    repo_root: Path,
+) -> dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]]]:
+    """Resolve ``from mod import fn [as alias]`` across repo files for chain inlining."""
+    # Map dotted module name (e.g. "layers", "pkg.layers") -> {func_name: (ast_node, np_alias)}
+    mod_funcs: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]]] = {}
+    trees: dict[Path, ast.Module] = {}
+    for p, text in originals.items():
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        trees[p] = tree
+        np_name = numpy_alias(tree)
+        rel = p.resolve().relative_to(repo_root.resolve())
+        parts = list(rel.with_suffix("").parts)
+        if parts and parts[-1] == "__init__":
+            parts = parts[:-1]
+        dotted = ".".join(parts)
+        funcs = {
+            stmt.name: (stmt, np_name)
+            for stmt in tree.body
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        mod_funcs[dotted] = funcs
+
+    per_file: dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]]] = {}
+    for p, tree in trees.items():
+        rel = p.resolve().relative_to(repo_root.resolve())
+        pkg_parts = list(rel.parent.parts)
+        resolved: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]] = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.ImportFrom):
+                if stmt.level > 0:
+                    up = len(pkg_parts) - (stmt.level - 1)
+                    base_parts = pkg_parts[: max(0, up)]
+                    if stmt.module:
+                        base_parts.extend(stmt.module.split("."))
+                    target_mod = ".".join(base_parts)
+                else:
+                    target_mod = stmt.module or ""
+                if target_mod in mod_funcs:
+                    for alias in stmt.names:
+                        if alias.name in mod_funcs[target_mod]:
+                            resolved[alias.asname or alias.name] = mod_funcs[target_mod][alias.name]
+        per_file[p] = resolved
+    return per_file
+
+
+def infer_repo(
+    paths: Sequence[str | Path],
+    *,
+    default_dtype: str | None = None,
+    max_rounds: int = 3,
+    refine: bool = False,
+    verify: bool = False,
+    rollback: bool = False,
+    harvest: bool = True,
+) -> RepoInferResult:
+    """Infer shape annotations across one or more files / directories.
+
+    Runs up to ``max_rounds`` fixed-point iterations: each round harvests
+    cross-file call-site shapes and dtypes via ``mypy`` + ``NUMTY_INFER_EXPORT``
+    (when ``harvest=True``), solves every function with ``shaperules.requires``,
+    and feeds newly inferred return signatures into the next round.
+    """
+    from . import infer_source
+
+    if max_rounds < 1:
+        raise ValueError("max_rounds must be >= 1")
+
+    repo_root, py_files = discover_python_files(paths)
+    originals: dict[Path, str] = {}
+    encodings: dict[Path, str] = {}
+    for p in py_files:
+        text, enc = read_source(p)
+        originals[p] = text
+        encodings[p] = enc
+
+    if not originals:
+        return RepoInferResult(repo_root=repo_root, encodings=encodings, rounds=0)
+
+    def rel_label(p: Path) -> str:
+        return str(p.resolve().relative_to(repo_root.resolve()).as_posix())
+
+    current: dict[Path, str] = dict(originals)
+    accumulated: dict[tuple[Path, str], dict[str, list[ObservedArray]]] = {}
+    callees_by_file = _resolve_repo_callees(originals, repo_root)
+    results: dict[Path, InferResult] = {}
+    rounds_run = 0
+
+    for round_idx in range(1, max_rounds + 1):
+        rounds_run = round_idx
+        if harvest:
+            obs = harvest_repo(current, repo_root=repo_root)
+            _merge_callsites(accumulated, obs)
+
+        next_sources: dict[Path, str] = {}
+        next_results: dict[Path, InferResult] = {}
+        for p in py_files:
+            file_obs: dict[str, dict[str, list[ObservedArray]]] = {
+                qname: params
+                for (fp, qname), params in accumulated.items()
+                if fp == p
+            }
+            res = infer_source(
+                originals[p],
+                default_dtype=default_dtype,
+                filename=rel_label(p),
+                external_callsites=file_obs,
+                callee_defs=callees_by_file.get(p),
+                refine=refine,
+            )
+            next_results[p] = res
+            next_sources[p] = res.source_out
+
+        results = next_results
+        if next_sources == current:
+            break
+        current = next_sources
+
+    verified: bool | None = None
+    verify_diags: list[MypyDiagnostic] = []
+    rolled_back: list[RolledBackFunction] = []
+
+    if (verify or rollback) and any(r.diff for r in results.values()):
+        _, base_diags, _ = verify_repo(originals, repo_root=repo_root)
+        _, cand_diags, _ = verify_repo(current, repo_root=repo_root)
+        new_errs = _new_errors(base_diags, cand_diags)
+
+        if not new_errs:
+            verified = True
+        elif not rollback:
+            verified = False
+            verify_diags = new_errs
+        else:
+            # Per-function rollback: exclude only the inferred function(s) that
+            # introduced new mypy errors, keeping every verified function intact.
+            excluded: set[tuple[Path, str]] = set()
+            inferred_keys: list[tuple[Path, str]] = [
+                (p, fn.qualname)
+                for p in py_files
+                for fn in results[p].functions
+                if fn.has_edits
+            ]
+
+            def rebuild_with_exclusions(excl: set[tuple[Path, str]]) -> tuple[dict[Path, str], dict[Path, InferResult]]:
+                srcs: dict[Path, str] = {}
+                res_map: dict[Path, InferResult] = {}
+                for p in py_files:
+                    file_obs = {
+                        qname: params
+                        for (fp, qname), params in accumulated.items()
+                        if fp == p
+                    }
+                    skip_q = {q for (fp, q) in excl if fp == p}
+                    r = infer_source(
+                        originals[p],
+                        default_dtype=default_dtype,
+                        filename=rel_label(p),
+                        external_callsites=file_obs,
+                        callee_defs=callees_by_file.get(p),
+                        refine=refine,
+                        skip_functions=skip_q,
+                    )
+                    res_map[p] = r
+                    srcs[p] = r.source_out
+                return srcs, res_map
+
+            # Iteratively identify and roll back offending inferred functions.
+            remaining_errs = new_errs
+            while remaining_errs and inferred_keys:
+                # Prioritize functions whose body contains a new error, then all others.
+                err_files = {d.rel_path for d in remaining_errs}
+                spans_by_rel = {rel_label(p): _func_spans(current[p]) for p in py_files}
+                prioritized: list[tuple[Path, str]] = []
+                rest: list[tuple[Path, str]] = []
+                for p, q in inferred_keys:
+                    if (p, q) in excluded:
+                        continue
+                    rl = rel_label(p)
+                    hit_body = any(
+                        d.rel_path == rl and lo <= d.line <= hi
+                        for d in remaining_errs
+                        for sq, lo, hi in spans_by_rel.get(rl, [])
+                        if sq == q
+                    )
+                    if hit_body or rl in err_files:
+                        prioritized.append((p, q))
+                    else:
+                        rest.append((p, q))
+
+                dropped_one = False
+                for p, q in prioritized + rest:
+                    trial_excl = excluded | {(p, q)}
+                    trial_srcs, trial_res = rebuild_with_exclusions(trial_excl)
+                    _, trial_diags, _ = verify_repo(trial_srcs, repo_root=repo_root)
+                    trial_new = _new_errors(base_diags, trial_diags)
+                    if len(trial_new) < len(remaining_errs):
+                        fixed = [
+                            d.raw for d in remaining_errs
+                            if _diag_key(d) not in {_diag_key(td) for td in trial_new}
+                        ]
+                        excluded = trial_excl
+                        current = trial_srcs
+                        results = trial_res
+                        remaining_errs = trial_new
+                        rolled_back.append(
+                            RolledBackFunction(
+                                path=p,
+                                rel_path=rel_label(p),
+                                qualname=q,
+                                diagnostics=tuple(fixed),
+                            )
+                        )
+                        dropped_one = True
+                        break
+                if not dropped_one:
+                    break
+
+            verified = not remaining_errs
+            verify_diags = remaining_errs
+
+    stubs: dict[Path, str] = {}
+    for p in py_files:
+        stub_text = render_stub(originals[p], results[p].functions)
+        if stub_text:
+            stubs[p] = stub_text
+
+    return RepoInferResult(
+        repo_root=repo_root,
+        files=results,
+        encodings=encodings,
+        stubs=stubs,
+        rounds=rounds_run,
+        verified=verified,
+        verify_diagnostics=verify_diags,
+        rolled_back=rolled_back,
+    )

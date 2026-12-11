@@ -1,12 +1,13 @@
 # Inferring annotations: `numty_infer`
 
-Already have unannotated NumPy functions? `numty_infer` infers their `F64[...]`-style signatures directly from the body and same-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
+Already have an unannotated NumPy file or repository? `numty_infer` infers `F64[...]` / `F32[...]` signatures from function bodies and cross-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
 
 ```sh
-python -m numty_infer --default-dtype F64 model.py
+python -m numty_infer src/                         # whole repo (prints unified diff)
+python -m numty_infer --default-dtype F64 model.py # single file with no callers
 ```
 
-By default it prints a unified diff and leaves the file untouched. Add `--in-place` to write it back, and `--verify` to run `mypy` with `numty_plugin` on the candidate output before touching disk.
+By default it prints a unified diff and leaves files untouched. Add `--in-place` to edit files in place, `--stubs DIR` to emit `.pyi` stub files instead, and `--verify` (optionally with `--rollback`) to check the result with `mypy` + `numty_plugin`.
 
 ## Before and after
 
@@ -58,6 +59,34 @@ The edits are spliced directly into the original text: comments, blank lines, do
 
 Once annotated, a transposed weight matrix or mismatched bias at any call site becomes a `[numty-callsite]` error under `mypy`.
 
+## Whole-repo inference across files
+
+Pass a directory (or multiple files) and `numty_infer` runs a multi-round fixed-point pass:
+
+1. It runs `mypy` with `numty_plugin` and `NUMTY_INFER_EXPORT` in an isolated shadow directory to harvest observed array ranks and dtypes at every cross-file call site (no `--default-dtype` needed when functions are called anywhere in the repo).
+2. It lowers straight-line function bodies — inlining imported same-repo helpers — into `shaperules.chains.Chain` and solves unified signatures with `sr.requires(...).parts(generic=True)`.
+3. Newly inferred signatures feed into the next round (up to `--max-rounds`, default 3) so types propagate across `train.py` → `model.py` → `layers.py` until convergence.
+
+For example, given an unannotated 3-file project (`train.py` calls `model.mlp` with `float32` arrays, which calls `layers.linear`):
+
+```sh
+python -m numty_infer src/ --in-place --verify --rollback
+```
+
+- `model.py`: `def mlp(x: F32["n m"], w1: F32["m k"], b1: F32[k], w2: F32["k p"], b2: F32[p]) -> F32["n p"]:`
+- `layers.py`: `def linear(x: F32["n m"], w: F32["m k"], b: F32[k]) -> F32["n k"]:`
+
+With `--rollback`, any inferred function whose signature surfaces a new `mypy` error (such as a real transposed-weight bug in a caller) is rolled back while every other verified function stays annotated, and the surfaced diagnostic is printed to stderr.
+
+Prefer not to touch `.py` files at all? Emit `.pyi` stubs instead:
+
+```sh
+python -m numty_infer src/ --stubs stubs/
+MYPYPATH=stubs mypy src/
+```
+
+Already have bare `np.ndarray` or `npt.NDArray[np.float32]` annotations? Pass `--refine` to upgrade them to shaped `F32[...]` / `F64[...]` heads without touching already-shaped signatures.
+
 ## How ranks, names and dtypes are found
 
 `numty_infer` never guesses a rank or dtype out of thin air:
@@ -73,15 +102,22 @@ Existing user-written annotations on parameters or returns are never overwritten
 
 | Flag | Effect |
 | --- | --- |
-| *(default)* | Print a unified diff to stdout; leave the file unchanged. |
+| *(default)* | Print a unified diff to stdout; leave files unchanged. |
 | `--default-dtype HEAD` | Head to use when a parameter's dtype is not observed from call sites (`F64`, `F32`, `I64`, `Floating`, ...). |
-| `--in-place` | Splice inferred annotations back into the file. |
-| `--verify` | Run `mypy` with `numty_plugin` on the candidate output; if checking fails, print diagnostics to stderr and leave the file untouched. |
+| `--in-place` | Splice inferred annotations back into the source files. |
+| `--stubs DIR` | Write inferred `.pyi` stub files mirroring the source tree under `DIR` without modifying `.py` files. |
+| `--refine` | Upgrade bare unshaped annotations (`np.ndarray`, `NDArray[...]`, `LooseArray`) to shaped heads. |
+| `--max-rounds N` | Maximum fixed-point inference rounds for multi-file repos (default: `3`). |
+| `--no-harvest` | Skip cross-file `mypy` call-site harvesting (fast AST-only pass). |
+| `--verify` | Run `mypy` with `numty_plugin` on the candidate output; fail without modifying files if new errors appear. |
+| `--rollback` | Roll back only the inferred function(s) that introduce new `mypy` errors, keep verified functions, and report surfaced diagnostics to stderr. |
 | `--show-guards` | Print residual size preconditions annotations cannot spell (such as `k >= 2` or `d % 4 == 0`) to stderr. |
-| `--json` | Emit inferred signatures and guard notes as structured JSON. |
+| `--json` | Emit inferred signatures, guard notes, and rollback records as structured JSON. |
 
 ```sh
 python -m numty_infer --default-dtype F64 --in-place --verify model.py
+python -m numty_infer src/ --in-place --verify --rollback
+python -m numty_infer src/ --stubs stubs/
 ```
 
 ## Residual guards
@@ -100,7 +136,7 @@ heads.py:4: note: split_heads requires d % 4 == 0; b*s >= 1
 
 `numty_infer` is being built incrementally for [#27](https://github.com/sofeikov/numty/issues/27):
 
-- **Now:** single-file, straight-line NumPy functions and methods (function boundaries, same-file constructor call sites, `--diff` / `--in-place` / `--verify` / `--show-guards` / `--json`).
-- **Next:** whole-repo cross-file call-site harvesting via `numty_plugin`, multi-round fixed-point propagation, `.pyi` stub output, and JAX / PyTorch dialect support.
+- **Now:** single-file and whole-repo NumPy inference (straight-line function/method boundaries, cross-file call-site harvesting via `NUMTY_INFER_EXPORT`, multi-round fixed-point convergence, callee-chain inlining, `--diff` / `--in-place` / `--stubs` / `--refine` / `--verify` / `--rollback` / `--show-guards` / `--json`).
+- **Next:** JAX (`numty.jax.*`, `@jax.jit`) and PyTorch (`numty.torch.*`, `nn.Module.forward`) dialect support and broader op coverage.
 
-The examples on this page are pinned by [tests/test_infer.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer.py).
+The examples on this page are pinned by [tests/test_infer.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer.py) and [tests/test_infer_repo.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer_repo.py).
