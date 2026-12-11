@@ -74,7 +74,7 @@ class FunctionChain:
     param_dtypes: dict[str, str | None]
     preferred_names: dict[str, str]  # internal axis name (e.g. "x__0") -> preferred name ("batch")
     param_axis_names: dict[str, tuple[str, ...]]  # param -> ("x__0", "x__1")
-    chain: Chain
+    chain: Chain | None
     facts: sr.Facts
     has_return_array: bool
     return_dtype: str | None
@@ -393,6 +393,59 @@ def _walk_without_nested_defs(node: ast.AST) -> list[ast.AST]:
 # Existing annotation inspection (read rank/dtype from partial annotations)
 # ---------------------------------------------------------------------------
 
+_BARE_ARRAY_NAMES = frozenset({"ndarray", "NDArray", "LooseArray"})
+
+
+def is_refinable_array_annotation(ann: ast.expr | None, np_name: str | None) -> tuple[bool, str | None]:
+    """Whether ``ann`` is a bare/unshaped NumPy array annotation eligible for ``--refine``.
+
+    Recognizes ``np.ndarray``, ``np.ndarray[Any, Any]``, ``npt.NDArray``,
+    ``npt.NDArray[np.float64]``, ``LooseArray``, etc. Never matches an
+    already-shaped numty head (``F64[...]``) or fixed-rank ``ndarray[tuple[int, int], ...]``.
+    Returns ``(is_refinable, optional_dtype_head)``.
+    """
+    if ann is None:
+        return False, None
+    if isinstance(ann, ast.Name):
+        return ann.id in _BARE_ARRAY_NAMES, None
+    if isinstance(ann, ast.Attribute):
+        if ann.attr in _BARE_ARRAY_NAMES:
+            return True, None
+        return False, None
+    if isinstance(ann, ast.Subscript):
+        base = ann.value
+        base_name = base.attr if isinstance(base, ast.Attribute) else (base.id if isinstance(base, ast.Name) else None)
+        if base_name == "NDArray":
+            dt = _dtype_from_expr(ann.slice, np_name)
+            return True, dt
+        if base_name == "ndarray" and isinstance(ann.slice, ast.Tuple) and len(ann.slice.elts) == 2:
+            shape_arg, dtype_arg = ann.slice.elts
+            unshaped = (
+                (isinstance(shape_arg, ast.Name) and shape_arg.id == "Any")
+                or (
+                    isinstance(shape_arg, ast.Subscript)
+                    and isinstance(shape_arg.value, ast.Name)
+                    and shape_arg.value.id == "tuple"
+                    and isinstance(shape_arg.slice, ast.Tuple)
+                    and len(shape_arg.slice.elts) == 2
+                    and isinstance(shape_arg.slice.elts[1], ast.Constant)
+                    and shape_arg.slice.elts[1].value is Ellipsis
+                )
+            )
+            if unshaped:
+                dt = None
+                if (
+                    isinstance(dtype_arg, ast.Subscript)
+                    and (
+                        (isinstance(dtype_arg.value, ast.Attribute) and dtype_arg.value.attr == "dtype")
+                        or (isinstance(dtype_arg.value, ast.Name) and dtype_arg.value.id == "dtype")
+                    )
+                ):
+                    dt = _dtype_from_expr(dtype_arg.slice, np_name)
+                return True, dt
+    return False, None
+
+
 def _existing_annotation_info(
     ann: ast.expr | None,
 ) -> tuple[int | None, str | None, tuple[str | None, ...] | None]:
@@ -564,6 +617,7 @@ def lower_function(
     callsites: dict[str, list[ObservedArray]],
     *,
     is_method: bool = False,
+    callee_defs: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]] | None = None,
 ) -> tuple[FunctionChain | None, str | None]:
     """Lower one function AST into a ``FunctionChain``, or return ``(None, skip_reason)``."""
     if _is_overloaded(fn):
@@ -578,7 +632,7 @@ def lower_function(
     param_names = {p.arg for p in all_params}
     ranks, body_axis_names, equal_groups = _extract_body_cues(fn, param_names, np_name)
 
-    # Merge existing annotations & same-file call-site observations.
+    # Merge existing annotations & same-file / harvested call-site observations.
     param_dtypes: dict[str, str | None] = {}
     for p in all_params:
         ann_rank, ann_dtype, ann_dim_names = _existing_annotation_info(p.annotation)
@@ -586,6 +640,10 @@ def lower_function(
             ranks.setdefault(p.arg, ann_rank)
         if ann_dtype is not None:
             param_dtypes[p.arg] = ann_dtype
+        else:
+            refinable, ref_dtype = is_refinable_array_annotation(p.annotation, np_name)
+            if refinable and ref_dtype is not None:
+                param_dtypes[p.arg] = ref_dtype
         if ann_dim_names is not None:
             for i, dname in enumerate(ann_dim_names):
                 if dname is not None:
@@ -635,6 +693,9 @@ def lower_function(
     return_refs: list[Ref | tuple[Any, ...] | None] = []
     return_dtypes: list[str | None] = []
     return_non_array = False
+    known_callees = callee_defs or {}
+    inline_stack: list[str] = [fn.name]
+    cur_np_name = np_name
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
@@ -850,8 +911,16 @@ def lower_function(
             return None
 
         # 2. `np.<func>(...)` calls
-        fn_name = _is_np_attr(call.func, np_name)
+        fn_name = _is_np_attr(call.func, cur_np_name)
         if fn_name is None:
+            # 3. Same-repo user function calls: inline straight-line body into the Chain!
+            if (
+                isinstance(call.func, ast.Name)
+                and call.func.id in known_callees
+                and call.func.id not in inline_stack
+                and len(inline_stack) < 4
+            ):
+                return inline_callee_call(call.func.id, call)
             return None
 
         if fn_name in _SHAPE_PRESERVING_NP_FUNCS and call.args:
@@ -1032,10 +1101,84 @@ def lower_function(
         if fn_name in _SHAPE_CONSTRUCTORS and call.args:
             shape = resolve_shape_arg([call.args[0]])
             if shape is not None:
-                dt = _dtype_from_expr(_kwarg(call, "dtype"), np_name) or "F64"
+                dt = _dtype_from_expr(_kwarg(call, "dtype"), cur_np_name) or "F64"
                 return add_step(Step("like", shape), dt)
             return None
 
+        return None
+
+    def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | tuple[Any, ...] | None:
+        """Inline a straight-line same-repo callee into the caller's Chain."""
+        nonlocal env, dim_env, cur_np_name
+        callee_fn, callee_np = known_callees[callee_name]
+        pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
+        bound_env: dict[str, Ref | tuple[Any, ...]] = {}
+        bound_dims: dict[str, int | str] = {}
+        for i, arg in enumerate(call.args):
+            if isinstance(arg, ast.Starred) or i >= len(pos_params):
+                return None
+            val = lower_expr(arg)
+            if val is not None:
+                bound_env[pos_params[i]] = val
+            else:
+                dv = resolve_dim_expr(arg)
+                if dv is not None:
+                    bound_dims[pos_params[i]] = dv
+        for kw in call.keywords:
+            if kw.arg is None:
+                return None
+            val = lower_expr(kw.value)
+            if val is not None:
+                bound_env[kw.arg] = val
+            else:
+                dv = resolve_dim_expr(kw.value)
+                if dv is not None:
+                    bound_dims[kw.arg] = dv
+        if not bound_env:
+            return None
+
+        saved_env, saved_dims, saved_np = env, dim_env, cur_np_name
+        env = bound_env
+        dim_env = bound_dims
+        cur_np_name = callee_np
+        inline_stack.append(callee_name)
+        inlined_returns: list[Ref | tuple[Any, ...] | None] = []
+        try:
+            for cstmt in callee_fn.body:
+                if (
+                    isinstance(cstmt, ast.Expr)
+                    and isinstance(cstmt.value, ast.Constant)
+                    and isinstance(cstmt.value.value, str)
+                ):
+                    continue
+                if isinstance(cstmt, ast.Assign):
+                    ref = lower_expr(cstmt.value)
+                    for tgt in cstmt.targets:
+                        if isinstance(tgt, ast.Name):
+                            if ref is not None:
+                                env[tgt.id] = ref
+                            else:
+                                env.pop(tgt.id, None)
+                elif isinstance(cstmt, ast.AnnAssign) and cstmt.value is not None:
+                    ref = lower_expr(cstmt.value)
+                    if isinstance(cstmt.target, ast.Name):
+                        if ref is not None:
+                            env[cstmt.target.id] = ref
+                        else:
+                            env.pop(cstmt.target.id, None)
+                elif isinstance(cstmt, ast.Expr):
+                    lower_expr(cstmt.value)
+                elif isinstance(cstmt, ast.Return):
+                    inlined_returns.append(None if cstmt.value is None else lower_expr(cstmt.value))
+                elif isinstance(cstmt, ast.Assert):
+                    continue
+                else:
+                    return None
+        finally:
+            inline_stack.pop()
+            env, dim_env, cur_np_name = saved_env, saved_dims, saved_np
+        if len(inlined_returns) == 1:
+            return inlined_returns[0]
         return None
 
     def lower_reduction(
@@ -1172,7 +1315,7 @@ def lower_function(
             add_step(Step("like", ret_ref), return_dtype)
         has_return_array = True
 
-    chain = Chain(inputs=inputs, steps=steps)
+    chain = Chain(inputs=inputs, steps=steps) if steps else None
     return FunctionChain(
         node=fn,
         qualname=qualname,

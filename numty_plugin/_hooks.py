@@ -111,6 +111,7 @@ from ._frames import POLARS_FRAME_TO_NUMPY, POLARS_SERIES_TO_NUMPY, frame_to_num
 from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hook
 from ._aliases import masked_function_hook, masked_method_hook
 from ._table import _NUMPY_FUNCTION_HOOKS
+from ._export import wrap_infer_export
 from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
@@ -912,7 +913,7 @@ class NumtyPlugin(Plugin):
             return numpy_hook(hook)
         if fullname.startswith("builtins."):
             return builtin_hook(hook, fullname[len("builtins."):])
-        return user_hook(hook)
+        return wrap_infer_export(self, fullname, user_hook(hook), method=False)
 
     def _numpy_fullname(self, name: str) -> str | None:
         """The name mypy reports for a public numpy name: `numpy._core.fromnumeric.sum` for `numpy.sum`."""
@@ -990,7 +991,9 @@ class NumtyPlugin(Plugin):
             if called is not None:
                 return called
         hook = self._solved_method_hook(fullname)
-        return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
+        if fullname.startswith("numpy."):
+            return numpy_hook(hook)
+        return wrap_infer_export(self, fullname, user_hook(hook), method=True)
 
     def _solved_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         self._ensure_startup_check(fullname)

@@ -1,0 +1,228 @@
+"""Passive call-site export for ``numty_infer`` (Part of #27).
+
+When ``NUMTY_INFER_EXPORT=<path>`` is set, wraps user function/method hooks
+passively to append one JSONL record per call site with resolved parameter
+array types (library, rank, dtype head, literal dims) and defining location.
+When unset, returns immediately with zero extra hooks and zero overhead.
+"""
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from mypy.nodes import Decorator, FuncDef, OverloadedFuncDef, TypeInfo
+from mypy.types import Instance, Type, get_proper_type
+
+from ._errors import _swallowed
+from ._library import (
+    JAX_ARRAY_FULLNAME,
+    NDARRAY_FULLNAME,
+    TORCH_TENSOR_FULLNAME,
+    both_arrays_mode,
+)
+from ._reshape import _dtype_fullname
+from ._types import _ndarray_parts
+
+if TYPE_CHECKING:
+    from mypy.plugin import FunctionContext, MethodContext, Plugin
+
+_DTYPE_TO_HEAD: dict[str, str] = {
+    "numpy.float64": "F64",
+    "numpy.float32": "F32",
+    "numpy.float16": "F16",
+    "numpy.int64": "I64",
+    "numpy.int32": "I32",
+    "numpy.int16": "I16",
+    "numpy.int8": "I8",
+    "numpy.uint8": "U8",
+    "numpy.uint16": "U16",
+    "numpy.uint32": "U32",
+    "numpy.uint64": "U64",
+    "numpy.intp": "Intp",
+    "numpy.bool": "Bool",
+    "numpy.floating": "Floating",
+    "numpy.integer": "Integer",
+}
+
+_SKIP_PREFIXES = (
+    "builtins.",
+    "typing.",
+    "types.",
+    "collections.",
+    "itertools.",
+    "functools.",
+    "operator.",
+    "numpy.",
+    "numty.",
+    "jax.",
+    "torch.",
+    "os.",
+    "sys.",
+    "pathlib.",
+    "re.",
+    "json.",
+    "math.",
+    "unittest.",
+    "pytest.",
+    "_pytest.",
+)
+
+
+def infer_export_path() -> str | None:
+    """JSONL export path from ``NUMTY_INFER_EXPORT``, or None when inactive."""
+    path = os.environ.get("NUMTY_INFER_EXPORT")
+    return path if path else None
+
+
+def _is_project_file(path: str) -> bool:
+    if not path:
+        return False
+    lowered = path.replace("\\", "/").lower()
+    if lowered.endswith(".pyi"):
+        return False
+    for marker in ("site-packages/", "dist-packages/", "/typeshed/", "typeshed/", "/numty_plugin/"):
+        if marker in lowered:
+            return False
+    return True
+
+
+def _dtype_head(dtype: Type) -> str | None:
+    name = _dtype_fullname(dtype)
+    if name is not None and name in _DTYPE_TO_HEAD:
+        return _DTYPE_TO_HEAD[name]
+    proper = get_proper_type(dtype)
+    if isinstance(proper, Instance) and proper.type.fullname == "numpy.dtype" and len(proper.args) == 1:
+        inner = get_proper_type(proper.args[0])
+        if isinstance(inner, Instance):
+            if inner.type.fullname == "numpy.floating":
+                return "Floating"
+            if inner.type.fullname in ("numpy.integer", "numpy.signedinteger", "numpy.unsignedinteger"):
+                return "Integer"
+    return None
+
+
+def _describe_array(tp: Type) -> dict[str, Any] | None:
+    """Serialize an array/tensor mypy type to ``{lib, rank, dtype, shape}``."""
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance):
+        return None
+    fullname = proper.type.fullname
+    if fullname == NDARRAY_FULLNAME:
+        lib = "numpy"
+    elif fullname == JAX_ARRAY_FULLNAME:
+        lib = "jax"
+    elif fullname == TORCH_TENSOR_FULLNAME:
+        lib = "torch"
+    else:
+        return None
+    with both_arrays_mode():
+        parts = _ndarray_parts(proper)
+    if parts is None:
+        return None
+    dims, dtype = parts
+    shape = [d if isinstance(d, int) else None for d in dims]
+    return {
+        "lib": lib,
+        "rank": len(dims),
+        "dtype": _dtype_head(dtype),
+        "shape": shape,
+    }
+
+
+def _resolve_target_node(
+    plugin: Plugin, fullname: str, *, method: bool
+) -> tuple[str, int] | None:
+    """Return ``(mod_name, def_line)`` for a user function/method, else None."""
+    if fullname.startswith(_SKIP_PREFIXES):
+        return None
+    try:
+        if method:
+            owner, _, attr = fullname.rpartition(".")
+            if not owner or (attr.startswith("__") and attr.endswith("__")):
+                return None
+            sym = plugin.lookup_fully_qualified(owner)
+            info = sym.node if sym is not None else None
+            if not isinstance(info, TypeInfo):
+                return None
+            node: object = info.get_method(attr)
+            mod_name = info.module_name
+        else:
+            sym = plugin.lookup_fully_qualified(fullname)
+            node = sym.node if sym is not None else None
+            mod_name = fullname.rpartition(".")[0]
+        if isinstance(node, Decorator):
+            node = node.func
+        if isinstance(node, OverloadedFuncDef):
+            return None
+        if not isinstance(node, FuncDef):
+            return None
+        return mod_name, int(node.line)
+    except Exception:
+        _swallowed(None, "_resolve_target_node")
+        return None
+
+
+def _write_record(path: str, record: dict[str, Any]) -> None:
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    except OSError:
+        return
+
+
+def wrap_infer_export(
+    plugin: Plugin,
+    fullname: str,
+    hook: Callable[..., Type] | None,
+    *,
+    method: bool = False,
+) -> Callable[..., Type] | None:
+    """Wrap ``hook`` passively to record call-site array types when ``NUMTY_INFER_EXPORT`` is set."""
+    export_path = infer_export_path()
+    if export_path is None:
+        return hook
+    target = _resolve_target_node(plugin, fullname, method=method)
+    if target is None:
+        return hook
+    mod_name, def_line = target
+
+    def observer(ctx: FunctionContext | MethodContext) -> Type:
+        result = hook(ctx) if hook is not None else ctx.default_return_type
+        try:
+            modules = getattr(ctx.api, "modules", None) or {}
+            mod = modules.get(mod_name)
+            def_file = str(getattr(mod, "path", "") or "")
+            if not _is_project_file(def_file):
+                return result
+            args_out: dict[str, dict[str, Any]] = {}
+            for formal_name, actual_types in zip(ctx.callee_arg_names, ctx.arg_types):
+                if not formal_name or not actual_types:
+                    continue
+                if len(actual_types) == 1:
+                    desc = _describe_array(actual_types[0])
+                    if desc is not None:
+                        args_out[formal_name] = desc
+            ret_desc = _describe_array(result)
+            if args_out or ret_desc is not None:
+                caller_file = str(getattr(ctx.api, "path", "") or "")
+                caller_line = int(getattr(ctx.context, "line", 0) or 0)
+                _write_record(
+                    export_path,
+                    {
+                        "kind": "call",
+                        "target": fullname,
+                        "def_file": os.path.abspath(def_file),
+                        "def_line": def_line,
+                        "caller_file": os.path.abspath(caller_file) if caller_file else "",
+                        "caller_line": caller_line,
+                        "args": args_out,
+                        "ret": ret_desc,
+                    },
+                )
+        except Exception:
+            _swallowed(ctx, "infer_export_observer")
+        return result
+
+    return observer
