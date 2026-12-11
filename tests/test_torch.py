@@ -404,7 +404,9 @@ def test_mypy_alone_reports_nothing_on_the_plain_examples(tmp_path: Path) -> Non
     assert "Success: no issues found" in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("name", ["tensors.py", "functions.py", "mixed.py", "linear.py", "parameter.py"])
+@pytest.mark.parametrize(
+    "name", ["tensors.py", "functions.py", "mixed.py", "linear.py", "parameter.py", "nn_layers.py"]
+)
 def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     # `numty.torch.Tensor` is in the types of a file that never imports
     # numty.torch; the plugin adds the dependency so the cache can load it.
@@ -490,6 +492,15 @@ def test_runtime_heads_match_torch_tensors() -> None:
     assert isinstance(torch.nn.Parameter(torch.zeros(2, 3)), nt.Parameter)
     assert not isinstance(torch.zeros(2, 3), nt.Parameter)
     assert nt.Parameter[tuple[int], np.dtype[np.float32]] is nt.Parameter
+    assert isinstance(torch.nn.Embedding(10, 4), nt.Embedding)
+    assert isinstance(torch.nn.LayerNorm(4), nt.LayerNorm)
+    assert isinstance(torch.nn.BatchNorm1d(4), nt.BatchNorm1d)
+    assert isinstance(torch.nn.BatchNorm2d(4), nt.BatchNorm2d)
+    assert isinstance(torch.nn.BatchNorm3d(4), nt.BatchNorm3d)
+    assert isinstance(torch.nn.GroupNorm(2, 4), nt.GroupNorm)
+    assert isinstance(torch.nn.Flatten(), nt.Flatten)
+    assert isinstance(torch.nn.Softmax(dim=-1), nt.Softmax)
+    assert isinstance(torch.nn.LogSoftmax(dim=-1), nt.LogSoftmax)
     with pytest.raises(TypeError, match="annotation, not a constructor"):
         nt.F32(3)
     with pytest.raises(TypeError, match="not a constructor"):
@@ -603,6 +614,52 @@ def test_torch_parameter_carrier(tmp_path: Path) -> None:
     errors = _errors(result)
     assert set(errors) == {27}, result.stdout
     assert any("[arg-type]" in msg for msg in errors[27]), result.stdout
+
+
+def test_torch_nn_layer_carriers(tmp_path: Path) -> None:
+    """Embedding, LayerNorm, BatchNorm*, GroupNorm, Flatten, Softmax carriers (#561)."""
+    result = _mypy(tmp_path, FIXTURES / "nn_layers.py")
+    assert _reveals(result) == {
+        9: _t(F32, 4, 16, 32),
+        10: _t(F32, 32),
+        11: _t(F32, 100, 32),
+        16: _t(F32, 4, 16, 32),
+        17: _t(F32, 32),
+        21: _t(F32, 4, 8, 32),
+        26: _t(F32, 4, 16),
+        27: _t(F32, 4, 16, 10),
+        28: _t(F32, 16),
+        33: _t(F32, 2, 3, 8, 8),
+        37: _t(F32, 2, 3, 4, 8, 8),
+        40: _t(F32, 4, 6, 8, 8),
+        46: _t(F32, 4, 192),
+        49: _t(F32, 6, 4),
+        53: _t(F32, 4, 10),
+        57: _t(F32, 4, 10),
+        74: _t(F32, 8, 12, 10),
+    }, result.stdout
+    errors = _errors(result)
+    assert errors[12] == ["Embedding indices must be int32 or int64, got float32  [numty-shape]"], result.stdout
+    assert errors[18] == ["LayerNorm expects last dimension 32, got 64 (shape (4, 16, 64))  [numty-shape]"], (
+        result.stdout
+    )
+    assert any("[numty-shape]" in m for m in errors[22]), result.stdout
+    assert errors[29] == ["BatchNorm1d expects 2D or 3D input, got 1D (shape (16,))  [numty-shape]"], result.stdout
+    assert errors[30] == [
+        "BatchNorm1d expects channel dimension (axis 1) 16, got 8 (shape (4, 8))  [numty-shape]"
+    ], result.stdout
+    assert errors[34] == ["BatchNorm2d expects 4D input, got 3D (shape (2, 3, 8))  [numty-shape]"], result.stdout
+    assert errors[41] == [
+        "GroupNorm expects channel dimension (axis 1) 6, got 8 (shape (4, 8, 8, 8))  [numty-shape]"
+    ], result.stdout
+    assert errors[42] == ["GroupNorm num_channels (6) must be divisible by num_groups (4)  [numty-value]"], (
+        result.stdout
+    )
+    assert errors[47] == ["Flatten dims 1 to -1 are out of range for 1 dimensions  [numty-axis]"], result.stdout
+    assert errors[54] == ["Softmax dim 2 is out of range for 2 dimensions (shape (4, 10))  [numty-axis]"], (
+        result.stdout
+    )
+    assert set(errors) == {12, 18, 22, 29, 30, 34, 41, 42, 47, 54}, result.stdout
 
 
 def test_python_numbers_by_value(tmp_path: Path) -> None:
