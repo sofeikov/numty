@@ -24,10 +24,13 @@ from mypy.types import (
 from ._errors import NUMTY_AXIS, NUMTY_NAMES, NUMTY_SHAPE, NUMTY_VALUE
 from ._jax import TORCH, TORCH_MODULE, _carrier
 from ._reshape import _construct_dtype, _dtype_fullname, _fold_bool, _is_none_type, _known_rank_parts
-from ._torch import TorchRouter, _default, _foreign, _is_tensor, _own, dtype_argument, solved, unknown_hook
+from ._spatial import spatial_out_dim
+from ._torch import (
+    _SAME_SHAPE_MODULES, TorchRouter, _default, _foreign, _is_tensor, _own, dtype_argument, solved, unknown_hook,
+)
 from ._types import (
-    INT_FULLNAME, _dim_str, _dim_value, _dims_provably_ne, _dims_str, _distribute_solve, _fold_dim_expr,
-    _int_value, _mul_dims, _named_sizes_differ, _names_enabled, _parts_or_unpack,
+    INT_FULLNAME, STR_FULLNAME, _dim_str, _dim_value, _dims_provably_ne, _dims_str, _distribute_solve,
+    _fold_dim_expr, _int_value, _mul_dims, _named_sizes_differ, _names_enabled, _parts_or_unpack,
 )
 
 __all__ = [
@@ -47,6 +50,15 @@ TORCH_GROUPNORM_FULLNAME = TORCH_MODULE + ".GroupNorm"
 TORCH_FLATTEN_FULLNAME = TORCH_MODULE + ".Flatten"
 TORCH_SOFTMAX_FULLNAME = TORCH_MODULE + ".Softmax"
 TORCH_LOGSOFTMAX_FULLNAME = TORCH_MODULE + ".LogSoftmax"
+TORCH_CONV1D_FULLNAME = TORCH_MODULE + ".Conv1d"
+TORCH_CONV2D_FULLNAME = TORCH_MODULE + ".Conv2d"
+TORCH_CONV3D_FULLNAME = TORCH_MODULE + ".Conv3d"
+TORCH_MAXPOOL1D_FULLNAME = TORCH_MODULE + ".MaxPool1d"
+TORCH_MAXPOOL2D_FULLNAME = TORCH_MODULE + ".MaxPool2d"
+TORCH_AVGPOOL1D_FULLNAME = TORCH_MODULE + ".AvgPool1d"
+TORCH_AVGPOOL2D_FULLNAME = TORCH_MODULE + ".AvgPool2d"
+TORCH_ADAPTIVE_AVGPOOL2D_FULLNAME = TORCH_MODULE + ".AdaptiveAvgPool2d"
+TORCH_SEQUENTIAL_FULLNAME = TORCH_MODULE + ".Sequential"
 
 _TORCH_NN_LINEAR = "torch.nn.modules.linear.Linear"
 _TORCH_NN_PARAMETER = "torch.nn.parameter.Parameter"
@@ -60,6 +72,16 @@ _TORCH_NN_GROUPNORM = "torch.nn.modules.normalization.GroupNorm"
 _TORCH_NN_FLATTEN = "torch.nn.modules.flatten.Flatten"
 _TORCH_NN_SOFTMAX = "torch.nn.modules.activation.Softmax"
 _TORCH_NN_LOGSOFTMAX = "torch.nn.modules.activation.LogSoftmax"
+_TORCH_NN_CONV1D = "torch.nn.modules.conv.Conv1d"
+_TORCH_NN_CONV2D = "torch.nn.modules.conv.Conv2d"
+_TORCH_NN_CONV3D = "torch.nn.modules.conv.Conv3d"
+_TORCH_NN_CONVND = "torch.nn.modules.conv._ConvNd"
+_TORCH_NN_MAXPOOL1D = "torch.nn.modules.pooling.MaxPool1d"
+_TORCH_NN_MAXPOOL2D = "torch.nn.modules.pooling.MaxPool2d"
+_TORCH_NN_AVGPOOL1D = "torch.nn.modules.pooling.AvgPool1d"
+_TORCH_NN_AVGPOOL2D = "torch.nn.modules.pooling.AvgPool2d"
+_TORCH_NN_ADAPTIVE_AVGPOOL2D = "torch.nn.modules.pooling.AdaptiveAvgPool2d"
+_TORCH_NN_SEQUENTIAL = "torch.nn.modules.container.Sequential"
 
 _FLOAT_OR_COMPLEX_PREFIXES = ("numpy.float", "numpy.complex")
 _FLOAT_PREFIX = "numpy.float"
@@ -767,6 +789,520 @@ def _softmax_call(carrier_name: str, fullname: str) -> Callable[[MethodContext],
 
 
 # ---------------------------------------------------------------------------
+# nn.Conv1d / 2d / 3d, MaxPool1d / 2d, AvgPool1d / 2d, AdaptiveAvgPool2d (#562)
+# ---------------------------------------------------------------------------
+
+
+def _str_literal(tp: Type) -> str | None:
+    proper = get_proper_type(tp)
+    if isinstance(proper, LiteralType) and isinstance(proper.value, str):
+        return proper.value
+    if isinstance(proper, Instance) and proper.type.fullname == STR_FULLNAME and proper.last_known_value is not None:
+        return _str_literal(proper.last_known_value)
+    return None
+
+
+def _ntuple_int_arg(
+    ctx: FunctionContext,
+    pair: tuple[Type, Expression | None] | None,
+    ndim: int,
+    *,
+    default: int | None,
+    layer: str,
+    label: str,
+    min_value: int = 1,
+    allow_str_pad: bool = False,
+) -> tuple[TupleType | None, bool]:
+    """Read an int or N-tuple spatial hyperparameter into a fixed-length `TupleType`."""
+    int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
+    str_inst = ctx.api.named_generic_type(STR_FULLNAME, [])
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+    if pair is None or _is_none_type(pair[0]):
+        if default is None:
+            return None, True
+        lit = LiteralType(default, fallback=int_inst)
+        return TupleType([lit] * ndim, fallback=fallback), True
+    tp, expr = pair
+    if allow_str_pad:
+        sval = _str_literal(tp)
+        if sval is None and expr is not None and getattr(expr, "value", None) in ("same", "valid"):
+            sval = getattr(expr, "value")
+        if sval in ("same", "valid"):
+            lit_s = LiteralType(sval, fallback=str_inst)
+            return TupleType([lit_s] * ndim, fallback=fallback), True
+    if isinstance(expr, (TupleExpr, ListExpr)):
+        if len(expr.items) != ndim:
+            return None, True
+        lookup = getattr(ctx.api, "lookup_type_or_none", None)
+        items: list[Type] = []
+        for i, elt in enumerate(expr.items):
+            elt_tp = (lookup(elt) if lookup is not None else None) or AnyType(TypeOfAny.special_form)
+            d_tp, ok = _dim_type_arg(
+                ctx, (elt_tp, elt), layer=layer, label=label, index=i, min_value=min_value
+            )
+            if not ok:
+                return None, False
+            items.append(d_tp)
+        return TupleType(items, fallback=fallback), True
+    proper = get_proper_type(tp)
+    if isinstance(proper, TupleType):
+        if len(proper.items) != ndim:
+            return None, True
+        items = []
+        for i, item in enumerate(proper.items):
+            d_tp, ok = _dim_type_arg(ctx, (item, None), layer=layer, label=label, index=i, min_value=min_value)
+            if not ok:
+                return None, False
+            items.append(d_tp)
+        return TupleType(items, fallback=fallback), True
+    d_tp, ok = _dim_type_arg(ctx, pair, layer=layer, label=label, index=0, min_value=min_value)
+    if not ok:
+        return None, False
+    return TupleType([d_tp] * ndim, fallback=fallback), True
+
+
+def _unpack_spatial_spec(spec_tp: Type, ndim: int) -> tuple[
+    list[int | None], list[int | None], list[int | str | None], list[int | None]
+] | None:
+    """Decode `TupleType[KernelTuple, StrideTuple, PadTuple, DilTuple]`."""
+    proper = get_proper_type(spec_tp)
+    if not isinstance(proper, TupleType) or len(proper.items) != 4:
+        return None
+    parts: list[list[Any]] = []
+    for idx, sub in enumerate(proper.items):
+        p = get_proper_type(sub)
+        if not isinstance(p, TupleType) or len(p.items) != ndim:
+            return None
+        vals: list[Any] = []
+        for item in p.items:
+            v = _int_value(item)
+            if v is not None:
+                vals.append(v)
+            elif idx == 2:
+                vals.append(_str_literal(item))
+            else:
+                vals.append(None)
+        parts.append(vals)
+    return parts[0], parts[1], parts[2], parts[3]
+
+
+def _conv_init(carrier_name: str, ndim: int) -> Callable[[FunctionContext], Type | None]:
+    def init(ctx: FunctionContext) -> Type | None:
+        in_tp, ok_in = _dim_type_arg(
+            ctx, _named_arg(ctx, "in_channels", 0), layer=carrier_name, label="in_channels", index=0, min_value=1
+        )
+        out_tp, ok_out = _dim_type_arg(
+            ctx, _named_arg(ctx, "out_channels", 1), layer=carrier_name, label="out_channels", index=1, min_value=1
+        )
+        k_tup, ok_k = _ntuple_int_arg(
+            ctx, _named_arg(ctx, "kernel_size", 2), ndim, default=None, layer=carrier_name, label="kernel_size"
+        )
+        s_tup, ok_s = _ntuple_int_arg(
+            ctx, _named_arg(ctx, "stride", 3), ndim, default=1, layer=carrier_name, label="stride"
+        )
+        p_tup, ok_p = _ntuple_int_arg(
+            ctx, _named_arg(ctx, "padding", 4), ndim, default=0, layer=carrier_name, label="padding",
+            min_value=0, allow_str_pad=True,
+        )
+        d_tup, ok_d = _ntuple_int_arg(
+            ctx, _named_arg(ctx, "dilation", 5), ndim, default=1, layer=carrier_name, label="dilation"
+        )
+        g_pair = _named_arg(ctx, "groups", 6)
+        int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
+        if g_pair is None:
+            g_tp: Type = LiteralType(1, fallback=int_inst)
+            ok_g = True
+        else:
+            g_tp, ok_g = _dim_type_arg(ctx, g_pair, layer=carrier_name, label="groups", index=6, min_value=1)
+        if not (ok_in and ok_out and ok_k and ok_s and ok_p and ok_d and ok_g):
+            return None
+        g_val = _int_value(g_tp)
+        in_val = _int_value(in_tp)
+        out_val = _int_value(out_tp)
+        if g_val is not None and in_val is not None and in_val % g_val != 0:
+            ctx.api.fail(
+                f"{carrier_name} in_channels ({in_val}) must be divisible by groups ({g_val})",
+                ctx.context,
+                code=NUMTY_VALUE,
+            )
+            return None
+        if g_val is not None and out_val is not None and out_val % g_val != 0:
+            ctx.api.fail(
+                f"{carrier_name} out_channels ({out_val}) must be divisible by groups ({g_val})",
+                ctx.context,
+                code=NUMTY_VALUE,
+            )
+            return None
+        if p_tup is not None and s_tup is not None:
+            if any(_str_literal(pi) == "same" for pi in p_tup.items):
+                if any((sv := _int_value(si)) is not None and sv != 1 for si in s_tup.items):
+                    ctx.api.fail(
+                        f"{carrier_name} padding='same' is not supported for strided convolutions",
+                        ctx.context,
+                        code=NUMTY_VALUE,
+                    )
+                    return None
+        dtype_tp = _layer_dtype(ctx, _named_arg(ctx, "dtype"))
+        if dtype_tp is None:
+            return None
+        bias_tp = _bool_type_arg(ctx, _named_arg(ctx, "bias", 7), default=True)
+        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+        spec_tp: Type = (
+            TupleType([k_tup, s_tup, p_tup, d_tup], fallback=fallback)
+            if (k_tup is not None and s_tup is not None and p_tup is not None and d_tup is not None)
+            else AnyType(TypeOfAny.special_form)
+        )
+        return _torch_carrier(ctx.api, carrier_name, [in_tp, out_tp, spec_tp, g_tp, dtype_tp, bias_tp])
+
+    return init
+
+
+def _conv_call(carrier_name: str, fullname: str, ndim: int) -> Callable[[MethodContext], Type | None]:
+    ranks = (ndim + 1, ndim + 2)
+
+    def call(ctx: MethodContext) -> Type | None:
+        args = _carrier_args(ctx.type, fullname, 6)
+        if args is None:
+            return None
+        in_tp, out_tp, spec_tp, _, layer_dt, _ = args
+        spec = _unpack_spatial_spec(spec_tp, ndim)
+
+        def apply(x_tp: Type) -> Type | None:
+            if not _is_tensor(x_tp):
+                return None
+            parts = _parts_or_unpack(x_tp) or _known_rank_parts(x_tp)
+            if parts is None:
+                return None
+            dims, x_dt = parts
+            if any(isinstance(d, UnpackType) for d in dims):
+                return None
+            if len(dims) not in ranks:
+                ctx.api.fail(
+                    f"{carrier_name} expects {ranks[0]}D or {ranks[1]}D input, got {len(dims)}D "
+                    f"(shape {_dims_str(dims)})",
+                    ctx.context,
+                    code=NUMTY_SHAPE,
+                )
+                return None
+            has_batch = len(dims) == ndim + 2
+            c_idx = 1 if has_batch else 0
+            if not _check_axis_dim(
+                ctx, dims[c_idx], in_tp, layer=carrier_name, axis_desc=f"channel dimension (axis {c_idx})", dims=dims
+            ):
+                return None
+            result_dt = _check_matching_dtype(x_dt, layer_dt)
+            if result_dt is None:
+                return None
+            spatial_in = dims[c_idx + 1 :]
+            int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
+            spatial_out: list[int | Type] = []
+            if spec is None:
+                spatial_out = [int_inst] * ndim
+            else:
+                ks, ss, ps, ds = spec
+                for i, (d_in, k, s, p, dil) in enumerate(zip(spatial_in, ks, ss, ps, ds)):
+                    out_d, err = spatial_out_dim(ctx, d_in, k, s, p, dil, axis_index=i)
+                    if err is not None:
+                        ctx.api.fail(
+                            f"{carrier_name} spatial axis {i}: {err} (shape {_dims_str(dims)})",
+                            ctx.context,
+                            code=NUMTY_SHAPE,
+                        )
+                        return None
+                    spatial_out.append(out_d if out_d is not None else int_inst)
+            prefix: list[int | Type] = [dims[0], _axis_of(out_tp)] if has_batch else [_axis_of(out_tp)]
+            return _make_torch_tensor(ctx, [*prefix, *spatial_out], result_dt)
+
+        return _apply_unary_tensor(ctx, apply)
+
+    return call
+
+
+def _conv_weight(ctx: AttributeContext) -> Type | None:
+    """`.weight` on `Conv1d/2d/3d` -> `Tensor[tuple[OutC, InC // Groups, *Kernel], DType]`."""
+    for full, ndim in ((TORCH_CONV1D_FULLNAME, 1), (TORCH_CONV2D_FULLNAME, 2), (TORCH_CONV3D_FULLNAME, 3)):
+        args = _carrier_args(ctx.type, full, 6)
+        if args is None:
+            continue
+        in_tp, out_tp, spec_tp, g_tp, layer_dt, _ = args
+        spec = _unpack_spatial_spec(spec_tp, ndim)
+        int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
+        in_val = _int_value(in_tp)
+        g_val = _int_value(g_tp)
+        if in_val is not None and g_val is not None and g_val > 0:
+            in_per_group: int | Type = in_val // g_val
+        elif g_val == 1:
+            in_per_group = _axis_of(in_tp)
+        else:
+            in_per_group = int_inst
+        k_dims: list[int | Type] = (
+            [k if k is not None else int_inst for k in spec[0]] if spec is not None else [int_inst] * ndim
+        )
+        return _make_torch_tensor(ctx, [_axis_of(out_tp), in_per_group, *k_dims], layer_dt)
+    return None
+
+
+def _conv_bias(ctx: AttributeContext) -> Type | None:
+    for full in (TORCH_CONV1D_FULLNAME, TORCH_CONV2D_FULLNAME, TORCH_CONV3D_FULLNAME):
+        args = _carrier_args(ctx.type, full, 6)
+        if args is None:
+            continue
+        _, out_tp, _, _, layer_dt, bias_tp = args
+        proper_bias = get_proper_type(bias_tp)
+        if isinstance(proper_bias, LiteralType) and proper_bias.value is False:
+            return NoneType()
+        tensor = _make_torch_tensor(ctx, [_axis_of(out_tp)], layer_dt)
+        if tensor is None:
+            return None
+        if isinstance(proper_bias, LiteralType) and proper_bias.value is True:
+            return tensor
+        return UnionType([tensor, NoneType()])
+    return None
+
+
+def _pool_init(carrier_name: str, ndim: int, *, has_dilation: bool) -> Callable[[FunctionContext], Type | None]:
+    def init(ctx: FunctionContext) -> Type | None:
+        if has_dilation:
+            ret_idx = _named_arg(ctx, "return_indices")
+            if ret_idx is not None:
+                ret_b = _bool_type_arg(ctx, ret_idx, default=False)
+                if not (isinstance(ret_b, LiteralType) and ret_b.value is False):
+                    return None  # return_indices=True returns a 2-tuple; leave to stubs
+        k_tup, ok_k = _ntuple_int_arg(
+            ctx, _named_arg(ctx, "kernel_size", 0), ndim, default=None, layer=carrier_name, label="kernel_size"
+        )
+        s_pair = _named_arg(ctx, "stride", 1)
+        if s_pair is None or _is_none_type(s_pair[0]):
+            s_tup, ok_s = k_tup, True  # PyTorch default: stride == kernel_size
+        else:
+            s_tup, ok_s = _ntuple_int_arg(
+                ctx, s_pair, ndim, default=None, layer=carrier_name, label="stride"
+            )
+        p_tup, ok_p = _ntuple_int_arg(
+            ctx, _named_arg(ctx, "padding", 2), ndim, default=0, layer=carrier_name, label="padding", min_value=0
+        )
+        if has_dilation:
+            d_tup, ok_d = _ntuple_int_arg(
+                ctx, _named_arg(ctx, "dilation", 3), ndim, default=1, layer=carrier_name, label="dilation"
+            )
+        else:
+            int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
+            fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+            d_tup, ok_d = TupleType([LiteralType(1, fallback=int_inst)] * ndim, fallback=fallback), True
+        if not (ok_k and ok_s and ok_p and ok_d):
+            return None
+        ceil_tp = _bool_type_arg(ctx, _named_arg(ctx, "ceil_mode"), default=False)
+        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+        spec_tp: Type = (
+            TupleType([k_tup, s_tup, p_tup, d_tup], fallback=fallback)
+            if (k_tup is not None and s_tup is not None and p_tup is not None and d_tup is not None)
+            else AnyType(TypeOfAny.special_form)
+        )
+        return _torch_carrier(ctx.api, carrier_name, [spec_tp, ceil_tp])
+
+    return init
+
+
+def _pool_call(carrier_name: str, fullname: str, ndim: int) -> Callable[[MethodContext], Type | None]:
+    ranks = (ndim + 1, ndim + 2)
+
+    def call(ctx: MethodContext) -> Type | None:
+        args = _carrier_args(ctx.type, fullname, 2)
+        if args is None:
+            return None
+        spec_tp, ceil_tp = args
+        spec = _unpack_spatial_spec(spec_tp, ndim)
+        proper_ceil = get_proper_type(ceil_tp)
+        ceil_mode = (
+            proper_ceil.value
+            if isinstance(proper_ceil, LiteralType) and isinstance(proper_ceil.value, bool)
+            else None
+        )
+
+        def apply(x_tp: Type) -> Type | None:
+            if not _is_tensor(x_tp):
+                return None
+            parts = _parts_or_unpack(x_tp) or _known_rank_parts(x_tp)
+            if parts is None:
+                return None
+            dims, x_dt = parts
+            if any(isinstance(d, UnpackType) for d in dims):
+                return None
+            if len(dims) not in ranks:
+                ctx.api.fail(
+                    f"{carrier_name} expects {ranks[0]}D or {ranks[1]}D input, got {len(dims)}D "
+                    f"(shape {_dims_str(dims)})",
+                    ctx.context,
+                    code=NUMTY_SHAPE,
+                )
+                return None
+            x_name = _dtype_fullname(x_dt)
+            if x_name is not None and not x_name.startswith(_FLOAT_PREFIX):
+                return None
+            prefix = dims[:-ndim]
+            spatial_in = dims[-ndim:]
+            int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
+            if spec is None or ceil_mode is None:
+                spatial_out: list[int | Type] = [int_inst] * ndim
+            else:
+                ks, ss, ps, ds = spec
+                spatial_out = []
+                for i, (d_in, k, s, p, dil) in enumerate(zip(spatial_in, ks, ss, ps, ds)):
+                    out_d, err = spatial_out_dim(ctx, d_in, k, s, p, dil, ceil_mode=ceil_mode, axis_index=i)
+                    if err is not None:
+                        ctx.api.fail(
+                            f"{carrier_name} spatial axis {i}: {err} (shape {_dims_str(dims)})",
+                            ctx.context,
+                            code=NUMTY_SHAPE,
+                        )
+                        return None
+                    spatial_out.append(out_d if out_d is not None else int_inst)
+            return _make_torch_tensor(ctx, [*prefix, *spatial_out], x_dt)
+
+        return _apply_unary_tensor(ctx, apply)
+
+    return call
+
+
+def _adaptive_avgpool2d_init(ctx: FunctionContext) -> Type | None:
+    pair = _named_arg(ctx, "output_size", 0)
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+    if pair is None:
+        return None
+    tp, expr = pair
+    if isinstance(expr, (TupleExpr, ListExpr)) and len(expr.items) == 2:
+        lookup = getattr(ctx.api, "lookup_type_or_none", None)
+        items: list[Type] = []
+        for i, elt in enumerate(expr.items):
+            elt_tp = (lookup(elt) if lookup is not None else None) or AnyType(TypeOfAny.special_form)
+            if _is_none_type(elt_tp) or getattr(elt, "fullname", None) == "builtins.None":
+                items.append(NoneType())
+            else:
+                d_tp, ok = _dim_type_arg(
+                    ctx, (elt_tp, elt), layer="AdaptiveAvgPool2d", label="output_size", index=i, min_value=1
+                )
+                if not ok:
+                    return None
+                items.append(d_tp)
+        return _torch_carrier(ctx.api, "AdaptiveAvgPool2d", [TupleType(items, fallback=fallback)])
+    proper = get_proper_type(tp)
+    if isinstance(proper, TupleType) and len(proper.items) == 2:
+        items = []
+        for i, item in enumerate(proper.items):
+            if _is_none_type(item):
+                items.append(NoneType())
+            else:
+                d_tp, ok = _dim_type_arg(
+                    ctx, (item, None), layer="AdaptiveAvgPool2d", label="output_size", index=i, min_value=1
+                )
+                if not ok:
+                    return None
+                items.append(d_tp)
+        return _torch_carrier(ctx.api, "AdaptiveAvgPool2d", [TupleType(items, fallback=fallback)])
+    d_tp, ok = _dim_type_arg(ctx, pair, layer="AdaptiveAvgPool2d", label="output_size", index=0, min_value=1)
+    if not ok:
+        return None
+    return _torch_carrier(ctx.api, "AdaptiveAvgPool2d", [TupleType([d_tp, d_tp], fallback=fallback)])
+
+
+def _adaptive_avgpool2d_call(ctx: MethodContext) -> Type | None:
+    args = _carrier_args(ctx.type, TORCH_ADAPTIVE_AVGPOOL2D_FULLNAME, 1)
+    if args is None:
+        return None
+    proper = get_proper_type(args[0])
+    if not isinstance(proper, TupleType) or len(proper.items) != 2:
+        return None
+    out_h_tp, out_w_tp = proper.items
+
+    def apply(x_tp: Type) -> Type | None:
+        if not _is_tensor(x_tp):
+            return None
+        parts = _parts_or_unpack(x_tp) or _known_rank_parts(x_tp)
+        if parts is None:
+            return None
+        dims, x_dt = parts
+        if any(isinstance(d, UnpackType) for d in dims):
+            return None
+        if len(dims) not in (3, 4):
+            ctx.api.fail(
+                f"AdaptiveAvgPool2d expects 3D or 4D input, got {len(dims)}D (shape {_dims_str(dims)})",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+            return None
+        x_name = _dtype_fullname(x_dt)
+        if x_name is not None and not x_name.startswith(_FLOAT_PREFIX):
+            return None
+        h_out: int | Type = dims[-2] if _is_none_type(out_h_tp) else _axis_of(out_h_tp)
+        w_out: int | Type = dims[-1] if _is_none_type(out_w_tp) else _axis_of(out_w_tp)
+        return _make_torch_tensor(ctx, [*dims[:-2], h_out, w_out], x_dt)
+
+    return _apply_unary_tensor(ctx, apply)
+
+
+# ---------------------------------------------------------------------------
+# nn.Sequential (#562)
+# ---------------------------------------------------------------------------
+
+
+def _sequential_init(ctx: FunctionContext) -> Type | None:
+    """`nn.Sequential(l1, l2, ...)` -> `numty.torch.Sequential[T1, T2, ...]`."""
+    # Only positional `*args` modules; OrderedDict form falls back cleanly.
+    if not ctx.arg_types:
+        return _torch_carrier(ctx.api, "Sequential", [])
+    layers: list[Type] = []
+    for group in ctx.arg_types:
+        for tp in group:
+            proper = get_proper_type(tp)
+            if isinstance(proper, Instance) and proper.type.fullname in (
+                "collections.OrderedDict", "builtins.dict", "typing.OrderedDict"
+            ):
+                return None
+            layers.append(proper)
+    return _torch_carrier(ctx.api, "Sequential", layers)
+
+
+def _apply_layer_step(ctx: MethodContext, layer_tp: Type, x_tp: Type) -> Type | None:
+    """Apply one child module type of `nn.Sequential` to tensor `x_tp`."""
+    proper = get_proper_type(layer_tp)
+    if not isinstance(proper, Instance):
+        return None
+    full = proper.type.fullname
+    if full in _SAME_SHAPE_MODULES:
+        if not _is_tensor(x_tp):
+            return None
+        parts = _parts_or_unpack(x_tp) or _known_rank_parts(x_tp)
+        if parts is not None:
+            x_name = _dtype_fullname(parts[1])
+            if x_name is not None and not x_name.startswith(_FLOAT_PREFIX):
+                return None
+        return x_tp
+    caller = _CALLERS.get(full)
+    if caller is None:
+        return None
+    sub_ctx = ctx._replace(type=proper, arg_types=[[x_tp]], args=[[]], callee_arg_names=["input"])
+    return caller(sub_ctx)
+
+
+def _sequential_call(ctx: MethodContext) -> Type | None:
+    proper = get_proper_type(ctx.type)
+    if not isinstance(proper, Instance) or proper.type.fullname != TORCH_SEQUENTIAL_FULLNAME:
+        return None
+    child_layers = list(proper.args)
+
+    def apply(x_tp: Type) -> Type | None:
+        cur: Type = x_tp
+        for layer_tp in child_layers:
+            nxt = _apply_layer_step(ctx, layer_tp, cur)
+            if nxt is None:
+                return None
+            cur = nxt
+        return cur
+
+    return _apply_unary_tensor(ctx, apply)
+
+
+# ---------------------------------------------------------------------------
 # Router
 # ---------------------------------------------------------------------------
 
@@ -782,6 +1318,15 @@ _CONSTRUCTORS: dict[str, Callable[[FunctionContext], Type | None]] = {
     _TORCH_NN_FLATTEN: _flatten_init,
     _TORCH_NN_SOFTMAX: _softmax_init("Softmax"),
     _TORCH_NN_LOGSOFTMAX: _softmax_init("LogSoftmax"),
+    _TORCH_NN_CONV1D: _conv_init("Conv1d", 1),
+    _TORCH_NN_CONV2D: _conv_init("Conv2d", 2),
+    _TORCH_NN_CONV3D: _conv_init("Conv3d", 3),
+    _TORCH_NN_MAXPOOL1D: _pool_init("MaxPool1d", 1, has_dilation=True),
+    _TORCH_NN_MAXPOOL2D: _pool_init("MaxPool2d", 2, has_dilation=True),
+    _TORCH_NN_AVGPOOL1D: _pool_init("AvgPool1d", 1, has_dilation=False),
+    _TORCH_NN_AVGPOOL2D: _pool_init("AvgPool2d", 2, has_dilation=False),
+    _TORCH_NN_ADAPTIVE_AVGPOOL2D: _adaptive_avgpool2d_init,
+    _TORCH_NN_SEQUENTIAL: _sequential_init,
 }
 
 _CALLERS: dict[str, Callable[[MethodContext], Type | None]] = {
@@ -795,6 +1340,15 @@ _CALLERS: dict[str, Callable[[MethodContext], Type | None]] = {
     TORCH_FLATTEN_FULLNAME: _flatten_call,
     TORCH_SOFTMAX_FULLNAME: _softmax_call("Softmax", TORCH_SOFTMAX_FULLNAME),
     TORCH_LOGSOFTMAX_FULLNAME: _softmax_call("LogSoftmax", TORCH_LOGSOFTMAX_FULLNAME),
+    TORCH_CONV1D_FULLNAME: _conv_call("Conv1d", TORCH_CONV1D_FULLNAME, 1),
+    TORCH_CONV2D_FULLNAME: _conv_call("Conv2d", TORCH_CONV2D_FULLNAME, 2),
+    TORCH_CONV3D_FULLNAME: _conv_call("Conv3d", TORCH_CONV3D_FULLNAME, 3),
+    TORCH_MAXPOOL1D_FULLNAME: _pool_call("MaxPool1d", TORCH_MAXPOOL1D_FULLNAME, 1),
+    TORCH_MAXPOOL2D_FULLNAME: _pool_call("MaxPool2d", TORCH_MAXPOOL2D_FULLNAME, 2),
+    TORCH_AVGPOOL1D_FULLNAME: _pool_call("AvgPool1d", TORCH_AVGPOOL1D_FULLNAME, 1),
+    TORCH_AVGPOOL2D_FULLNAME: _pool_call("AvgPool2d", TORCH_AVGPOOL2D_FULLNAME, 2),
+    TORCH_ADAPTIVE_AVGPOOL2D_FULLNAME: _adaptive_avgpool2d_call,
+    TORCH_SEQUENTIAL_FULLNAME: _sequential_call,
 }
 
 _WEIGHT_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
@@ -813,6 +1367,13 @@ _WEIGHT_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
     _TORCH_NN_NORMBASE: _normbase_param,
     _TORCH_NN_GROUPNORM: _groupnorm_param,
     TORCH_GROUPNORM_FULLNAME: _groupnorm_param,
+    _TORCH_NN_CONV1D: _conv_weight,
+    TORCH_CONV1D_FULLNAME: _conv_weight,
+    _TORCH_NN_CONV2D: _conv_weight,
+    TORCH_CONV2D_FULLNAME: _conv_weight,
+    _TORCH_NN_CONV3D: _conv_weight,
+    TORCH_CONV3D_FULLNAME: _conv_weight,
+    _TORCH_NN_CONVND: _conv_weight,
 }
 
 _BIAS_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
@@ -829,6 +1390,13 @@ _BIAS_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
     _TORCH_NN_NORMBASE: _normbase_param,
     _TORCH_NN_GROUPNORM: _groupnorm_param,
     TORCH_GROUPNORM_FULLNAME: _groupnorm_param,
+    _TORCH_NN_CONV1D: _conv_bias,
+    TORCH_CONV1D_FULLNAME: _conv_bias,
+    _TORCH_NN_CONV2D: _conv_bias,
+    TORCH_CONV2D_FULLNAME: _conv_bias,
+    _TORCH_NN_CONV3D: _conv_bias,
+    TORCH_CONV3D_FULLNAME: _conv_bias,
+    _TORCH_NN_CONVND: _conv_bias,
 }
 
 

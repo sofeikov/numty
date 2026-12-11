@@ -37,12 +37,14 @@ from ._dialects import (
 from ._ir import VALID_DTYPES, join_dtype_heads
 from ._layers import (
     ChannelNormLayer,
+    ConvSameSpatialLayer,
     EmbeddingLayer,
     FlattenLayer,
     LayerNormLayer,
     LayerSpec,
     LinearLayer,
     SameShapeLayer,
+    SequentialLayer,
     SoftmaxLayer,
 )
 
@@ -1176,8 +1178,103 @@ def lower_function(
             return True
         return False
 
+    def lower_layer_spec(layer: LayerSpec, arg_ref: Ref | tuple[Any, ...]) -> Ref | tuple[Any, ...] | None:
+        if isinstance(layer, SequentialLayer):
+            cur: Ref | tuple[Any, ...] = arg_ref
+            for child in layer.layers:
+                nxt = lower_layer_spec(child, cur)
+                if nxt is None:
+                    return None
+                cur = nxt
+            return cur
+        if isinstance(layer, SameShapeLayer):
+            return add_step(Step("like", arg_ref), dtype_of(arg_ref) or "F32")
+        if isinstance(layer, LinearLayer):
+            if layer.in_features is None or layer.out_features is None:
+                return None
+            cur_ref: Ref | tuple[Any, ...] = arg_ref
+            seen_steps: set[int] = set()
+            while isinstance(cur_ref, Ref) and isinstance(cur_ref.to, int) and cur_ref.to not in seen_steps:
+                seen_steps.add(cur_ref.to)
+                st = steps[cur_ref.to] if 0 <= cur_ref.to < len(steps) else None
+                if st is not None and st.rule in (
+                    "like", "reshape", "ravel", "transpose", "swapaxes", "moveaxis", "squeeze", "expand_dims"
+                ) and st.args and isinstance(st.args[0], Ref):
+                    cur_ref = st.args[0]
+                else:
+                    break
+            if isinstance(cur_ref, Ref) and isinstance(cur_ref.to, str) and param_dtypes.get(cur_ref.to) is None:
+                param_dtypes[cur_ref.to] = layer.dtype
+                ref_dtypes[cur_ref.to] = layer.dtype
+            return add_step(Step("matmul", arg_ref, (layer.in_features, layer.out_features)), layer.dtype)
+        if isinstance(layer, EmbeddingLayer):
+            if layer.embedding_dim is None:
+                return None
+            if (
+                isinstance(arg_ref, Ref)
+                and isinstance(arg_ref.to, str)
+                and param_dtypes.get(arg_ref.to) is None
+            ):
+                param_dtypes[arg_ref.to] = "I64"
+                ref_dtypes[arg_ref.to] = "I64"
+            expanded = add_step(Step("expand_dims", arg_ref, -1), layer.dtype)
+            return add_step(Step("matmul", expanded, (1, layer.embedding_dim)), layer.dtype)
+        if isinstance(layer, LayerNormLayer):
+            dt = dtype_of(arg_ref) or layer.dtype
+            if (
+                isinstance(arg_ref, Ref)
+                and isinstance(arg_ref.to, str)
+                and param_dtypes.get(arg_ref.to) is None
+            ):
+                param_dtypes[arg_ref.to] = layer.dtype
+                ref_dtypes[arg_ref.to] = layer.dtype
+            if layer.normalized_shape and len(layer.normalized_shape) == 1:
+                d = layer.normalized_shape[0]
+                add_step(Step("matmul", arg_ref, (d, d)), dt)
+            return add_step(Step("like", arg_ref), dt)
+        if isinstance(layer, ChannelNormLayer):
+            dt = dtype_of(arg_ref) or layer.dtype
+            if (
+                isinstance(arg_ref, Ref)
+                and isinstance(arg_ref.to, str)
+                and param_dtypes.get(arg_ref.to) is None
+            ):
+                param_dtypes[arg_ref.to] = layer.dtype
+                ref_dtypes[arg_ref.to] = layer.dtype
+            if layer.num_channels is not None:
+                c = layer.num_channels
+                swapped = add_step(Step("swapaxes", arg_ref, 1, -1), dt)
+                add_step(Step("matmul", swapped, (c, c)), dt)
+            return add_step(Step("like", arg_ref), dt)
+        if isinstance(layer, ConvSameSpatialLayer):
+            if layer.in_channels is None or layer.out_channels is None:
+                return None
+            dt = dtype_of(arg_ref) or layer.dtype
+            if (
+                isinstance(arg_ref, Ref)
+                and isinstance(arg_ref.to, str)
+                and param_dtypes.get(arg_ref.to) is None
+            ):
+                param_dtypes[arg_ref.to] = layer.dtype
+                ref_dtypes[arg_ref.to] = layer.dtype
+            swapped = add_step(Step("swapaxes", arg_ref, 1, -1), dt)
+            projected = add_step(Step("matmul", swapped, (layer.in_channels, layer.out_channels)), dt)
+            return add_step(Step("swapaxes", projected, 1, -1), dt)
+        if isinstance(layer, FlattenLayer):
+            if layer.start_dim is None or layer.end_dim is None:
+                return None
+            s_node: ast.expr = ast.Constant(value=layer.start_dim)
+            e_node: ast.expr = ast.Constant(value=layer.end_dim)
+            return lower_flatten(arg_ref, [s_node, e_node], [], dtype_of(arg_ref))
+        if isinstance(layer, SoftmaxLayer):
+            dt = dtype_of(arg_ref) or "F32"
+            if layer.dim is not None:
+                return add_step(Step("cumulative", arg_ref, axis=layer.dim), dt)
+            return add_step(Step("like", arg_ref), dt)
+        return None
+
     def lower_call(call: ast.Call) -> Ref | tuple[Any, ...] | None:
-        # 0. Stateful `self.<layer>(x)` / `self.<layer>.forward(x)` calls (#559).
+        # 0. Stateful `self.<layer>(x)` / `self.<layer>.forward(x)` calls (#559, #561, #562).
         if is_method and known_layers and isinstance(call.func, ast.Attribute):
             layer_attr: str | None = None
             if isinstance(call.func.value, ast.Name) and call.func.value.id == "self":
@@ -1190,85 +1287,13 @@ def lower_function(
             ):
                 layer_attr = call.func.value.attr
             if layer_attr is not None and layer_attr in known_layers:
-                layer = known_layers[layer_attr]
                 arg_node = call.args[0] if call.args else _kwarg(call, "input")
                 if arg_node is None:
                     return None
                 arg_ref = lower_expr(arg_node)
                 if arg_ref is None:
                     return None
-                if isinstance(layer, SameShapeLayer):
-                    return add_step(Step("like", arg_ref), dtype_of(arg_ref) or "F32")
-                if isinstance(layer, LinearLayer):
-                    if layer.in_features is None or layer.out_features is None:
-                        return None
-                    # Propagate the layer's weight dtype back to the originating input param if unobserved.
-                    cur: Ref | tuple[Any, ...] = arg_ref
-                    seen_steps: set[int] = set()
-                    while isinstance(cur, Ref) and isinstance(cur.to, int) and cur.to not in seen_steps:
-                        seen_steps.add(cur.to)
-                        st = steps[cur.to] if 0 <= cur.to < len(steps) else None
-                        if st is not None and st.rule in (
-                            "like", "reshape", "ravel", "transpose", "swapaxes", "moveaxis", "squeeze", "expand_dims"
-                        ) and st.args and isinstance(st.args[0], Ref):
-                            cur = st.args[0]
-                        else:
-                            break
-                    if isinstance(cur, Ref) and isinstance(cur.to, str) and param_dtypes.get(cur.to) is None:
-                        param_dtypes[cur.to] = layer.dtype
-                        ref_dtypes[cur.to] = layer.dtype
-                    return add_step(Step("matmul", arg_ref, (layer.in_features, layer.out_features)), layer.dtype)
-                if isinstance(layer, EmbeddingLayer):
-                    if layer.embedding_dim is None:
-                        return None
-                    if (
-                        isinstance(arg_ref, Ref)
-                        and isinstance(arg_ref.to, str)
-                        and param_dtypes.get(arg_ref.to) is None
-                    ):
-                        param_dtypes[arg_ref.to] = "I64"
-                        ref_dtypes[arg_ref.to] = "I64"
-                    expanded = add_step(Step("expand_dims", arg_ref, -1), layer.dtype)
-                    return add_step(Step("matmul", expanded, (1, layer.embedding_dim)), layer.dtype)
-                if isinstance(layer, LayerNormLayer):
-                    dt = dtype_of(arg_ref) or layer.dtype
-                    if (
-                        isinstance(arg_ref, Ref)
-                        and isinstance(arg_ref.to, str)
-                        and param_dtypes.get(arg_ref.to) is None
-                    ):
-                        param_dtypes[arg_ref.to] = layer.dtype
-                        ref_dtypes[arg_ref.to] = layer.dtype
-                    if layer.normalized_shape and len(layer.normalized_shape) == 1:
-                        d = layer.normalized_shape[0]
-                        add_step(Step("matmul", arg_ref, (d, d)), dt)
-                    return add_step(Step("like", arg_ref), dt)
-                if isinstance(layer, ChannelNormLayer):
-                    dt = dtype_of(arg_ref) or layer.dtype
-                    if (
-                        isinstance(arg_ref, Ref)
-                        and isinstance(arg_ref.to, str)
-                        and param_dtypes.get(arg_ref.to) is None
-                    ):
-                        param_dtypes[arg_ref.to] = layer.dtype
-                        ref_dtypes[arg_ref.to] = layer.dtype
-                    if layer.num_channels is not None:
-                        c = layer.num_channels
-                        swapped = add_step(Step("swapaxes", arg_ref, 1, -1), dt)
-                        add_step(Step("matmul", swapped, (c, c)), dt)
-                    return add_step(Step("like", arg_ref), dt)
-                if isinstance(layer, FlattenLayer):
-                    if layer.start_dim is None or layer.end_dim is None:
-                        return None
-                    s_node: ast.expr = ast.Constant(value=layer.start_dim)
-                    e_node: ast.expr = ast.Constant(value=layer.end_dim)
-                    return lower_flatten(arg_ref, [s_node, e_node], [], dtype_of(arg_ref))
-                if isinstance(layer, SoftmaxLayer):
-                    dt = dtype_of(arg_ref) or "F32"
-                    if layer.dim is not None:
-                        return add_step(Step("cumulative", arg_ref, axis=layer.dim), dt)
-                    return add_step(Step("like", arg_ref), dt)
-                return None
+                return lower_layer_spec(known_layers[layer_attr], arg_ref)
 
         # 1. Method calls on a tracked array/tensor: `a.reshape(...)`, `a.view(...)`, `a.sum(dim=1)`, ...
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):

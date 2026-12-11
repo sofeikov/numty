@@ -615,3 +615,45 @@ class FlatHead(nn.Module):
     assert fh.params["x"].format() == 'F32["b 3 h w"]'
     assert fh.returns is not None and fh.returns.format() == 'F32["b 5"]'
     assert any("48" in g for g in fh.guard_notes) or any("16" in g for g in fh.guard_notes), fh.guard_notes
+
+
+def test_infer_sequential_and_same_conv_block() -> None:
+    src = """\
+import torch
+from torch import nn
+
+
+class SeqMLP(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(784, 128),
+            nn.ReLU(),
+            nn.Linear(128, 10),
+        )
+
+    def forward(self, x):
+        b, d = x.shape
+        return self.net(x)
+
+
+class ConvBlock(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = nn.Sequential(
+            nn.Conv2d(3, 16, 3, padding=1),
+            nn.BatchNorm2d(16),
+            nn.ReLU(),
+        )
+
+    def forward(self, x):
+        b, c, h, w = x.shape
+        return self.stem(x)
+"""
+    res = infer_source(src)
+    mlp = next(f for f in res.functions if f.qualname == "SeqMLP.forward")
+    assert mlp.params["x"].format() == 'F32["b 784"]'
+    assert mlp.returns is not None and mlp.returns.format() == 'F32["b 10"]'
+    cb = next(f for f in res.functions if f.qualname == "ConvBlock.forward")
+    assert cb.params["x"].format() == 'F32["b 3 h w"]'
+    assert cb.returns is not None and cb.returns.format() == 'F32["b 16 h w"]'
