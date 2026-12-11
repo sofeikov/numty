@@ -117,7 +117,7 @@ model.py:21: error: Argument 1 to "forward" of "Classifier" has incompatible typ
 model.py:21: note: "forward" of "Classifier" declares parameter "images" with shape (batch, 28, 28); the argument has shape (64, 3, 28, 28) (rank 4, not 3)
 ```
 
-The declared return type is what carries the shape out of the module. `nn.Linear` holds its sizes in its constructor, which numty does not read, so `self.out(...)` is a tensor of unknown shape, and the body of `forward` is not held to `F32["batch 10"]`. The activation modules (`nn.ReLU`, `nn.GELU`, `nn.Sigmoid`, `nn.Dropout`, ...) return the shape and dtype they were given.
+`Classifier` holds `nn.Linear(784, 128)` and `nn.Linear(128, 10)`, which numty tracks through generic carriers (`numty.torch.Linear`), so `self.hidden(flat)` is `(batch, 128)`, `self.out(...)` is `(batch, 10)`, a mistyped hidden size like `nn.Linear(64, 10)` fails statically, and `forward`'s body is checked against its declared return type. The activation modules (`nn.ReLU`, `nn.GELU`, `nn.Sigmoid`, `nn.Dropout`, ...) preserve input shape and dtype. See [Stateful layers and models](layers.md) for the full list including `nn.Conv2d`, `nn.Embedding`, `nn.LayerNorm`, `nn.BatchNorm*`, `nn.Sequential`, and `nn.Parameter`.
 
 To infer `numty.torch` heads automatically on an existing PyTorch codebase (including `nn.Module.forward` and `--refine` on bare `torch.Tensor`), see [Inferring annotations](infer.md) and [Inferring a whole repo](../examples/infer-repo.md).
 
@@ -161,16 +161,14 @@ Each name below is solved by the hook of the NumPy function of the same meaning,
 - **Casts and copies:** `x.float()`, `double`, `half`, `long`, `int`, `short`, `char`, `byte`, `bool`, `cfloat`, `cdouble`, `to(dtype)`, `type_as`; `clone`, `detach`, `contiguous`, `cpu`, `cuda`, `masked_fill`, `nan_to_num` keep the shape and dtype; `x.numpy()` is an `ndarray` of the same shape and dtype.
 - **Attributes:** `shape`, `size()`, `size(i)`, `dim()`, `ndim`, `numel()`, `T`, `mT`.
 - **`torch.nn.functional`:** `relu`, `relu6`, `elu`, `selu`, `celu`, `gelu`, `silu`, `mish`, `leaky_relu`, `rrelu`, `hardtanh`, `hardswish`, `hardsigmoid`, `hardshrink`, `softshrink`, `tanhshrink`, `threshold`, `softplus`, `softsign`, `logsigmoid`, `sigmoid`, `softmax`, `log_softmax`, `softmin`, `dropout`, `alpha_dropout` return a float tensor with the shape and dtype it had; `one_hot(x, num_classes)` adds a last axis.
-- **`torch.nn` modules:** `ReLU`, `ReLU6`, `ELU`, `SELU`, `CELU`, `GELU`, `SiLU`, `Mish`, `LeakyReLU`, `RReLU`, `Hardtanh`, `Hardswish`, `Hardsigmoid`, `Hardshrink`, `Softshrink`, `Tanhshrink`, `Threshold`, `Softplus`, `Softsign`, `LogSigmoid`, `Sigmoid`, `Tanh`, `Dropout`, `AlphaDropout`, `Identity`, called on a float tensor; and your own `nn.Module`, through its `forward`.
+- **`torch.nn` modules:** `Linear`, `Embedding`, `LayerNorm`, `BatchNorm1d`/`2d`/`3d`, `GroupNorm`, `Conv1d`/`2d`/`3d`, `MaxPool1d`/`2d`, `AvgPool1d`/`2d`, `AdaptiveAvgPool2d`, `Flatten`, `Softmax`, `LogSoftmax`, `Sequential`, `Parameter`, plus the activation and dropout modules (`ReLU`, `GELU`, `SiLU`, `Sigmoid`, `Tanh`, `Dropout`, `Identity`, ...); and your own `nn.Module`, through its `forward`. See [Stateful layers and models](layers.md).
 
 ## What stays unknown
 
 Anything not listed returns `numty.torch.Tensor[Any, Any]` or the type of torch's stubs, and nothing is reported about it:
 
-- Layers with parameters: `nn.Linear`, `nn.Conv2d`, `nn.Embedding`, the normalisation layers, `nn.Sequential`. Their output shape depends on the arguments of the constructor, which numty does not read. Declare the shape on the `forward` that calls them.
-- `nn.Softmax(dim=1)` and the other modules whose `dim` is given at construction. The functions (`F.softmax(x, dim=1)`, `x.softmax(dim=1)`) are solved.
+- Layers not yet modeled with carriers: `nn.MultiheadAttention`, `nn.RNN`/`LSTM`/`GRU`, `nn.ConvTranspose*`, and dynamic `nn.ModuleList` loops. Their outputs stay `numty.torch.Tensor[Any, Any]`; declare the shape on `forward` where needed.
 - `torch.linalg`, `torch.fft`, `F.conv2d`, `F.linear`, the losses (`F.cross_entropy`, `nn.MSELoss`), `torch.split`, `chunk`, `median`, `mode`, `kthvalue`, `cummax`, `cummin`.
-- `nn.Parameter`: the stubs' own class, with no shape.
 - In-place reshapes (`x.squeeze_()`, `x.unsqueeze_(0)`, `x.t_()`, `x.resize_(...)`): the result is unknown, and the variable keeps the type it had before the call.
 - A product (`@`, `matmul`, `einsum`, `tensordot`) of tensors of two dtypes, which torch refuses, and `argmax` of a bool or complex tensor: no type and no report.
 - `torch.set_default_dtype` is not read: a float made with no dtype is float32.
