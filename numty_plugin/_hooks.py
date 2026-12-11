@@ -112,6 +112,7 @@ from ._aliases import held_call_hook, holds_numpy_function, masked_attribute_hoo
 from ._aliases import masked_function_hook, masked_method_hook
 from ._table import _NUMPY_FUNCTION_HOOKS
 from ._export import wrap_infer_export
+from ._require import reveal_guard_hook
 from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
@@ -1056,6 +1057,8 @@ class NumtyPlugin(Plugin):
         # numty.matmul wrapper below stays as a convenience alias.
         if fullname == "numty.matmul":
             return matmul_hook
+        if fullname == "numty.reveal_guard":
+            return reveal_guard_hook
         # Exact canonical names only (see _numpy_function_hooks): a name
         # tail would also catch np.ma / np.emath / numpy.matlib twins.
         hook = _NUMPY_FUNCTION_HOOKS.get(fullname)

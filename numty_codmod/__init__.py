@@ -1,8 +1,8 @@
 """numty_codmod: opt-in pre-pass rewrites the solver understands better.
 
-Two transforms, each behind its own flag (both default off). Pure
-syntax, no type info needed. Every rewrite is value-identical on the
-matched shape; the exact safety condition lives on each transform.
+Three transforms, each behind its own flag (all default off). Every rewrite
+is spliced into the original text so comments, blank lines and formatting stay
+byte-identical, and with no flags the file comes back unchanged.
 
 --self-ops: `x + x` (same Name both sides, arithmetic dunders) becomes
     `np.<ufunc>(x, x)`. Method hooks see union receivers per member and
@@ -807,8 +807,100 @@ def _unpack_display_edits(tree: ast.Module, source: Source) -> list[Edit]:
     return edits
 
 
+def _guard_edits(
+    tree: ast.Module, source: Source, *, no_copy: bool = False
+) -> tuple[list[Edit], list[str]]:
+    """Insert ``if not (...): raise ValueError(...)`` guards at the top of functions.
+
+    Uses ``numty_infer._guards.guards_for_module`` (backed by
+    ``shaperules.requires``) to compute the exact precondition for each
+    annotated function. Emits plain Python referencing only parameter
+    ``.shape[i]`` attributes (zero runtime dependency on ``numty``, runs
+    under ``python -O``). Always-true guards need no edit; incomplete or
+    unsatisfiable guards are left alone and reported as warnings.
+    """
+    from numty_infer._guards import guards_for_module
+
+    edits: list[Edit] = []
+    warnings: list[str] = []
+    nl = source.newline()
+    label = "guards (no_copy)" if no_copy else "guards"
+
+    for fn, fg in guards_for_module(tree, no_copy=no_copy):
+        if fg.unsupported_no_copy:
+            warnings.append(
+                f"line {fg.lineno}: {label} skipped for {fg.qualname}: "
+                f"no_copy is only supported for NumPy (got {fg.library})"
+            )
+            continue
+        if not fg.complete:
+            why = "; ".join(fg.incomplete_reasons) if fg.incomplete_reasons else "open path"
+            warnings.append(
+                f"line {fg.lineno}: {label} skipped for {fg.qualname}: incomplete ({why})"
+            )
+            continue
+        if fg.is_trivial:
+            continue
+        if fg.is_unsatisfiable:
+            warnings.append(
+                f"line {fg.lineno}: {label} skipped for {fg.qualname}: "
+                "guard is unsatisfiable (always False)"
+            )
+            continue
+        rt_expr, missing = fg.runtime_expr()
+        if rt_expr is None:
+            warnings.append(
+                f"line {fg.lineno}: {label} skipped for {fg.qualname}: "
+                f"dim(s) {', '.join(missing)} not directly bound to a parameter axis"
+            )
+            continue
+        if not fn.body:
+            continue
+        first = fn.body[0]
+        if first.lineno == fn.lineno:
+            warnings.append(
+                f"line {fg.lineno}: {label} skipped for {fg.qualname}: "
+                "single-line function body"
+            )
+            continue
+        has_docstring = (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        )
+        if has_docstring:
+            if len(fn.body) < 2:
+                continue
+            target_stmt = fn.body[1]
+            insert_at = source.starts[first.end_lineno or first.lineno]
+        else:
+            target_stmt = first
+            insert_at = source.starts[target_stmt.lineno - 1]
+        line_text = source.lines[target_stmt.lineno - 1]
+        indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
+        step_indent = "\t" if "\t" in indent else "    "
+        msg = (
+            f"shape guard (no_copy) failed: {fg.guard_str}"
+            if no_copy
+            else f"shape guard failed: {fg.guard_str}"
+        )
+        snippet = (
+            f"{indent}if not ({rt_expr}):{nl}"
+            f"{indent}{step_indent}raise ValueError({msg!r}){nl}"
+        )
+        edits.append((insert_at, insert_at, snippet))
+        warnings.append(f"line {fg.lineno}: {label} inserted for {fg.qualname}: {fg.guard_str}")
+
+    return edits, warnings
+
+
 def codemod_source(
-    src: str, *, self_ops: bool = False, unpack_displays: bool = False
+    src: str,
+    *,
+    self_ops: bool = False,
+    unpack_displays: bool = False,
+    guards: bool = False,
+    no_copy: bool = False,
 ) -> tuple[str, list[str]]:
     """Apply the enabled rewrites; return (out, warnings).
 
@@ -832,6 +924,11 @@ def codemod_source(
     if unpack_displays:
         tree = ast.parse(out)
         out = splice(out, _unpack_display_edits(tree, Source(out)))
+    if guards or no_copy:
+        tree = ast.parse(out)
+        edits, guard_warnings = _guard_edits(tree, Source(out), no_copy=no_copy)
+        warnings.extend(guard_warnings)
+        out = splice(out, edits)
     return out, warnings
 
 
@@ -856,6 +953,19 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="normalize `a, b = (x for x in (p, q))` and friends to the display",
     )
+    parser.add_argument(
+        "--guards",
+        action="store_true",
+        help="insert `if not (...): raise ValueError(...)` at the top of each"
+        " function whose calls need a size guard (runs under `python -O`,"
+        " imports nothing from numty)",
+    )
+    parser.add_argument(
+        "--no-copy",
+        action="store_true",
+        help="with --guards (or implies --guards), also hold every reshape and"
+        " ravel to a view (NumPy only)",
+    )
     parser.add_argument("src", help="Python file to rewrite")
     parser.add_argument(
         "dst", nargs="?", help="where to write the result (default: stdout)"
@@ -865,7 +975,11 @@ def main(argv: list[str]) -> int:
         parser,
         args,
         lambda src: codemod_source(
-            src, self_ops=args.self_ops, unpack_displays=args.unpack_displays
+            src,
+            self_ops=args.self_ops,
+            unpack_displays=args.unpack_displays,
+            guards=args.guards,
+            no_copy=args.no_copy,
         ),
     )
 

@@ -572,6 +572,7 @@ _LAYERS = (
     "_frames",
     "_table",
     "_export",
+    "_require",
     "_jax",
     "_torch",
     "_hooks",

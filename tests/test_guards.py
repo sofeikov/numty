@@ -1,0 +1,773 @@
+"""Tests and NumPy runtime fixtures for function size guards (issue #551).
+
+Every fixture pins:
+1. the exact guard computed by ``guard_for_source`` (and ``reveal_guard`` under mypy);
+2. live NumPy execution of the original function at sizes where the guard holds
+   (succeeds — and shares memory under ``no_copy``) and where it fails (raises
+   or copies);
+3. the ``numty_codmod --guards`` (and ``--no-copy``) output: plain Python with
+   zero ``numty`` imports, idempotent, raising ``ValueError`` at every failing
+   size even under ``python -O``, and matching the original at every passing size.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from numty import reveal_guard
+from numty_codmod import codemod_source
+from numty_infer._guards import guard_for_source
+
+ROOT = Path(__file__).resolve().parent.parent
+_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
+CACHE = ROOT / (".mypy-guards-cache" if not _WORKER else f".mypy-guards-cache-{_WORKER}")
+
+HAS_JAX = importlib.util.find_spec("jax") is not None
+HAS_TORCH = importlib.util.find_spec("torch") is not None
+
+
+def _run_mypy(tmp_path: Path, code: str, *, disable_names: bool = False) -> subprocess.CompletedProcess[str]:
+    target = tmp_path / "case.py"
+    target.write_text(code, encoding="utf-8")
+    cfg = tmp_path / "mypy.ini"
+    lines = ["[mypy]", "plugins = numty_plugin", "allow_redefinition = True"]
+    if disable_names:
+        lines.append("disable_error_code = numty-names")
+    cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            "--config-file",
+            str(cfg),
+            "--cache-dir",
+            str(CACHE),
+            "--no-error-summary",
+            str(target),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(ROOT),
+    )
+
+
+def _strip_numty_imports(src: str) -> str:
+    """Prove the codemod's guarded function runs with zero ``numty`` imports."""
+    kept = [
+        line
+        for line in src.splitlines()
+        if not line.lstrip().startswith(("from numty", "import numty"))
+    ]
+    return "from __future__ import annotations\n" + "\n".join(kept) + "\n"
+
+
+def _exec_func(src: str, func_name: str) -> Any:
+    ns: dict[str, Any] = {}
+    exec(compile(src, "<fixture>", "exec"), ns)
+    return ns[func_name]
+
+
+@dataclass(frozen=True)
+class GuardFixture:
+    name: str
+    src: str
+    func_name: str
+    expected_guard: str
+    pass_shapes: tuple[tuple[tuple[int, ...], ...], ...]
+    fail_shapes: tuple[tuple[tuple[int, ...], ...], ...]
+    no_copy: bool = False
+
+
+NUMPY_FIXTURES: tuple[GuardFixture, ...] = (
+    GuardFixture(
+        name="reshape_and_matmul",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def split_project(x: F64["a b"], y: F64["c d"]):
+    r = x.reshape(x.shape[0], 4, -1)
+    return r @ y
+""",
+        func_name="split_project",
+        expected_guard="a >= 1 and b % 4 == 0 and b//4 == c",
+        pass_shapes=(
+            ((2, 8), (2, 3)),
+            ((1, 4), (1, 5)),
+            ((3, 0), (0, 2)),
+        ),
+        fail_shapes=(
+            ((0, 8), (2, 3)),   # a == 0: -1 cannot be inferred
+            ((2, 6), (1, 3)),   # b % 4 != 0
+            ((2, 8), (3, 3)),   # b//4 != c
+        ),
+    ),
+    GuardFixture(
+        name="div_eq_and_min",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def reduce_pairs(x: F64["a b"], y: F64["c d"]):
+    m = np.min(x, axis=0)
+    r = x.reshape(-1, 4, x.shape[1])
+    s = x.reshape(x.shape[0], 2, -1)
+    return s @ y + m[0] + np.sum(r, axis=(0, 1))[0]
+""",
+        func_name="reduce_pairs",
+        expected_guard="a >= 1 and b >= 1 and a % 4 == 0 and b % 2 == 0 and b//2 == c",
+        pass_shapes=(
+            ((4, 6), (3, 2)),
+            ((8, 2), (1, 5)),
+        ),
+        fail_shapes=(
+            ((0, 6), (3, 2)),   # min on empty axis
+            ((4, 0), (0, 2)),   # m[0] on empty b
+            ((5, 6), (3, 2)),   # a % 4 != 0
+            ((4, 3), (1, 2)),   # b % 2 != 0
+            ((4, 6), (4, 2)),   # b//2 != c
+        ),
+    ),
+    GuardFixture(
+        name="min_nonempty",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def col_min(x: F64["a b"]):
+    return np.min(x, axis=0)
+""",
+        func_name="col_min",
+        expected_guard="a >= 1",
+        pass_shapes=(
+            ((1, 3),),
+            ((5, 0),),
+        ),
+        fail_shapes=(
+            ((0, 3),),
+        ),
+    ),
+    GuardFixture(
+        name="diff_then_index",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def first_delta(x: F64["n"]):
+    d = np.diff(x)
+    return d[0]
+""",
+        func_name="first_delta",
+        expected_guard="n >= 2",
+        pass_shapes=(
+            ((2,),),
+            ((10,),),
+        ),
+        fail_shapes=(
+            ((0,),),
+            ((1,),),
+        ),
+    ),
+    GuardFixture(
+        name="concatenate_axis1",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def join_cols(x: F64["a b"], y: F64["c d"]):
+    return np.concatenate([x, y], axis=1)
+""",
+        func_name="join_cols",
+        expected_guard="a == c",
+        pass_shapes=(
+            ((3, 2), (3, 5)),
+            ((0, 1), (0, 4)),
+        ),
+        fail_shapes=(
+            ((3, 2), (4, 5)),
+        ),
+    ),
+    GuardFixture(
+        name="clip_broadcast",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def clip_rows(x: F64["a b"], lo: F64["c"]):
+    return np.clip(x, lo, None)
+""",
+        func_name="clip_rows",
+        expected_guard="c == 1 or c == b or b == 1",
+        pass_shapes=(
+            ((2, 4), (4,)),
+            ((2, 4), (1,)),
+            ((2, 1), (5,)),
+        ),
+        fail_shapes=(
+            ((2, 4), (3,)),
+        ),
+    ),
+    GuardFixture(
+        name="partition_kth",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def top3(x: F64["a b"]):
+    return np.partition(x, 2, axis=1)
+""",
+        func_name="top3",
+        expected_guard="b >= 3 or a == 0 or b == 0",
+        pass_shapes=(
+            ((2, 3),),
+            ((0, 1),),
+            ((2, 0),),
+        ),
+        fail_shapes=(
+            ((2, 1),),
+            ((2, 2),),
+        ),
+    ),
+    GuardFixture(
+        name="if_branch_conditional_guard",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def maybe_split(x: F64["a b"]):
+    if x.shape[0] >= 2:
+        return x.reshape(x.shape[0], 4, -1)
+    return x
+""",
+        func_name="maybe_split",
+        expected_guard="a <= 1 or b % 4 == 0",
+        pass_shapes=(
+            ((0, 3),),
+            ((1, 5),),
+            ((2, 8),),
+            ((3, 0),),
+        ),
+        fail_shapes=(
+            ((2, 5),),
+            ((4, 6),),
+        ),
+    ),
+    GuardFixture(
+        name="no_copy_transpose_reshape",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def flat_view(x: F64["a b"]):
+    return x.T.reshape(-1)
+""",
+        func_name="flat_view",
+        expected_guard="b == 0 or a == 0 or b == 1 or (b >= 2 and a == 1)",
+        pass_shapes=(
+            ((0, 3),),
+            ((3, 0),),
+            ((4, 1),),
+            ((1, 4),),
+            ((1, 1),),
+        ),
+        fail_shapes=(
+            ((2, 3),),
+            ((4, 2),),
+        ),
+        no_copy=True,
+    ),
+    GuardFixture(
+        name="no_copy_transpose_ravel",
+        src="""\
+import numpy as np
+from numty import F64
+
+
+def ravel_view(x: F64["a b"]):
+    return x.T.ravel()
+""",
+        func_name="ravel_view",
+        expected_guard="b == 0 or a == 0 or a == 1 or b == 1",
+        pass_shapes=(
+            ((0, 4),),
+            ((1, 5),),
+            ((5, 1),),
+        ),
+        fail_shapes=(
+            ((2, 2),),
+            ((3, 4),),
+        ),
+        no_copy=True,
+    ),
+)
+
+
+@pytest.mark.parametrize("fx", NUMPY_FIXTURES, ids=lambda f: f.name)
+def test_fixture_guard_and_numpy_oracle(fx: GuardFixture) -> None:
+    fg = guard_for_source(fx.src, fx.func_name, no_copy=fx.no_copy)
+    assert fg is not None
+    assert fg.complete is True, fg.incomplete_reasons
+    assert fg.guard_str == fx.expected_guard
+
+    orig_fn = _exec_func(_strip_numty_imports(fx.src), fx.func_name)
+
+    # 1. Original function in live NumPy: passing shapes succeed (and stay a view under no_copy).
+    for shapes in fx.pass_shapes:
+        arrs = [np.zeros(s, dtype=np.float64) for s in shapes]
+        out = orig_fn(*arrs)
+        if fx.no_copy and arrs[0].size > 0:
+            assert np.shares_memory(out, arrs[0]), f"expected view at shapes={shapes}"
+
+    # 2. Original function in live NumPy: failing shapes raise or copy (under no_copy).
+    for shapes in fx.fail_shapes:
+        arrs = [np.zeros(s, dtype=np.float64) for s in shapes]
+        if fx.no_copy:
+            out = orig_fn(*arrs)
+            assert not np.shares_memory(out, arrs[0]), f"expected copy at shapes={shapes}"
+        else:
+            with pytest.raises((ValueError, IndexError)):
+                orig_fn(*arrs)
+
+    # 3. Codemod output: inserts plain-Python guard, idempotent, zero numty runtime import.
+    guarded_src, warnings = codemod_source(fx.src, guards=True, no_copy=fx.no_copy)
+    assert any("inserted" in w for w in warnings), warnings
+    assert "if not (" in guarded_src
+    assert "raise ValueError(" in guarded_src
+
+    # Idempotency: a second pass makes zero changes.
+    second_src, second_warnings = codemod_source(guarded_src, guards=True, no_copy=fx.no_copy)
+    assert second_src == guarded_src, second_src
+    assert not any("inserted" in w for w in second_warnings), second_warnings
+
+    # Execute guarded function with zero numty imports.
+    guarded_fn = _exec_func(_strip_numty_imports(guarded_src), fx.func_name)
+    for shapes in fx.pass_shapes:
+        arrs = [np.zeros(s, dtype=np.float64) for s in shapes]
+        np.testing.assert_array_equal(guarded_fn(*arrs), orig_fn(*arrs))
+    for shapes in fx.fail_shapes:
+        arrs = [np.zeros(s, dtype=np.float64) for s in shapes]
+        with pytest.raises(ValueError, match="shape guard"):
+            guarded_fn(*arrs)
+
+
+def test_codemod_guard_runs_under_python_O(tmp_path: Path) -> None:
+    """Inserted `if not (...): raise ValueError(...)` still enforces under `python -O`."""
+    src = """\
+import numpy as np
+from numty import F64
+
+
+def split_project(x: F64["a b"], y: F64["c d"]):
+    r = x.reshape(x.shape[0], 4, -1)
+    return r @ y
+"""
+    guarded, _ = codemod_source(src, guards=True)
+    mod = tmp_path / "guarded_mod.py"
+    mod.write_text(_strip_numty_imports(guarded), encoding="utf-8")
+
+    driver = (
+        "import sys, numpy as np\n"
+        f"sys.path.insert(0, {str(tmp_path)!r})\n"
+        "from guarded_mod import split_project\n"
+        "assert not __debug__\n"
+        "out = split_project(np.zeros((2, 8)), np.zeros((2, 3)))\n"
+        "assert out.shape == (2, 4, 3)\n"
+        "try:\n"
+        "    split_project(np.zeros((0, 8)), np.zeros((2, 3)))\n"
+        "except ValueError as exc:\n"
+        "    assert 'shape guard failed' in str(exc)\n"
+        "else:\n"
+        "    raise SystemExit('expected ValueError under -O')\n"
+    )
+    res = subprocess.run([sys.executable, "-O", "-c", driver], capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+# ---------------------------------------------------------------------------
+# Design Q2: branch-scoped `if` facts, `assert` facts, and incomplete guards
+# ---------------------------------------------------------------------------
+
+def test_if_branch_facts_eliminate_guard() -> None:
+    src = """\
+import numpy as np
+from numty import F64
+
+
+def safe_squeeze(x: F64["a b"]):
+    if x.shape[1] == 1:
+        return np.squeeze(x, axis=1)
+    return x
+"""
+    fg = guard_for_source(src, "safe_squeeze")
+    assert fg is not None
+    assert fg.complete is True
+    assert fg.is_trivial is True
+    assert fg.format_note() is None
+
+    out, warns = codemod_source(src, guards=True)
+    assert out == src
+    assert warns == []
+
+
+def test_assert_facts_eliminate_guard() -> None:
+    src = """\
+import numpy as np
+from numty import F64
+
+
+def checked_min(x: F64["a b"]):
+    a, _ = x.shape
+    assert a >= 1
+    return np.min(x, axis=0)
+"""
+    fg = guard_for_source(src, "checked_min")
+    assert fg is not None
+    assert fg.complete is True
+    assert fg.is_trivial is True
+
+
+def test_opaque_if_conjoins_both_branches() -> None:
+    src = """\
+import numpy as np
+from numty import F64
+
+
+def branchy(x: F64["a b"], flag: bool):
+    if flag:
+        return np.min(x, axis=0)
+    return np.min(x, axis=1)
+"""
+    fg = guard_for_source(src, "branchy")
+    assert fg is not None
+    assert fg.complete is True
+    assert fg.guard_str == "a >= 1 and b >= 1"
+
+
+def test_incomplete_loop_and_unsolved_call() -> None:
+    src = """\
+import numpy as np
+from numty import F64
+
+
+def with_solve(x: F64["a b"]):
+    m = np.min(x, axis=0)
+    return np.linalg.solve(x, m)
+
+
+def with_loop(x: F64["a b"]):
+    y = x
+    for _ in range(3):
+        y = y + x
+    return y
+"""
+    fg1 = guard_for_source(src, "with_solve")
+    assert fg1 is not None
+    assert fg1.complete is False
+    assert fg1.guard_str == "a >= 1"
+    note1 = fg1.format_note()
+    assert note1 is not None
+    assert "np.linalg.solve" in note1
+    assert "incomplete" in note1
+
+    fg2 = guard_for_source(src, "with_loop")
+    assert fg2 is not None
+    assert fg2.complete is False
+    note2 = fg2.format_note()
+    assert note2 is not None
+    assert "for statement" in note2
+
+    # Codemod skips incomplete functions and warns.
+    out, warns = codemod_source(src, guards=True)
+    assert out == src
+    assert any("with_solve" in w and "incomplete" in w for w in warns)
+    assert any("with_loop" in w and "incomplete" in w for w in warns)
+
+
+# ---------------------------------------------------------------------------
+# Design Q3: always-true & always-false produce no note
+# ---------------------------------------------------------------------------
+
+def test_always_true_and_always_false_no_note() -> None:
+    src = """\
+import numpy as np
+from numty import F64
+
+
+def always_ok(x: F64["a b"], y: F64["b c"]):
+    return x @ y
+
+
+def always_bad(x: F64[3, 4], y: F64[5, 6]):
+    return x @ y
+"""
+    fg_ok = guard_for_source(src, "always_ok")
+    assert fg_ok is not None
+    assert fg_ok.complete is True
+    assert fg_ok.is_trivial is True
+    assert fg_ok.format_note() is None
+
+    fg_bad = guard_for_source(src, "always_bad")
+    assert fg_bad is not None
+    assert fg_bad.complete is True
+    assert fg_bad.is_unsatisfiable is True
+    assert fg_bad.format_note() is None
+
+    out, warns = codemod_source(src, guards=True)
+    assert out == src
+    assert len(warns) == 1
+    assert "always_bad" in warns[0] and "unsatisfiable" in warns[0]
+
+
+# ---------------------------------------------------------------------------
+# Design Q4: JAX and PyTorch library dialects
+# ---------------------------------------------------------------------------
+
+def test_jax_and_torch_dialect_differences() -> None:
+    jax_src = """\
+import jax.numpy as jnp
+from numty.jax import F32
+
+
+def sq_jax(x: F32["a b"]):
+    return jnp.squeeze(x, axis=1)
+"""
+    torch_src = """\
+import torch
+from numty.torch import F32
+
+
+def sq_torch(x: F32["a b"]):
+    return torch.squeeze(x, 1)
+
+
+def view_torch(x: F32["a b"]):
+    return x.view(x.shape[0], 4, -1)
+"""
+    fg_jax = guard_for_source(jax_src, "sq_jax")
+    assert fg_jax is not None
+    assert fg_jax.library == "jax"
+    assert fg_jax.complete is True
+    assert fg_jax.guard_str == "b == 1"
+
+    fg_t_sq = guard_for_source(torch_src, "sq_torch")
+    assert fg_t_sq is not None
+    assert fg_t_sq.library == "torch"
+    assert fg_t_sq.complete is True
+    assert fg_t_sq.is_trivial is True  # PyTorch squeeze is a no-op when dim != 1
+
+    fg_t_view = guard_for_source(torch_src, "view_torch")
+    assert fg_t_view is not None
+    assert fg_t_view.library == "torch"
+    assert fg_t_view.complete is True
+    assert fg_t_view.guard_str == "a >= 1 and b % 4 == 0"
+
+    # no_copy is NumPy-only: handled cleanly without crashing.
+    fg_t_nc = guard_for_source(torch_src, "view_torch", no_copy=True)
+    assert fg_t_nc is not None
+    assert fg_t_nc.unsupported_no_copy is True
+    assert "only supported for NumPy" in (fg_t_nc.format_note() or "")
+
+    out_nc, warns_nc = codemod_source(torch_src, guards=True, no_copy=True)
+    assert out_nc == torch_src
+    assert any("only supported for NumPy" in w for w in warns_nc)
+
+
+# ---------------------------------------------------------------------------
+# mypy plugin integration: `reveal_guard` helper + decorator + no_copy
+# ---------------------------------------------------------------------------
+
+def test_reveal_guard_runtime_noop() -> None:
+    def f(x: int) -> int:
+        return x + 1
+
+    assert reveal_guard(f) is f
+    assert reveal_guard(f, no_copy=True) is f
+
+
+def test_mypy_reveal_guard_notes(tmp_path: Path) -> None:
+    code = """\
+import numpy as np
+from numty import F64, reveal_guard
+
+
+@reveal_guard
+def split_project(x: F64["a b"], y: F64["c d"]):
+    r = x.reshape(x.shape[0], 4, -1)
+    return r @ y
+
+
+def flat_view(x: F64["a b"]):
+    return x.T.reshape(-1)
+
+
+reveal_guard(flat_view)
+reveal_guard(flat_view, no_copy=True)
+
+
+def always_ok(x: F64["a b"], y: F64["b c"]):
+    return x @ y
+
+
+reveal_guard(always_ok)
+
+
+def incomplete_fn(x: F64["a b"]):
+    m = np.min(x, axis=0)
+    return np.linalg.solve(x, m)
+
+
+reveal_guard(incomplete_fn)
+"""
+    res = _run_mypy(tmp_path, code, disable_names=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "note: guard for split_project: a >= 1 and b % 4 == 0 and b//4 == c" in res.stdout
+    assert "note: guard (no_copy) for flat_view: b == 0 or a == 0 or b == 1 or (b >= 2 and a == 1)" in res.stdout
+    assert "guard for flat_view:" not in res.stdout  # without no_copy, always true -> no note
+    assert "always_ok" not in res.stdout             # always true -> no note
+    assert "note: guard for incomplete_fn: a >= 1 (incomplete: line 28: np.linalg.solve)" in res.stdout
+
+
+def test_mypy_reveal_guard_type_alias_and_method(tmp_path: Path) -> None:
+    code = """\
+import numpy as np
+from typing import TypeVar
+from numty import F64, reveal_guard
+
+A = TypeVar("A", bound=int)
+B = TypeVar("B", bound=int)
+Mat = F64[A, B]
+
+
+def col_min(x: Mat[A, B]):
+    return np.min(x, axis=0)
+
+
+reveal_guard(col_min)
+
+
+class Layer:
+    def run(self, x: F64["a b"]):
+        return x.reshape(x.shape[0], 4, -1)
+
+
+reveal_guard(Layer.run)
+"""
+    res = _run_mypy(tmp_path, code)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "note: guard for col_min: A >= 1" in res.stdout
+    assert "note: guard for run: a >= 1 and b % 4 == 0" in res.stdout
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="torch not installed")
+def test_mypy_reveal_guard_torch(tmp_path: Path) -> None:
+    code = """\
+import torch
+from numty.torch import F32, reveal_guard
+
+
+def sq_torch(x: F32["a b"]):
+    return torch.squeeze(x, 1)
+
+
+def view_torch(x: F32["a b"]):
+    return x.view(x.shape[0], 4, -1)
+
+
+reveal_guard(sq_torch)
+reveal_guard(view_torch)
+"""
+    res = _run_mypy(tmp_path, code)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "sq_torch" not in res.stdout
+    assert "note: guard for view_torch: a >= 1 and b % 4 == 0" in res.stdout
+
+
+@pytest.mark.skipif(not HAS_JAX, reason="jax not installed")
+def test_mypy_reveal_guard_jax(tmp_path: Path) -> None:
+    code = """\
+import jax.numpy as jnp
+from numty.jax import F32, reveal_guard
+
+
+def sq_jax(x: F32["a b"]):
+    return jnp.squeeze(x, axis=1)
+
+
+reveal_guard(sq_jax)
+"""
+    res = _run_mypy(tmp_path, code)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "note: guard for sq_jax: b == 1" in res.stdout
+
+
+# ---------------------------------------------------------------------------
+# numty_codmod CLI & formatting edge cases
+# ---------------------------------------------------------------------------
+
+def test_codmod_cli_guards_and_docstrings(tmp_path: Path) -> None:
+    src = """\
+import numpy as np
+from numty import F64
+
+
+def block(x: F64["a b"]):
+    \"\"\"Docstring stays above the guard.\"\"\"
+    # Comment stays below the guard.
+    return x.reshape(x.shape[0], 4, -1)
+"""
+    inp = tmp_path / "in.py"
+    outp = tmp_path / "out.py"
+    inp.write_text(src, encoding="utf-8")
+
+    res = subprocess.run(
+        [sys.executable, "-m", "numty_codmod", "--guards", str(inp), str(outp)],
+        capture_output=True,
+        text=True,
+        cwd=str(ROOT),
+    )
+    assert res.returncode == 0, res.stderr
+    written = outp.read_text(encoding="utf-8")
+    assert written == (
+        "import numpy as np\n"
+        "from numty import F64\n"
+        "\n"
+        "\n"
+        'def block(x: F64["a b"]):\n'
+        '    """Docstring stays above the guard."""\n'
+        "    if not (x.shape[0] >= 1 and x.shape[1] % 4 == 0):\n"
+        "        raise ValueError('shape guard failed: a >= 1 and b % 4 == 0')\n"
+        "    # Comment stays below the guard.\n"
+        "    return x.reshape(x.shape[0], 4, -1)\n"
+    )
+
+
+def test_codmod_guards_skips_formula_only_dim() -> None:
+    src = """\
+import numpy as np
+from numty import F64
+
+
+def scaled(x: F64["2*c"]):
+    return np.min(x, axis=0)
+"""
+    out, warns = codemod_source(src, guards=True)
+    assert out == src
+    assert any("not directly bound" in w for w in warns)

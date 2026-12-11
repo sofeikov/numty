@@ -26,9 +26,9 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar, TypeVarTuple, Unpack
 import jax
 import numpy as np
 
-# The ready-made dim names are numty's own: `F32[batch, features]`.
+# The ready-made dim names and reveal_guard are numty's own: `F32[batch, features]`.
 from numty import (  # noqa: F401
-    batch, channel, classes, depth, features, head, height, hid, hidden, inp, out, seq, width,
+    batch, channel, classes, depth, features, head, height, hid, hidden, inp, out, reveal_guard, seq, width,
 )
 
 _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
