@@ -38,6 +38,9 @@ from numty import (  # noqa: F401
 
 _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
 _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
+_InT = TypeVar("_InT", bound=int, default=Any)
+_OutT = TypeVar("_OutT", bound=int, default=Any)
+_BiasT = TypeVar("_BiasT", bound=bool, default=Any)
 
 if TYPE_CHECKING:
 
@@ -63,6 +66,15 @@ if TYPE_CHECKING:
         def __rfloordiv__(self, other: torch.Tensor | int | float | bool) -> torch.Tensor: ...  # type: ignore[override]
         def __rmatmul__(self, other: torch.Tensor) -> torch.Tensor: ...
 
+    class Linear(torch.nn.Linear, Generic[_InT, _OutT, _DTypeT_co, _BiasT]):
+        """A `torch.nn.Linear` whose type holds its feature sizes, dtype, and bias flag.
+
+        `Linear[Literal[784], Literal[128], np.dtype[np.float32], Literal[True]]`
+        is an `nn.Linear(784, 128)` layer. The plugin gives this type to
+        `nn.Linear(...)` calls so `layer(x)`, `layer.weight`, and `layer.bias`
+        check statically.
+        """
+
 else:
 
     class _TensorMeta(type):
@@ -79,6 +91,24 @@ else:
 
     class Tensor(metaclass=_TensorMeta):
         """A `torch.Tensor` whose type holds its shape and dtype (see the stub above)."""
+
+        def __class_getitem__(cls, params: Any) -> Any:
+            return cls
+
+    class _LinearMeta(type):
+        """Runtime `Linear`: every `torch.nn.Linear` is one, whatever its sizes."""
+
+        def __instancecheck__(cls, obj: object) -> bool:
+            return isinstance(obj, torch.nn.Linear)
+
+        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+            raise TypeError(
+                "numty.torch.Linear is a type for annotations, not a constructor; "
+                "build the layer with torch.nn.Linear(...)"
+            )
+
+    class Linear(metaclass=_LinearMeta):
+        """A `torch.nn.Linear` whose type holds its feature sizes and dtype (see the stub above)."""
 
         def __class_getitem__(cls, params: Any) -> Any:
             return cls
@@ -218,8 +248,8 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Bool", "C64", "C128", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer", "Tensor",
-    "U8",
+    "Arr", "Bool", "C64", "C128", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer", "Linear",
+    "Tensor", "U8",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
     "width",
 ]

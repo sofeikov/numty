@@ -575,6 +575,7 @@ _LAYERS = (
     "_require",
     "_jax",
     "_torch",
+    "_torch_layers",
     "_hooks",
 )
 

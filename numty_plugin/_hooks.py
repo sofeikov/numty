@@ -119,9 +119,9 @@ from ._jax import (
     imports_jax as _imports_jax, numpy_hook, user_hook,
 )
 from ._torch import (
-    TORCH_CARRIER_METHOD, TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_TENSOR_NAMES, TorchRouter, imports_torch,
-    torch_annotation_hook,
+    TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_TENSOR_NAMES, imports_torch, torch_annotation_hook,
 )
+from ._torch_layers import TORCH_CARRIER_PREFIX, TorchLayerRouter
 
 
 
@@ -951,9 +951,9 @@ class NumtyPlugin(Plugin):
         return JaxRouter(**self._solvers)
 
     @cached_property
-    def _torch(self) -> TorchRouter:
-        """The torch names, routed to the hooks below (_torch)."""
-        return TorchRouter(**self._solvers, lookup=self.lookup_fully_qualified)
+    def _torch(self) -> TorchLayerRouter:
+        """The torch names, routed to the hooks below (_torch, _torch_layers)."""
+        return TorchLayerRouter(**self._solvers, lookup=self.lookup_fully_qualified)
 
     def _solved_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         self._ensure_startup_check(fullname)
@@ -968,7 +968,7 @@ class NumtyPlugin(Plugin):
     ) -> Callable[[AttributeContext], Type] | None:
         if fullname.startswith("jax."):
             return self._jax.attribute(fullname)
-        if fullname.startswith("torch."):
+        if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.attribute(fullname)
         hook = self._solved_attribute_hook(fullname)
         return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
@@ -985,7 +985,7 @@ class NumtyPlugin(Plugin):
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         if fullname.startswith(("jax.", JAX_CARRIER_METHOD)):
             return self._jax.method(fullname)
-        if fullname.startswith(("torch.", TORCH_CARRIER_METHOD)):
+        if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.method(fullname)
         if LIB.torch_files and fullname.endswith(".__call__"):
             called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module
