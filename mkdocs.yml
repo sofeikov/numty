@@ -86,6 +86,7 @@ nav:
       - Chained block: examples/chains.md
       - One signature, every rank: examples/rank-generic.md
       - Generic code end to end: examples/generic-code.md
+      - Inferring a whole repo: examples/infer-repo.md
   - Reference:
       - Supported operations: reference/operations.md
       - Error codes: reference/error-codes.md
