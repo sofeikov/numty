@@ -22,7 +22,7 @@ from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
     _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
-from shaperules import forms as _sf
+from shaperules import Facts as _Facts, dims as _sd, forms as _sf
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown
@@ -399,12 +399,31 @@ def _solve_reshape(
                 [inferred if d == -1 else d for d in raw],
                 dtype,
             )
+        # The literal sizes alone can refuse it when every name of the
+        # input is also asked for: 3 elements into `(3, 3, M, -1)` need
+        # 9*M to divide 3, and `(6, N)` into `(4, N, K, -1)` needs 4*K to
+        # divide 6. No size does that, and a size of 0 leaves -1 with no
+        # one value. Checked before the generic rule refusal so these
+        # keep their specific divisor message.
+        literal_clash = (known == 0 or size_old % known != 0) and not (Counter(old_vars) - Counter(new_vars))
+        if literal_clash:
+            detail = (
+                f"(shape {_dims_str(dims_old)} vs {raw_str})"
+                if old_vars or new_vars
+                else f"(shape {raw_str})"
+            )
+            ctx.api.fail(
+                f"reshape cannot infer -1: total size {size_old} is not divisible "
+                f"by {known} {detail}",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+            return ctx.default_return_type
         if (old_vars or new_vars) and isinstance(_reshape_answer(dims_old, raw), Refused):
             # The rule proves it for sizes over names: no size makes the
             # other sizes divide the number of elements. `P` elements
             # into `(2*P, -1)` is half an element a row, and for `P` of
-            # 0 the -1 has no one value. Literal sizes have their own
-            # message, below.
+            # 0 the -1 has no one value.
             ctx.api.fail(
                 f"reshape cannot infer -1: the other sizes never divide the number of elements "
                 f"(shapes {_dims_str(dims_old)} vs {raw_str})",
@@ -412,16 +431,10 @@ def _solve_reshape(
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        # The literal sizes alone can refuse it when every name of the
-        # input is also asked for: 3 elements into `(3, 3, M, -1)` need
-        # 9*M to divide 3, and `(6, N)` into `(4, N, K, -1)` needs 4*K to
-        # divide 6. No size does that, and a size of 0 leaves -1 with no
-        # one value.
-        literal_clash = (known == 0 or size_old % known != 0) and not (Counter(old_vars) - Counter(new_vars))
-        kept = None if literal_clash else _reshape_kept_axes(dims_old, raw)
+        kept = _reshape_kept_axes(dims_old, raw)
         if kept is not None:
             return _ndarray_type(ctx, kept, dtype)
-        if old_vars != new_vars and not literal_clash:
+        if old_vars != new_vars:
             # The inferred dim would absorb a symbolic size (N * 50 is not
             # expressible): track it with a fresh unknown instead of
             # bailing. Requested ints stay (they hold by construction);
@@ -573,10 +586,20 @@ def _reshape_inferred(
 
 def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> bool:
     """Whether no sizes, or only an empty array, make a reshape with no -1 work."""
-    answer = _reshape_answer(dims_old, raw)
-    if isinstance(answer, Unknown):
-        return isinstance(answer.likely, Refused)
-    return isinstance(answer, Refused)
+    held: dict[object, int | Type] = {}
+    operand = tuple(_rule_size(d, held) for d in dims_old)
+    asked: list[Dim] = []
+    for d in raw:
+        size = d if isinstance(d, int) and d == -1 else _rule_size(d, held)
+        if isinstance(size, Run):
+            return False
+        asked.append(size)
+    # Every name >= 1 excludes empty arrays: if the rule still refuses,
+    # no non-empty assignment can ever satisfy total_old == total_new.
+    facts = _Facts()
+    for name in set(_sd.names(operand)) | set(_sd.names(tuple(asked))):
+        facts = facts.at_least(name, 1)
+    return isinstance(_sr.reshape(operand, asked, facts=facts), Refused)
 
 
 def _actuals(ctx: FunctionContext | MethodContext) -> Iterator[tuple[ArgKind, Type, Expression]]:
@@ -1146,10 +1169,16 @@ def _solve_squeeze(
     # Named axes: the rule is shaperules' `squeeze`.
     shape, held = _carry(dims)
     axes = axis
-    # The likely reading: a named size on a written axis has to be 1
-    # for the call to run, and the result is the input without that
-    # axis (issue 406).
-    out = _rule_dims(_sr.squeeze(shape, _axis_argument(axes)), held)
+    # A named size on a written axis has to be 1 for the call to run,
+    # and the result is the input without that axis (issue 406). In
+    # shaperules 0.18 `Unknown.likely` is `Refused` (generic sizes != 1)
+    # while `cases` carries the unique `Known` shape under `axis == 1`.
+    answer = _sr.squeeze(shape, _axis_argument(axes))
+    if isinstance(answer, Unknown) and answer.cases is not None:
+        known_cases = [c.then for c in answer.cases.expanded() if isinstance(c.then, Known)]
+        if len(known_cases) == 1:
+            answer = known_cases[0]
+    out = _rule_dims(answer, held)
     if isinstance(out, Refusal):
         assert axes is not None
         if _fail_axis_refusal(ctx, "squeeze", out, axes, dims):

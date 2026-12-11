@@ -20,8 +20,18 @@ from ._types import (
     _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _names_enabled, _report_mask_names, _report_names,
     _rule_dim, _rule_size,
 )
-from shaperules import forms as _sf
+from shaperules import AnyDim, dims as _sd, forms as _sf
 from shaperules.forms import PolyForm
+
+
+def _never_equal_pair(sizes: tuple[object, ...]) -> bool:
+    """Whether a broadcast refusal's pair of sizes can never be equal (e.g. N vs N-1)."""
+    if len(sizes) != 2:
+        return False
+    a, b = sizes
+    if not isinstance(a, (int, str, PolyForm, AnyDim)) or not isinstance(b, (int, str, PolyForm, AnyDim)):
+        return False
+    return _sd.unequal(a, b)
 
 from ._forms import _forms_provably_ne
 from ._guards import _one_there, _sizes_at_one
@@ -153,7 +163,7 @@ def _settle_broadcast(
         if not isinstance(part, Doubt):
             out[-k - 1] = _rule_dim(part, held)
             continue
-        if isinstance(part.likely, Refused):
+        if isinstance(part.likely, Refused) and _never_equal_pair(part.likely.refusal.sizes):
             # Never equal (N vs N-1 from np.diff, issue #32): they fit
             # only when one of them is 1, and that is an error to show,
             # unless a test has fixed one of them at 1 (issue 404).
@@ -337,7 +347,7 @@ def _broadcast_columns(
             continue
         column = [shape[-k - 1] for shape in shapes if len(shape) > k]
         column = [d for d in column if not (isinstance(d, int) and d == 1)]
-        if isinstance(part.likely, Refused):
+        if isinstance(part.likely, Refused) and _never_equal_pair(part.likely.refusal.sizes):
             # Sizes a test fixed at 1 (issue 404) leave the others.
             ones = _sizes_at_one(ctx)
             rest = [d for d in column if not _one_there(d, ones)]

@@ -902,7 +902,7 @@ docs = [
 requires-dist = [
     { name = "jax", marker = "extra == 'jax'", specifier = ">=0.12" },
     { name = "numpy", specifier = ">=2.5" },
-    { name = "shaperules", specifier = ">=0.16.0,<0.17" },
+    { name = "shaperules", specifier = ">=0.18.0,<0.19" },
     { name = "torch", marker = "extra == 'torch'", specifier = ">=2.6", index = "https://download.pytorch.org/whl/cpu" },
 ]
 provides-extras = ["jax", "torch"]
@@ -1195,11 +1195,11 @@ wheels = [
 
 [[package]]
 name = "shaperules"
-version = "0.16.0"
+version = "0.18.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/bc/04/f4aeca2411e497e1070faf8cdc3301dc93c7bed22ee4264675343f5cee33/shaperules-0.16.0.tar.gz", hash = "sha256:72470b1f61e7a18c667ed04167217f0dee28af05f5b48c425f99f351a4fb3457", size = 1300502, upload-time = "2026-12-10T07:11:20.23Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/90/09/ebf5ab86bfd4880ebae31c131e0bb125099b8da20461420fa83afd6ba7cc/shaperules-0.18.0.tar.gz", hash = "sha256:bb24fac60250d8b3acb5ad1ea0e6218ad37d86fe69ccafba2111efff711dabde", size = 1722669, upload-time = "2026-12-11T10:08:10.619Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/ce/d7eebd48a999c5909055efdbe08153a2d80ad890eb3e83f5b0de561c617e/shaperules-0.16.0-py3-none-any.whl", hash = "sha256:0b9686bead40e29d32390068cf7ea4341c6efec0b35a75fbeb6d38e57a8800d1", size = 235186, upload-time = "2026-12-10T07:11:18.709Z" },
+    { url = "https://files.pythonhosted.org/packages/14/ed/c912f0e9615c556c49ede8d89331f7d7cee559b0e1b8c45830871154ad95/shaperules-0.18.0-py3-none-any.whl", hash = "sha256:8b4aa24c5af61a184b9bd0a8f100ba45bebb055c0cbbe5dab05e0aa1d600062c", size = 345324, upload-time = "2026-12-11T10:08:08.778Z" },
 ]
 
 [[package]]

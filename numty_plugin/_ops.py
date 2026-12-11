@@ -977,6 +977,9 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
         )
         return ctx.default_return_type
     assert isinstance(widths, list)
+    if not widths:
+        # 0-d array: no axes to pad; shaperules' gate refuses an empty tuple `()`.
+        return _ndarray_type(ctx, [], dtype)
     # The rule is shaperules' `pad`: each axis grows by its two widths, a
     # width that is a size included, and a negative width is refused.
     held: dict[object, int | Type] = {}

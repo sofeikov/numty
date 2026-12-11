@@ -187,6 +187,39 @@ error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (bat
 
 `batch`, `time`, `chan`, `height` and `width` are never declared: the strings mint them. The sizes are unknown until the function is called, and the off-by-one is still an error, because `time-1` cannot equal `time` whatever `time` is.
 
+## Infer annotations for existing code
+
+Have unannotated NumPy functions already? `numty_infer` lowers straight-line function bodies to `shaperules.requires`, solves which axes must match and what shape comes back, and prints a unified diff (add `--in-place --verify` to apply only when `mypy` checks clean):
+
+```sh
+python -m numty_infer --default-dtype F64 model.py
+```
+
+```diff
+--- a/model.py
++++ b/model.py
+@@ -1,14 +1,15 @@
+ import numpy as np
++from numty import F64, hid
+ 
+ 
+-def forward(x, w, b):
++def forward(x: F64["batch inp"], w: F64["inp hid"], b: F64[hid]) -> F64["batch hid"]:
+     batch, inp = x.shape
+     _, hid = w.shape
+     (c,) = b.shape
+     return x @ w + b
+ 
+ 
+-def diff_features(signal, offsets):
++def diff_features(signal: F64["b t"], offsets: F64["b+1"]) -> F64["b t-1"]:
+     b, t = signal.shape
+     (o,) = offsets.shape
+     return signal[:, 1:] - signal[:, :-1] + np.diff(offsets)[:, None]
+```
+
+See [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) for all flags (`--verify`, `--show-guards`, `--json`), dtype widening from call sites, and current scope.
+
 ## Why trust it
 
 - **Checked against NumPy itself.** A differential test generates NumPy expressions and compares numty's shape and dtype with what NumPy returns. The latest long run covered 42,000 expressions with no disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/)
@@ -232,6 +265,7 @@ Two different named sizes where one size is needed (`F64[N] + F64[M]` in a funct
 |---|---|
 | [Get started](https://sofeikov.github.io/numty/get-started/) | Install, configure, first check |
 | [Guide](https://sofeikov.github.io/numty/guide/annotations/) | Annotating shapes, named sizes, symbolic arithmetic, unknown dims, indexing |
+| [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) | Inferring `F64[...]` signatures for unannotated NumPy functions (`numty_infer`) |
 | [JAX](https://sofeikov.github.io/numty/guide/jax/) | `jax.numpy`, `jax.jit`, the heads of `numty.jax`, where JAX and NumPy differ |
 | [PyTorch](https://sofeikov.github.io/numty/guide/torch/) | `torch`, `nn.Module`, the heads of `numty.torch`, where torch and NumPy differ |
 | [Examples](https://sofeikov.github.io/numty/examples/bug-gallery/) | Bug gallery, attention, sklearn ridge regression, rank-generic helpers |

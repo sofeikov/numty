@@ -49,9 +49,19 @@ import sys
 import tokenize
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
+
+from _numty_source import (
+    Edit as Edit,
+    Source as Source,
+    import_insert_position,
+    imported_names,
+    numpy_alias as numpy_alias,
+    read_source as read_source,
+    run_cli as run_cli,
+    splice as splice,
+)
 
 # Exact dtype heads: jaxtyping name -> numpy type understood by numty.
 # Heads in neither table (Key, BFloat16, ...) have no numpy equivalent
@@ -97,109 +107,7 @@ _RESERVED = (
 )
 
 
-# -- source splicing (shared with numty_codmod) ----------------------------
-class Source:
-    """Source text with ast positions mapped to string offsets.
-
-    ast columns are UTF-8 byte offsets into a line; lines split on
-    ``\\n``, ``\\r\\n`` and ``\\r`` only, exactly like the tokenizer.
-    """
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.lines = io.StringIO(text, newline="").readlines()
-        self.starts = [0]
-        for line in self.lines:
-            self.starts.append(self.starts[-1] + len(line))
-
-    def offset(self, lineno: int, col: int) -> int:
-        if lineno > len(self.lines):
-            return len(self.text)
-        line = self.lines[lineno - 1]
-        return self.starts[lineno - 1] + len(
-            line.encode("utf-8")[:col].decode("utf-8")
-        )
-
-    def span(self, node: ast.AST) -> tuple[int, int]:
-        end_lineno = getattr(node, "end_lineno")
-        end_col = getattr(node, "end_col_offset")
-        return (
-            self.offset(getattr(node, "lineno"), getattr(node, "col_offset")),
-            self.offset(end_lineno, end_col),
-        )
-
-    def segment(self, node: ast.AST) -> str:
-        start, end = self.span(node)
-        return self.text[start:end]
-
-    def newline(self) -> str:
-        """The file's own line terminator (first one seen)."""
-        for line in self.lines:
-            stripped = line.rstrip("\r\n")
-            if stripped != line:
-                return line[len(stripped):]
-        return "\n"
-
-
-Edit = tuple[int, int, str]
-
-
-def splice(text: str, edits: list[Edit]) -> str:
-    """Replace each ``text[start:end]`` with its replacement.
-
-    Edits must not overlap; insertions (``start == end``) at the same
-    offset land in the order given.
-    """
-    out: list[str] = []
-    pos = 0
-    for start, end, repl in sorted(edits, key=lambda e: (e[0], e[1])):
-        if start < pos:
-            raise ValueError(f"overlapping edits at offset {start}")
-        out.append(text[pos:start])
-        out.append(repl)
-        pos = end
-    out.append(text[pos:])
-    return "".join(out)
-
-
-def read_source(path: str) -> tuple[str, str]:
-    """(text, encoding) of a Python file; newlines stay untranslated."""
-    data = Path(path).read_bytes()
-    encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-    return data.decode(encoding), encoding
-
-
-def run_cli(
-    parser: argparse.ArgumentParser,
-    args: argparse.Namespace,
-    transform: Callable[[str], tuple[str, list[str]]],
-) -> int:
-    """Read ``args.src``, transform, write ``args.dst`` or stdout.
-
-    I/O, decoding and syntax errors print one ``prog: error: ...`` line
-    and exit 2 instead of a traceback.
-    """
-    src_path: str = args.src
-    try:
-        src, encoding = read_source(src_path)
-        out, warnings = transform(src)
-    except OSError as exc:
-        parser.exit(2, f"{parser.prog}: error: {src_path}: {exc.strerror or exc}\n")
-    except UnicodeDecodeError as exc:
-        parser.exit(2, f"{parser.prog}: error: {src_path}: cannot decode: {exc.reason}\n")
-    except SyntaxError as exc:
-        where = f"{src_path}:{exc.lineno}" if exc.lineno else src_path
-        parser.exit(2, f"{parser.prog}: error: {where}: syntax error: {exc.msg}\n")
-    for warning in warnings:
-        print(f"{src_path}: {warning}", file=sys.stderr)
-    if args.dst is None:
-        sys.stdout.write(out)
-        return 0
-    try:
-        Path(args.dst).write_bytes(out.encode(encoding))
-    except OSError as exc:
-        parser.exit(2, f"{parser.prog}: error: {args.dst}: {exc.strerror or exc}\n")
-    return 0
+# Source splicing helpers live in `_numty_source` and are re-exported above.
 
 
 # -- dim strings -------------------------------------------------------------
@@ -336,16 +244,6 @@ def _string_mentions_head(node: ast.AST) -> bool:
             ):
                 return True
     return False
-
-
-def numpy_alias(tree: ast.Module) -> str | None:
-    """The `np` in `import numpy as np` (or `numpy` for plain import)."""
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                if a.name == "numpy":
-                    return a.asname or "numpy"
-    return None
 
 
 class _Converter:
@@ -800,34 +698,8 @@ class _Converter:
         environment setup between imports, already ran), or just above
         that statement when no import precedes it.
         """
-        body = self.tree.body
-        first = min(
-            i
-            for i, stmt in enumerate(body)
-            for conv in self.converted
-            if stmt.lineno <= conv.node.lineno <= (stmt.end_lineno or stmt.lineno)
-        )
-        before = body[:first]
-        imports = [s for s in before if isinstance(s, (ast.Import, ast.ImportFrom))]
-        if imports:
-            last = imports[-1]
-            pos = self.source.starts[last.end_lineno or last.lineno]
-        else:
-            stmt = body[first]
-            top = min(
-                [stmt.lineno]
-                + [d.lineno for d in getattr(stmt, "decorator_list", [])]
-            )
-            pos = self.source.starts[top - 1]
-
-        def imported(module: str) -> set[str]:
-            return {
-                a.name
-                for s in imports
-                if isinstance(s, ast.ImportFrom) and s.module == module and s.level == 0
-                for a in s.names
-                if a.asname is None or a.asname == a.name
-            }
+        first_line = min(conv.node.lineno for conv in self.converted)
+        pos, imports = import_insert_position(self.tree, self.source, first_line)
 
         typing_names = set()
         if self.typevars:
@@ -840,13 +712,13 @@ class _Converter:
             typing_names.add("Any")
         if self.need_unpack:
             typing_names.add("Unpack")
-        typing_names -= imported("typing")
+        typing_names -= imported_names(imports, "typing")
         numty_names = set()
         if self.need_float_array:
             numty_names.add("FloatArray")
         if self.need_flex_array:
             numty_names.add("FlexArray")
-        numty_names -= imported("numty")
+        numty_names -= imported_names(imports, "numty")
         lines: list[str] = []
         if typing_names:
             lines.append(f"from typing import {', '.join(sorted(typing_names))}")

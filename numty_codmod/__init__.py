@@ -60,7 +60,7 @@ import argparse
 import ast
 import sys
 
-from numty_convert import Edit, Source, numpy_alias, run_cli, splice
+from _numty_source import Edit, Source, numpy_alias, run_cli, splice
 
 _SELF_OP_UFUNCS: dict[type[ast.operator], str] = {
     ast.Add: "add",
