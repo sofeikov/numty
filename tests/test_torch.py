@@ -148,8 +148,8 @@ def test_torch_calls(tmp_path: Path) -> None:
         53: '"Literal[2]"',
         54: _t(F32, "?U@54"),
         55: _t(F32, 2, 3),
-        # A layer with parameters: its output shape is in its constructor, which is not read.
-        56: UNKNOWN,
+        # `nn.Linear` carries its feature sizes and dtype (#558).
+        56: _t(F32, 2, 4),
         58: _t(F32, 2, 3),
         60: _t(F32, 3),
         # `-> torch.Tensor`: a tensor of which nothing is known.
@@ -404,7 +404,7 @@ def test_mypy_alone_reports_nothing_on_the_plain_examples(tmp_path: Path) -> Non
     assert "Success: no issues found" in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("name", ["tensors.py", "functions.py", "mixed.py"])
+@pytest.mark.parametrize("name", ["tensors.py", "functions.py", "mixed.py", "linear.py"])
 def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     # `numty.torch.Tensor` is in the types of a file that never imports
     # numty.torch; the plugin adds the dependency so the cache can load it.
@@ -484,10 +484,15 @@ def test_runtime_heads_match_torch_tensors() -> None:
     # Subscripts are annotations: they do not build anything.
     assert nt.F32.__class_getitem__("batch features") is nt.F32
     assert nt.Tensor[tuple[int], np.dtype[np.float32]] is nt.Tensor
+    assert isinstance(torch.nn.Linear(3, 4), nt.Linear)
+    assert not isinstance(torch.nn.ReLU(), nt.Linear)
+    assert nt.Linear[int, int] is nt.Linear
     with pytest.raises(TypeError, match="annotation, not a constructor"):
         nt.F32(3)
     with pytest.raises(TypeError, match="not a constructor"):
         nt.Tensor()
+    with pytest.raises(TypeError, match="not a constructor"):
+        nt.Linear(3, 4)
     assert nt.batch is __import__("numty").batch
 
 
@@ -544,6 +549,39 @@ def _script(path: Path) -> list[str]:
     run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300)
     assert run.returncode == 0, run.stderr
     return run.stdout.strip().splitlines()
+
+
+def test_torch_linear_carrier(tmp_path: Path) -> None:
+    """`nn.Linear` carrier: monomorphic/polymorphic modules, weights, bias, errors (#558)."""
+    result = _mypy(tmp_path, FIXTURES / "linear.py")
+    assert _reveals(result) == {
+        24: _t(F32, "batch", 128),
+        50: _t(F32, 32, 128),
+        55: _t(F32, 3),
+        56: _t(F32, 2, 3),
+        57: _t(F32, 2, 5, 3),
+        58: _t(F32, 2, 3),
+        59: _t(F32, 3, 4),
+        60: _t(F32, 3),
+        63: '"None"',
+        66: _t(F64, 2, 3),
+        67: _t(F64, 3, 4),
+        69: '"Any"',
+        74: _t(F32, "batch", "int"),
+    }, result.stdout
+    errors = _errors(result)
+    assert errors[25] == [
+        "Linear expects last dimension 64, got 128 (shape (batch, 128))  [numty-shape]"
+    ], result.stdout
+    assert any("[return-value]" in msg for msg in errors[35]), result.stdout
+    assert any("[arg-type]" in msg for msg in errors[51]), result.stdout
+    assert errors[81] == ["Linear input must be at least 1-D, got 0-D  [numty-shape]"], result.stdout
+    assert errors[82] == [
+        "Linear expects last dimension 4, got 5 (shape (2, 5))  [numty-shape]"
+    ], result.stdout
+    assert errors[83] == ["Linear in_features must be non-negative, got -1  [numty-value]"], result.stdout
+    assert errors[84] == ["Linear out_features must be non-negative, got -2  [numty-value]"], result.stdout
+    assert set(errors) == {25, 35, 51, 81, 82, 83, 84}, result.stdout
 
 
 def test_python_numbers_by_value(tmp_path: Path) -> None:
