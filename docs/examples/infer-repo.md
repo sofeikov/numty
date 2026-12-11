@@ -1,6 +1,6 @@
 # Inferring a whole repo: NumPy, JAX and PyTorch
 
-Hand-annotating an existing numerical codebase one function at a time takes effort before the first bug is caught. `numty_infer` does the first pass across a repository: it harvests array ranks and dtypes at cross-file call sites, solves axis relationships with [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires`, splices the inferred heads in, and verifies the result with `mypy`.
+Hand-annotating an existing numerical codebase one function at a time takes effort before the first bug is caught. `numty_infer` does the first pass across a repository with **pure deterministic static analysis — no LLM, no heuristics, no guessing**: it harvests array ranks and dtypes at cross-file call sites, solves the exact axis algebra with [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires`, splices the inferred heads in, and verifies the result with `mypy`.
 
 ## 1. Three-file NumPy project, zero annotations
 

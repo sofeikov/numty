@@ -189,7 +189,7 @@ error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (bat
 
 ## Infer annotations for existing code
 
-Have an unannotated NumPy, JAX, or PyTorch file or repository already? `numty_infer` harvests cross-file call-site shapes and dtypes (including through `@jax.jit` and `nn.Module`), lowers straight-line function bodies to `shaperules.requires` in each library's dialect, solves which axes must match and what shape comes back, and prints a unified diff (or writes `--in-place --verify --rollback`, or emits `.pyi` files with `--stubs`):
+Have an unannotated NumPy, JAX, or PyTorch file or repository already? `numty_infer` infers static shape annotations with **zero LLMs and zero guessing** — pure deterministic static analysis. It harvests cross-file call-site shapes and dtypes (including through `@jax.jit` and `nn.Module`), lowers straight-line function bodies to `shaperules.requires` in each library's dialect, solves the exact linear shape algebra, and prints a unified diff (or writes `--in-place --verify --rollback`, or emits `.pyi` files with `--stubs`). Same repo, same byte-exact diff every time — offline, reproducible, and anything unprovable is skipped rather than guessed:
 
 ```sh
 python -m numty_infer --default-dtype F64 model.py

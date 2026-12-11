@@ -2,6 +2,9 @@
 
 Already have an unannotated NumPy, JAX, or PyTorch file or repository? `numty_infer` infers `F64[...]` / `F32[...]` signatures (`numty`, `numty.jax`, `numty.torch`) from function bodies and cross-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
 
+!!! info "Deterministic static analysis — not an LLM"
+    `numty_infer` uses **no LLM, no API keys, and no probabilistic guessing**. Every inferred dimension, linear formula (`"b+1"`, `"t-1"`), and residual precondition (`d % 4 == 0`) is derived algebraically from AST lowering, `shaperules.requires`, and `mypy` call-site observations. Runs offline, produces the same byte-exact diff on every run, and skips anything it cannot prove rather than inventing shapes.
+
 ```sh
 python -m numty_infer src/                         # whole repo (prints unified diff)
 python -m numty_infer --default-dtype F64 model.py # single file with no callers
