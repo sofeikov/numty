@@ -8,14 +8,42 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-# NumPy heads exported by `numty`.
+# Heads exported by `numty`, `numty.jax`, and `numty.torch`.
 VALID_DTYPES: frozenset[str] = frozenset({
     "F64", "F32", "F16",
     "I64", "I32", "I16", "I8",
     "U8", "U16", "U32", "U64",
-    "Intp", "Bool",
+    "Intp", "Bool", "C64", "C128",
     "Floating", "Integer",
 })
+
+LIBRARY_IMPORT_MODULE: dict[str, str] = {
+    "numpy": "numty",
+    "jax": "numty.jax",
+    "torch": "numty.torch",
+}
+
+TORCH_DTYPE_TO_HEAD: dict[str, str] = {
+    "float64": "F64",
+    "double": "F64",
+    "float32": "F32",
+    "float": "F32",
+    "float16": "F16",
+    "half": "F16",
+    "int64": "I64",
+    "long": "I64",
+    "int32": "I32",
+    "int": "I32",
+    "int16": "I16",
+    "short": "I16",
+    "int8": "I8",
+    "uint8": "U8",
+    "bool": "Bool",
+    "complex64": "C64",
+    "cfloat": "C64",
+    "complex128": "C128",
+    "cdouble": "C128",
+}
 
 # Ready-made dim TypeVars exported by `numty` (`from numty import batch, ...`).
 PRELUDE_DIMS: frozenset[str] = frozenset({
@@ -114,6 +142,7 @@ class InferredFunction:
     name: str
     qualname: str
     lineno: int
+    library: str = "numpy"
     params: dict[str, ArraySpec] = field(default_factory=dict)
     returns: ArraySpec | None = None
     guard_notes: tuple[str, ...] = ()
@@ -124,11 +153,16 @@ class InferredFunction:
     def has_edits(self) -> bool:
         return bool(self.params or self.returns is not None)
 
+    @property
+    def import_module(self) -> str:
+        return LIBRARY_IMPORT_MODULE.get(self.library, "numty")
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "qualname": self.qualname,
             "lineno": self.lineno,
+            "library": self.library,
             "params": {k: v.to_dict() for k, v in self.params.items()},
             "returns": self.returns.to_dict() if self.returns is not None else None,
             "guard_notes": list(self.guard_notes),

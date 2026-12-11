@@ -18,8 +18,6 @@ from __future__ import annotations
 import ast
 from collections.abc import Mapping
 
-from _numty_source import numpy_alias
-
 from ._chains import (
     ObservedArray as ObservedArray,
     collect_same_file_callsites,
@@ -27,6 +25,7 @@ from ._chains import (
     lower_function,
 )
 from ._cli import main as main, verify_source as verify_source
+from ._dialects import LibAliases, aliases_of_module
 from ._emit import module_non_typevar_names, splice_inferred, unified_diff
 from ._ir import (
     PRELUDE_DIMS as PRELUDE_DIMS,
@@ -45,18 +44,31 @@ from ._solve import annotated_param_names, solve_function
 from ._stubs import render_stub as render_stub
 
 
+def _is_nn_module_class(cls: ast.ClassDef) -> bool:
+    for base in cls.bases:
+        if isinstance(base, ast.Name) and base.id == "Module":
+            return True
+        if isinstance(base, ast.Attribute) and base.attr == "Module":
+            return True
+    return False
+
+
 def _iter_functions(
     tree: ast.Module,
-) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool]]:
-    """Top-level functions and direct methods of top-level classes."""
-    found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool]] = []
+) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool, bool]]:
+    """Top-level functions and direct methods of top-level classes.
+
+    Returns ``(node, qualname, is_method, is_nn_module_method)``.
+    """
+    found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool, bool]] = []
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            found.append((stmt, stmt.name, False))
+            found.append((stmt, stmt.name, False, False))
         elif isinstance(stmt, ast.ClassDef):
+            nn_mod = _is_nn_module_class(stmt)
             for member in stmt.body:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    found.append((member, f"{stmt.name}.{member.name}", True))
+                    found.append((member, f"{stmt.name}.{member.name}", True, nn_mod))
     return found
 
 
@@ -66,7 +78,7 @@ def infer_source(
     default_dtype: str | None = None,
     filename: str = "<string>",
     external_callsites: Mapping[str, Mapping[str, list[ObservedArray]]] | None = None,
-    callee_defs: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]] | None = None,
+    callee_defs: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] | None = None,
     refine: bool = False,
     skip_functions: set[str] | None = None,
 ) -> InferResult:
@@ -95,30 +107,31 @@ def infer_source(
         )
 
     tree = ast.parse(src)
-    np_name = numpy_alias(tree)
-    local_callsites = collect_same_file_callsites(tree, np_name)
+    aliases = aliases_of_module(tree)
+    local_callsites = collect_same_file_callsites(tree, aliases)
     forbidden = module_non_typevar_names(tree) - PRELUDE_DIMS
     skipped = skip_functions or set()
 
     # Build same-file + imported callee table for straight-line body inlining.
-    merged_callees: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]] = {}
+    merged_callees: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] = {}
     if callee_defs:
         merged_callees.update(callee_defs)
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            merged_callees.setdefault(stmt.name, (stmt, np_name))
+            merged_callees.setdefault(stmt.name, (stmt, aliases))
 
     inferred_pairs: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, InferredFunction]] = []
     functions: list[InferredFunction] = []
     warnings: list[str] = []
 
-    for fn, qualname, is_method in _iter_functions(tree):
+    for fn, qualname, is_method, is_nn_mod in _iter_functions(tree):
         if qualname in skipped:
             continue
 
         merged_cs: dict[str, list[ObservedArray]] = {}
-        if not is_method and fn.name in local_callsites:
-            for pname, obs in local_callsites[fn.name].items():
+        local_key = qualname if is_method else fn.name
+        if local_key in local_callsites:
+            for pname, obs in local_callsites[local_key].items():
                 merged_cs.setdefault(pname, []).extend(obs)
         if external_callsites and qualname in external_callsites:
             for pname, obs in external_callsites[qualname].items():
@@ -127,9 +140,10 @@ def infer_source(
         fc, skip_reason = lower_function(
             fn,
             qualname,
-            np_name,
+            aliases,
             merged_cs,
             is_method=is_method,
+            is_nn_module_method=is_nn_mod,
             callee_defs=merged_callees,
         )
         if fc is None:
@@ -151,10 +165,10 @@ def infer_source(
             refinable_params = {
                 a.arg
                 for a in all_args
-                if is_refinable_array_annotation(a.annotation, np_name)[0]
+                if is_refinable_array_annotation(a.annotation, aliases)[0]
             }
             existing_params -= refinable_params
-            if has_existing_return and is_refinable_array_annotation(fn.returns, np_name)[0]:
+            if has_existing_return and is_refinable_array_annotation(fn.returns, aliases)[0]:
                 has_existing_return = False
 
         inferred = solve_function(

@@ -172,6 +172,58 @@ def _write_record(path: str, record: dict[str, Any]) -> None:
         return
 
 
+def export_jitted_call(ctx: MethodContext, func: FuncDef) -> None:
+    """Record a call to an unannotated ``@jax.jit`` function when ``NUMTY_INFER_EXPORT`` is set."""
+    export_path = infer_export_path()
+    if export_path is None:
+        return
+    try:
+        fullname = func.fullname
+        if not fullname or fullname.startswith(_SKIP_PREFIXES):
+            return
+        mod_name = fullname.rpartition(".")[0]
+        modules = getattr(ctx.api, "modules", None) or {}
+        mod = modules.get(mod_name)
+        def_file = str(getattr(mod, "path", "") or "")
+        if not _is_project_file(def_file):
+            return
+        args_out: dict[str, dict[str, Any]] = {}
+        arg_names = [a.variable.name for a in func.arguments]
+        # Match positional/keyword actuals from MethodContext.arg_types/arg_names.
+        flat_types = [tp for group in ctx.arg_types for tp in group]
+        flat_names = [nm for group in ctx.arg_names for nm in group]
+        pos_idx = 0
+        for nm, tp in zip(flat_names, flat_types):
+            if nm is not None:
+                formal = nm
+            elif pos_idx < len(arg_names):
+                formal = arg_names[pos_idx]
+                pos_idx += 1
+            else:
+                continue
+            desc = _describe_array(tp)
+            if desc is not None:
+                args_out[formal] = desc
+        if args_out:
+            caller_file = str(getattr(ctx.api, "path", "") or "")
+            caller_line = int(getattr(ctx.context, "line", 0) or 0)
+            _write_record(
+                export_path,
+                {
+                    "kind": "call",
+                    "target": fullname,
+                    "def_file": os.path.abspath(def_file),
+                    "def_line": int(func.line),
+                    "caller_file": os.path.abspath(caller_file) if caller_file else "",
+                    "caller_line": caller_line,
+                    "args": args_out,
+                    "ret": None,
+                },
+            )
+    except Exception:
+        _swallowed(ctx, "export_jitted_call")
+
+
 def wrap_infer_export(
     plugin: Plugin,
     fullname: str,

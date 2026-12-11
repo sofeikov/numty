@@ -1,0 +1,458 @@
+"""Tests for JAX, PyTorch, mixed-library, and expanded op coverage in numty_infer."""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+from numty_infer import infer_repo, infer_source, render_stub
+from numty_infer._cli import verify_source
+
+# ---------------------------------------------------------------------------
+# JAX (pure AST + shaperules — runs without JAX installed)
+# ---------------------------------------------------------------------------
+
+
+def test_jax_jit_mlp_infers_numty_jax_f32() -> None:
+    src = """\
+import jax
+import jax.numpy as jnp
+
+
+@jax.jit
+def forward(x, w, b):
+    return jax.nn.relu(x @ w + b)
+
+
+def run():
+    return forward(jnp.zeros((8, 4)), jnp.zeros((4, 2)), jnp.zeros((2,)))
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.name == "forward")
+    assert fn.library == "jax"
+    assert fn.params["x"].head == "F32"
+    assert fn.params["w"].head == "F32"
+    assert fn.params["b"].head == "F32"
+    assert fn.returns is not None and fn.returns.head == "F32"
+    assert fn.params["x"].dims[1] == fn.params["w"].dims[0]
+    assert fn.params["w"].dims[1] == fn.params["b"].dims[0]
+    assert fn.returns.dims == (fn.params["x"].dims[0], fn.params["w"].dims[1])
+    assert "from numty.jax import F32" in res.source_out
+    ast.parse(res.source_out)
+
+
+def test_jax_full_reduction_returns_0d_array() -> None:
+    src = """\
+import jax
+import jax.numpy as jnp
+
+
+@jax.jit
+def loss(logits):
+    probs = jax.nn.softmax(logits, axis=-1)
+    return jnp.sum(probs)
+
+
+def run(key):
+    return loss(jax.random.normal(key, (8, 10)))
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.name == "loss")
+    assert fn.library == "jax"
+    assert fn.params["logits"].head == "F32"
+    assert len(fn.params["logits"].dims) == 2
+    assert fn.returns is not None
+    assert fn.returns.format() == "F32[()]"
+    assert "from numty.jax import F32" in res.source_out
+
+
+def test_jax_argmax_uses_i32_not_intp() -> None:
+    src = """\
+import jax.numpy as jnp
+
+
+def predict(logits):
+    b, c = logits.shape
+    return jnp.argmax(logits, axis=1)
+"""
+    res = infer_source(src, default_dtype="F32")
+    fn = next(f for f in res.functions if f.name == "predict")
+    assert fn.library == "jax"
+    assert fn.returns is not None
+    assert fn.returns.head == "I32"
+    assert "Intp" not in res.source_out
+    assert "from numty.jax import F32, I32" in res.source_out
+
+
+def test_jax_refine_replaces_bare_jax_array() -> None:
+    src = """\
+import jax
+import jax.numpy as jnp
+
+
+def scale(x: jax.Array, w: jax.Array) -> jax.Array:
+    return x @ w
+
+
+def run():
+    return scale(jnp.zeros((8, 4)), jnp.zeros((4, 2)))
+"""
+    res = infer_source(src, refine=True)
+    fn = next(f for f in res.functions if f.name == "scale")
+    assert fn.library == "jax"
+    assert fn.params["x"].head == "F32"
+    assert "jax.Array" not in res.source_out.split("def run")[0]
+    assert "from numty.jax import F32" in res.source_out
+
+
+def test_jax_stub_imports_from_numty_jax() -> None:
+    src = """\
+import jax
+import jax.numpy as jnp
+
+
+@jax.jit
+def step(x, w):
+    return x @ w
+
+
+def run():
+    return step(jnp.zeros((4, 3)), jnp.zeros((3, 2)))
+"""
+    res = infer_source(src)
+    stub = render_stub(src, res.functions)
+    assert "from numty.jax import F32" in stub
+    assert "def step(" in stub
+
+
+# ---------------------------------------------------------------------------
+# PyTorch (pure AST + shaperules — runs without torch installed)
+# ---------------------------------------------------------------------------
+
+
+def test_torch_nn_module_forward_and_callsite() -> None:
+    src = """\
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class LinearReLU(nn.Module):
+    def forward(self, x, w):
+        return F.relu(x @ w)
+
+
+def run():
+    layer = LinearReLU()
+    return layer(torch.randn(8, 4), torch.randn(4, 2))
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.qualname == "LinearReLU.forward")
+    assert fn.library == "torch"
+    assert fn.params["x"].head == "F32"
+    assert fn.params["w"].head == "F32"
+    assert fn.params["x"].dims[1] == fn.params["w"].dims[0]
+    assert fn.returns is not None
+    assert fn.returns.dims == (fn.params["x"].dims[0], fn.params["w"].dims[1])
+    assert "from numty.torch import F32" in res.source_out
+    ast.parse(res.source_out)
+
+
+def test_torch_view_permute_transpose_cat_flatten_and_dim_kwargs() -> None:
+    src = """\
+import torch
+
+
+def attention_proj(x):
+    b, t, d = x.size()
+    y = x.view(b, t, 4, -1).permute(0, 2, 1, 3)
+    return y.transpose(1, 2)
+
+
+def flatten_batch(img):
+    b, c, h, w = img.size()
+    return img.flatten(1)
+
+
+def concat_and_pool(a, b):
+    x = torch.cat([a, b], dim=1)
+    return x.sum(dim=-1, keepdim=True)
+
+
+def run():
+    concat_and_pool(torch.zeros(4, 3, 5), torch.zeros(4, 2, 5))
+"""
+    res = infer_source(src, default_dtype="F32")
+    by_name = {f.name: f for f in res.functions}
+
+    att = by_name["attention_proj"]
+    assert att.library == "torch"
+    assert att.params["x"].dims == ("b", "t", "d")
+    assert att.returns is not None
+    assert att.returns.dims[:2] == ("b", "t")
+    assert att.returns.dims[2] == "4"
+    assert any("d % 4 == 0" in g for g in att.guard_notes)
+
+    flat = by_name["flatten_batch"]
+    assert flat.library == "torch"
+    assert flat.params["img"].dims == ("b", "c", "h", "w")
+    assert flat.returns is not None
+    assert flat.returns.dims == ("b", "int")
+
+    pool = by_name["concat_and_pool"]
+    assert pool.library == "torch"
+    assert pool.params["a"].dims[0] == pool.params["b"].dims[0]
+    assert pool.params["a"].dims[2] == pool.params["b"].dims[2]
+    assert pool.returns is not None
+    assert pool.returns.dims[2] == "1"
+    assert "+" in pool.returns.dims[1]
+
+
+def test_torch_squeeze_dialect_is_noop_on_symbolic_axis() -> None:
+    src = """\
+import torch
+
+
+def maybe_squeeze(x):
+    b, c = x.size()
+    return x.squeeze(1)
+"""
+    res = infer_source(src, default_dtype="F32")
+    fn = next(f for f in res.functions if f.name == "maybe_squeeze")
+    assert fn.library == "torch"
+    # In PyTorch, squeeze(1) does NOT require axis 1 to equal 1 (unlike NumPy).
+    assert fn.params["x"].dims == ("b", "c")
+
+
+def test_torch_full_reduction_and_argmax_and_casts() -> None:
+    src = """\
+import torch
+
+
+def total_loss(x):
+    b, c = x.size()
+    return x.float().sum()
+
+
+def top_class(logits):
+    b, c = logits.size()
+    return torch.argmax(logits, dim=-1)
+"""
+    res = infer_source(src, default_dtype="F32")
+    by_name = {f.name: f for f in res.functions}
+    assert by_name["total_loss"].returns is not None
+    assert by_name["total_loss"].returns.format() == "F32[()]"
+    assert by_name["top_class"].returns is not None
+    assert by_name["top_class"].returns.head == "I64"
+    assert "Intp" not in res.source_out
+
+
+def test_torch_refine_replaces_bare_tensor() -> None:
+    src = """\
+import torch
+
+
+def proj(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    return x @ w
+
+
+def run():
+    return proj(torch.randn(8, 4), torch.randn(4, 2))
+"""
+    res = infer_source(src, refine=True)
+    fn = next(f for f in res.functions if f.name == "proj")
+    assert fn.library == "torch"
+    assert "torch.Tensor" not in res.source_out.split("def run")[0]
+    assert "from numty.torch import F32" in res.source_out
+
+
+def test_torch_stub_imports_from_numty_torch() -> None:
+    src = """\
+import torch
+
+
+def proj(x, w):
+    return x @ w
+
+
+def run():
+    return proj(torch.randn(8, 4), torch.randn(4, 2))
+"""
+    res = infer_source(src)
+    stub = render_stub(src, res.functions)
+    assert "from numty.torch import F32" in stub
+
+
+# ---------------------------------------------------------------------------
+# Mixed-library file
+# ---------------------------------------------------------------------------
+
+
+def test_mixed_numpy_and_jax_in_one_file_qualifies_secondary() -> None:
+    src = """\
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+
+def np_step(x, w):
+    return np.matmul(x, w)
+
+
+@jax.jit
+def jax_step(x, w):
+    return jnp.matmul(x, w)
+
+
+def run():
+    np_step(np.zeros((4, 3)), np.zeros((3, 2)))
+    jax_step(jnp.zeros((4, 3)), jnp.zeros((3, 2)))
+"""
+    res = infer_source(src)
+    by_name = {f.name: f for f in res.functions}
+    assert by_name["np_step"].library == "numpy"
+    assert by_name["jax_step"].library == "jax"
+    assert "from numty import F64" in res.source_out
+    assert "import numty.jax as _numty_jax" in res.source_out
+    assert "_numty_jax.F32[" in res.source_out
+    ast.parse(res.source_out)
+
+
+# ---------------------------------------------------------------------------
+# Expanded ops & guard-and-raise
+# ---------------------------------------------------------------------------
+
+
+def test_expanded_ops_tile_repeat_vecdot_and_guard_raise() -> None:
+    src = """\
+import numpy as np
+
+
+def tile_grid(x):
+    m, n = x.shape
+    return np.tile(x, (2, 3))
+
+
+def upsample(x):
+    m, n = x.shape
+    return np.repeat(x, 2, axis=1)
+
+
+def cosine_dot(a, b):
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError("need 2d")
+    return np.vecdot(a, b)
+
+
+def guarded_diff(x):
+    b, t = x.shape
+    if t < 2:
+        raise ValueError("need at least 2 steps")
+    return np.diff(x, axis=1)
+"""
+    res = infer_source(src, default_dtype="F64")
+    by_name = {f.name: f for f in res.functions}
+
+    tg = by_name["tile_grid"]
+    assert tg.returns is not None
+    assert tg.returns.dims == ("2*m", "3*n")
+
+    up = by_name["upsample"]
+    assert up.returns is not None
+    assert up.returns.dims == ("m", "2*n")
+
+    vd = by_name["cosine_dot"]
+    assert vd.complete is True
+    assert vd.params["a"].dims[1] == vd.params["b"].dims[1]
+    assert vd.returns is not None and len(vd.returns.dims) == 1
+
+    gd = by_name["guarded_diff"]
+    assert gd.complete is True
+    assert gd.returns is not None
+    assert gd.returns.dims == ("b", "t-1")
+    # The `if t < 2: raise` guard already guarantees `t >= 2`, so no redundant guard note.
+    assert not any("t >= 2" in g for g in gd.guard_notes)
+
+    ok, out = verify_source(res.source_out)
+    assert ok, f"mypy rejected inferred output:\n{res.source_out}\n{out}"
+
+
+# ---------------------------------------------------------------------------
+# Real end-to-end mypy verification with JAX & PyTorch (when installed)
+# ---------------------------------------------------------------------------
+
+
+def test_jax_e2e_multi_file_jit_harvest_and_bug_catch(tmp_path: Path) -> None:
+    pytest.importorskip("jax")
+    (tmp_path / "layers.py").write_text(
+        """\
+import jax
+import jax.numpy as jnp
+
+
+@jax.jit
+def linear(x, w, b):
+    return jax.nn.relu(x @ w + b)
+"""
+    )
+    (tmp_path / "train.py").write_text(
+        """\
+import jax.numpy as jnp
+from layers import linear
+
+
+def run():
+    x = jnp.zeros((8, 4))
+    w = jnp.zeros((4, 2))
+    b = jnp.zeros((2,))
+    return linear(x, w, b)
+"""
+    )
+    repo_res = infer_repo([tmp_path], verify=True)
+    assert repo_res.verified is True, f"verify failed: {[d.raw for d in repo_res.verify_diagnostics]}"
+    layers_out = repo_res.files[(tmp_path / "layers.py").resolve()].source_out
+    assert "from numty.jax import F32" in layers_out
+
+    # Now introduce a bad call site (wrong inner dim) and ensure mypy catches it.
+    buggy = (
+        layers_out
+        + "\n\ndef bad() -> object:\n    return linear(jnp.zeros((8, 4)), jnp.zeros((5, 2)), jnp.zeros((2,)))\n"
+    )
+    ok, _ = verify_source(buggy)
+    assert not ok
+
+
+def test_torch_e2e_multi_file_nn_module_harvest_and_bug_catch(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    (tmp_path / "net.py").write_text(
+        """\
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class Block(nn.Module):
+    def forward(self, x, w):
+        return F.relu(x @ w)
+"""
+    )
+    (tmp_path / "run.py").write_text(
+        """\
+import torch
+from net import Block
+
+
+def run():
+    block = Block()
+    return block(torch.randn(8, 4), torch.randn(4, 2))
+"""
+    )
+    repo_res = infer_repo([tmp_path], verify=True)
+    assert repo_res.verified is True, f"verify failed: {[d.raw for d in repo_res.verify_diagnostics]}"
+    net_out = repo_res.files[(tmp_path / "net.py").resolve()].source_out
+    assert "from numty.torch import F32" in net_out
+
+    buggy = net_out + "\n\ndef bad() -> object:\n    return Block()(torch.randn(8, 4), torch.randn(5, 2))\n"
+    ok, _ = verify_source(buggy)
+    assert not ok

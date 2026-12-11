@@ -1,0 +1,199 @@
+"""Library dialect helpers (NumPy, JAX, PyTorch) for ``numty_infer``."""
+from __future__ import annotations
+
+import ast
+import os
+from dataclasses import dataclass
+
+from _numty_source import (
+    jax_alias,
+    jax_numpy_alias,
+    numpy_alias,
+    torch_alias,
+    torch_functional_alias,
+)
+
+from ._ir import NUMPY_DTYPE_TO_HEAD, TORCH_DTYPE_TO_HEAD
+
+
+@dataclass(frozen=True, slots=True)
+class LibAliases:
+    """Module-level aliases for NumPy, JAX, and PyTorch in one file."""
+
+    np: str | None = None
+    jnp: str | None = None
+    jax: str | None = None
+    torch: str | None = None
+    torch_f: str | None = None
+
+    def default_library(self) -> str:
+        """Primary library when only one array library is imported in the file."""
+        present = []
+        if self.np is not None:
+            present.append("numpy")
+        if self.jnp is not None or self.jax is not None:
+            present.append("jax")
+        if self.torch is not None or self.torch_f is not None:
+            present.append("torch")
+        if len(present) == 1:
+            return present[0]
+        return "numpy"
+
+
+def aliases_of_module(tree: ast.Module) -> LibAliases:
+    return LibAliases(
+        np=numpy_alias(tree),
+        jnp=jax_numpy_alias(tree),
+        jax=jax_alias(tree),
+        torch=torch_alias(tree),
+        torch_f=torch_functional_alias(tree),
+    )
+
+
+def jax_x64_enabled() -> bool:
+    return os.environ.get("JAX_ENABLE_X64", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def attr_of_dotted(node: ast.AST, root_name: str | None) -> str | None:
+    """Return ``attr`` if ``node`` is ``<root_name>.<attr>`` (supporting dotted roots like ``jax.numpy``)."""
+    if root_name is None or not isinstance(node, ast.Attribute):
+        return None
+    parts = root_name.split(".")
+    cur: ast.AST = node.value
+    for idx in range(len(parts) - 1, -1, -1):
+        expected = parts[idx]
+        if idx == 0:
+            return node.attr if isinstance(cur, ast.Name) and cur.id == expected else None
+        if isinstance(cur, ast.Attribute) and cur.attr == expected:
+            cur = cur.value
+        else:
+            return None
+    return None
+
+
+def is_dotted_attr(node: ast.AST, *parts: str) -> bool:
+    """True when ``node`` is ``parts[0].parts[1]...`` (e.g. ``jax.nn.softmax``)."""
+    cur: ast.AST = node
+    for name in reversed(parts[1:]):
+        if not (isinstance(cur, ast.Attribute) and cur.attr == name):
+            return False
+        cur = cur.value
+    return isinstance(cur, ast.Name) and cur.id == parts[0]
+
+
+def dtype_from_expr(node: ast.AST | None, aliases: LibAliases) -> str | None:
+    """Map ``np.float32`` / ``jnp.float32`` / ``torch.long`` / ``"float32"`` to a numty head."""
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return NUMPY_DTYPE_TO_HEAD.get(node.value) or TORCH_DTYPE_TO_HEAD.get(node.value)
+    if isinstance(node, ast.Name):
+        return NUMPY_DTYPE_TO_HEAD.get(node.id)
+    for mod in (aliases.np, aliases.jnp):
+        a = attr_of_dotted(node, mod)
+        if a is not None and a in NUMPY_DTYPE_TO_HEAD:
+            return NUMPY_DTYPE_TO_HEAD[a]
+    t_attr = attr_of_dotted(node, aliases.torch)
+    if t_attr is not None and t_attr in TORCH_DTYPE_TO_HEAD:
+        return TORCH_DTYPE_TO_HEAD[t_attr]
+    return None
+
+
+# Shape-preserving JAX neural-network activations (`jax.nn.<op>`).
+JAX_NN_SHAPE_PRESERVING = frozenset({
+    "celu", "elu", "gelu", "glu", "hard_sigmoid", "hard_silu", "hard_swish",
+    "hard_tanh", "leaky_relu", "log_sigmoid", "log_softmax", "relu", "relu6",
+    "selu", "sigmoid", "silu", "softmax", "softplus", "soft_sign", "swish", "tanh",
+})
+
+# Shape-preserving PyTorch activations/functions (`torch.<op>` / `F.<op>`).
+TORCH_SHAPE_PRESERVING_FUNCS = frozenset({
+    "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "ceil", "celu",
+    "clamp", "clip", "clone", "conj", "cos", "cosh", "deg2rad", "detach",
+    "dropout", "elu", "erf", "erfc", "exp", "exp2", "expm1", "floor", "gelu",
+    "hardsigmoid", "hardswish", "hardtanh", "isfinite", "isinf", "isnan",
+    "leaky_relu", "log", "log10", "log1p", "log2", "log_softmax", "logical_not",
+    "mish", "nan_to_num", "neg", "negative", "positive", "rad2deg", "reciprocal",
+    "relu", "relu6", "round", "rsqrt", "selu", "sigmoid", "sign", "silu",
+    "sin", "sinh", "softmax", "softplus", "softsign", "sort", "sqrt", "square",
+    "tan", "tanh", "trunc",
+})
+
+# Shape-preserving PyTorch Tensor methods and their optional output dtype head.
+TORCH_CAST_METHODS: dict[str, str] = {
+    "float": "F32",
+    "double": "F64",
+    "half": "F16",
+    "long": "I64",
+    "int": "I32",
+    "short": "I16",
+    "char": "I8",
+    "byte": "U8",
+    "bool": "Bool",
+}
+
+TORCH_SHAPE_PRESERVING_METHODS = frozenset({
+    "abs", "ceil", "clamp", "clamp_", "clip", "clone", "contiguous", "cpu",
+    "cuda", "detach", "exp", "floor", "gelu", "log", "neg", "relu", "relu_",
+    "round", "rsqrt", "sigmoid", "sign", "silu", "sin", "softmax", "sqrt",
+    "square", "tanh", "to", "trunc", "type",
+})
+
+TORCH_BINARY_BROADCAST_FUNCS = frozenset({
+    "add", "sub", "subtract", "mul", "multiply", "div", "divide", "true_divide",
+    "floor_divide", "pow", "fmod", "remainder", "maximum", "minimum",
+    "eq", "ne", "lt", "le", "gt", "ge", "logical_and", "logical_or", "logical_xor",
+})
+
+TORCH_REDUCTION_NAMES = frozenset({
+    "sum", "mean", "std", "var", "prod", "any", "all", "amin", "amax",
+    "nansum", "nanmean", "logsumexp",
+})
+
+
+def detect_function_library(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    aliases: LibAliases,
+    observed_libs: set[str],
+    *,
+    is_nn_module_method: bool = False,
+) -> str:
+    """Choose ``"numpy"``, ``"jax"``, or ``"torch"`` for ``fn``."""
+    if len(observed_libs) == 1:
+        return next(iter(observed_libs))
+    if is_nn_module_method:
+        return "torch"
+    for dec in fn.decorator_list:
+        if aliases.jax is not None and is_dotted_attr(dec, aliases.jax, "jit"):
+            return "jax"
+        if isinstance(dec, ast.Call) and aliases.jax is not None and is_dotted_attr(dec.func, aliases.jax, "jit"):
+            return "jax"
+
+    votes: set[str] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Attribute):
+            if attr_of_dotted(node, aliases.jnp) is not None:
+                votes.add("jax")
+            elif aliases.jax is not None and (
+                is_dotted_attr(node.value, aliases.jax, "nn")
+                or is_dotted_attr(node.value, aliases.jax, "random")
+            ):
+                votes.add("jax")
+            elif attr_of_dotted(node, aliases.torch) is not None or attr_of_dotted(node, aliases.torch_f) is not None:
+                votes.add("torch")
+            elif attr_of_dotted(node, aliases.np) is not None:
+                votes.add("numpy")
+            elif node.attr in ("view", "permute", "unsqueeze", "flatten", "contiguous", "detach"):
+                if aliases.torch is not None:
+                    votes.add("torch")
+        elif isinstance(node, ast.keyword) and node.arg in ("dim", "keepdim"):
+            if aliases.torch is not None:
+                votes.add("torch")
+
+    if len(votes) == 1:
+        return next(iter(votes))
+    if "torch" in votes and "numpy" not in votes:
+        return "torch"
+    if "jax" in votes and "numpy" not in votes:
+        return "jax"
+    return aliases.default_library()

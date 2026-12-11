@@ -85,20 +85,20 @@ def render_stub(
         return ""
 
     tree = ast.parse(src)
-    needed_heads: set[str] = set()
-    needed_prelude: set[str] = set()
+    needed_by_module: dict[str, set[str]] = {}
     needed_tvars: set[str] = set()
     need_any = False
 
     def collect_specs(inf: InferredFunction, fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         nonlocal need_any
+        mod_key = inf.import_module
         specs = list(inf.params.values()) + ([inf.returns] if inf.returns is not None else [])
         for spec in specs:
-            needed_heads.add(spec.head)
+            needed_by_module.setdefault(mod_key, set()).add(spec.head)
             bare = spec.one_d_bare_name()
             if bare is not None:
                 if bare in PRELUDE_DIMS:
-                    needed_prelude.add(bare)
+                    needed_by_module.setdefault(mod_key, set()).add(bare)
                 else:
                     needed_tvars.add(bare)
         if inf.returns is None and fn_node.returns is None:
@@ -139,9 +139,10 @@ def render_stub(
         typing_names.add("TypeVar")
     if typing_names:
         header.append(f"from typing import {', '.join(sorted(typing_names))}")
-    numty_names = needed_heads | needed_prelude
-    if numty_names:
-        header.append(f"from numty import {', '.join(sorted(numty_names))}")
+    for mod_name in sorted(needed_by_module):
+        names = needed_by_module[mod_name]
+        if names:
+            header.append(f"from {mod_name} import {', '.join(sorted(names))}")
     for tv in sorted(needed_tvars):
         header.append(f'{tv} = TypeVar("{tv}", bound=int)')
 

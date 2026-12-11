@@ -96,6 +96,58 @@ def numpy_alias(tree: ast.Module) -> str | None:
     return None
 
 
+def jax_numpy_alias(tree: ast.Module) -> str | None:
+    """The `jnp` in `import jax.numpy as jnp` or `from jax import numpy as jnp`."""
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "jax.numpy":
+                    return a.asname or "jax.numpy"
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "jax":
+            for a in node.names:
+                if a.name == "numpy":
+                    return a.asname or "numpy"
+    return None
+
+
+def jax_alias(tree: ast.Module) -> str | None:
+    """The `jax` in `import jax [as ...]`."""
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "jax":
+                    return a.asname or "jax"
+                if a.name.startswith("jax.") and a.asname is None:
+                    return "jax"
+    return None
+
+
+def torch_alias(tree: ast.Module) -> str | None:
+    """The `torch` in `import torch [as ...]`."""
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "torch":
+                    return a.asname or "torch"
+                if a.name.startswith("torch.") and a.asname is None:
+                    return "torch"
+    return None
+
+
+def torch_functional_alias(tree: ast.Module) -> str | None:
+    """The `F` in `import torch.nn.functional as F` or `from torch.nn import functional as F`."""
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "torch.nn.functional":
+                    return a.asname or "torch.nn.functional"
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "torch.nn":
+            for a in node.names:
+                if a.name == "functional":
+                    return a.asname or "functional"
+    return None
+
+
 def import_insert_position(
     tree: ast.Module, source: Source, first_edited_lineno: int
 ) -> tuple[int, list[ast.Import | ast.ImportFrom]]:
