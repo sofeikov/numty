@@ -189,7 +189,7 @@ error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (bat
 
 ## Infer annotations for existing code
 
-Have an unannotated NumPy file or repository already? `numty_infer` harvests cross-file call-site shapes and dtypes, lowers straight-line function bodies to `shaperules.requires`, solves which axes must match and what shape comes back, and prints a unified diff (or writes `--in-place --verify --rollback`, or emits `.pyi` files with `--stubs`):
+Have an unannotated NumPy, JAX, or PyTorch file or repository already? `numty_infer` infers static shape annotations with **zero LLMs and zero guessing** — pure deterministic static analysis. It harvests cross-file call-site shapes and dtypes (including through `@jax.jit` and `nn.Module`), lowers straight-line function bodies to `shaperules.requires` in each library's dialect, solves the exact linear shape algebra, and prints a unified diff (or writes `--in-place --verify --rollback`, or emits `.pyi` files with `--stubs`). Same repo, same byte-exact diff every time — offline, reproducible, and anything unprovable is skipped rather than guessed:
 
 ```sh
 python -m numty_infer --default-dtype F64 model.py
@@ -219,7 +219,7 @@ python -m numty_infer src/ --in-place --verify --rollback
      return signal[:, 1:] - signal[:, :-1] + np.diff(offsets)[:, None]
 ```
 
-See [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) for whole-repo multi-round inference, `--stubs`, `--refine`, `--rollback`, `--show-guards`, and current scope.
+See [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) and the [Whole-repo inference walkthrough](https://sofeikov.github.io/numty/examples/infer-repo/) for multi-round inference across NumPy, JAX, and PyTorch, `--stubs`, `--refine`, `--rollback`, and `--show-guards`.
 
 ## Why trust it
 
@@ -266,7 +266,7 @@ Two different named sizes where one size is needed (`F64[N] + F64[M]` in a funct
 |---|---|
 | [Get started](https://sofeikov.github.io/numty/get-started/) | Install, configure, first check |
 | [Guide](https://sofeikov.github.io/numty/guide/annotations/) | Annotating shapes, named sizes, symbolic arithmetic, unknown dims, indexing |
-| [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) | Single-file and whole-repo shape inference (`numty_infer`, `--stubs`, `--refine`, `--rollback`) |
+| [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) | Single-file and whole-repo shape inference for NumPy, JAX and PyTorch (`numty_infer`, `--stubs`, `--refine`, `--rollback`) |
 | [JAX](https://sofeikov.github.io/numty/guide/jax/) | `jax.numpy`, `jax.jit`, the heads of `numty.jax`, where JAX and NumPy differ |
 | [PyTorch](https://sofeikov.github.io/numty/guide/torch/) | `torch`, `nn.Module`, the heads of `numty.torch`, where torch and NumPy differ |
 | [Examples](https://sofeikov.github.io/numty/examples/bug-gallery/) | Bug gallery, attention, sklearn ridge regression, rank-generic helpers |

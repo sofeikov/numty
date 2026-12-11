@@ -1,6 +1,9 @@
 # Inferring annotations: `numty_infer`
 
-Already have an unannotated NumPy file or repository? `numty_infer` infers `F64[...]` / `F32[...]` signatures from function bodies and cross-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
+Already have an unannotated NumPy, JAX, or PyTorch file or repository? `numty_infer` infers `F64[...]` / `F32[...]` signatures (`numty`, `numty.jax`, `numty.torch`) from function bodies and cross-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
+
+!!! info "Deterministic static analysis — not an LLM"
+    `numty_infer` uses **no LLM, no API keys, and no probabilistic guessing**. Every inferred dimension, linear formula (`"b+1"`, `"t-1"`), and residual precondition (`d % 4 == 0`) is derived algebraically from AST lowering, `shaperules.requires`, and `mypy` call-site observations. Runs offline, produces the same byte-exact diff on every run, and skips anything it cannot prove rather than inventing shapes.
 
 ```sh
 python -m numty_infer src/                         # whole repo (prints unified diff)
@@ -63,8 +66,8 @@ Once annotated, a transposed weight matrix or mismatched bias at any call site b
 
 Pass a directory (or multiple files) and `numty_infer` runs a multi-round fixed-point pass:
 
-1. It runs `mypy` with `numty_plugin` and `NUMTY_INFER_EXPORT` in an isolated shadow directory to harvest observed array ranks and dtypes at every cross-file call site (no `--default-dtype` needed when functions are called anywhere in the repo).
-2. It lowers straight-line function bodies — inlining imported same-repo helpers — into `shaperules.chains.Chain` and solves unified signatures with `sr.requires(...).parts(generic=True)`.
+1. It runs `mypy` with `numty_plugin` and `NUMTY_INFER_EXPORT` in an isolated shadow directory to harvest observed array ranks and dtypes at every cross-file call site (including calls through `@jax.jit` and `nn.Module.__call__` — no `--default-dtype` needed when functions are called anywhere in the repo).
+2. It lowers straight-line function bodies — inlining imported same-repo helpers — into `shaperules.chains.Chain` and solves unified signatures with `sr.library(lib).requires(...).parts(generic=True)`.
 3. Newly inferred signatures feed into the next round (up to `--max-rounds`, default 3) so types propagate across `train.py` → `model.py` → `layers.py` until convergence.
 
 For example, given an unannotated 3-file project (`train.py` calls `model.mlp` with `float32` arrays, which calls `layers.linear`):
@@ -76,7 +79,7 @@ python -m numty_infer src/ --in-place --verify --rollback
 - `model.py`: `def mlp(x: F32["n m"], w1: F32["m k"], b1: F32[k], w2: F32["k p"], b2: F32[p]) -> F32["n p"]:`
 - `layers.py`: `def linear(x: F32["n m"], w: F32["m k"], b: F32[k]) -> F32["n k"]:`
 
-With `--rollback`, any inferred function whose signature surfaces a new `mypy` error (such as a real transposed-weight bug in a caller) is rolled back while every other verified function stays annotated, and the surfaced diagnostic is printed to stderr.
+With `--rollback`, any inferred function whose signature surfaces a new `mypy` error (such as a real transposed-weight bug in a caller) is rolled back while every other verified function stays annotated, and the surfaced diagnostic is printed to stderr. See the full walkthrough in [Inferring a whole repo](../examples/infer-repo.md).
 
 Prefer not to touch `.py` files at all? Emit `.pyi` stubs instead:
 
@@ -85,18 +88,33 @@ python -m numty_infer src/ --stubs stubs/
 MYPYPATH=stubs mypy src/
 ```
 
-Already have bare `np.ndarray` or `npt.NDArray[np.float32]` annotations? Pass `--refine` to upgrade them to shaped `F32[...]` / `F64[...]` heads without touching already-shaped signatures.
+Already have bare `np.ndarray`, `npt.NDArray[np.float32]`, `jax.Array`, or `torch.Tensor` annotations? Pass `--refine` to upgrade them to shaped `F32[...]` / `F64[...]` heads without touching already-shaped signatures.
+
+## NumPy, JAX and PyTorch
+
+`numty_infer` detects each function's library automatically and runs `shaperules` in that library's dialect:
+
+| | NumPy | JAX | PyTorch |
+| --- | --- | --- | --- |
+| Emitted import | `from numty import ...` | `from numty.jax import ...` | `from numty.torch import ...` |
+| Detected from | `np.*`, `ndarray` calls | `@jax.jit`, `jnp.*`, `jax.nn.*`, `jax.random.*` | `nn.Module`, `torch.*`, `F.*`, `view`/`permute`/`dim=` |
+| Full reduction (`sum()`) | scalar (not array-typed) | `F32[()]` (0-d array) | `F32[()]` (0-d tensor) |
+| `argmax` return head | `Intp` | `I32` (`I64` if `JAX_ENABLE_X64=1`) | `I64` |
+| `squeeze(1)` on `(b, c)` | pins `c = 1` | pins `c = 1` | no-op (`c` stays symbolic) |
+| `--refine` targets | `np.ndarray`, `NDArray[...]`, `LooseArray` | `jax.Array` | `torch.Tensor` |
+
+If a single file mixes libraries (for example a NumPy helper and a `@jax.jit` function), the primary library uses `from numty import ...` and secondary heads are qualified (`import numty.jax as _numty_jax` → `_numty_jax.F32[...]`) so names never collide.
 
 ## How ranks, names and dtypes are found
 
 `numty_infer` never guesses a rank or dtype out of thin air:
 
-- **Ranks** come from `.shape` unpacking (`batch, inp = x.shape`), `assert x.ndim == 3`, explicit `transpose((0, 2, 1))`, `np.einsum("ij,jk->ik", a, b)`, existing partial numty annotations, equal-rank propagation across `concatenate` / `stack`, or same-file calls with NumPy constructors (`np.zeros((32, 784))`).
-- **Axis names** reuse the names already written in `.shape` unpacking, `einsum` subscripts, or existing partial annotations, falling back to short non-colliding letters (`n`, `m`, `k`, ...). Ready-made prelude names (`batch`, `hid`, `features`, ...) are imported from `numty`; only non-prelude 1-d dim names emit a `TypeVar`.
-- **Dtypes** come from same-file call sites when present (mixed float dtypes widen to `Floating`, mixed integer dtypes to `Integer`), or from `--default-dtype HEAD` (for example `--default-dtype F64` or `--default-dtype F32`). Functions whose dtype is still unknown are skipped rather than guessed.
-- **Relationships and return shapes** come from lowering the straight-line body into a `shaperules.chains.Chain` and solving `sr.requires(chain).parts(generic=True)`: shared axes unify, linear equalities become formulas (`"b+1"`, `"t-1"`, `"c1+n"`), and non-linear dims (such as `d // 4` from `reshape(..., 4, -1)`) degrade honestly to `int`.
+- **Ranks** come from `.shape` / `.size()` unpacking (`batch, inp = x.shape`), `assert x.ndim == 3`, guard-and-raise checks (`if x.ndim != 3: raise ValueError(...)`), explicit `transpose((0, 2, 1))` / `permute(0, 2, 1)`, `einsum("ij,jk->ik", a, b)`, existing partial numty annotations, equal-rank propagation across `concatenate` / `cat` / `stack`, or call sites (same-file constructors or cross-file `NUMTY_INFER_EXPORT` harvesting).
+- **Axis names** reuse the names already written in `.shape` / `.size()` unpacking, `einsum` subscripts, or existing partial annotations, falling back to short non-colliding letters (`n`, `m`, `k`, ...). Ready-made prelude names (`batch`, `hid`, `features`, ...) are imported from `numty` / `numty.jax` / `numty.torch`; only non-prelude 1-d dim names emit a `TypeVar`.
+- **Dtypes** come from call sites when present (mixed float dtypes widen to `Floating`, mixed integer dtypes to `Integer`), or from `--default-dtype HEAD` (for example `--default-dtype F64` or `--default-dtype F32`). Functions whose dtype is still unknown are skipped rather than guessed.
+- **Relationships and return shapes** come from lowering the straight-line body (including `matmul`/`@`, broadcasting, slicing, `reshape`/`view`, `flatten(start_dim)`, `transpose`/`permute`/`swapaxes`/`moveaxis`, `squeeze`/`unsqueeze`/`expand_dims`, `concatenate`/`cat`/`stack`, `diff`, `pad`, `tile`, `repeat`/`repeat_interleave`, `vecdot`, `where`, reductions, `cumsum`/`cumprod`, `jax.nn.*` / `F.*` activations, and `assert` / `if ... raise` guards) into a `shaperules.chains.Chain` and solving `sr.library(lib).requires(chain).parts(generic=True)`: shared axes unify, linear equalities become formulas (`"b+1"`, `"t-1"`, `"2*m"`), and non-linear dims (such as `d // 4` or `c*h*w`) degrade honestly to `int`.
 
-Existing user-written annotations on parameters or returns are never overwritten.
+Existing user-written annotations on parameters or returns are never overwritten (unless `--refine` is passed for bare unshaped array annotations).
 
 ## CLI options
 
@@ -106,7 +124,7 @@ Existing user-written annotations on parameters or returns are never overwritten
 | `--default-dtype HEAD` | Head to use when a parameter's dtype is not observed from call sites (`F64`, `F32`, `I64`, `Floating`, ...). |
 | `--in-place` | Splice inferred annotations back into the source files. |
 | `--stubs DIR` | Write inferred `.pyi` stub files mirroring the source tree under `DIR` without modifying `.py` files. |
-| `--refine` | Upgrade bare unshaped annotations (`np.ndarray`, `NDArray[...]`, `LooseArray`) to shaped heads. |
+| `--refine` | Upgrade bare unshaped annotations (`np.ndarray`, `NDArray[...]`, `LooseArray`, `jax.Array`, `torch.Tensor`) to shaped heads. |
 | `--max-rounds N` | Maximum fixed-point inference rounds for multi-file repos (default: `3`). |
 | `--no-harvest` | Skip cross-file `mypy` call-site harvesting (fast AST-only pass). |
 | `--verify` | Run `mypy` with `numty_plugin` on the candidate output; fail without modifying files if new errors appear. |
@@ -132,11 +150,11 @@ python -m numty_infer --default-dtype F32 --show-guards heads.py
 heads.py:4: note: split_heads requires d % 4 == 0; b*s >= 1
 ```
 
-## Current scope
+If the function already checks a condition with `assert t >= 2` or `if t < 2: raise ValueError(...)`, `numty_infer` feeds that fact into `shaperules` and omits the satisfied guard.
 
-`numty_infer` is being built incrementally for [#27](https://github.com/sofeikov/numty/issues/27):
+## What it infers and what it leaves alone
 
-- **Now:** single-file and whole-repo NumPy inference (straight-line function/method boundaries, cross-file call-site harvesting via `NUMTY_INFER_EXPORT`, multi-round fixed-point convergence, callee-chain inlining, `--diff` / `--in-place` / `--stubs` / `--refine` / `--verify` / `--rollback` / `--show-guards` / `--json`).
-- **Next:** JAX (`numty.jax.*`, `@jax.jit`) and PyTorch (`numty.torch.*`, `nn.Module.forward`) dialect support and broader op coverage.
+- **Inferred:** straight-line top-level functions and class methods (including `@jax.jit` and `nn.Module.forward`) across NumPy, JAX, and PyTorch, with cross-file call-site harvesting, multi-round fixed-point convergence, and same-repo helper inlining.
+- **Left alone (never guessed):** `@overload` functions, functions with loops or non-guard branches (`for`/`while`/`if-else`/`try`), functions whose parameter ranks or dtypes cannot be observed (unless `--default-dtype` is supplied), dynamic reshape/slice targets, and stateful PyTorch layers (`nn.Linear`, `nn.Conv2d`) whose shapes live in `__init__` arguments.
 
-The examples on this page are pinned by [tests/test_infer.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer.py) and [tests/test_infer_repo.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer_repo.py).
+The examples on this page and in [Inferring a whole repo](../examples/infer-repo.md) are pinned by [tests/test_infer.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer.py), [tests/test_infer_repo.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer_repo.py), [tests/test_infer_libs.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer_libs.py), and [tests/test_infer_docs.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer_docs.py).

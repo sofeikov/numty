@@ -119,6 +119,8 @@ model.py:21: note: "forward" of "Classifier" declares parameter "images" with sh
 
 The declared return type is what carries the shape out of the module. `nn.Linear` holds its sizes in its constructor, which numty does not read, so `self.out(...)` is a tensor of unknown shape, and the body of `forward` is not held to `F32["batch 10"]`. The activation modules (`nn.ReLU`, `nn.GELU`, `nn.Sigmoid`, `nn.Dropout`, ...) return the shape and dtype they were given.
 
+To infer `numty.torch` heads automatically on an existing PyTorch codebase (including `nn.Module.forward` and `--refine` on bare `torch.Tensor`), see [Inferring annotations](infer.md) and [Inferring a whole repo](../examples/infer-repo.md).
+
 ### Code that already says `torch.Tensor`
 
 In a file that imports torch, the annotation `torch.Tensor` is read as `numty.torch.Tensor[Any, Any]`: a tensor of which nothing is known. So a function declared `-> torch.Tensor` can pass its result to one declared `x: F32["n d"]`, and the other way round, with no error. A torch call numty has no solver for returns the same type, as an unsolved NumPy call returns `ndarray[Any, Any]`.

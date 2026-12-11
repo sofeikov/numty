@@ -93,6 +93,8 @@ The heads are `F32`, `F16`, `F64`, `I32`, `I16`, `I8`, `I64`, `U8`, `U16`, `U32`
 
 In a file that imports JAX, the annotation `jax.Array` is read as `numty.jax.Array[Any, Any]`: an array of which nothing is known. So a function declared `-> jax.Array` can pass its result to one declared `x: F32["n d"]`, and the other way round, with no error. A `jax.numpy` call numty has no solver for returns the same type, as an unsolved NumPy call returns `ndarray[Any, Any]`.
 
+To infer `numty.jax` heads automatically on an existing JAX codebase (or upgrade bare `jax.Array` annotations with `--refine`), see [Inferring annotations](infer.md) and [Inferring a whole repo](../examples/infer-repo.md).
+
 ## JAX's rules, not NumPy's
 
 The rules come from [shaperules](https://sofeikov.github.io/shaperules/guide/jax/), which answers for JAX under NumPy's rule names. Where the two libraries differ, numty follows the one the call belongs to:
