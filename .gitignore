@@ -10,6 +10,8 @@ __pycache__/
 .mypy-codmod-cache-*/
 .mypy-infer-cache/
 .mypy-infer-cache-*/
+.mypy-guards-cache/
+.mypy-guards-cache-*/
 .pytest_cache/
 dist/
 site/

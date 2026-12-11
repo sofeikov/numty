@@ -296,3 +296,17 @@ LooseArray = np.ndarray[tuple[Any, ...], np.dtype[Any]]
 
 def matmul(a: LooseArray, b: LooseArray) -> LooseArray:
     return np.matmul(a, b)
+
+
+_FnT = TypeVar("_FnT")
+
+
+def reveal_guard(fn: _FnT, *, no_copy: bool = False) -> _FnT:
+    """Static helper: report the size guard ``fn`` needs (a runtime no-op).
+
+    Under mypy with ``numty_plugin``, emits a note with the weakest condition
+    on ``fn``'s named sizes under which no call in ``fn`` raises (and with
+    ``no_copy=True``, no ``reshape`` or ``ravel`` copies). Works both as a
+    statement ``reveal_guard(f)`` and as a decorator ``@reveal_guard``.
+    """
+    return fn

@@ -78,6 +78,7 @@ nav:
       - "PyTorch: torch": guide/torch.md
       - polars and numba: guide/integrations.md
       - Inferring annotations: guide/infer.md
+      - Function size guards: guide/guards.md
       - Coming from jaxtyping: jaxtyping.md
   - Examples:
       - Bug gallery: examples/bug-gallery.md
@@ -87,6 +88,7 @@ nav:
       - One signature, every rank: examples/rank-generic.md
       - Generic code end to end: examples/generic-code.md
       - Inferring a whole repo: examples/infer-repo.md
+      - Function size guards: examples/guards.md
   - Reference:
       - Supported operations: reference/operations.md
       - Error codes: reference/error-codes.md
