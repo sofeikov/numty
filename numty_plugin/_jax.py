@@ -36,6 +36,7 @@ from mypy.types import (
 from ._dtypes import _UFUNC_NAMES, _library_fullname
 from ._broadcast import _ufunc_types
 from ._errors import NUMTY_SHAPE, _swallowed
+from ._export import export_jitted_call
 from ._library import (
     JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME,
     both_arrays_mode, jax_mode, jax_x64, numpy_mode, torch_mode,
@@ -834,6 +835,11 @@ def jit_call_hook(ctx: MethodContext) -> Type:
     found = _jitted(ctx)
     checker = getattr(ctx.api, "expr_checker", None)
     if found is None or checker is None:
+        call = ctx.context
+        if isinstance(call, CallExpr) and isinstance(call.callee, RefExpr):
+            node = call.callee.node
+            if isinstance(node, Decorator) and not node.func.info:
+                export_jitted_call(ctx, node.func)
         return widen_hook(ctx)
     call, fullname, signature = found
     try:

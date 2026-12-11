@@ -19,7 +19,21 @@ from typing import Any
 import shaperules as sr
 from shaperules.chains import Chain, Ref, Step
 
-from ._ir import NUMPY_DTYPE_TO_HEAD, VALID_DTYPES, join_dtype_heads
+from ._dialects import (
+    JAX_NN_SHAPE_PRESERVING,
+    TORCH_BINARY_BROADCAST_FUNCS,
+    TORCH_CAST_METHODS,
+    TORCH_REDUCTION_NAMES,
+    TORCH_SHAPE_PRESERVING_FUNCS,
+    TORCH_SHAPE_PRESERVING_METHODS,
+    LibAliases,
+    attr_of_dotted,
+    detect_function_library,
+    dtype_from_expr,
+    is_dotted_attr,
+    jax_x64_enabled,
+)
+from ._ir import VALID_DTYPES, join_dtype_heads
 
 # Unary elementwise ufuncs/methods that preserve shape (and dtype for floats).
 _SHAPE_PRESERVING_NP_FUNCS = frozenset({
@@ -44,11 +58,14 @@ _BINARY_BROADCAST_NP_FUNCS = frozenset({
     "not_equal", "power", "remainder", "subtract", "true_divide",
 })
 
-# Reductions understood by shaperules.reduce_shape.
-_REDUCTION_NAMES = frozenset(sr.reduce_shape_names()) | frozenset({
-    "sum", "mean", "std", "var", "min", "max", "prod", "any", "all",
-    "amin", "amax", "nansum", "nanmean", "nanstd", "nanvar", "nanmin", "nanmax", "nanprod",
-})
+# Reductions understood by shaperules.reduce_shape (excluding arg-reductions which return integer indices).
+_REDUCTION_NAMES = (
+    frozenset(sr.reduce_shape_names())
+    | frozenset({
+        "sum", "mean", "std", "var", "min", "max", "prod", "any", "all",
+        "amin", "amax", "nansum", "nanmean", "nanstd", "nanvar", "nanmin", "nanmax", "nanprod",
+    })
+) - frozenset({"argmax", "argmin", "nanargmax", "nanargmin"})
 
 # Constructors that produce a shape directly from their first argument.
 _SHAPE_CONSTRUCTORS = frozenset({"zeros", "ones", "empty", "full"})
@@ -61,6 +78,7 @@ class ObservedArray:
     rank: int
     dtype: str | None = None
     shape: tuple[int | None, ...] | None = None
+    library: str = "numpy"
 
 
 @dataclass(slots=True)
@@ -69,6 +87,7 @@ class FunctionChain:
 
     node: ast.FunctionDef | ast.AsyncFunctionDef
     qualname: str
+    library: str
     array_params: list[str]
     param_ranks: dict[str, int]
     param_dtypes: dict[str, str | None]
@@ -129,24 +148,14 @@ def _is_np_attr(node: ast.AST, np_name: str | None) -> str | None:
     return None
 
 
-def _is_newaxis(node: ast.AST, np_name: str | None) -> bool:
+def _is_newaxis(node: ast.AST, aliases: LibAliases) -> bool:
     if isinstance(node, ast.Constant) and node.value is None:
         return True
-    return _is_np_attr(node, np_name) == "newaxis"
+    return attr_of_dotted(node, aliases.np) == "newaxis" or attr_of_dotted(node, aliases.jnp) == "newaxis"
 
 
-def _dtype_from_expr(node: ast.AST | None, np_name: str | None) -> str | None:
-    """Map ``np.float32`` / ``"float32"`` / ``float`` to a numty head name."""
-    if node is None:
-        return None
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return NUMPY_DTYPE_TO_HEAD.get(node.value)
-    if isinstance(node, ast.Name):
-        return NUMPY_DTYPE_TO_HEAD.get(node.id)
-    attr = _is_np_attr(node, np_name)
-    if attr is not None:
-        return NUMPY_DTYPE_TO_HEAD.get(attr)
-    return None
+def _dtype_from_expr(node: ast.AST | None, aliases: LibAliases) -> str | None:
+    return dtype_from_expr(node, aliases)
 
 
 def _kwarg(call: ast.Call, name: str) -> ast.expr | None:
@@ -187,11 +196,118 @@ def _parse_constructor_shape(node: ast.AST) -> tuple[int | None, ...] | None:
     return None
 
 
-def _constructor_observed(call: ast.Call, np_name: str | None) -> ObservedArray | None:
-    """Recognize simple ``np.<constructor>(...)`` calls for call-site harvesting."""
+def _parse_torch_varargs_shape(args: list[ast.expr]) -> tuple[int | None, ...] | None:
+    """Parse ``torch.zeros(64, 28, 28)`` or ``torch.zeros((64, 28, 28))``."""
+    if not args:
+        return None
+    if len(args) == 1:
+        return _parse_constructor_shape(args[0])
+    if any(isinstance(a, ast.Starred) for a in args):
+        return None
+    dims: list[int | None] = []
+    for a in args:
+        v = _int_literal(a)
+        dims.append(v if (v is not None and v >= 0) else None)
+    return tuple(dims)
+
+
+def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray | None:
+    """Recognize NumPy, JAX, and PyTorch constructors for call-site harvesting."""
+    dtype_node = _kwarg(call, "dtype")
+    explicit_dtype = _dtype_from_expr(dtype_node, aliases)
+
+    # --- PyTorch constructors ---
+    t_fn = attr_of_dotted(call.func, aliases.torch)
+    if t_fn is not None:
+        if t_fn in ("zeros", "ones", "empty", "randn", "rand"):
+            shape_kw = _kwarg(call, "size")
+            shape = (
+                _parse_constructor_shape(shape_kw)
+                if shape_kw is not None
+                else _parse_torch_varargs_shape(list(call.args))
+            )
+            if shape is not None:
+                return ObservedArray(rank=len(shape), dtype=explicit_dtype or "F32", shape=shape, library="torch")
+        elif t_fn == "full" and call.args:
+            shape = _parse_constructor_shape(call.args[0])
+            if shape is not None:
+                default_dt = "F32"
+                fill = call.args[1] if len(call.args) >= 2 else _kwarg(call, "fill_value")
+                if isinstance(fill, ast.Constant):
+                    if isinstance(fill.value, bool):
+                        default_dt = "Bool"
+                    elif isinstance(fill.value, int):
+                        default_dt = "I64"
+                return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="torch")
+        elif t_fn == "arange":
+            return ObservedArray(rank=1, dtype=explicit_dtype or "I64", library="torch")
+        elif t_fn == "linspace":
+            return ObservedArray(rank=1, dtype=explicit_dtype or "F32", library="torch")
+        elif t_fn == "eye":
+            return ObservedArray(rank=2, dtype=explicit_dtype or "F32", library="torch")
+        elif t_fn == "tensor" and call.args:
+            rank, dt = _array_literal_info(call.args[0])
+            if rank is not None:
+                dt_torch = "F32" if dt == "F64" else dt
+                return ObservedArray(rank=rank, dtype=explicit_dtype or dt_torch, library="torch")
+        return None
+
+    # --- JAX random samplers: `jax.random.normal(key, (784, 10))` ---
+    if (
+        aliases.jax is not None
+        and isinstance(call.func, ast.Attribute)
+        and is_dotted_attr(call.func.value, aliases.jax, "random")
+        and call.func.attr in ("normal", "uniform", "truncated_normal", "bernoulli")
+    ):
+        shape_node = _kwarg(call, "shape")
+        if shape_node is None and len(call.args) >= 2:
+            shape_node = call.args[1]
+        if shape_node is not None:
+            shape = _parse_constructor_shape(shape_node)
+            if shape is not None:
+                default_f = "F64" if jax_x64_enabled() else "F32"
+                default_dt = "Bool" if call.func.attr == "bernoulli" else default_f
+                return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="jax")
+        return None
+
+    # --- JAX (`jnp.*`) constructors ---
+    j_fn = attr_of_dotted(call.func, aliases.jnp)
+    if j_fn is not None:
+        default_f = "F64" if jax_x64_enabled() else "F32"
+        default_i = "I64" if jax_x64_enabled() else "I32"
+        if j_fn in _SHAPE_CONSTRUCTORS:
+            shape_node = call.args[0] if call.args else _kwarg(call, "shape")
+            if shape_node is not None:
+                shape = _parse_constructor_shape(shape_node)
+                if shape is not None:
+                    default_dt = default_f
+                    if j_fn == "full":
+                        fill = call.args[1] if len(call.args) >= 2 else _kwarg(call, "fill_value")
+                        if isinstance(fill, ast.Constant):
+                            if isinstance(fill.value, bool):
+                                default_dt = "Bool"
+                            elif isinstance(fill.value, int):
+                                default_dt = default_i
+                    return ObservedArray(
+                        rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="jax"
+                    )
+        elif j_fn == "arange":
+            return ObservedArray(rank=1, dtype=explicit_dtype or default_i, library="jax")
+        elif j_fn in ("linspace", "logspace", "geomspace"):
+            return ObservedArray(rank=1, dtype=explicit_dtype or default_f, library="jax")
+        elif j_fn in ("eye", "identity"):
+            return ObservedArray(rank=2, dtype=explicit_dtype or default_f, library="jax")
+        elif j_fn == "array" and call.args:
+            rank, dt = _array_literal_info(call.args[0])
+            if rank is not None:
+                dt_jax = default_f if dt == "F64" else (default_i if dt == "I64" else dt)
+                return ObservedArray(rank=rank, dtype=explicit_dtype or dt_jax, library="jax")
+        return None
+
+    # --- NumPy (`np.*`) constructors ---
+    np_name = aliases.np
     fn = _is_np_attr(call.func, np_name)
     if fn is None:
-        # Handle np.random.randn(a, b) / np.random.rand(a, b) / np.random.normal(...)
         if (
             np_name is not None
             and isinstance(call.func, ast.Attribute)
@@ -203,7 +319,7 @@ def _constructor_observed(call: ast.Call, np_name: str | None) -> ObservedArray 
             rfn = call.func.attr
             if rfn in ("randn", "rand") and call.args and not any(isinstance(a, ast.Starred) for a in call.args):
                 dims = tuple(_int_literal(a) for a in call.args)
-                return ObservedArray(rank=len(dims), dtype="F64", shape=dims)
+                return ObservedArray(rank=len(dims), dtype="F64", shape=dims, library="numpy")
             if rfn in ("normal", "uniform", "standard_normal"):
                 size_node = _kwarg(call, "size")
                 if size_node is None and rfn == "standard_normal" and call.args:
@@ -213,11 +329,8 @@ def _constructor_observed(call: ast.Call, np_name: str | None) -> ObservedArray 
                 if size_node is not None:
                     shape = _parse_constructor_shape(size_node)
                     if shape is not None:
-                        return ObservedArray(rank=len(shape), dtype="F64", shape=shape)
+                        return ObservedArray(rank=len(shape), dtype="F64", shape=shape, library="numpy")
         return None
-
-    dtype_node = _kwarg(call, "dtype")
-    explicit_dtype = _dtype_from_expr(dtype_node, np_name)
 
     if fn in _SHAPE_CONSTRUCTORS:
         shape_node = call.args[0] if call.args else _kwarg(call, "shape")
@@ -236,18 +349,18 @@ def _constructor_observed(call: ast.Call, np_name: str | None) -> ObservedArray 
                     default_dt = "I64"
                 elif isinstance(fill.value, float):
                     default_dt = "F64"
-        return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape)
+        return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="numpy")
 
     if fn == "arange":
-        return ObservedArray(rank=1, dtype=explicit_dtype or "I64")
+        return ObservedArray(rank=1, dtype=explicit_dtype or "I64", library="numpy")
     if fn in ("linspace", "logspace", "geomspace"):
-        return ObservedArray(rank=1, dtype=explicit_dtype or "F64")
+        return ObservedArray(rank=1, dtype=explicit_dtype or "F64", library="numpy")
     if fn in ("eye", "identity"):
-        return ObservedArray(rank=2, dtype=explicit_dtype or "F64")
+        return ObservedArray(rank=2, dtype=explicit_dtype or "F64", library="numpy")
     if fn == "array" and call.args:
         rank, dt = _array_literal_info(call.args[0])
         if rank is not None:
-            return ObservedArray(rank=rank, dtype=explicit_dtype or dt)
+            return ObservedArray(rank=rank, dtype=explicit_dtype or dt, library="numpy")
     return None
 
 
@@ -285,19 +398,26 @@ def _array_literal_info(node: ast.AST) -> tuple[int | None, str | None]:
 # ---------------------------------------------------------------------------
 
 def collect_same_file_callsites(
-    tree: ast.Module, np_name: str | None
+    tree: ast.Module, aliases: LibAliases
 ) -> dict[str, dict[str, list[ObservedArray]]]:
-    """Harvest ``func_name -> param_name -> [ObservedArray, ...]`` from calls in ``tree``.
+    """Harvest ``qualname -> param_name -> [ObservedArray, ...]`` from calls in ``tree``.
 
-    Tracks local variable bindings from ``np.<constructor>(...)`` and simple
-    reshapes/transposes so module-level scripts and tests feeding a function
-    give exact ranks and dtypes for its parameters.
+    Tracks local variable bindings from NumPy, JAX, and PyTorch constructors,
+    simple reshapes/transposes, and ``model = MyModule()`` instantiations
+    calling ``model(x)`` (mapped to ``MyModule.forward``).
     """
     top_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {
         stmt.name: stmt
         for stmt in tree.body
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
+    # Map class name -> forward FunctionDef (for `model = Classifier(); model(x)`).
+    forward_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ClassDef):
+            for member in stmt.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name == "forward":
+                    forward_defs[stmt.name] = member
     observed: dict[str, dict[str, list[ObservedArray]]] = {}
 
     def eval_obs(expr: ast.AST, env: dict[str, ObservedArray]) -> ObservedArray | None:
@@ -307,33 +427,75 @@ def collect_same_file_callsites(
             base = eval_obs(expr.value, env)
             if base is not None:
                 rev = tuple(reversed(base.shape)) if base.shape is not None else None
-                return ObservedArray(rank=base.rank, dtype=base.dtype, shape=rev)
+                return ObservedArray(rank=base.rank, dtype=base.dtype, shape=rev, library=base.library)
         if isinstance(expr, ast.Call):
-            ctor = _constructor_observed(expr, np_name)
+            ctor = _constructor_observed(expr, aliases)
             if ctor is not None:
                 return ctor
             if isinstance(expr.func, ast.Attribute):
                 base = eval_obs(expr.func.value, env)
                 if base is not None:
-                    if expr.func.attr == "reshape":
+                    m = expr.func.attr
+                    if m in ("reshape", "view"):
                         first = expr.args[0] if len(expr.args) == 1 else None
                         raw = first if isinstance(first, (ast.Tuple, ast.List)) else None
                         if raw is not None:
-                            return ObservedArray(rank=len(raw.elts), dtype=base.dtype)
+                            return ObservedArray(rank=len(raw.elts), dtype=base.dtype, library=base.library)
                         if expr.args and not any(isinstance(a, ast.Starred) for a in expr.args):
-                            return ObservedArray(rank=len(expr.args), dtype=base.dtype)
-                    elif expr.func.attr == "astype" and expr.args:
-                        dt = _dtype_from_expr(expr.args[0], np_name)
-                        return ObservedArray(rank=base.rank, dtype=dt or base.dtype, shape=base.shape)
-                    elif expr.func.attr in _SHAPE_PRESERVING_METHODS:
+                            return ObservedArray(rank=len(expr.args), dtype=base.dtype, library=base.library)
+                    elif m == "astype" and expr.args:
+                        dt = _dtype_from_expr(expr.args[0], aliases)
+                        return ObservedArray(
+                            rank=base.rank, dtype=dt or base.dtype, shape=base.shape, library=base.library
+                        )
+                    elif m in TORCH_CAST_METHODS:
+                        return ObservedArray(
+                            rank=base.rank,
+                            dtype=TORCH_CAST_METHODS[m],
+                            shape=base.shape,
+                            library=base.library,
+                        )
+                    elif m in _SHAPE_PRESERVING_METHODS or m in TORCH_SHAPE_PRESERVING_METHODS:
                         return base
-            fn = _is_np_attr(expr.func, np_name)
-            if fn in _SHAPE_PRESERVING_NP_FUNCS and expr.args:
+            fn_np = attr_of_dotted(expr.func, aliases.np) or attr_of_dotted(expr.func, aliases.jnp)
+            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args:
+                return eval_obs(expr.args[0], env)
+            fn_t = attr_of_dotted(expr.func, aliases.torch) or attr_of_dotted(expr.func, aliases.torch_f)
+            if fn_t in TORCH_SHAPE_PRESERVING_FUNCS and expr.args:
                 return eval_obs(expr.args[0], env)
         return None
 
-    def scan_block(stmts: list[ast.stmt], outer_env: dict[str, ObservedArray]) -> None:
+    def record_call(
+        qualname: str,
+        fn_def: ast.FunctionDef | ast.AsyncFunctionDef,
+        sub: ast.Call,
+        env: dict[str, ObservedArray],
+        *,
+        skip_self: bool = False,
+    ) -> None:
+        pos_params = [a.arg for a in (*fn_def.args.posonlyargs, *fn_def.args.args)]
+        if skip_self and pos_params and pos_params[0] in ("self", "cls"):
+            pos_params = pos_params[1:]
+        for i, arg in enumerate(sub.args):
+            if isinstance(arg, ast.Starred):
+                break
+            if i < len(pos_params):
+                obs = eval_obs(arg, env)
+                if obs is not None:
+                    observed.setdefault(qualname, {}).setdefault(pos_params[i], []).append(obs)
+        for kw in sub.keywords:
+            if kw.arg is not None:
+                obs = eval_obs(kw.value, env)
+                if obs is not None:
+                    observed.setdefault(qualname, {}).setdefault(kw.arg, []).append(obs)
+
+    def scan_block(
+        stmts: list[ast.stmt],
+        outer_env: dict[str, ObservedArray],
+        outer_instances: dict[str, str],
+    ) -> None:
         env = dict(outer_env)
+        instances = dict(outer_instances)
         for stmt in stmts:
             if isinstance(stmt, ast.Assign):
                 val = eval_obs(stmt.value, env)
@@ -341,38 +503,32 @@ def collect_same_file_callsites(
                     for tgt in stmt.targets:
                         if isinstance(tgt, ast.Name):
                             env[tgt.id] = val
+                elif (
+                    isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Name)
+                    and stmt.value.func.id in forward_defs
+                ):
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Name):
+                            instances[tgt.id] = stmt.value.func.id
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
                 val = eval_obs(stmt.value, env)
                 if val is not None:
                     env[stmt.target.id] = val
-            # Record calls anywhere inside the statement (excluding nested defs).
             for sub in _walk_without_nested_defs(stmt):
-                if (
-                    isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Name)
-                    and sub.func.id in top_defs
-                ):
-                    fn_def = top_defs[sub.func.id]
-                    pos_params = [a.arg for a in (*fn_def.args.posonlyargs, *fn_def.args.args)]
-                    for i, arg in enumerate(sub.args):
-                        if isinstance(arg, ast.Starred):
-                            break
-                        if i < len(pos_params):
-                            obs = eval_obs(arg, env)
-                            if obs is not None:
-                                observed.setdefault(fn_def.name, {}).setdefault(pos_params[i], []).append(obs)
-                    for kw in sub.keywords:
-                        if kw.arg is not None:
-                            obs = eval_obs(kw.value, env)
-                            if obs is not None:
-                                observed.setdefault(fn_def.name, {}).setdefault(kw.arg, []).append(obs)
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
+                    if sub.func.id in top_defs:
+                        record_call(sub.func.id, top_defs[sub.func.id], sub, env)
+                    elif sub.func.id in instances:
+                        cls_name = instances[sub.func.id]
+                        record_call(f"{cls_name}.forward", forward_defs[cls_name], sub, env, skip_self=True)
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                scan_block(list(stmt.body), env)
+                scan_block(list(stmt.body), env, instances)
             elif isinstance(stmt, ast.If):
-                scan_block(list(stmt.body), env)
-                scan_block(list(stmt.orelse), env)
+                scan_block(list(stmt.body), env, instances)
+                scan_block(list(stmt.orelse), env, instances)
 
-    scan_block(list(tree.body), {})
+    scan_block(list(tree.body), {}, {})
     return observed
 
 
@@ -393,15 +549,16 @@ def _walk_without_nested_defs(node: ast.AST) -> list[ast.AST]:
 # Existing annotation inspection (read rank/dtype from partial annotations)
 # ---------------------------------------------------------------------------
 
-_BARE_ARRAY_NAMES = frozenset({"ndarray", "NDArray", "LooseArray"})
+_BARE_ARRAY_NAMES = frozenset({"ndarray", "NDArray", "LooseArray", "Array", "Tensor"})
 
 
-def is_refinable_array_annotation(ann: ast.expr | None, np_name: str | None) -> tuple[bool, str | None]:
-    """Whether ``ann`` is a bare/unshaped NumPy array annotation eligible for ``--refine``.
+def is_refinable_array_annotation(ann: ast.expr | None, aliases: LibAliases) -> tuple[bool, str | None]:
+    """Whether ``ann`` is a bare/unshaped array annotation eligible for ``--refine``.
 
     Recognizes ``np.ndarray``, ``np.ndarray[Any, Any]``, ``npt.NDArray``,
-    ``npt.NDArray[np.float64]``, ``LooseArray``, etc. Never matches an
-    already-shaped numty head (``F64[...]``) or fixed-rank ``ndarray[tuple[int, int], ...]``.
+    ``npt.NDArray[np.float64]``, ``LooseArray``, ``jax.Array``, and
+    ``torch.Tensor``. Never matches an already-shaped numty head (``F64[...]``)
+    or fixed-rank ``ndarray[tuple[int, int], ...]``.
     Returns ``(is_refinable, optional_dtype_head)``.
     """
     if ann is None:
@@ -416,7 +573,7 @@ def is_refinable_array_annotation(ann: ast.expr | None, np_name: str | None) -> 
         base = ann.value
         base_name = base.attr if isinstance(base, ast.Attribute) else (base.id if isinstance(base, ast.Name) else None)
         if base_name == "NDArray":
-            dt = _dtype_from_expr(ann.slice, np_name)
+            dt = _dtype_from_expr(ann.slice, aliases)
             return True, dt
         if base_name == "ndarray" and isinstance(ann.slice, ast.Tuple) and len(ann.slice.elts) == 2:
             shape_arg, dtype_arg = ann.slice.elts
@@ -441,7 +598,7 @@ def is_refinable_array_annotation(ann: ast.expr | None, np_name: str | None) -> 
                         or (isinstance(dtype_arg.value, ast.Name) and dtype_arg.value.id == "dtype")
                     )
                 ):
-                    dt = _dtype_from_expr(dtype_arg.slice, np_name)
+                    dt = _dtype_from_expr(dtype_arg.slice, aliases)
                 return True, dt
     return False, None
 
@@ -481,7 +638,7 @@ def _existing_annotation_info(
 def _extract_body_cues(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     param_names: set[str],
-    np_name: str | None,
+    aliases: LibAliases,
 ) -> tuple[dict[str, int], dict[tuple[str, int], str], list[set[str]]]:
     """Extract (exact_ranks, preferred_axis_names, equal_rank_groups) from body cues."""
     ranks: dict[str, int] = {}
@@ -496,6 +653,17 @@ def _extract_body_cues(
             and node.value.id in param_names
         ):
             return node.value.id
+        # PyTorch `x.size()` with no args
+        if (
+            isinstance(node, ast.Call)
+            and not node.args
+            and not node.keywords
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "size"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in param_names
+        ):
+            return node.func.value.id
         return None
 
     def is_param_ndim(node: ast.AST) -> str | None:
@@ -508,8 +676,15 @@ def _extract_body_cues(
             return node.value.id
         return None
 
+    def _array_func(node: ast.AST) -> str | None:
+        return (
+            attr_of_dotted(node, aliases.np)
+            or attr_of_dotted(node, aliases.jnp)
+            or attr_of_dotted(node, aliases.torch)
+        )
+
     for node in _walk_without_nested_defs(fn):
-        # 1. `b, c, h, w = x.shape`
+        # 1. `b, c, h, w = x.shape` or `b, c, h, w = x.size()`
         if isinstance(node, ast.Assign):
             pname = is_param_shape(node.value)
             if pname is not None:
@@ -529,6 +704,20 @@ def _extract_body_cues(
                     for tgt in node.targets:
                         if isinstance(tgt, ast.Name) and tgt.id != "_":
                             axis_names.setdefault((pname2, idx), tgt.id)
+            # `n = x.size(0)` (PyTorch)
+            if (
+                isinstance(node.value, ast.Call)
+                and len(node.value.args) == 1
+                and isinstance(node.value.func, ast.Attribute)
+                and node.value.func.attr == "size"
+                and isinstance(node.value.func.value, ast.Name)
+                and node.value.func.value.id in param_names
+            ):
+                idx = _int_literal(node.value.args[0])
+                if idx is not None and idx >= 0:
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id != "_":
+                            axis_names.setdefault((node.value.func.value.id, idx), tgt.id)
 
         # 2. `assert x.ndim == 3` / `assert x.shape == y.shape`
         elif isinstance(node, ast.Assert) and isinstance(node.test, ast.Compare) and len(node.test.ops) == 1:
@@ -542,27 +731,48 @@ def _extract_body_cues(
                 elif (p1 := is_param_shape(left)) is not None and (p2 := is_param_shape(right)) is not None:
                     equal_groups.append({p1, p2})
 
-        # 3. `x.transpose((0, 2, 1))` / `np.transpose(x, (0, 2, 1))`
+        # 2b. `if x.ndim != 3: raise ValueError(...)` or `if a.ndim != 2 or b.ndim != 2: raise ...`
+        elif (
+            isinstance(node, ast.If)
+            and not node.orelse
+            and len(node.body) == 1
+            and isinstance(node.body[0], ast.Raise)
+        ):
+            branches = (
+                list(node.test.values)
+                if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.Or)
+                else [node.test]
+            )
+            for br in branches:
+                if isinstance(br, ast.Compare) and len(br.ops) == 1 and isinstance(br.ops[0], ast.NotEq):
+                    left, right = br.left, br.comparators[0]
+                    if (p := is_param_ndim(left)) is not None and (r := _int_literal(right)) is not None and r >= 0:
+                        ranks[p] = r
+                    elif (p := is_param_ndim(right)) is not None and (r := _int_literal(left)) is not None and r >= 0:
+                        ranks[p] = r
+
+        # 3. `x.transpose((0, 2, 1))`, `x.permute(0, 2, 1)`, `np.transpose` / `torch.permute`
         elif isinstance(node, ast.Call):
             if (
                 isinstance(node.func, ast.Attribute)
-                and node.func.attr == "transpose"
+                and node.func.attr in ("transpose", "permute")
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id in param_names
             ):
-                if len(node.args) == 1:
-                    perm = _parse_int_or_tuple(node.args[0])
-                    if isinstance(perm, tuple):
-                        ranks[node.func.value.id] = len(perm)
-                elif len(node.args) > 1 and all(_int_literal(a) is not None for a in node.args):
-                    ranks[node.func.value.id] = len(node.args)
-            elif _is_np_attr(node.func, np_name) == "transpose" and len(node.args) >= 2:
+                if node.func.attr == "permute" or aliases.torch is None:
+                    if len(node.args) == 1:
+                        perm = _parse_int_or_tuple(node.args[0])
+                        if isinstance(perm, tuple):
+                            ranks[node.func.value.id] = len(perm)
+                    elif len(node.args) > 1 and all(_int_literal(a) is not None for a in node.args):
+                        ranks[node.func.value.id] = len(node.args)
+            elif _array_func(node.func) in ("transpose", "permute") and len(node.args) >= 2:
                 if isinstance(node.args[0], ast.Name) and node.args[0].id in param_names:
                     perm = _parse_int_or_tuple(node.args[1])
                     if isinstance(perm, tuple):
                         ranks[node.args[0].id] = len(perm)
-            # 4. `np.einsum("ij,jk->ik", a, b)` -> exact ranks + dim names!
-            elif _is_np_attr(node.func, np_name) == "einsum" and len(node.args) >= 2:
+            # 4. `np.einsum` / `jnp.einsum` / `torch.einsum` -> exact ranks + dim names!
+            elif _array_func(node.func) == "einsum" and len(node.args) >= 2:
                 if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                     spec = node.args[0].value.replace(" ", "")
                     lhs = spec.split("->", 1)[0]
@@ -573,8 +783,8 @@ def _extract_body_cues(
                                 ranks[arg.id] = len(term)
                                 for i, ch in enumerate(term):
                                     axis_names.setdefault((arg.id, i), ch)
-            # 5. `np.concatenate([x, y], ...)` / `np.stack([x, y], ...)` -> equal ranks
-            elif _is_np_attr(node.func, np_name) in ("concatenate", "stack") and node.args:
+            # 5. `concatenate` / `cat` / `concat` / `stack` -> equal ranks
+            elif _array_func(node.func) in ("concatenate", "cat", "concat", "stack") and node.args:
                 if isinstance(node.args[0], (ast.List, ast.Tuple)):
                     pnames = {
                         elt.id for elt in node.args[0].elts
@@ -613,11 +823,12 @@ def _is_overloaded(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def lower_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     qualname: str,
-    np_name: str | None,
+    aliases: LibAliases,
     callsites: dict[str, list[ObservedArray]],
     *,
     is_method: bool = False,
-    callee_defs: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]] | None = None,
+    is_nn_module_method: bool = False,
+    callee_defs: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] | None = None,
 ) -> tuple[FunctionChain | None, str | None]:
     """Lower one function AST into a ``FunctionChain``, or return ``(None, skip_reason)``."""
     if _is_overloaded(fn):
@@ -630,10 +841,11 @@ def lower_function(
         return None, None
 
     param_names = {p.arg for p in all_params}
-    ranks, body_axis_names, equal_groups = _extract_body_cues(fn, param_names, np_name)
+    ranks, body_axis_names, equal_groups = _extract_body_cues(fn, param_names, aliases)
 
     # Merge existing annotations & same-file / harvested call-site observations.
     param_dtypes: dict[str, str | None] = {}
+    observed_libs: set[str] = set()
     for p in all_params:
         ann_rank, ann_dtype, ann_dim_names = _existing_annotation_info(p.annotation)
         if ann_rank is not None:
@@ -641,7 +853,7 @@ def lower_function(
         if ann_dtype is not None:
             param_dtypes[p.arg] = ann_dtype
         else:
-            refinable, ref_dtype = is_refinable_array_annotation(p.annotation, np_name)
+            refinable, ref_dtype = is_refinable_array_annotation(p.annotation, aliases)
             if refinable and ref_dtype is not None:
                 param_dtypes[p.arg] = ref_dtype
         if ann_dim_names is not None:
@@ -652,6 +864,8 @@ def lower_function(
 
         obs_list = callsites.get(p.arg, [])
         if obs_list:
+            for o in obs_list:
+                observed_libs.add(o.library)
             obs_ranks = {o.rank for o in obs_list}
             if len(obs_ranks) == 1:
                 ranks.setdefault(p.arg, next(iter(obs_ranks)))
@@ -665,6 +879,12 @@ def lower_function(
     array_params = [p.arg for p in all_params if p.arg in ranks]
     if not array_params:
         return None, None
+
+    library = detect_function_library(
+        fn, aliases, observed_libs, is_nn_module_method=is_nn_module_method
+    )
+    is_torch = library == "torch"
+    is_jax = library == "jax"
 
     # Build internal unique axis names for each array parameter:
     # `p__0`, `p__1`, ... so shaperules never collides two parameters' raw names.
@@ -695,7 +915,7 @@ def lower_function(
     return_non_array = False
     known_callees = callee_defs or {}
     inline_stack: list[str] = [fn.name]
-    cur_np_name = np_name
+    cur_aliases = aliases
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
@@ -731,6 +951,18 @@ def lower_function(
                 return axes[idx]
         if (
             isinstance(node, ast.Call)
+            and len(node.args) == 1
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "size"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in param_axis_names
+        ):
+            idx = _int_literal(node.args[0])
+            axes = param_axis_names[node.func.value.id]
+            if idx is not None and -len(axes) <= idx < len(axes):
+                return axes[idx]
+        if (
+            isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "len"
             and len(node.args) == 1
@@ -758,7 +990,7 @@ def lower_function(
     def resolve_index_item(node: ast.AST) -> Any:
         if isinstance(node, ast.Constant) and node.value is Ellipsis:
             return Ellipsis
-        if _is_newaxis(node, np_name):
+        if _is_newaxis(node, cur_aliases):
             return None
         v = _int_literal(node)
         if v is not None:
@@ -855,27 +1087,105 @@ def lower_function(
 
         return None
 
+    def _origin_input_axes(val: Ref | tuple[Any, ...]) -> tuple[str, ...] | None:
+        """Trace ``val`` back through shape-preserving ``like`` steps to an input's axes."""
+        seen: set[int] = set()
+        cur: Ref | tuple[Any, ...] = val
+        while isinstance(cur, Ref):
+            if isinstance(cur.to, str):
+                return param_axis_names.get(cur.to)
+            if cur.to in seen or not (0 <= cur.to < len(steps)):
+                return None
+            seen.add(cur.to)
+            st = steps[cur.to]
+            if st.rule == "like" and st.args and isinstance(st.args[0], Ref):
+                cur = st.args[0]
+            else:
+                return None
+        return None
+
+    def lower_flatten(
+        recv: Ref | tuple[Any, ...],
+        pos_args: list[ast.expr],
+        keywords: list[ast.keyword],
+        dt: str | None,
+    ) -> Ref | None:
+        kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
+        start_node = pos_args[0] if len(pos_args) >= 1 else kw_map.get("start_dim")
+        end_node = pos_args[1] if len(pos_args) >= 2 else kw_map.get("end_dim")
+        start_dim = 0 if start_node is None else _int_literal(start_node)
+        end_dim = -1 if end_node is None else _int_literal(end_node)
+        if start_dim is None or end_dim is None:
+            return None
+        if start_dim == 0 and end_dim == -1:
+            return add_step(Step("ravel", recv), dt)
+        axes = _origin_input_axes(recv)
+        if axes is None:
+            return None
+        rank = len(axes)
+        s = start_dim + rank if start_dim < 0 else start_dim
+        e = end_dim + rank if end_dim < 0 else end_dim
+        if not (0 <= s <= e < rank):
+            return None
+        target: tuple[int | str, ...] = (*axes[:s], -1, *axes[e + 1 :])
+        return add_step(Step("reshape", recv, target), dt)
+
+    def _is_module_call(func: ast.Attribute) -> bool:
+        if attr_of_dotted(func, cur_aliases.np) is not None:
+            return True
+        if attr_of_dotted(func, cur_aliases.jnp) is not None:
+            return True
+        if attr_of_dotted(func, cur_aliases.torch) is not None:
+            return True
+        if attr_of_dotted(func, cur_aliases.torch_f) is not None:
+            return True
+        if cur_aliases.jax is not None and (
+            is_dotted_attr(func.value, cur_aliases.jax, "nn")
+            or is_dotted_attr(func.value, cur_aliases.jax, "random")
+        ):
+            return True
+        return False
+
     def lower_call(call: ast.Call) -> Ref | tuple[Any, ...] | None:
-        # 1. Method calls on a tracked array: `a.reshape(...)`, `a.sum(axis=1)`, ...
-        if isinstance(call.func, ast.Attribute) and _is_np_attr(call.func, np_name) is None:
+        # 1. Method calls on a tracked array/tensor: `a.reshape(...)`, `a.view(...)`, `a.sum(dim=1)`, ...
+        if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):
             recv = lower_expr(call.func.value)
             if recv is None:
                 return None
             m = call.func.attr
             dt = dtype_of(recv)
-            if m in _SHAPE_PRESERVING_METHODS:
+            if m in TORCH_CAST_METHODS and is_torch:
+                return add_step(Step("like", recv), TORCH_CAST_METHODS[m])
+            if m in _SHAPE_PRESERVING_METHODS or (is_torch and m in TORCH_SHAPE_PRESERVING_METHODS):
                 if m == "astype" and call.args:
-                    dt = _dtype_from_expr(call.args[0], np_name) or dt
+                    dt = dtype_from_expr(call.args[0], cur_aliases) or dt
+                elif m == "to" and is_torch:
+                    dtype_node = _kwarg(call, "dtype") or (call.args[0] if call.args else None)
+                    dt = dtype_from_expr(dtype_node, cur_aliases) or dt
                 return add_step(Step("like", recv), dt)
-            if m == "reshape":
+            if m == "reshape" or (m == "view" and is_torch):
                 shape = resolve_shape_arg(list(call.args))
                 if shape is None:
-                    incomplete_reasons.append(f"line {call.lineno}: dynamic reshape target")
+                    incomplete_reasons.append(f"line {call.lineno}: dynamic {m} target")
                     return None
                 return add_step(Step("reshape", recv, shape), dt)
-            if m in ("ravel", "flatten"):
+            if m == "ravel":
                 return add_step(Step("ravel", recv), dt)
+            if m == "flatten":
+                return lower_flatten(recv, list(call.args), list(call.keywords), dt)
+            if m == "permute":
+                axes = _parse_int_or_tuple(call.args[0]) if len(call.args) == 1 else tuple(
+                    v for a in call.args if (v := _int_literal(a)) is not None
+                )
+                if isinstance(axes, tuple) and (len(call.args) == 1 or len(axes) == len(call.args)):
+                    return add_step(Step("transpose", recv, axes), dt)
+                return None
             if m == "transpose":
+                if is_torch and len(call.args) == 2:
+                    a1, a2 = _int_literal(call.args[0]), _int_literal(call.args[1])
+                    if a1 is not None and a2 is not None:
+                        return add_step(Step("swapaxes", recv, a1, a2), dt)
+                    return None
                 if not call.args:
                     return add_step(Step("transpose", recv), dt)
                 axes = _parse_int_or_tuple(call.args[0]) if len(call.args) == 1 else tuple(
@@ -884,34 +1194,274 @@ def lower_function(
                 if isinstance(axes, tuple) and (len(call.args) == 1 or len(axes) == len(call.args)):
                     return add_step(Step("transpose", recv, axes), dt)
                 return None
-            if m == "swapaxes" and len(call.args) == 2:
+            if m in ("swapaxes", "swapdims") and len(call.args) == 2:
                 a1, a2 = _int_literal(call.args[0]), _int_literal(call.args[1])
                 if a1 is not None and a2 is not None:
                     return add_step(Step("swapaxes", recv, a1, a2), dt)
+            if m in ("moveaxis", "movedim") and len(call.args) == 2:
+                src = _parse_int_or_tuple(call.args[0])
+                dst = _parse_int_or_tuple(call.args[1])
+                if src is not None and dst is not None:
+                    return add_step(Step("moveaxis", recv, src, dst), dt)
+            if m == "unsqueeze" and call.args:
+                ax = _int_literal(call.args[0])
+                if ax is not None:
+                    return add_step(Step("expand_dims", recv, ax), dt)
             if m == "squeeze":
-                ax_node = call.args[0] if call.args else _kwarg(call, "axis")
+                ax_node = call.args[0] if call.args else (_kwarg(call, "axis") or _kwarg(call, "dim"))
                 ax = None if ax_node is None else _parse_int_or_tuple(ax_node)
                 if ax_node is not None and ax is None:
                     return None
                 return add_step(Step("squeeze", recv, ax), dt)
-            if m in _REDUCTION_NAMES:
+            if m == "expand" and is_torch and call.args:
+                shape = resolve_shape_arg(list(call.args))
+                if shape is not None and -1 not in shape:
+                    return add_step(Step("broadcast_to", recv, shape), dt)
+                return None
+            if m == "repeat" and call.args:
+                if is_torch:
+                    reps = resolve_shape_arg(list(call.args))
+                    if reps is not None and all(isinstance(r, int) and r >= 0 for r in reps):
+                        return add_step(Step("tile", recv, reps), dt)
+                    return None
+                rep_n = _int_literal(call.args[0])
+                ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
+                ax = None if ax_node is None else _int_literal(ax_node)
+                if rep_n is not None and (ax_node is None or ax is not None):
+                    return add_step(Step("repeat", recv, rep_n, axis=ax), dt)
+                return None
+            if m == "repeat_interleave" and is_torch and call.args:
+                rep_n = _int_literal(call.args[0])
+                ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "dim")
+                ax = None if ax_node is None else _int_literal(ax_node)
+                if rep_n is not None and (ax_node is None or ax is not None):
+                    return add_step(Step("repeat", recv, rep_n, axis=ax), dt)
+                return None
+            if m in _REDUCTION_NAMES or (is_torch and m in TORCH_REDUCTION_NAMES):
                 return lower_reduction(m, recv, call.args, call.keywords, dt)
             if m in ("argmax", "argmin"):
                 return lower_arg_reduce(recv, call.args, call.keywords)
             if m in ("cumsum", "cumprod"):
-                ax_node = call.args[0] if call.args else _kwarg(call, "axis")
+                ax_node = call.args[0] if call.args else (_kwarg(call, "axis") or _kwarg(call, "dim"))
                 ax = None if ax_node is None else _int_literal(ax_node)
                 if ax_node is not None and ax is None:
                     return None
                 return add_step(Step("cumulative", recv, axis=ax), dt)
-            if m == "dot" and call.args:
+            if m in ("dot", "matmul", "mm", "bmm") and call.args:
                 other = lower_expr(call.args[0])
                 if other is not None:
-                    return add_step(Step("dot", recv, other), _promote_simple_dtypes(dt, dtype_of(other)))
+                    op_name = "dot" if m == "dot" else "matmul"
+                    return add_step(Step(op_name, recv, other), _promote_simple_dtypes(dt, dtype_of(other)))
             return None
 
-        # 2. `np.<func>(...)` calls
-        fn_name = _is_np_attr(call.func, cur_np_name)
+        # 2a. `jax.nn.<op>(x, ...)` & `jax.random.<dist>(key, shape, ...)`
+        if isinstance(call.func, ast.Attribute) and cur_aliases.jax is not None:
+            if is_dotted_attr(call.func.value, cur_aliases.jax, "nn"):
+                if call.func.attr in JAX_NN_SHAPE_PRESERVING and call.args:
+                    arg = lower_expr(call.args[0])
+                    if arg is not None:
+                        return add_step(Step("like", arg), dtype_of(arg))
+                return None
+            if is_dotted_attr(call.func.value, cur_aliases.jax, "random"):
+                if call.func.attr in ("normal", "uniform", "truncated_normal", "bernoulli") and len(call.args) >= 2:
+                    shape = resolve_shape_arg([call.args[1]])
+                    if shape is not None:
+                        default_dt = (
+                            "Bool" if call.func.attr == "bernoulli" else ("F64" if jax_x64_enabled() else "F32")
+                        )
+                        dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or default_dt
+                        return add_step(Step("like", shape), dt)
+                return None
+
+        # 2b. `torch.<func>(...)` and `F.<func>(...)`
+        torch_fn = attr_of_dotted(call.func, cur_aliases.torch) or attr_of_dotted(call.func, cur_aliases.torch_f)
+        if torch_fn is not None:
+            if torch_fn in TORCH_SHAPE_PRESERVING_FUNCS and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is None:
+                    return None
+                out_dt = "Bool" if torch_fn in ("isfinite", "isinf", "isnan", "logical_not") else dtype_of(arg)
+                return add_step(Step("like", arg), out_dt)
+            if torch_fn in TORCH_BINARY_BROADCAST_FUNCS and len(call.args) >= 2:
+                a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
+                if a is not None and b is not None:
+                    out_dt = (
+                        "Bool"
+                        if torch_fn in ("eq", "ne", "lt", "le", "gt", "ge", "logical_and", "logical_or", "logical_xor")
+                        else _promote_simple_dtypes(
+                            dtype_of(a), dtype_of(b), is_truediv=torch_fn in ("div", "divide", "true_divide")
+                        )
+                    )
+                    return add_step(Step("broadcast", a, b), out_dt)
+                if a is not None:
+                    return a
+                if b is not None:
+                    return b
+                return None
+            if torch_fn == "where" and len(call.args) == 3:
+                c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
+                if c is not None and a is not None and b is not None:
+                    return add_step(Step("where", c, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+                return None
+            if torch_fn in ("matmul", "mm", "bmm", "dot", "inner", "outer") and len(call.args) >= 2:
+                a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
+                if a is not None and b is not None:
+                    op_name = "matmul" if torch_fn in ("matmul", "mm", "bmm") else torch_fn
+                    return add_step(Step(op_name, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+                return None
+            if (
+                torch_fn in ("cat", "concat", "concatenate", "stack", "vstack", "hstack", "dstack", "column_stack")
+                and call.args
+            ):
+                seq = call.args[0]
+                if not isinstance(seq, (ast.List, ast.Tuple)) or not seq.elts:
+                    return None
+                items: list[Ref | tuple[Any, ...]] = []
+                dts: list[str | None] = []
+                for elt in seq.elts:
+                    r = lower_expr(elt)
+                    if r is None:
+                        return None
+                    items.append(r)
+                    dts.append(dtype_of(r))
+                out_dt = join_dtype_heads({d for d in dts if d is not None})
+                if torch_fn in ("cat", "concat", "concatenate", "stack"):
+                    ax_node = call.args[1] if len(call.args) >= 2 else (_kwarg(call, "dim") or _kwarg(call, "axis"))
+                    ax = 0 if ax_node is None else _int_literal(ax_node)
+                    if ax is None:
+                        return None
+                    op_name = "stack" if torch_fn == "stack" else "concatenate"
+                    return add_step(Step(op_name, items, axis=ax), out_dt)
+                return add_step(Step(torch_fn, items), out_dt)
+            if torch_fn == "reshape" and len(call.args) >= 2:
+                arg = lower_expr(call.args[0])
+                shape = resolve_shape_arg(list(call.args[1:]))
+                if arg is not None and shape is not None:
+                    return add_step(Step("reshape", arg, shape), dtype_of(arg))
+                return None
+            if torch_fn == "ravel" and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is not None:
+                    return add_step(Step("ravel", arg), dtype_of(arg))
+                return None
+            if torch_fn == "flatten" and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is not None:
+                    return lower_flatten(arg, list(call.args[1:]), list(call.keywords), dtype_of(arg))
+                return None
+            if torch_fn == "transpose" and len(call.args) >= 3:
+                arg = lower_expr(call.args[0])
+                a1, a2 = _int_literal(call.args[1]), _int_literal(call.args[2])
+                if arg is not None and a1 is not None and a2 is not None:
+                    return add_step(Step("swapaxes", arg, a1, a2), dtype_of(arg))
+                return None
+            if torch_fn == "permute" and len(call.args) >= 2:
+                arg = lower_expr(call.args[0])
+                axes = _parse_int_or_tuple(call.args[1])
+                if arg is not None and isinstance(axes, tuple):
+                    return add_step(Step("transpose", arg, axes), dtype_of(arg))
+                return None
+            if torch_fn in ("swapaxes", "swapdims") and len(call.args) >= 3:
+                arg = lower_expr(call.args[0])
+                a1, a2 = _int_literal(call.args[1]), _int_literal(call.args[2])
+                if arg is not None and a1 is not None and a2 is not None:
+                    return add_step(Step("swapaxes", arg, a1, a2), dtype_of(arg))
+                return None
+            if torch_fn in ("moveaxis", "movedim") and len(call.args) >= 3:
+                arg = lower_expr(call.args[0])
+                src = _parse_int_or_tuple(call.args[1])
+                dst = _parse_int_or_tuple(call.args[2])
+                if arg is not None and src is not None and dst is not None:
+                    return add_step(Step("moveaxis", arg, src, dst), dtype_of(arg))
+                return None
+            if torch_fn == "squeeze" and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is None:
+                    return None
+                ax_node = call.args[1] if len(call.args) >= 2 else (_kwarg(call, "dim") or _kwarg(call, "axis"))
+                ax = None if ax_node is None else _parse_int_or_tuple(ax_node)
+                if ax_node is not None and ax is None:
+                    return None
+                return add_step(Step("squeeze", arg, ax), dtype_of(arg))
+            if torch_fn == "unsqueeze" and len(call.args) >= 2:
+                arg = lower_expr(call.args[0])
+                ax = _int_literal(call.args[1])
+                if arg is not None and ax is not None:
+                    return add_step(Step("expand_dims", arg, ax), dtype_of(arg))
+                return None
+            if torch_fn == "tile" and len(call.args) >= 2:
+                arg = lower_expr(call.args[0])
+                reps = _parse_int_or_tuple(call.args[1])
+                if arg is not None and reps is not None:
+                    return add_step(Step("tile", arg, reps), dtype_of(arg))
+                return None
+            if torch_fn == "repeat_interleave" and len(call.args) >= 2:
+                arg = lower_expr(call.args[0])
+                rep_n = _int_literal(call.args[1])
+                ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "dim")
+                ax = None if ax_node is None else _int_literal(ax_node)
+                if arg is not None and rep_n is not None and (ax_node is None or ax is not None):
+                    return add_step(Step("repeat", arg, rep_n, axis=ax), dtype_of(arg))
+                return None
+            if torch_fn == "broadcast_to" and len(call.args) >= 2:
+                arg = lower_expr(call.args[0])
+                shape = resolve_shape_arg([call.args[1]])
+                if arg is not None and shape is not None:
+                    return add_step(Step("broadcast_to", arg, shape), dtype_of(arg))
+                return None
+            if torch_fn == "diff" and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is None:
+                    return None
+                n_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "n")
+                ax_node = call.args[2] if len(call.args) >= 3 else (_kwarg(call, "dim") or _kwarg(call, "axis"))
+                n = 1 if n_node is None else _int_literal(n_node)
+                ax = -1 if ax_node is None else _int_literal(ax_node)
+                if n is None or ax is None:
+                    return None
+                return add_step(Step("diff", arg, n=n, axis=ax), dtype_of(arg))
+            if torch_fn in TORCH_REDUCTION_NAMES and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is None:
+                    return None
+                return lower_reduction(torch_fn, arg, call.args[1:], call.keywords, dtype_of(arg))
+            if torch_fn in ("argmax", "argmin") and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is None:
+                    return None
+                return lower_arg_reduce(arg, call.args[1:], call.keywords)
+            if torch_fn in ("cumsum", "cumprod") and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is None:
+                    return None
+                ax_node = call.args[1] if len(call.args) >= 2 else (_kwarg(call, "dim") or _kwarg(call, "axis"))
+                ax = None if ax_node is None else _int_literal(ax_node)
+                if ax_node is not None and ax is None:
+                    return None
+                return add_step(Step("cumulative", arg, axis=ax), dtype_of(arg))
+            if torch_fn in ("zeros", "ones", "empty", "randn", "rand") and call.args:
+                shape = resolve_shape_arg(list(call.args))
+                if shape is not None:
+                    dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or "F32"
+                    return add_step(Step("like", shape), dt)
+                return None
+            if (
+                torch_fn in ("zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "rand_like")
+                and call.args
+            ):
+                arg = lower_expr(call.args[0])
+                if arg is not None:
+                    dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or dtype_of(arg)
+                    return add_step(Step("like", arg), dt)
+                return None
+            return None
+
+        # 2c. `np.<func>(...)` or `jnp.<func>(...)` calls
+        is_jnp_call = False
+        fn_name = attr_of_dotted(call.func, cur_aliases.np)
+        if fn_name is None:
+            fn_name = attr_of_dotted(call.func, cur_aliases.jnp)
+            is_jnp_call = fn_name is not None
         if fn_name is None:
             # 3. Same-repo user function calls: inline straight-line body into the Chain!
             if (
@@ -962,6 +1512,14 @@ def lower_function(
             a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
             if a is not None and b is not None:
                 return add_step(Step(fn_name, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+            return None
+
+        if fn_name == "vecdot" and len(call.args) >= 2:
+            a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
+            ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
+            ax = -1 if ax_node is None else _int_literal(ax_node)
+            if a is not None and b is not None and ax is not None:
+                return add_step(Step("vecdot", a, b, axis=ax), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
             return None
 
         if fn_name == "tensordot" and len(call.args) >= 2:
@@ -1051,12 +1609,12 @@ def lower_function(
                 return add_step(Step("expand_dims", arg, ax), dtype_of(arg))
             return None
 
-        if fn_name in ("concatenate", "stack", "vstack", "hstack", "dstack", "column_stack") and call.args:
+        if fn_name in ("concatenate", "concat", "stack", "vstack", "hstack", "dstack", "column_stack") and call.args:
             seq = call.args[0]
             if not isinstance(seq, (ast.List, ast.Tuple)) or not seq.elts:
                 return None
-            items: list[Ref | tuple[Any, ...]] = []
-            dts: list[str | None] = []
+            items = []
+            dts = []
             for elt in seq.elts:
                 r = lower_expr(elt)
                 if r is None:
@@ -1064,12 +1622,13 @@ def lower_function(
                 items.append(r)
                 dts.append(dtype_of(r))
             out_dt = join_dtype_heads({d for d in dts if d is not None})
-            if fn_name in ("concatenate", "stack"):
+            if fn_name in ("concatenate", "concat", "stack"):
                 ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
                 ax = 0 if ax_node is None else _int_literal(ax_node)
                 if ax is None:
                     return None
-                return add_step(Step(fn_name, items, axis=ax), out_dt)
+                op_name = "stack" if fn_name == "stack" else "concatenate"
+                return add_step(Step(op_name, items, axis=ax), out_dt)
             return add_step(Step(fn_name, items), out_dt)
 
         if fn_name == "diff" and call.args:
@@ -1091,6 +1650,22 @@ def lower_function(
                 return add_step(Step("pad", arg, pw), dtype_of(arg))
             return None
 
+        if fn_name == "tile" and len(call.args) >= 2:
+            arg = lower_expr(call.args[0])
+            reps = _parse_int_or_tuple(call.args[1])
+            if arg is not None and reps is not None:
+                return add_step(Step("tile", arg, reps), dtype_of(arg))
+            return None
+
+        if fn_name == "repeat" and len(call.args) >= 2:
+            arg = lower_expr(call.args[0])
+            rep_n = _int_literal(call.args[1])
+            ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
+            ax = None if ax_node is None else _int_literal(ax_node)
+            if arg is not None and rep_n is not None and (ax_node is None or ax is not None):
+                return add_step(Step("repeat", arg, rep_n, axis=ax), dtype_of(arg))
+            return None
+
         if fn_name == "broadcast_to" and len(call.args) >= 2:
             arg = lower_expr(call.args[0])
             shape = resolve_shape_arg([call.args[1]])
@@ -1101,7 +1676,8 @@ def lower_function(
         if fn_name in _SHAPE_CONSTRUCTORS and call.args:
             shape = resolve_shape_arg([call.args[0]])
             if shape is not None:
-                dt = _dtype_from_expr(_kwarg(call, "dtype"), cur_np_name) or "F64"
+                default_dt = ("F64" if jax_x64_enabled() else "F32") if is_jnp_call else "F64"
+                dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or default_dt
                 return add_step(Step("like", shape), dt)
             return None
 
@@ -1109,8 +1685,8 @@ def lower_function(
 
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | tuple[Any, ...] | None:
         """Inline a straight-line same-repo callee into the caller's Chain."""
-        nonlocal env, dim_env, cur_np_name
-        callee_fn, callee_np = known_callees[callee_name]
+        nonlocal env, dim_env, cur_aliases
+        callee_fn, callee_aliases = known_callees[callee_name]
         pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
         bound_env: dict[str, Ref | tuple[Any, ...]] = {}
         bound_dims: dict[str, int | str] = {}
@@ -1137,10 +1713,10 @@ def lower_function(
         if not bound_env:
             return None
 
-        saved_env, saved_dims, saved_np = env, dim_env, cur_np_name
+        saved_env, saved_dims, saved_aliases = env, dim_env, cur_aliases
         env = bound_env
         dim_env = bound_dims
-        cur_np_name = callee_np
+        cur_aliases = callee_aliases
         inline_stack.append(callee_name)
         inlined_returns: list[Ref | tuple[Any, ...] | None] = []
         try:
@@ -1176,7 +1752,7 @@ def lower_function(
                     return None
         finally:
             inline_stack.pop()
-            env, dim_env, cur_np_name = saved_env, saved_dims, saved_np
+            env, dim_env, cur_aliases = saved_env, saved_dims, saved_aliases
         if len(inlined_returns) == 1:
             return inlined_returns[0]
         return None
@@ -1189,8 +1765,8 @@ def lower_function(
         dt: str | None,
     ) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
-        ax_node = pos_args[0] if pos_args else kw_map.get("axis")
-        kd_node = kw_map.get("keepdims")
+        ax_node = pos_args[0] if pos_args else (kw_map.get("axis") or kw_map.get("dim"))
+        kd_node = kw_map.get("keepdims") or kw_map.get("keepdim")
         ax: int | tuple[int, ...] | None
         if ax_node is None or (isinstance(ax_node, ast.Constant) and ax_node.value is None):
             ax = None
@@ -1206,11 +1782,11 @@ def lower_function(
             op_name = op_name[1:]
         rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
         out_dt = "Bool" if rule_op in ("any", "all") else dt
-        if ax is None and not kd:
-            # Full reduction in NumPy returns a scalar, not an ndarray.
-            add_step(Step("reduce_shape", rule_op, operand, axis=None, keepdims=False), out_dt)
+        ref = add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd), out_dt)
+        if ax is None and not kd and not (is_jax or is_torch):
+            # Full reduction in NumPy returns a scalar, whereas JAX and PyTorch return a 0-d array/tensor.
             return None
-        return add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd), out_dt)
+        return ref
 
     def lower_arg_reduce(
         operand: Ref | tuple[Any, ...],
@@ -1218,8 +1794,8 @@ def lower_function(
         keywords: list[ast.keyword],
     ) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
-        ax_node = pos_args[0] if pos_args else kw_map.get("axis")
-        kd_node = kw_map.get("keepdims")
+        ax_node = pos_args[0] if pos_args else (kw_map.get("axis") or kw_map.get("dim"))
+        kd_node = kw_map.get("keepdims") or kw_map.get("keepdim")
         ax: int | None
         if ax_node is None or (isinstance(ax_node, ast.Constant) and ax_node.value is None):
             ax = None
@@ -1230,31 +1806,49 @@ def lower_function(
         kd = False if kd_node is None else _bool_literal(kd_node)
         if kd is None:
             return None
-        if ax is None and not kd:
-            add_step(Step("arg_reduce", operand, axis=None, keepdims=False), "Intp")
+        if is_torch:
+            idx_dt = "I64"
+        elif is_jax:
+            idx_dt = "I64" if jax_x64_enabled() else "I32"
+        else:
+            idx_dt = "Intp"
+        ref = add_step(Step("arg_reduce", operand, axis=ax, keepdims=kd), idx_dt)
+        if ax is None and not kd and not (is_jax or is_torch):
             return None
-        return add_step(Step("arg_reduce", operand, axis=ax, keepdims=kd), "Intp")
+        return ref
 
     # Walk straight-line top-level statements of the function body.
     for stmt in fn.body:
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
             continue  # docstring
         if isinstance(stmt, ast.Assign):
-            # Track `b, d = x.shape` dim aliases before lowering expressions.
+            # Track `b, d = x.shape` and `b, c, h, w = x.size()` dim aliases before lowering expressions.
+            shape_owner: str | None = None
             if (
                 isinstance(stmt.value, ast.Attribute)
                 and stmt.value.attr == "shape"
                 and isinstance(stmt.value.value, ast.Name)
                 and stmt.value.value.id in param_axis_names
             ):
-                axes = param_axis_names[stmt.value.value.id]
+                shape_owner = stmt.value.value.id
+            elif (
+                isinstance(stmt.value, ast.Call)
+                and not stmt.value.args
+                and isinstance(stmt.value.func, ast.Attribute)
+                and stmt.value.func.attr == "size"
+                and isinstance(stmt.value.func.value, ast.Name)
+                and stmt.value.func.value.id in param_axis_names
+            ):
+                shape_owner = stmt.value.func.value.id
+            if shape_owner is not None:
+                axes = param_axis_names[shape_owner]
                 for tgt in stmt.targets:
                     if isinstance(tgt, (ast.Tuple, ast.List)) and len(tgt.elts) == len(axes):
                         for elt, internal in zip(tgt.elts, axes):
                             if isinstance(elt, ast.Name) and elt.id != "_":
                                 dim_env[elt.id] = internal
                 continue
-            # Track scalar int bindings (`n = x.shape[0]`, `k = 4`).
+            # Track scalar int bindings (`n = x.shape[0]`, `n = x.size(0)`, `k = 4`).
             dim_val = resolve_dim_expr(stmt.value)
             if dim_val is not None:
                 for tgt in stmt.targets:
@@ -1290,6 +1884,15 @@ def lower_function(
             lower_expr(stmt.value)
         elif isinstance(stmt, ast.Assert):
             facts = _extract_assert_facts(stmt.test, dim_env, param_axis_names, facts)
+        elif (
+            isinstance(stmt, ast.If)
+            and not stmt.orelse
+            and len(stmt.body) == 1
+            and isinstance(stmt.body[0], ast.Raise)
+        ):
+            # Guard-and-raise (`if d < 2: raise ValueError(...)`, `if x.ndim != 3: raise ...`):
+            # negate simple comparison guards into Facts without flagging incomplete control flow.
+            facts = _extract_negated_guard_facts(stmt.test, dim_env, param_axis_names, facts)
         elif isinstance(stmt, ast.Return):
             if stmt.value is None:
                 return_non_array = True
@@ -1319,6 +1922,7 @@ def lower_function(
     return FunctionChain(
         node=fn,
         qualname=qualname,
+        library=library,
         array_params=array_params,
         param_ranks={p: ranks[p] for p in array_params},
         param_dtypes={p: param_dtypes.get(p) for p in array_params},
@@ -1402,6 +2006,18 @@ def _extract_assert_facts(
             axes = param_axis_names[node.value.value.id]
             if idx is not None and -len(axes) <= idx < len(axes):
                 return axes[idx]
+        if (
+            isinstance(node, ast.Call)
+            and len(node.args) == 1
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "size"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in param_axis_names
+        ):
+            idx = _int_literal(node.args[0])
+            axes = param_axis_names[node.func.value.id]
+            if idx is not None and -len(axes) <= idx < len(axes):
+                return axes[idx]
         return None
 
     left, op, right = dim_of(test.left), test.ops[0], dim_of(test.comparators[0])
@@ -1425,4 +2041,33 @@ def _extract_assert_facts(
             return facts.equal(left, right)
     except Exception:
         return facts
+    return facts
+
+
+_NEGATE_CMP: dict[type[ast.cmpop], type[ast.cmpop]] = {
+    ast.Lt: ast.GtE,
+    ast.LtE: ast.Gt,
+    ast.Gt: ast.LtE,
+    ast.GtE: ast.Lt,
+    ast.Eq: ast.NotEq,
+    ast.NotEq: ast.Eq,
+}
+
+
+def _extract_negated_guard_facts(
+    test: ast.AST,
+    dim_env: dict[str, int | str],
+    param_axis_names: dict[str, tuple[str, ...]],
+    facts: sr.Facts,
+) -> sr.Facts:
+    """Read ``if d < 2: raise ...`` / ``if a != b: raise ...`` guards into ``shaperules.Facts``."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+        for val in test.values:
+            facts = _extract_negated_guard_facts(val, dim_env, param_axis_names, facts)
+        return facts
+    if isinstance(test, ast.Compare) and len(test.ops) == 1:
+        neg_op_cls = _NEGATE_CMP.get(type(test.ops[0]))
+        if neg_op_cls is not None:
+            neg = ast.Compare(left=test.left, ops=[neg_op_cls()], comparators=test.comparators)
+            return _extract_assert_facts(neg, dim_env, param_axis_names, facts)
     return facts

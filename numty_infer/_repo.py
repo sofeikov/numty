@@ -8,9 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from _numty_source import numpy_alias, read_source
+from _numty_source import read_source
 
 from ._chains import ObservedArray
+from ._dialects import LibAliases, aliases_of_module
 from ._harvest import MypyDiagnostic, harvest_repo, verify_repo
 from ._ir import InferResult
 from ._stubs import render_stub
@@ -150,9 +151,9 @@ def _merge_callsites(
         bucket = acc.setdefault(key, {})
         for pname, items in params.items():
             existing = bucket.setdefault(pname, [])
-            seen = {(o.rank, o.dtype, o.shape) for o in existing}
+            seen = {(o.rank, o.dtype, o.shape, o.library) for o in existing}
             for item in items:
-                sig = (item.rank, item.dtype, item.shape)
+                sig = (item.rank, item.dtype, item.shape, item.library)
                 if sig not in seen:
                     existing.append(item)
                     seen.add(sig)
@@ -161,10 +162,10 @@ def _merge_callsites(
 def _resolve_repo_callees(
     originals: dict[Path, str],
     repo_root: Path,
-) -> dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]]]:
+) -> dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]]:
     """Resolve ``from mod import fn [as alias]`` across repo files for chain inlining."""
-    # Map dotted module name (e.g. "layers", "pkg.layers") -> {func_name: (ast_node, np_alias)}
-    mod_funcs: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]]] = {}
+    # Map dotted module name (e.g. "layers", "pkg.layers") -> {func_name: (ast_node, aliases)}
+    mod_funcs: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]] = {}
     trees: dict[Path, ast.Module] = {}
     for p, text in originals.items():
         try:
@@ -172,24 +173,24 @@ def _resolve_repo_callees(
         except SyntaxError:
             continue
         trees[p] = tree
-        np_name = numpy_alias(tree)
+        mod_aliases = aliases_of_module(tree)
         rel = p.resolve().relative_to(repo_root.resolve())
         parts = list(rel.with_suffix("").parts)
         if parts and parts[-1] == "__init__":
             parts = parts[:-1]
         dotted = ".".join(parts)
         funcs = {
-            stmt.name: (stmt, np_name)
+            stmt.name: (stmt, mod_aliases)
             for stmt in tree.body
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
         mod_funcs[dotted] = funcs
 
-    per_file: dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]]] = {}
+    per_file: dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]] = {}
     for p, tree in trees.items():
         rel = p.resolve().relative_to(repo_root.resolve())
         pkg_parts = list(rel.parent.parts)
-        resolved: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]] = {}
+        resolved: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] = {}
         for stmt in tree.body:
             if isinstance(stmt, ast.ImportFrom):
                 if stmt.level > 0:

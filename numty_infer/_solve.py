@@ -274,6 +274,7 @@ def solve_function(
                 name=fc.node.name,
                 qualname=fc.qualname,
                 lineno=fc.node.lineno,
+                library=fc.library,
                 skipped_reason=(
                     f"dtype of parameter {pname!r} is unknown "
                     "(pass --default-dtype, e.g. --default-dtype F64)"
@@ -282,7 +283,8 @@ def solve_function(
         resolved_param_dtypes[pname] = dt
 
     if fc.chain is not None and fc.chain.steps:
-        pre = sr.requires(fc.chain, facts=fc.facts)
+        dialect = sr if fc.library == "numpy" else sr.library(fc.library)
+        pre = dialect.requires(fc.chain, facts=fc.facts)
         if not pre.paths:
             # All paths refused (potential bug in the function!) or open with no closed path.
             reason = (
@@ -294,6 +296,7 @@ def solve_function(
                 name=fc.node.name,
                 qualname=fc.qualname,
                 lineno=fc.node.lineno,
+                library=fc.library,
                 complete=False,
                 skipped_reason=reason,
             )
@@ -354,6 +357,7 @@ def solve_function(
         name=fc.node.name,
         qualname=fc.qualname,
         lineno=fc.node.lineno,
+        library=fc.library,
         params=inferred_params,
         returns=inferred_return,
         guard_notes=guard_notes,

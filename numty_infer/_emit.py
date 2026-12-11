@@ -12,9 +12,10 @@ import io
 import keyword
 import tokenize
 
-from _numty_source import Edit, Source, import_insert_position, imported_names, numpy_alias, splice
+from _numty_source import Edit, Source, import_insert_position, imported_names, splice
 
 from ._chains import is_refinable_array_annotation
+from ._dialects import aliases_of_module
 from ._ir import PRELUDE_DIMS, InferredFunction
 
 _RESERVED = set(dir(builtins)) | set(keyword.kwlist) | {"TypeVar"}
@@ -114,18 +115,33 @@ def splice_inferred(
         return src, []
 
     source = Source(src)
-    np_name = numpy_alias(tree)
+    aliases = aliases_of_module(tree)
     edits: list[Edit] = []
     warnings: list[str] = []
-    needed_heads: set[str] = set()
-    needed_prelude_dims: set[str] = set()
+    # Map import_module ("numty", "numty.jax", "numty.torch") -> set of head/prelude names.
+    needed_by_module: dict[str, set[str]] = {}
     needed_typevars: set[str] = set()
     existing_tvars = module_typevar_names(tree)
     forbidden = module_non_typevar_names(tree)
 
+    # If multiple libraries in the same file need the same head name (e.g. both
+    # `numty.F32` and `numty.jax.F32`), qualify the non-primary library heads.
+    libs_used = {inf.library for _, inf in active}
+    primary_lib = "numpy" if "numpy" in libs_used else next(iter(sorted(libs_used)))
+    qualify_mods: dict[str, str] = {}
+    if len(libs_used) > 1:
+        for lib in sorted(libs_used):
+            if lib != primary_lib:
+                qualify_mods[lib] = f"_numty_{lib}"
+
+    def render_spec(spec_fmt: str, lib: str) -> str:
+        prefix = qualify_mods.get(lib)
+        return f"{prefix}.{spec_fmt}" if prefix else spec_fmt
+
     for fn, inf in active:
         all_args = list(fn.args.posonlyargs) + list(fn.args.args) + list(fn.args.kwonlyargs)
         arg_by_name = {a.arg: a for a in all_args}
+        mod_key = inf.import_module
 
         # Collect 1-d bare names to check whether any would shadow a module binding.
         specs = list(inf.params.values()) + ([inf.returns] if inf.returns is not None else [])
@@ -148,39 +164,45 @@ def splice_inferred(
             arg_node = arg_by_name.get(pname)
             if arg_node is None:
                 continue
+            rendered = render_spec(spec.format(), inf.library)
             if arg_node.annotation is None:
                 _, end = source.span(arg_node)
-                edits.append((end, end, f": {spec.format()}"))
-            elif refine and is_refinable_array_annotation(arg_node.annotation, np_name)[0]:
+                edits.append((end, end, f": {rendered}"))
+            elif refine and is_refinable_array_annotation(arg_node.annotation, aliases)[0]:
                 a_start, a_end = source.span(arg_node.annotation)
-                edits.append((a_start, a_end, spec.format()))
+                edits.append((a_start, a_end, rendered))
             else:
                 continue
-            needed_heads.add(spec.head)
+            if inf.library not in qualify_mods:
+                needed_by_module.setdefault(mod_key, set()).add(spec.head)
             bare = spec.one_d_bare_name()
             if bare is not None:
                 if bare in PRELUDE_DIMS:
-                    needed_prelude_dims.add(bare)
+                    primary_mod = "numty" if primary_lib == "numpy" else f"numty.{primary_lib}"
+                    needed_by_module.setdefault(primary_mod, set()).add(bare)
                 elif bare not in existing_tvars:
                     needed_typevars.add(bare)
 
         if inf.returns is not None:
+            rendered_ret = render_spec(inf.returns.format(), inf.library)
             if fn.returns is None:
                 colon_off = _def_header_colon_offset(fn, source)
                 if colon_off is not None:
-                    edits.append((colon_off, colon_off, f" -> {inf.returns.format()}"))
+                    edits.append((colon_off, colon_off, f" -> {rendered_ret}"))
                 else:
                     continue
-            elif refine and is_refinable_array_annotation(fn.returns, np_name)[0]:
+            elif refine and is_refinable_array_annotation(fn.returns, aliases)[0]:
                 r_start, r_end = source.span(fn.returns)
-                edits.append((r_start, r_end, inf.returns.format()))
+                edits.append((r_start, r_end, rendered_ret))
             else:
                 continue
-            needed_heads.add(inf.returns.head)
+            if inf.library not in qualify_mods:
+                needed_by_module.setdefault(mod_key, set()).add(inf.returns.head)
             bare = inf.returns.one_d_bare_name()
             if bare is not None:
                 if bare in PRELUDE_DIMS:
-                    needed_prelude_dims.add(bare)
+                    primary_mod = "numty" if primary_lib == "numpy" else f"numty.{primary_lib}"
+                    needed_by_module.setdefault(primary_mod, set()).add(bare)
                 elif bare not in existing_tvars:
                     needed_typevars.add(bare)
 
@@ -190,14 +212,16 @@ def splice_inferred(
     first_line = min(fn.lineno for fn, _ in active)
     insert_pos, preceding_imports = import_insert_position(tree, source, first_line)
     already_typing = imported_names(preceding_imports, "typing")
-    already_numty = imported_names(preceding_imports, "numty")
 
     header_lines: list[str] = []
     if needed_typevars and "TypeVar" not in already_typing:
         header_lines.append("from typing import TypeVar")
-    numty_imports = (needed_heads | needed_prelude_dims) - already_numty
-    if numty_imports:
-        header_lines.append(f"from numty import {', '.join(sorted(numty_imports))}")
+    for mod_name in sorted(needed_by_module):
+        missing = needed_by_module[mod_name] - imported_names(preceding_imports, mod_name)
+        if missing:
+            header_lines.append(f"from {mod_name} import {', '.join(sorted(missing))}")
+    for lib, alias in sorted(qualify_mods.items()):
+        header_lines.append(f"import numty.{lib} as {alias}")
     for tv in sorted(needed_typevars):
         header_lines.append(f'{tv} = TypeVar("{tv}", bound=int)')
 

@@ -171,7 +171,8 @@ def harvest_repo(
                 continue
             bucket = harvested.setdefault((orig, qualname), {})
             for pname, desc in args.items():
-                if not isinstance(desc, dict) or desc.get("lib") != "numpy":
+                lib = desc.get("lib") if isinstance(desc, dict) else None
+                if not isinstance(desc, dict) or lib not in ("numpy", "jax", "torch"):
                     continue
                 rank = desc.get("rank")
                 if not isinstance(rank, int):
@@ -186,6 +187,7 @@ def harvest_repo(
                         rank=rank,
                         dtype=dtype if isinstance(dtype, str) else None,
                         shape=shape,
+                        library=lib,
                     )
                 )
         return harvested
