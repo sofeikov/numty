@@ -41,6 +41,10 @@ _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], c
 _InT = TypeVar("_InT", bound=int, default=Any)
 _OutT = TypeVar("_OutT", bound=int, default=Any)
 _BiasT = TypeVar("_BiasT", bound=bool, default=Any)
+_StartT = TypeVar("_StartT", bound=int, default=Any)
+_EndT = TypeVar("_EndT", bound=int, default=Any)
+_DimT = TypeVar("_DimT", bound=int, default=Any)
+_GroupsT = TypeVar("_GroupsT", bound=int, default=Any)
 
 if TYPE_CHECKING:
 
@@ -77,6 +81,33 @@ if TYPE_CHECKING:
         `nn.Linear(...)` calls so `layer(x)`, `layer.weight`, and `layer.bias`
         check statically.
         """
+
+    class Embedding(torch.nn.Embedding, Generic[_InT, _OutT, _DTypeT_co]):
+        """A `torch.nn.Embedding` whose type holds `(num_embeddings, embedding_dim, dtype)`."""
+
+    class LayerNorm(torch.nn.LayerNorm, Generic[_ShapeT_co, _DTypeT_co]):
+        """A `torch.nn.LayerNorm` whose type holds `(normalized_shape, dtype)`."""
+
+    class BatchNorm1d(torch.nn.BatchNorm1d, Generic[_InT, _DTypeT_co]):
+        """A `torch.nn.BatchNorm1d` whose type holds `(num_features, dtype)`."""
+
+    class BatchNorm2d(torch.nn.BatchNorm2d, Generic[_InT, _DTypeT_co]):
+        """A `torch.nn.BatchNorm2d` whose type holds `(num_features, dtype)`."""
+
+    class BatchNorm3d(torch.nn.BatchNorm3d, Generic[_InT, _DTypeT_co]):
+        """A `torch.nn.BatchNorm3d` whose type holds `(num_features, dtype)`."""
+
+    class GroupNorm(torch.nn.GroupNorm, Generic[_GroupsT, _InT, _DTypeT_co]):
+        """A `torch.nn.GroupNorm` whose type holds `(num_groups, num_channels, dtype)`."""
+
+    class Flatten(torch.nn.Flatten, Generic[_StartT, _EndT]):
+        """A `torch.nn.Flatten` whose type holds `(start_dim, end_dim)`."""
+
+    class Softmax(torch.nn.Softmax, Generic[_DimT]):
+        """A `torch.nn.Softmax` whose type holds `dim`."""
+
+    class LogSoftmax(torch.nn.LogSoftmax, Generic[_DimT]):
+        """A `torch.nn.LogSoftmax` whose type holds `dim`."""
 
 else:
 
@@ -116,23 +147,35 @@ else:
         def __class_getitem__(cls, params: Any) -> Any:
             return cls
 
-    class _LinearMeta(type):
-        """Runtime `Linear`: every `torch.nn.Linear` is one, whatever its sizes."""
+    def _layer_carrier(name: str, torch_cls: type[Any]) -> type[Any]:
+        class _LayerMeta(type):
+            def __instancecheck__(cls, obj: object) -> bool:
+                return isinstance(obj, torch_cls)
 
-        def __instancecheck__(cls, obj: object) -> bool:
-            return isinstance(obj, torch.nn.Linear)
+            def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+                raise TypeError(
+                    f"numty.torch.{name} is a type for annotations, not a constructor; "
+                    f"build the layer with torch.nn.{name}(...)"
+                )
 
-        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-            raise TypeError(
-                "numty.torch.Linear is a type for annotations, not a constructor; "
-                "build the layer with torch.nn.Linear(...)"
-            )
+        class _Carrier(metaclass=_LayerMeta):
+            def __class_getitem__(cls, params: Any) -> Any:
+                return cls
 
-    class Linear(metaclass=_LinearMeta):
-        """A `torch.nn.Linear` whose type holds its feature sizes and dtype (see the stub above)."""
+        _Carrier.__name__ = name
+        _Carrier.__qualname__ = name
+        return _Carrier
 
-        def __class_getitem__(cls, params: Any) -> Any:
-            return cls
+    Linear = _layer_carrier("Linear", torch.nn.Linear)
+    Embedding = _layer_carrier("Embedding", torch.nn.Embedding)
+    LayerNorm = _layer_carrier("LayerNorm", torch.nn.LayerNorm)
+    BatchNorm1d = _layer_carrier("BatchNorm1d", torch.nn.BatchNorm1d)
+    BatchNorm2d = _layer_carrier("BatchNorm2d", torch.nn.BatchNorm2d)
+    BatchNorm3d = _layer_carrier("BatchNorm3d", torch.nn.BatchNorm3d)
+    GroupNorm = _layer_carrier("GroupNorm", torch.nn.GroupNorm)
+    Flatten = _layer_carrier("Flatten", torch.nn.Flatten)
+    Softmax = _layer_carrier("Softmax", torch.nn.Softmax)
+    LogSoftmax = _layer_carrier("LogSoftmax", torch.nn.LogSoftmax)
 
 
 TsFam = TypeVarTuple("TsFam")
@@ -269,8 +312,9 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Bool", "C64", "C128", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer", "Linear",
-    "Parameter", "Tensor", "U8",
+    "Arr", "BatchNorm1d", "BatchNorm2d", "BatchNorm3d", "Bool", "C64", "C128", "Embedding", "F16", "F32", "F64",
+    "Flatten", "Floating", "GroupNorm", "I8", "I16", "I32", "I64", "Integer", "LayerNorm", "Linear", "LogSoftmax",
+    "Parameter", "Softmax", "Tensor", "U8",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
     "width",
 ]

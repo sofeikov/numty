@@ -24,11 +24,53 @@ class LinearLayer:
 
 
 @dataclass(frozen=True, slots=True)
+class EmbeddingLayer:
+    """``nn.Embedding(num_embeddings, embedding_dim, dtype=...)``."""
+
+    num_embeddings: int | None
+    embedding_dim: int | None
+    dtype: str = "F32"
+
+
+@dataclass(frozen=True, slots=True)
+class LayerNormLayer:
+    """``nn.LayerNorm(normalized_shape, dtype=...)``."""
+
+    normalized_shape: tuple[int, ...] | None
+    dtype: str = "F32"
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelNormLayer:
+    """``nn.BatchNorm1d/2d/3d`` or ``nn.GroupNorm`` checking axis 1."""
+
+    num_channels: int | None
+    dtype: str = "F32"
+
+
+@dataclass(frozen=True, slots=True)
+class FlattenLayer:
+    """``nn.Flatten(start_dim=1, end_dim=-1)``."""
+
+    start_dim: int | None = 1
+    end_dim: int | None = -1
+
+
+@dataclass(frozen=True, slots=True)
+class SoftmaxLayer:
+    """``nn.Softmax(dim=...)`` / ``nn.LogSoftmax(dim=...)``."""
+
+    dim: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SameShapeLayer:
     """Shape-preserving activation / dropout / identity ``nn.Module``."""
 
 
-LayerSpec = LinearLayer | SameShapeLayer
+LayerSpec = (
+    LinearLayer | EmbeddingLayer | LayerNormLayer | ChannelNormLayer | FlattenLayer | SoftmaxLayer | SameShapeLayer
+)
 
 _SAME_SHAPE_NN = frozenset({
     "ReLU", "ReLU6", "ELU", "SELU", "CELU", "GELU", "SiLU", "Mish",
@@ -57,7 +99,15 @@ def nn_aliases_of_module(tree: ast.Module) -> tuple[str | None, dict[str, str]]:
                 for alias in stmt.names:
                     if alias.name == "nn":
                         nn_alias = alias.asname or "nn"
-            elif stmt.module in ("torch.nn", "torch.nn.modules.linear", "torch.nn.modules.activation"):
+            elif stmt.module in (
+                "torch.nn",
+                "torch.nn.modules.linear",
+                "torch.nn.modules.activation",
+                "torch.nn.modules.sparse",
+                "torch.nn.modules.normalization",
+                "torch.nn.modules.batchnorm",
+                "torch.nn.modules.flatten",
+            ):
                 for alias in stmt.names:
                     if alias.name != "*":
                         direct[alias.asname or alias.name] = alias.name
@@ -161,6 +211,48 @@ def _parse_layer_call(
         dtype = dtype_from_expr(dtype_node, aliases) or "F32"
         bias = True if bias_node is None else _eval_bool(bias_node)
         return LinearLayer(in_features=in_f, out_features=out_f, dtype=dtype, bias=bias)
+    if layer_name == "Embedding":
+        n_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "num_embeddings")
+        d_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "embedding_dim")
+        num_e = _eval_int(n_node, consts)
+        emb_d = _eval_int(d_node, consts)
+        if (num_e is not None and num_e < 0) or (emb_d is not None and emb_d < 0):
+            return None
+        dtype = dtype_from_expr(_kwarg(call, "dtype"), aliases) or "F32"
+        return EmbeddingLayer(num_embeddings=num_e, embedding_dim=emb_d, dtype=dtype)
+    if layer_name == "LayerNorm":
+        ns_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "normalized_shape")
+        dtype = dtype_from_expr(_kwarg(call, "dtype"), aliases) or "F32"
+        norm_shape: tuple[int, ...] | None = None
+        if isinstance(ns_node, (ast.Tuple, ast.List)):
+            vals = [_eval_int(e, consts) for e in ns_node.elts]
+            if vals and all(v is not None and v >= 1 for v in vals):
+                norm_shape = tuple(v for v in vals if v is not None)
+        else:
+            v = _eval_int(ns_node, consts)
+            if v is not None and v >= 1:
+                norm_shape = (v,)
+        return LayerNormLayer(normalized_shape=norm_shape, dtype=dtype)
+    if layer_name in ("BatchNorm1d", "BatchNorm2d", "BatchNorm3d"):
+        c_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "num_features")
+        c = _eval_int(c_node, consts)
+        dtype = dtype_from_expr(_kwarg(call, "dtype"), aliases) or "F32"
+        return ChannelNormLayer(num_channels=c if c is not None and c >= 0 else None, dtype=dtype)
+    if layer_name == "GroupNorm":
+        c_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "num_channels")
+        c = _eval_int(c_node, consts)
+        dtype = dtype_from_expr(_kwarg(call, "dtype"), aliases) or "F32"
+        return ChannelNormLayer(num_channels=c if c is not None and c >= 0 else None, dtype=dtype)
+    if layer_name == "Flatten":
+        s_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "start_dim")
+        e_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "end_dim")
+        s = 1 if s_node is None else _eval_int(s_node, consts)
+        e = -1 if e_node is None else _eval_int(e_node, consts)
+        return FlattenLayer(start_dim=s, end_dim=e)
+    if layer_name in ("Softmax", "LogSoftmax"):
+        d_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "dim")
+        d = None if d_node is None else _eval_int(d_node, consts)
+        return SoftmaxLayer(dim=d)
     return None
 
 

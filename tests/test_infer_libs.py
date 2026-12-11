@@ -575,3 +575,43 @@ class MLP(nn.Module):
     bad = res.source_out + "\n\nMLP()(torch.zeros(4, 100))\n"
     ok_bad, _ = verify_source(bad)
     assert not ok_bad
+
+
+def test_infer_embedding_layernorm_flatten_softmax_block() -> None:
+    src = """\
+import torch
+from torch import nn
+
+
+class TokenHead(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.emb = nn.Embedding(1000, 64)
+        self.norm = nn.LayerNorm(64)
+        self.proj = nn.Linear(64, 10)
+        self.probs = nn.Softmax(dim=-1)
+
+    def forward(self, ids):
+        b, s = ids.shape
+        return self.probs(self.proj(self.norm(self.emb(ids))))
+
+
+class FlatHead(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.bn = nn.BatchNorm2d(3)
+        self.flat = nn.Flatten()
+        self.fc = nn.Linear(48, 5)
+
+    def forward(self, x):
+        b, c, h, w = x.shape
+        return self.fc(self.flat(self.bn(x)))
+"""
+    res = infer_source(src)
+    th = next(f for f in res.functions if f.qualname == "TokenHead.forward")
+    assert th.params["ids"].format() == 'I64["b s"]'
+    assert th.returns is not None and th.returns.format() == 'F32["b s 10"]'
+    fh = next(f for f in res.functions if f.qualname == "FlatHead.forward")
+    assert fh.params["x"].format() == 'F32["b 3 h w"]'
+    assert fh.returns is not None and fh.returns.format() == 'F32["b 5"]'
+    assert any("48" in g for g in fh.guard_notes) or any("16" in g for g in fh.guard_notes), fh.guard_notes

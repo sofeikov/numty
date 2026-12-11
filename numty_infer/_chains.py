@@ -35,7 +35,16 @@ from ._dialects import (
     jax_x64_enabled,
 )
 from ._ir import VALID_DTYPES, join_dtype_heads
-from ._layers import LayerSpec, LinearLayer, SameShapeLayer
+from ._layers import (
+    ChannelNormLayer,
+    EmbeddingLayer,
+    FlattenLayer,
+    LayerNormLayer,
+    LayerSpec,
+    LinearLayer,
+    SameShapeLayer,
+    SoftmaxLayer,
+)
 
 # Unary elementwise ufuncs/methods that preserve shape (and dtype for floats).
 _SHAPE_PRESERVING_NP_FUNCS = frozenset({
@@ -1209,6 +1218,56 @@ def lower_function(
                         param_dtypes[cur.to] = layer.dtype
                         ref_dtypes[cur.to] = layer.dtype
                     return add_step(Step("matmul", arg_ref, (layer.in_features, layer.out_features)), layer.dtype)
+                if isinstance(layer, EmbeddingLayer):
+                    if layer.embedding_dim is None:
+                        return None
+                    if (
+                        isinstance(arg_ref, Ref)
+                        and isinstance(arg_ref.to, str)
+                        and param_dtypes.get(arg_ref.to) is None
+                    ):
+                        param_dtypes[arg_ref.to] = "I64"
+                        ref_dtypes[arg_ref.to] = "I64"
+                    expanded = add_step(Step("expand_dims", arg_ref, -1), layer.dtype)
+                    return add_step(Step("matmul", expanded, (1, layer.embedding_dim)), layer.dtype)
+                if isinstance(layer, LayerNormLayer):
+                    dt = dtype_of(arg_ref) or layer.dtype
+                    if (
+                        isinstance(arg_ref, Ref)
+                        and isinstance(arg_ref.to, str)
+                        and param_dtypes.get(arg_ref.to) is None
+                    ):
+                        param_dtypes[arg_ref.to] = layer.dtype
+                        ref_dtypes[arg_ref.to] = layer.dtype
+                    if layer.normalized_shape and len(layer.normalized_shape) == 1:
+                        d = layer.normalized_shape[0]
+                        add_step(Step("matmul", arg_ref, (d, d)), dt)
+                    return add_step(Step("like", arg_ref), dt)
+                if isinstance(layer, ChannelNormLayer):
+                    dt = dtype_of(arg_ref) or layer.dtype
+                    if (
+                        isinstance(arg_ref, Ref)
+                        and isinstance(arg_ref.to, str)
+                        and param_dtypes.get(arg_ref.to) is None
+                    ):
+                        param_dtypes[arg_ref.to] = layer.dtype
+                        ref_dtypes[arg_ref.to] = layer.dtype
+                    if layer.num_channels is not None:
+                        c = layer.num_channels
+                        swapped = add_step(Step("swapaxes", arg_ref, 1, -1), dt)
+                        add_step(Step("matmul", swapped, (c, c)), dt)
+                    return add_step(Step("like", arg_ref), dt)
+                if isinstance(layer, FlattenLayer):
+                    if layer.start_dim is None or layer.end_dim is None:
+                        return None
+                    s_node: ast.expr = ast.Constant(value=layer.start_dim)
+                    e_node: ast.expr = ast.Constant(value=layer.end_dim)
+                    return lower_flatten(arg_ref, [s_node, e_node], [], dtype_of(arg_ref))
+                if isinstance(layer, SoftmaxLayer):
+                    dt = dtype_of(arg_ref) or "F32"
+                    if layer.dim is not None:
+                        return add_step(Step("cumulative", arg_ref, axis=layer.dim), dt)
+                    return add_step(Step("like", arg_ref), dt)
                 return None
 
         # 1. Method calls on a tracked array/tensor: `a.reshape(...)`, `a.view(...)`, `a.sum(dim=1)`, ...
