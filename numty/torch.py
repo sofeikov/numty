@@ -45,6 +45,9 @@ _StartT = TypeVar("_StartT", bound=int, default=Any)
 _EndT = TypeVar("_EndT", bound=int, default=Any)
 _DimT = TypeVar("_DimT", bound=int, default=Any)
 _GroupsT = TypeVar("_GroupsT", bound=int, default=Any)
+_SpecT = TypeVar("_SpecT", default=Any)
+_CeilT = TypeVar("_CeilT", bound=bool, default=Any)
+_LayersTs = TypeVarTuple("_LayersTs")
 
 if TYPE_CHECKING:
 
@@ -108,6 +111,33 @@ if TYPE_CHECKING:
 
     class LogSoftmax(torch.nn.LogSoftmax, Generic[_DimT]):
         """A `torch.nn.LogSoftmax` whose type holds `dim`."""
+
+    class Conv1d(torch.nn.Conv1d, Generic[_InT, _OutT, _SpecT, _GroupsT, _DTypeT_co, _BiasT]):
+        """A `torch.nn.Conv1d` whose type holds `(in_c, out_c, spatial_spec, groups, dtype, bias)`."""
+
+    class Conv2d(torch.nn.Conv2d, Generic[_InT, _OutT, _SpecT, _GroupsT, _DTypeT_co, _BiasT]):
+        """A `torch.nn.Conv2d` whose type holds `(in_c, out_c, spatial_spec, groups, dtype, bias)`."""
+
+    class Conv3d(torch.nn.Conv3d, Generic[_InT, _OutT, _SpecT, _GroupsT, _DTypeT_co, _BiasT]):
+        """A `torch.nn.Conv3d` whose type holds `(in_c, out_c, spatial_spec, groups, dtype, bias)`."""
+
+    class MaxPool1d(torch.nn.MaxPool1d, Generic[_SpecT, _CeilT]):
+        """A `torch.nn.MaxPool1d` whose type holds `(spatial_spec, ceil_mode)`."""
+
+    class MaxPool2d(torch.nn.MaxPool2d, Generic[_SpecT, _CeilT]):
+        """A `torch.nn.MaxPool2d` whose type holds `(spatial_spec, ceil_mode)`."""
+
+    class AvgPool1d(torch.nn.AvgPool1d, Generic[_SpecT, _CeilT]):
+        """A `torch.nn.AvgPool1d` whose type holds `(spatial_spec, ceil_mode)`."""
+
+    class AvgPool2d(torch.nn.AvgPool2d, Generic[_SpecT, _CeilT]):
+        """A `torch.nn.AvgPool2d` whose type holds `(spatial_spec, ceil_mode)`."""
+
+    class AdaptiveAvgPool2d(torch.nn.AdaptiveAvgPool2d, Generic[_ShapeT_co]):
+        """A `torch.nn.AdaptiveAvgPool2d` whose type holds `output_size`."""
+
+    class Sequential(torch.nn.Sequential, Generic[Unpack[_LayersTs]]):
+        """A `torch.nn.Sequential` whose type holds its ordered child layer types."""
 
 else:
 
@@ -176,6 +206,15 @@ else:
     Flatten = _layer_carrier("Flatten", torch.nn.Flatten)
     Softmax = _layer_carrier("Softmax", torch.nn.Softmax)
     LogSoftmax = _layer_carrier("LogSoftmax", torch.nn.LogSoftmax)
+    Conv1d = _layer_carrier("Conv1d", torch.nn.Conv1d)
+    Conv2d = _layer_carrier("Conv2d", torch.nn.Conv2d)
+    Conv3d = _layer_carrier("Conv3d", torch.nn.Conv3d)
+    MaxPool1d = _layer_carrier("MaxPool1d", torch.nn.MaxPool1d)
+    MaxPool2d = _layer_carrier("MaxPool2d", torch.nn.MaxPool2d)
+    AvgPool1d = _layer_carrier("AvgPool1d", torch.nn.AvgPool1d)
+    AvgPool2d = _layer_carrier("AvgPool2d", torch.nn.AvgPool2d)
+    AdaptiveAvgPool2d = _layer_carrier("AdaptiveAvgPool2d", torch.nn.AdaptiveAvgPool2d)
+    Sequential = _layer_carrier("Sequential", torch.nn.Sequential)
 
 
 TsFam = TypeVarTuple("TsFam")
@@ -312,9 +351,10 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "BatchNorm1d", "BatchNorm2d", "BatchNorm3d", "Bool", "C64", "C128", "Embedding", "F16", "F32", "F64",
-    "Flatten", "Floating", "GroupNorm", "I8", "I16", "I32", "I64", "Integer", "LayerNorm", "Linear", "LogSoftmax",
-    "Parameter", "Softmax", "Tensor", "U8",
+    "AdaptiveAvgPool2d", "Arr", "AvgPool1d", "AvgPool2d", "BatchNorm1d", "BatchNorm2d", "BatchNorm3d", "Bool", "C64",
+    "C128", "Conv1d", "Conv2d", "Conv3d", "Embedding", "F16", "F32", "F64", "Flatten", "Floating", "GroupNorm", "I8",
+    "I16", "I32", "I64", "Integer", "LayerNorm", "Linear", "LogSoftmax", "MaxPool1d", "MaxPool2d", "Parameter",
+    "Sequential", "Softmax", "Tensor", "U8",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
     "width",
 ]

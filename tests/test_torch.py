@@ -405,7 +405,7 @@ def test_mypy_alone_reports_nothing_on_the_plain_examples(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    "name", ["tensors.py", "functions.py", "mixed.py", "linear.py", "parameter.py", "nn_layers.py"]
+    "name", ["tensors.py", "functions.py", "mixed.py", "linear.py", "parameter.py", "nn_layers.py", "spatial_seq.py"]
 )
 def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     # `numty.torch.Tensor` is in the types of a file that never imports
@@ -501,6 +501,15 @@ def test_runtime_heads_match_torch_tensors() -> None:
     assert isinstance(torch.nn.Flatten(), nt.Flatten)
     assert isinstance(torch.nn.Softmax(dim=-1), nt.Softmax)
     assert isinstance(torch.nn.LogSoftmax(dim=-1), nt.LogSoftmax)
+    assert isinstance(torch.nn.Conv1d(3, 8, 3), nt.Conv1d)
+    assert isinstance(torch.nn.Conv2d(3, 8, 3), nt.Conv2d)
+    assert isinstance(torch.nn.Conv3d(3, 8, 3), nt.Conv3d)
+    assert isinstance(torch.nn.MaxPool1d(2), nt.MaxPool1d)
+    assert isinstance(torch.nn.MaxPool2d(2), nt.MaxPool2d)
+    assert isinstance(torch.nn.AvgPool1d(2), nt.AvgPool1d)
+    assert isinstance(torch.nn.AvgPool2d(2), nt.AvgPool2d)
+    assert isinstance(torch.nn.AdaptiveAvgPool2d(1), nt.AdaptiveAvgPool2d)
+    assert isinstance(torch.nn.Sequential(), nt.Sequential)
     with pytest.raises(TypeError, match="annotation, not a constructor"):
         nt.F32(3)
     with pytest.raises(TypeError, match="not a constructor"):
@@ -660,6 +669,47 @@ def test_torch_nn_layer_carriers(tmp_path: Path) -> None:
         result.stdout
     )
     assert set(errors) == {12, 18, 22, 29, 30, 34, 41, 42, 47, 54}, result.stdout
+
+
+def test_torch_spatial_and_sequential_carriers(tmp_path: Path) -> None:
+    """Conv1d/2d/3d, Pool, AdaptiveAvgPool2d, and Sequential carriers (#562)."""
+    result = _mypy(tmp_path, FIXTURES / "spatial_seq.py")
+    assert _reveals(result) == {
+        9: _t(F32, 2, 8, 8),
+        10: _t(F32, 8, 8),
+        15: _t(F32, 2, 8, 4, 4),
+        16: _t(F32, 8, 3, 3, 3),
+        17: _t(F32, 8),
+        19: '"None"',
+        21: _t(F32, 2, 8, 8, 8),
+        26: _t(F32, 1, 8, 3, 4, 5),
+        34: _t(F32, "batch", 8, "height", "width"),
+        35: _t(F32, "batch", 8, "height-2", "width-2"),
+        36: _t(F32, "batch", 8, "height//2", "width//2"),
+        41: _t(F32, 2, 3, 4),
+        43: _t(F32, 2, 3, 4, 4),
+        45: _t(F32, 2, 3, 5, 5),
+        47: _t(F32, 2, 3, 4, 4),
+        49: _t(F32, 2, 8, 4, 5),
+        51: _t(F32, 2, 8, 7, 5),
+        62: _t(F32, 4, 10),
+    }, result.stdout
+    errors = _errors(result)
+    assert errors[11] == [
+        "Conv1d expects channel dimension (axis 1) 3, got 4 (shape (2, 4, 10))  [numty-shape]"
+    ], result.stdout
+    assert errors[12] == [
+        "Conv1d spatial axis 0: padded input size 2 is smaller than effective kernel size 3 "
+        "(shape (2, 3, 2))  [numty-shape]"
+    ], result.stdout
+    assert errors[22] == ["Conv2d in_channels (5) must be divisible by groups (2)  [numty-value]"], result.stdout
+    assert errors[23] == ["Conv2d padding='same' is not supported for strided convolutions  [numty-value]"], (
+        result.stdout
+    )
+    assert errors[69] == ["Linear expects last dimension 64, got 128 (shape (4, 128))  [numty-shape]"], (
+        result.stdout
+    )
+    assert set(errors) == {11, 12, 22, 23, 69}, result.stdout
 
 
 def test_python_numbers_by_value(tmp_path: Path) -> None:

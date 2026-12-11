@@ -64,12 +64,36 @@ class SoftmaxLayer:
 
 
 @dataclass(frozen=True, slots=True)
+class ConvSameSpatialLayer:
+    """``nn.Conv1d/2d/3d`` whose spatial size is unchanged (`stride=1, 2*pad == dilation*(k-1)` or `padding='same'`)."""
+
+    in_channels: int | None
+    out_channels: int | None
+    dtype: str = "F32"
+
+
+@dataclass(frozen=True, slots=True)
+class SequentialLayer:
+    """``nn.Sequential(l1, l2, ...)`` of known child layers."""
+
+    layers: tuple[LayerSpec, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SameShapeLayer:
     """Shape-preserving activation / dropout / identity ``nn.Module``."""
 
 
 LayerSpec = (
-    LinearLayer | EmbeddingLayer | LayerNormLayer | ChannelNormLayer | FlattenLayer | SoftmaxLayer | SameShapeLayer
+    LinearLayer
+    | EmbeddingLayer
+    | LayerNormLayer
+    | ChannelNormLayer
+    | FlattenLayer
+    | SoftmaxLayer
+    | ConvSameSpatialLayer
+    | SequentialLayer
+    | SameShapeLayer
 )
 
 _SAME_SHAPE_NN = frozenset({
@@ -107,6 +131,9 @@ def nn_aliases_of_module(tree: ast.Module) -> tuple[str | None, dict[str, str]]:
                 "torch.nn.modules.normalization",
                 "torch.nn.modules.batchnorm",
                 "torch.nn.modules.flatten",
+                "torch.nn.modules.conv",
+                "torch.nn.modules.pooling",
+                "torch.nn.modules.container",
             ):
                 for alias in stmt.names:
                     if alias.name != "*":
@@ -253,6 +280,37 @@ def _parse_layer_call(
         d_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "dim")
         d = None if d_node is None else _eval_int(d_node, consts)
         return SoftmaxLayer(dim=d)
+    if layer_name in ("Conv1d", "Conv2d", "Conv3d"):
+        in_c = _eval_int(call.args[0] if len(call.args) >= 1 else _kwarg(call, "in_channels"), consts)
+        out_c = _eval_int(call.args[1] if len(call.args) >= 2 else _kwarg(call, "out_channels"), consts)
+        k_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "kernel_size")
+        s_node = call.args[3] if len(call.args) >= 4 else _kwarg(call, "stride")
+        p_node = call.args[4] if len(call.args) >= 5 else _kwarg(call, "padding")
+        d_node = call.args[5] if len(call.args) >= 6 else _kwarg(call, "dilation")
+        stride = 1 if s_node is None else _eval_int(s_node, consts)
+        dil = 1 if d_node is None else _eval_int(d_node, consts)
+        k = _eval_int(k_node, consts)
+        same_spatial = False
+        if isinstance(p_node, ast.Constant) and p_node.value == "same" and stride == 1:
+            same_spatial = True
+        else:
+            pad = 0 if p_node is None else _eval_int(p_node, consts)
+            if stride == 1 and dil is not None and k is not None and pad is not None and 2 * pad == dil * (k - 1):
+                same_spatial = True
+        if same_spatial and in_c is not None and out_c is not None and in_c > 0 and out_c > 0:
+            dtype = dtype_from_expr(_kwarg(call, "dtype"), aliases) or "F32"
+            return ConvSameSpatialLayer(in_channels=in_c, out_channels=out_c, dtype=dtype)
+        return None
+    if layer_name == "Sequential":
+        children: list[LayerSpec] = []
+        for arg in call.args:
+            if not isinstance(arg, ast.Call):
+                return None
+            child = _parse_layer_call(arg, aliases, nn_alias, nn_direct, consts)
+            if child is None:
+                return None
+            children.append(child)
+        return SequentialLayer(layers=tuple(children))
     return None
 
 
