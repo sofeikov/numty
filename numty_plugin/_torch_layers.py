@@ -39,6 +39,7 @@ __all__ = [
 TORCH_CARRIER_PREFIX = TORCH_MODULE + "."
 TORCH_LINEAR_FULLNAME = TORCH_MODULE + ".Linear"
 _TORCH_NN_LINEAR = "torch.nn.modules.linear.Linear"
+_TORCH_NN_PARAMETER = "torch.nn.parameter.Parameter"
 
 _FLOAT_OR_COMPLEX_PREFIXES = ("numpy.float", "numpy.complex")
 
@@ -273,12 +274,29 @@ def _linear_bias(ctx: AttributeContext) -> Type | None:
     return UnionType([tensor, NoneType()])
 
 
+def _parameter_init(ctx: FunctionContext) -> Type | None:
+    """`nn.Parameter(data=...)` -> `numty.torch.Parameter[Shape, DType]` preserving data's shape & dtype."""
+    given = _named_arg(ctx, "data", 0)
+    if given is None or _is_none_type(given[0]):
+        return _torch_carrier(
+            ctx.api, "Parameter", [AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form)]
+        )
+    proper = get_proper_type(given[0])
+    if isinstance(proper, Instance) and _is_tensor(proper) and len(proper.args) == 2:
+        return _torch_carrier(ctx.api, "Parameter", [proper.args[0], proper.args[1]])
+    return _torch_carrier(
+        ctx.api, "Parameter", [AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form)]
+    )
+
+
 class TorchLayerRouter(TorchRouter):
     """`TorchRouter` extended with stateful `torch.nn` layer carriers."""
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
         if fullname == _TORCH_NN_LINEAR:
             return solved(_linear_init, bail=_default)
+        if fullname == _TORCH_NN_PARAMETER:
+            return solved(_parameter_init, bail=_default)
         return super().function(fullname)
 
     def method(self, fullname: str) -> Callable[..., Type] | None:

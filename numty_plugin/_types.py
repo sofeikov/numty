@@ -35,7 +35,7 @@ from ._forms import (
 )
 from ._rules import Dim, Run, _compared, _run
 from ._exprs import (
-    _expr_constituents, _expr_str, _form_of, _seen_vars,
+    _expr_constituents, _expr_str, _form_of, _normalize_ns, _seen_vars,
 )
 from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
@@ -100,6 +100,15 @@ def _union_dim_int(tp: Type) -> Instance | None:
     return found
 
 
+def _same_tvar_scope(a: TypeVarType, b: TypeVarType) -> bool:
+    """False when two TypeVars with the same fullname come from distinct binding scopes (#560)."""
+    ns_a = _normalize_ns(getattr(a.id, "namespace", "") or "")
+    ns_b = _normalize_ns(getattr(b.id, "namespace", "") or "")
+    if ns_a and ns_b and ns_a != ns_b:
+        return False
+    return True
+
+
 def _dim_eq(a: int | Type, b: int | Type) -> bool:
     """Provably-equal dims: same ints, same TypeVar, or same canonical form.
 
@@ -108,6 +117,8 @@ def _dim_eq(a: int | Type, b: int | Type) -> bool:
     ?U unknowns never prove equal, not even to themselves (issue #63):
     one mask site serves every comprehension element, so sharing ?U0
     would claim false (3, 3) matmuls. The result bails instead.
+    Two TypeVars sharing a fullname from distinct function/method scopes
+    never compare equal (#560).
     """
     from numty_plugin import _resolve_dim
     if isinstance(a, int) and isinstance(b, int):
@@ -116,7 +127,7 @@ def _dim_eq(a: int | Type, b: int | Type) -> bool:
         if a.fullname == b.fullname:
             if _is_unknown_fullname(a.fullname):
                 return False
-            return True
+            return _same_tvar_scope(a, b)
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is not None and fb is not None:

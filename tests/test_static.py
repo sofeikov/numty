@@ -12645,3 +12645,35 @@ def test_builder_count_consistency_catch() -> None:
     assert _messages_by_line(on) == {**shape_errors, **names_errors}, on.stdout
     off = run_mypy(fixture, flags=NAMES_OFF)
     assert _messages_by_line(off) == shape_errors, off.stdout
+
+
+def test_layer_nongeneric_scope_leak() -> None:
+    # Issue #560 (#28 audit A): method-scoped dims stored on `self` in a
+    # non-generic class must not silently match same-named dims in other methods.
+    result = run_mypy(FIXTURES / "layer_nongeneric_scope_leak.py")
+    assert result.returncode != 0, result.stdout
+    assert "holds method-scoped dims inp, out (bound in __init__)" in result.stdout, result.stdout
+    assert "[numty-annotation]" in result.stdout, result.stdout
+
+
+def test_layer_generic_derived_method() -> None:
+    # Issue #560 (finishes #128): generic class method signatures substitute
+    # class type args into expression dims (`"I+2"` -> `Literal[5]`), and
+    # single-site `?U` attributes stay isolated per instance.
+    result = run_mypy(FIXTURES / "layer_generic_derived_method.py")
+    assert result.returncode != 0, result.stdout
+    assert (
+        '22: note: Revealed type is "numpy.ndarray[tuple[Literal[5], Literal[6]], numpy.dtype[numpy.float64]]"'
+        in result.stdout
+    ), result.stdout
+    assert (
+        '23: note: Revealed type is "numpy.ndarray[tuple[Literal[8], Literal[6]], numpy.dtype[numpy.float64]]"'
+        in result.stdout
+    ), result.stdout
+    assert "24: error:" in result.stdout and "Literal[5]" in result.stdout and "Literal[6]" in result.stdout, (
+        result.stdout
+    )
+    assert "28: note: Revealed type is" in result.stdout and "?pl.?U@15" in result.stdout, result.stdout
+    assert "29: error:" in result.stdout and "[numty-names]" in result.stdout, result.stdout
+    assert result.stdout.count(": error:") == 2, result.stdout
+

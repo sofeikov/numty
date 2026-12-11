@@ -26,7 +26,7 @@ from mypy.types import (
 )
 
 if TYPE_CHECKING:
-    from mypy.plugin import AttributeContext, FunctionContext, MethodContext
+    from mypy.plugin import AttributeContext, FunctionContext, MethodContext, MethodSigContext
 
 def _iter_tvarlikes_lazy(tp: Type) -> Iterator[TypeVarLikeType]:
     # lazy: _iter_tvarlikes lives in _types; a top-level import would cycle.
@@ -158,7 +158,7 @@ def _form_of(d: int | Type) -> PolyForm | None:
 
 
 def _current_scope_vars(
-    ctx: FunctionContext | MethodContext | AttributeContext,
+    ctx: FunctionContext | MethodContext | AttributeContext | MethodSigContext,
 ) -> dict[str, TypeVarType]:
     """TypeVars visible in the current call's actual types, by fullname.
 
@@ -227,7 +227,7 @@ def _expr_str(form: PolyForm) -> str:
 
 
 def _expr_var(
-    ctx: FunctionContext | MethodContext | AttributeContext, op: str, index: int, form: PolyForm
+    ctx: FunctionContext | MethodContext | AttributeContext | MethodSigContext, op: str, index: int, form: PolyForm
 ) -> TypeVarType:
     """Mint (or reuse) the variable denoting a dim expression (issue #32).
 

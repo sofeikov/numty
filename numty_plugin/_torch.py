@@ -33,12 +33,15 @@ from mypy.nodes import (
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.subtypes import is_same_type
 from mypy.types import (
-    AnyType, Instance, LiteralType, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, UnpackType,
+    AnyType, Instance, LiteralType, TupleType, Type, TypeAliasType, TypeOfAny, TypeVarType, UnionType, UnpackType,
     get_proper_type,
 )
 
 from ._errors import NUMTY_SHAPE, _swallowed
-from ._library import DTYPES, LIB, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_DTYPE_NAMES, TORCH_TENSOR_FULLNAME
+from ._library import (
+    DTYPES, LIB, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_DTYPE_NAMES, TORCH_PARAMETER_FULLNAME,
+    TORCH_TENSOR_FULLNAME,
+)
 from ._library import torch_mode
 from ._types import (
     INT_FULLNAME, _dims_str, _int_value, _mul_dims, _ndarray_type, _parts_or_unpack, shape_attribute_hook,
@@ -61,6 +64,7 @@ TORCH_NN_FUNCTIONAL = "torch.nn.functional."
 # the class of the receiver.
 TORCH_METHOD = TORCH_BASE_FULLNAME + "."
 TORCH_CARRIER_METHOD = TORCH_TENSOR_FULLNAME + "."
+TORCH_PARAMETER_METHOD = TORCH_PARAMETER_FULLNAME + "."
 TORCH_ATTRIBUTE = "torch._C.TensorBase."
 TORCH_MODULE_CLASS = "torch.nn.modules.module.Module"
 TORCH_SIZE = "torch._C.Size"
@@ -540,7 +544,7 @@ def _tensor(ctx: Any, dims: Sequence[int | Type], dtype: Type) -> Type:
 
 def _is_tensor(tp: Type) -> bool:
     proper = get_proper_type(tp)
-    return isinstance(proper, Instance) and proper.type.fullname == TORCH_TENSOR_FULLNAME
+    return isinstance(proper, Instance) and proper.type.fullname in (TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME)
 
 
 def _is_int(tp: Type) -> bool:
@@ -690,7 +694,10 @@ def _dtypes_of(tp: Type, found: list[str | None]) -> None:
         return
     proper = get_proper_type(tp)
     if isinstance(proper, Instance):
-        if proper.type.fullname in (TORCH_TENSOR_FULLNAME, NDARRAY_FULLNAME) and len(proper.args) == 2:
+        if (
+            proper.type.fullname in (TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME, NDARRAY_FULLNAME)
+            and len(proper.args) == 2
+        ):
             found.append(_dtype_fullname(proper.args[1]))
         elif proper.type.has_base(TORCH_BASE_FULLNAME) or proper.type.fullname == NDARRAY_FULLNAME:
             found.append(None)
@@ -715,6 +722,10 @@ def _leaves(ctx: Any, expr: Expression | None, found: list[str | None]) -> None:
             proper = None if tp is None else get_proper_type(tp)
             if isinstance(proper, Instance) and proper.type.fullname.startswith("builtins."):
                 continue  # a Python number: torch's default of its kind
+            if isinstance(proper, TypeVarType):
+                bound = get_proper_type(proper.upper_bound)
+                if isinstance(bound, Instance) and bound.type.fullname == INT_FULLNAME:
+                    continue  # a dim TypeVar bounded by int: Python int size, not a float64 tensor
             found.append(None)
             if tp is not None:
                 _dtypes_of(tp, found)
@@ -1429,9 +1440,12 @@ class TorchRouter:
         """The hook of a method of a torch class."""
         if fullname.endswith(".__call__"):
             return self.module_call(fullname) or torch_widen_hook
-        if not fullname.startswith(TORCH_CARRIER_METHOD):
+        if fullname.startswith(TORCH_CARRIER_METHOD):
+            short = fullname[len(TORCH_CARRIER_METHOD):]
+        elif fullname.startswith(TORCH_PARAMETER_METHOD):
+            short = fullname[len(TORCH_PARAMETER_METHOD):]
+        else:
             return torch_widen_hook
-        short = fullname[len(TORCH_CARRIER_METHOD):]
         if short == "__iter__":
             return solved(_iterated)
         if short in TORCH_OPERATORS:
