@@ -281,7 +281,7 @@ def solve_function(
             )
         resolved_param_dtypes[pname] = dt
 
-    if fc.chain.steps:
+    if fc.chain is not None and fc.chain.steps:
         pre = sr.requires(fc.chain, facts=fc.facts)
         if not pre.paths:
             # All paths refused (potential bug in the function!) or open with no closed path.

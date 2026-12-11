@@ -1,0 +1,262 @@
+"""Out-of-process mypy call-site harvesting and whole-repo verification.
+
+Invokes ``mypy`` with ``numty_plugin`` and ``NUMTY_INFER_EXPORT=<jsonl>``
+against an isolated shadow directory so user files are never mutated during
+multi-round inference or verification. Zero imports from ``mypy`` or
+``numty_plugin``.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from ._chains import ObservedArray
+
+_MYPY_ERR_RE = re.compile(r"^(.+?):(\d+): (error|note): (.*)$")
+
+
+@dataclass(frozen=True, slots=True)
+class MypyDiagnostic:
+    """One parsed line of mypy output, mapped back to a repo-relative path."""
+
+    rel_path: str
+    line: int
+    kind: str  # "error" | "note"
+    message: str
+    raw: str
+
+
+def _qualname_by_line(src: str) -> dict[int, str]:
+    """Map ``def`` line numbers in ``src`` to their qualname (``f`` or ``C.m``)."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return {}
+    mapping: dict[int, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            mapping[stmt.lineno] = stmt.name
+        elif isinstance(stmt, ast.ClassDef):
+            for member in stmt.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    mapping[member.lineno] = f"{stmt.name}.{member.name}"
+    return mapping
+
+
+def _materialize_shadow(
+    shadow_root: Path,
+    files: Mapping[Path, str],
+    repo_root: Path,
+) -> dict[Path, Path]:
+    """Write ``files`` into ``shadow_root`` preserving relative paths.
+
+    Returns ``shadow_abs_path -> orig_path``.
+    """
+    shadow_to_orig: dict[Path, Path] = {}
+    for orig, text in files.items():
+        rel = orig.resolve().relative_to(repo_root.resolve())
+        dest = shadow_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        shadow_to_orig[dest.resolve()] = orig
+    return shadow_to_orig
+
+
+def _write_mypy_config(tmp: Path, *, check_untyped: bool) -> Path:
+    cfg = tmp / "mypy.ini"
+    lines = [
+        "[mypy]",
+        "plugins = numty_plugin",
+        "allow_redefinition = True",
+    ]
+    if check_untyped:
+        lines.append("check_untyped_defs = True")
+    cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return cfg
+
+
+def harvest_repo(
+    files: Mapping[Path, str],
+    *,
+    repo_root: Path,
+) -> dict[tuple[Path, str], dict[str, list[ObservedArray]]]:
+    """Run mypy with ``NUMTY_INFER_EXPORT`` on ``files`` and harvest call sites.
+
+    Returns ``(orig_file, qualname) -> param_name -> [ObservedArray, ...]``.
+    Keying by ``qualname`` instead of raw line number keeps observations valid
+    even when earlier rounds insert imports and shift lines.
+    """
+    if not files:
+        return {}
+
+    with tempfile.TemporaryDirectory(prefix="numty-infer-harvest-") as tmpdir:
+        tmp = Path(tmpdir)
+        shadow_root = (tmp / "src")
+        shadow_root.mkdir()
+        shadow_root = shadow_root.resolve()
+        shadow_to_orig = _materialize_shadow(shadow_root, files, repo_root)
+        cfg = _write_mypy_config(tmp, check_untyped=True)
+        export_file = tmp / "export.jsonl"
+        cache_dir = tmp / "cache"
+
+        # Precompute line -> qualname in the shadow snapshot for exact matching.
+        qmap: dict[Path, dict[int, str]] = {
+            shadow_path: _qualname_by_line(files[orig])
+            for shadow_path, orig in shadow_to_orig.items()
+        }
+
+        env = dict(os.environ)
+        env["NUMTY_INFER_EXPORT"] = str(export_file)
+        env["MYPYPATH"] = str(shadow_root) + (
+            os.pathsep + env["MYPYPATH"] if env.get("MYPYPATH") else ""
+        )
+        env.pop("NUMTY_DEBUG", None)
+
+        targets = sorted(str(p) for p in shadow_to_orig)
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "mypy",
+                "--config-file",
+                str(cfg),
+                "--cache-dir",
+                str(cache_dir),
+                "--explicit-package-bases",
+                "--namespace-packages",
+                "--no-error-summary",
+                *targets,
+            ],
+            cwd=str(shadow_root),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+        if not export_file.exists():
+            return {}
+
+        harvested: dict[tuple[Path, str], dict[str, list[ObservedArray]]] = {}
+        for raw_line in export_file.read_text(encoding="utf-8").splitlines():
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
+            try:
+                rec = json.loads(raw_line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("kind") != "call":
+                continue
+            def_file_raw = rec.get("def_file")
+            def_line = rec.get("def_line")
+            if not isinstance(def_file_raw, str) or not isinstance(def_line, int):
+                continue
+            shadow_path = Path(def_file_raw).resolve()
+            orig = shadow_to_orig.get(shadow_path)
+            if orig is None:
+                continue
+            qualname = qmap.get(shadow_path, {}).get(def_line)
+            if qualname is None:
+                continue
+            args = rec.get("args")
+            if not isinstance(args, dict):
+                continue
+            bucket = harvested.setdefault((orig, qualname), {})
+            for pname, desc in args.items():
+                if not isinstance(desc, dict) or desc.get("lib") != "numpy":
+                    continue
+                rank = desc.get("rank")
+                if not isinstance(rank, int):
+                    continue
+                dtype = desc.get("dtype")
+                shape_raw = desc.get("shape")
+                shape: tuple[int | None, ...] | None = None
+                if isinstance(shape_raw, list):
+                    shape = tuple(d if isinstance(d, int) else None for d in shape_raw)
+                bucket.setdefault(pname, []).append(
+                    ObservedArray(
+                        rank=rank,
+                        dtype=dtype if isinstance(dtype, str) else None,
+                        shape=shape,
+                    )
+                )
+        return harvested
+
+
+def verify_repo(
+    files: Mapping[Path, str],
+    *,
+    repo_root: Path,
+) -> tuple[bool, list[MypyDiagnostic], str]:
+    """Run mypy with ``numty_plugin`` on ``files`` in a shadow workspace.
+
+    Returns ``(ok, diagnostics, raw_output)``.
+    """
+    if not files:
+        return True, [], ""
+
+    with tempfile.TemporaryDirectory(prefix="numty-infer-verify-") as tmpdir:
+        tmp = Path(tmpdir)
+        shadow_root = (tmp / "src")
+        shadow_root.mkdir()
+        shadow_root = shadow_root.resolve()
+        shadow_to_orig = _materialize_shadow(shadow_root, files, repo_root)
+        cfg = _write_mypy_config(tmp, check_untyped=True)
+        cache_dir = tmp / "cache"
+
+        env = dict(os.environ)
+        env["MYPYPATH"] = str(shadow_root) + (
+            os.pathsep + env["MYPYPATH"] if env.get("MYPYPATH") else ""
+        )
+        env.pop("NUMTY_DEBUG", None)
+        env.pop("NUMTY_INFER_EXPORT", None)
+
+        targets = sorted(str(p.relative_to(shadow_root)) for p in shadow_to_orig)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "mypy",
+                "--config-file",
+                str(cfg),
+                "--cache-dir",
+                str(cache_dir),
+                "--explicit-package-bases",
+                "--namespace-packages",
+                "--no-error-summary",
+                *targets,
+            ],
+            cwd=str(shadow_root),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        raw = (proc.stdout or "") + (proc.stderr or "")
+        diags: list[MypyDiagnostic] = []
+        for line in raw.splitlines():
+            m = _MYPY_ERR_RE.match(line)
+            if not m:
+                continue
+            fpath, lineno_s, kind, msg = m.groups()
+            try:
+                rel = str(Path(fpath).as_posix())
+            except Exception:
+                rel = fpath
+            diags.append(
+                MypyDiagnostic(
+                    rel_path=rel,
+                    line=int(lineno_s),
+                    kind=kind,
+                    message=msg,
+                    raw=line,
+                )
+            )
+        return proc.returncode == 0, diags, raw

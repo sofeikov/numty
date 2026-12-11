@@ -189,10 +189,11 @@ error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (bat
 
 ## Infer annotations for existing code
 
-Have unannotated NumPy functions already? `numty_infer` lowers straight-line function bodies to `shaperules.requires`, solves which axes must match and what shape comes back, and prints a unified diff (add `--in-place --verify` to apply only when `mypy` checks clean):
+Have an unannotated NumPy file or repository already? `numty_infer` harvests cross-file call-site shapes and dtypes, lowers straight-line function bodies to `shaperules.requires`, solves which axes must match and what shape comes back, and prints a unified diff (or writes `--in-place --verify --rollback`, or emits `.pyi` files with `--stubs`):
 
 ```sh
 python -m numty_infer --default-dtype F64 model.py
+python -m numty_infer src/ --in-place --verify --rollback
 ```
 
 ```diff
@@ -218,7 +219,7 @@ python -m numty_infer --default-dtype F64 model.py
      return signal[:, 1:] - signal[:, :-1] + np.diff(offsets)[:, None]
 ```
 
-See [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) for all flags (`--verify`, `--show-guards`, `--json`), dtype widening from call sites, and current scope.
+See [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) for whole-repo multi-round inference, `--stubs`, `--refine`, `--rollback`, `--show-guards`, and current scope.
 
 ## Why trust it
 
@@ -265,7 +266,7 @@ Two different named sizes where one size is needed (`F64[N] + F64[M]` in a funct
 |---|---|
 | [Get started](https://sofeikov.github.io/numty/get-started/) | Install, configure, first check |
 | [Guide](https://sofeikov.github.io/numty/guide/annotations/) | Annotating shapes, named sizes, symbolic arithmetic, unknown dims, indexing |
-| [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) | Inferring `F64[...]` signatures for unannotated NumPy functions (`numty_infer`) |
+| [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) | Single-file and whole-repo shape inference (`numty_infer`, `--stubs`, `--refine`, `--rollback`) |
 | [JAX](https://sofeikov.github.io/numty/guide/jax/) | `jax.numpy`, `jax.jit`, the heads of `numty.jax`, where JAX and NumPy differ |
 | [PyTorch](https://sofeikov.github.io/numty/guide/torch/) | `torch`, `nn.Module`, the heads of `numty.torch`, where torch and NumPy differ |
 | [Examples](https://sofeikov.github.io/numty/examples/bug-gallery/) | Bug gallery, attention, sklearn ridge regression, rank-generic helpers |

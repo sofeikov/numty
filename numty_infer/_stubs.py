@@ -1,0 +1,148 @@
+"""Generate ``.pyi`` stub files for inferred shape signatures (``--stubs``).
+
+Emits minimal, valid PEP 484 stub files containing only the inferred
+functions/methods and their required ``numty`` / ``TypeVar`` imports, so
+callers can adopt static shape checking with zero edits to ``.py`` files.
+"""
+from __future__ import annotations
+
+import ast
+
+from ._ir import PRELUDE_DIMS, InferredFunction
+
+
+def _format_arg(
+    arg: ast.arg,
+    *,
+    inferred: InferredFunction,
+    has_default: bool,
+) -> str:
+    spec = inferred.params.get(arg.arg)
+    if spec is not None:
+        ann = spec.format()
+    elif arg.annotation is not None:
+        ann = ast.unparse(arg.annotation)
+    else:
+        ann = None
+    out = f"{arg.arg}: {ann}" if ann is not None else arg.arg
+    if has_default:
+        out += " = ..."
+    return out
+
+
+def _format_def_stub(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    inferred: InferredFunction,
+    *,
+    indent: str = "",
+) -> str:
+    args = fn.args
+    pos_all = list(args.posonlyargs) + list(args.args)
+    n_pos_defaults = len(args.defaults)
+    first_default_idx = len(pos_all) - n_pos_defaults
+
+    parts: list[str] = []
+    for i, a in enumerate(args.posonlyargs):
+        parts.append(_format_arg(a, inferred=inferred, has_default=i >= first_default_idx))
+    if args.posonlyargs:
+        parts.append("/")
+    offset = len(args.posonlyargs)
+    for j, a in enumerate(args.args):
+        parts.append(_format_arg(a, inferred=inferred, has_default=(offset + j) >= first_default_idx))
+    if args.vararg is not None:
+        va = args.vararg
+        parts.append(f"*{va.arg}: {ast.unparse(va.annotation)}" if va.annotation is not None else f"*{va.arg}")
+    elif args.kwonlyargs:
+        parts.append("*")
+    for a, default in zip(args.kwonlyargs, args.kw_defaults):
+        parts.append(_format_arg(a, inferred=inferred, has_default=default is not None))
+    if args.kwarg is not None:
+        ka = args.kwarg
+        parts.append(f"**{ka.arg}: {ast.unparse(ka.annotation)}" if ka.annotation is not None else f"**{ka.arg}")
+
+    ret = ""
+    if inferred.returns is not None:
+        ret = f" -> {inferred.returns.format()}"
+    elif fn.returns is not None:
+        ret = f" -> {ast.unparse(fn.returns)}"
+    else:
+        ret = " -> Any"
+
+    prefix = "async def" if isinstance(fn, ast.AsyncFunctionDef) else "def"
+    return f"{indent}{prefix} {fn.name}({', '.join(parts)}){ret}: ..."
+
+
+def render_stub(
+    src: str,
+    inferred_list: list[InferredFunction],
+) -> str:
+    """Render a ``.pyi`` stub for all inferred functions/methods in ``src``.
+
+    Returns ``""`` when no function in ``inferred_list`` has inferred edits.
+    """
+    by_qual = {fn.qualname: fn for fn in inferred_list if fn.has_edits}
+    if not by_qual:
+        return ""
+
+    tree = ast.parse(src)
+    needed_heads: set[str] = set()
+    needed_prelude: set[str] = set()
+    needed_tvars: set[str] = set()
+    need_any = False
+
+    def collect_specs(inf: InferredFunction, fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal need_any
+        specs = list(inf.params.values()) + ([inf.returns] if inf.returns is not None else [])
+        for spec in specs:
+            needed_heads.add(spec.head)
+            bare = spec.one_d_bare_name()
+            if bare is not None:
+                if bare in PRELUDE_DIMS:
+                    needed_prelude.add(bare)
+                else:
+                    needed_tvars.add(bare)
+        if inf.returns is None and fn_node.returns is None:
+            need_any = True
+
+    body_blocks: list[str] = []
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inf = by_qual.get(stmt.name)
+            if inf is None:
+                continue
+            collect_specs(inf, stmt)
+            body_blocks.append(_format_def_stub(stmt, inf))
+        elif isinstance(stmt, ast.ClassDef):
+            methods: list[str] = []
+            for member in stmt.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qname = f"{stmt.name}.{member.name}"
+                    inf = by_qual.get(qname)
+                    if inf is None:
+                        continue
+                    collect_specs(inf, member)
+                    for dec in member.decorator_list:
+                        if isinstance(dec, ast.Name) and dec.id in ("staticmethod", "classmethod", "property"):
+                            methods.append(f"    @{dec.id}")
+                    methods.append(_format_def_stub(member, inf, indent="    "))
+            if methods:
+                body_blocks.append(f"class {stmt.name}:\n" + "\n".join(methods))
+
+    if not body_blocks:
+        return ""
+
+    header: list[str] = []
+    typing_names: set[str] = set()
+    if need_any:
+        typing_names.add("Any")
+    if needed_tvars:
+        typing_names.add("TypeVar")
+    if typing_names:
+        header.append(f"from typing import {', '.join(sorted(typing_names))}")
+    numty_names = needed_heads | needed_prelude
+    if numty_names:
+        header.append(f"from numty import {', '.join(sorted(numty_names))}")
+    for tv in sorted(needed_tvars):
+        header.append(f'{tv} = TypeVar("{tv}", bound=int)')
+
+    return "\n".join(header) + "\n\n" + "\n\n".join(body_blocks) + "\n"
