@@ -1,0 +1,1285 @@
+"""AST -> shaperules.chains.Chain lowering and single-file rank/dtype cues.
+
+Pure stdlib ``ast`` + ``shaperules`` — no mypy imports, no source edits.
+Extracts:
+1. Same-file constructor shapes/dtypes and call-site observations
+   (``f(np.zeros((32, 784)), ...)``).
+2. Body rank and axis-name cues (``b, d = x.shape``, ``assert x.ndim == 3``,
+   ``x.transpose((0, 2, 1))``, ``np.einsum("ij,jk->ik", x, w)``, equal-rank
+   propagation across ``concatenate`` / ``stack``).
+3. Straight-line body operations lowered into ``shaperules.chains.Chain``
+   steps, plus ``assert`` facts for ``shaperules.Facts``.
+"""
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass, field
+from typing import Any
+
+import shaperules as sr
+from shaperules.chains import Chain, Ref, Step
+
+from ._ir import NUMPY_DTYPE_TO_HEAD, VALID_DTYPES, join_dtype_heads
+
+# Unary elementwise ufuncs/methods that preserve shape (and dtype for floats).
+_SHAPE_PRESERVING_NP_FUNCS = frozenset({
+    "abs", "absolute", "arccos", "arccosh", "arcsin", "arcsinh", "arctan", "arctanh",
+    "ceil", "clip", "conj", "conjugate", "copy", "cos", "cosh", "deg2rad", "degrees",
+    "exp", "exp2", "expm1", "fabs", "floor", "imag", "isfinite", "isinf", "isnan",
+    "log", "log10", "log1p", "log2", "logical_not", "nan_to_num", "negative",
+    "positive", "rad2deg", "radians", "real", "reciprocal", "rint", "round", "sign",
+    "sin", "sinh", "sort", "sqrt", "square", "tan", "tanh", "trunc",
+})
+
+_SHAPE_PRESERVING_METHODS = frozenset({
+    "astype", "clip", "conj", "conjugate", "copy", "round",
+})
+
+# Binary elementwise ufuncs that broadcast two operands.
+_BINARY_BROADCAST_NP_FUNCS = frozenset({
+    "add", "arctan2", "bitwise_and", "bitwise_or", "bitwise_xor", "copysign",
+    "divide", "equal", "float_power", "floor_divide", "fmax", "fmin", "fmod",
+    "greater", "greater_equal", "hypot", "less", "less_equal", "logical_and",
+    "logical_or", "logical_xor", "maximum", "minimum", "mod", "multiply",
+    "not_equal", "power", "remainder", "subtract", "true_divide",
+})
+
+# Reductions understood by shaperules.reduce_shape.
+_REDUCTION_NAMES = frozenset(sr.reduce_shape_names()) | frozenset({
+    "sum", "mean", "std", "var", "min", "max", "prod", "any", "all",
+    "amin", "amax", "nansum", "nanmean", "nanstd", "nanvar", "nanmin", "nanmax", "nanprod",
+})
+
+# Constructors that produce a shape directly from their first argument.
+_SHAPE_CONSTRUCTORS = frozenset({"zeros", "ones", "empty", "full"})
+
+
+@dataclass(slots=True)
+class ObservedArray:
+    """Rank and optional dtype observed for an expression or call-site arg."""
+
+    rank: int
+    dtype: str | None = None
+    shape: tuple[int | None, ...] | None = None
+
+
+@dataclass(slots=True)
+class FunctionChain:
+    """A lowered function ready for ``shaperules.requires``."""
+
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+    qualname: str
+    array_params: list[str]
+    param_ranks: dict[str, int]
+    param_dtypes: dict[str, str | None]
+    preferred_names: dict[str, str]  # internal axis name (e.g. "x__0") -> preferred name ("batch")
+    param_axis_names: dict[str, tuple[str, ...]]  # param -> ("x__0", "x__1")
+    chain: Chain
+    facts: sr.Facts
+    has_return_array: bool
+    return_dtype: str | None
+    return_is_non_array: bool = False
+    incomplete_reasons: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# AST literal/expression helpers
+# ---------------------------------------------------------------------------
+
+def _int_literal(node: ast.AST) -> int | None:
+    """Evaluate a constant integer literal (including unary +/-)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        inner = _int_literal(node.operand)
+        return -inner if inner is not None else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd):
+        return _int_literal(node.operand)
+    return None
+
+
+def _bool_literal(node: ast.AST) -> bool | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return node.value
+    return None
+
+
+def _is_scalar_expr(node: ast.AST, array_vars: set[str]) -> bool:
+    """Conservative check that an expression is a Python numeric/bool scalar."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, complex, bool)):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub, ast.Invert)):
+        return _is_scalar_expr(node.operand, array_vars)
+    if isinstance(node, ast.BinOp):
+        return _is_scalar_expr(node.left, array_vars) and _is_scalar_expr(node.right, array_vars)
+    if isinstance(node, ast.Name) and node.id not in array_vars:
+        return False  # unknown variable: don't assume scalar
+    return False
+
+
+def _is_np_attr(node: ast.AST, np_name: str | None) -> str | None:
+    """Return ``func`` if ``node`` is ``<np_name>.<func>``, else None."""
+    if (
+        np_name is not None
+        and isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == np_name
+    ):
+        return node.attr
+    return None
+
+
+def _is_newaxis(node: ast.AST, np_name: str | None) -> bool:
+    if isinstance(node, ast.Constant) and node.value is None:
+        return True
+    return _is_np_attr(node, np_name) == "newaxis"
+
+
+def _dtype_from_expr(node: ast.AST | None, np_name: str | None) -> str | None:
+    """Map ``np.float32`` / ``"float32"`` / ``float`` to a numty head name."""
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return NUMPY_DTYPE_TO_HEAD.get(node.value)
+    if isinstance(node, ast.Name):
+        return NUMPY_DTYPE_TO_HEAD.get(node.id)
+    attr = _is_np_attr(node, np_name)
+    if attr is not None:
+        return NUMPY_DTYPE_TO_HEAD.get(attr)
+    return None
+
+
+def _kwarg(call: ast.Call, name: str) -> ast.expr | None:
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _parse_int_or_tuple(node: ast.AST) -> int | tuple[int, ...] | None:
+    v = _int_literal(node)
+    if v is not None:
+        return v
+    if isinstance(node, (ast.Tuple, ast.List)):
+        items: list[int] = []
+        for elt in node.elts:
+            item = _int_literal(elt)
+            if item is None:
+                return None
+            items.append(item)
+        return tuple(items)
+    return None
+
+
+def _parse_constructor_shape(node: ast.AST) -> tuple[int | None, ...] | None:
+    """Extract rank (and any literal dims) from a constructor's shape arg."""
+    v = _int_literal(node)
+    if v is not None and v >= 0:
+        return (v,)
+    if isinstance(node, (ast.Tuple, ast.List)):
+        dims: list[int | None] = []
+        for elt in node.elts:
+            if isinstance(elt, ast.Starred):
+                return None
+            val = _int_literal(elt)
+            dims.append(val if (val is not None and val >= 0) else None)
+        return tuple(dims)
+    return None
+
+
+def _constructor_observed(call: ast.Call, np_name: str | None) -> ObservedArray | None:
+    """Recognize simple ``np.<constructor>(...)`` calls for call-site harvesting."""
+    fn = _is_np_attr(call.func, np_name)
+    if fn is None:
+        # Handle np.random.randn(a, b) / np.random.rand(a, b) / np.random.normal(...)
+        if (
+            np_name is not None
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Attribute)
+            and call.func.value.attr == "random"
+            and isinstance(call.func.value.value, ast.Name)
+            and call.func.value.value.id == np_name
+        ):
+            rfn = call.func.attr
+            if rfn in ("randn", "rand") and call.args and not any(isinstance(a, ast.Starred) for a in call.args):
+                dims = tuple(_int_literal(a) for a in call.args)
+                return ObservedArray(rank=len(dims), dtype="F64", shape=dims)
+            if rfn in ("normal", "uniform", "standard_normal"):
+                size_node = _kwarg(call, "size")
+                if size_node is None and rfn == "standard_normal" and call.args:
+                    size_node = call.args[0]
+                elif size_node is None and len(call.args) >= 3:
+                    size_node = call.args[2]
+                if size_node is not None:
+                    shape = _parse_constructor_shape(size_node)
+                    if shape is not None:
+                        return ObservedArray(rank=len(shape), dtype="F64", shape=shape)
+        return None
+
+    dtype_node = _kwarg(call, "dtype")
+    explicit_dtype = _dtype_from_expr(dtype_node, np_name)
+
+    if fn in _SHAPE_CONSTRUCTORS:
+        shape_node = call.args[0] if call.args else _kwarg(call, "shape")
+        if shape_node is None:
+            return None
+        shape = _parse_constructor_shape(shape_node)
+        if shape is None:
+            return None
+        default_dt = "F64"
+        if fn == "full":
+            fill = call.args[1] if len(call.args) >= 2 else _kwarg(call, "fill_value")
+            if isinstance(fill, ast.Constant):
+                if isinstance(fill.value, bool):
+                    default_dt = "Bool"
+                elif isinstance(fill.value, int):
+                    default_dt = "I64"
+                elif isinstance(fill.value, float):
+                    default_dt = "F64"
+        return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape)
+
+    if fn == "arange":
+        return ObservedArray(rank=1, dtype=explicit_dtype or "I64")
+    if fn in ("linspace", "logspace", "geomspace"):
+        return ObservedArray(rank=1, dtype=explicit_dtype or "F64")
+    if fn in ("eye", "identity"):
+        return ObservedArray(rank=2, dtype=explicit_dtype or "F64")
+    if fn == "array" and call.args:
+        rank, dt = _array_literal_info(call.args[0])
+        if rank is not None:
+            return ObservedArray(rank=rank, dtype=explicit_dtype or dt)
+    return None
+
+
+def _array_literal_info(node: ast.AST) -> tuple[int | None, str | None]:
+    """Infer (rank, dtype) of a nested numeric list/tuple literal."""
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool):
+            return 0, "Bool"
+        if isinstance(node.value, int):
+            return 0, "I64"
+        if isinstance(node.value, float):
+            return 0, "F64"
+        return None, None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        return _array_literal_info(node.operand)
+    if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+        ranks: set[int] = set()
+        dtypes: set[str] = set()
+        for elt in node.elts:
+            r, d = _array_literal_info(elt)
+            if r is None:
+                return None, None
+            ranks.add(r)
+            if d is not None:
+                dtypes.add(d)
+        if len(ranks) != 1:
+            return None, None
+        dt = "F64" if "F64" in dtypes else ("I64" if "I64" in dtypes else ("Bool" if "Bool" in dtypes else None))
+        return next(iter(ranks)) + 1, dt
+    return None, None
+
+
+# ---------------------------------------------------------------------------
+# Same-file call-site harvesting (single-file MVP)
+# ---------------------------------------------------------------------------
+
+def collect_same_file_callsites(
+    tree: ast.Module, np_name: str | None
+) -> dict[str, dict[str, list[ObservedArray]]]:
+    """Harvest ``func_name -> param_name -> [ObservedArray, ...]`` from calls in ``tree``.
+
+    Tracks local variable bindings from ``np.<constructor>(...)`` and simple
+    reshapes/transposes so module-level scripts and tests feeding a function
+    give exact ranks and dtypes for its parameters.
+    """
+    top_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {
+        stmt.name: stmt
+        for stmt in tree.body
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    observed: dict[str, dict[str, list[ObservedArray]]] = {}
+
+    def eval_obs(expr: ast.AST, env: dict[str, ObservedArray]) -> ObservedArray | None:
+        if isinstance(expr, ast.Name):
+            return env.get(expr.id)
+        if isinstance(expr, ast.Attribute) and expr.attr == "T":
+            base = eval_obs(expr.value, env)
+            if base is not None:
+                rev = tuple(reversed(base.shape)) if base.shape is not None else None
+                return ObservedArray(rank=base.rank, dtype=base.dtype, shape=rev)
+        if isinstance(expr, ast.Call):
+            ctor = _constructor_observed(expr, np_name)
+            if ctor is not None:
+                return ctor
+            if isinstance(expr.func, ast.Attribute):
+                base = eval_obs(expr.func.value, env)
+                if base is not None:
+                    if expr.func.attr == "reshape":
+                        first = expr.args[0] if len(expr.args) == 1 else None
+                        raw = first if isinstance(first, (ast.Tuple, ast.List)) else None
+                        if raw is not None:
+                            return ObservedArray(rank=len(raw.elts), dtype=base.dtype)
+                        if expr.args and not any(isinstance(a, ast.Starred) for a in expr.args):
+                            return ObservedArray(rank=len(expr.args), dtype=base.dtype)
+                    elif expr.func.attr == "astype" and expr.args:
+                        dt = _dtype_from_expr(expr.args[0], np_name)
+                        return ObservedArray(rank=base.rank, dtype=dt or base.dtype, shape=base.shape)
+                    elif expr.func.attr in _SHAPE_PRESERVING_METHODS:
+                        return base
+            fn = _is_np_attr(expr.func, np_name)
+            if fn in _SHAPE_PRESERVING_NP_FUNCS and expr.args:
+                return eval_obs(expr.args[0], env)
+        return None
+
+    def scan_block(stmts: list[ast.stmt], outer_env: dict[str, ObservedArray]) -> None:
+        env = dict(outer_env)
+        for stmt in stmts:
+            if isinstance(stmt, ast.Assign):
+                val = eval_obs(stmt.value, env)
+                if val is not None:
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Name):
+                            env[tgt.id] = val
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                val = eval_obs(stmt.value, env)
+                if val is not None:
+                    env[stmt.target.id] = val
+            # Record calls anywhere inside the statement (excluding nested defs).
+            for sub in _walk_without_nested_defs(stmt):
+                if (
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Name)
+                    and sub.func.id in top_defs
+                ):
+                    fn_def = top_defs[sub.func.id]
+                    pos_params = [a.arg for a in (*fn_def.args.posonlyargs, *fn_def.args.args)]
+                    for i, arg in enumerate(sub.args):
+                        if isinstance(arg, ast.Starred):
+                            break
+                        if i < len(pos_params):
+                            obs = eval_obs(arg, env)
+                            if obs is not None:
+                                observed.setdefault(fn_def.name, {}).setdefault(pos_params[i], []).append(obs)
+                    for kw in sub.keywords:
+                        if kw.arg is not None:
+                            obs = eval_obs(kw.value, env)
+                            if obs is not None:
+                                observed.setdefault(fn_def.name, {}).setdefault(kw.arg, []).append(obs)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scan_block(list(stmt.body), env)
+            elif isinstance(stmt, ast.If):
+                scan_block(list(stmt.body), env)
+                scan_block(list(stmt.orelse), env)
+
+    scan_block(list(tree.body), {})
+    return observed
+
+
+def _walk_without_nested_defs(node: ast.AST) -> list[ast.AST]:
+    """Walk AST children without descending into nested function/class bodies."""
+    out: list[ast.AST] = []
+    stack: list[ast.AST] = [node]
+    while stack:
+        cur = stack.pop()
+        out.append(cur)
+        if cur is not node and isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        stack.extend(ast.iter_child_nodes(cur))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Existing annotation inspection (read rank/dtype from partial annotations)
+# ---------------------------------------------------------------------------
+
+def _existing_annotation_info(
+    ann: ast.expr | None,
+) -> tuple[int | None, str | None, tuple[str | None, ...] | None]:
+    """If a param already has a numty annotation like ``F64["a b"]``, extract ``(rank, head, dim_names)``."""
+    if ann is None:
+        return None, None, None
+    if isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name) and ann.value.id in VALID_DTYPES:
+        head = ann.value.id
+        sl = ann.slice
+        if isinstance(sl, ast.Tuple):
+            if not sl.elts:
+                return 0, head, ()
+            if any(isinstance(e, ast.Starred) for e in sl.elts):
+                return None, head, None
+            names = tuple(e.id if isinstance(e, ast.Name) and e.id != "int" else None for e in sl.elts)
+            return len(sl.elts), head, names
+        if isinstance(sl, ast.Constant) and isinstance(sl.value, str):
+            words = sl.value.split()
+            if any(w.startswith("*") or w == "..." for w in words):
+                return None, head, None
+            names = tuple(w if w.isidentifier() and w != "int" else None for w in words)
+            return len(words), head, names
+        if isinstance(sl, ast.Name) and sl.id != "int":
+            return 1, head, (sl.id,)
+        return 1, head, (None,)
+    return None, None, None
+
+
+# ---------------------------------------------------------------------------
+# Per-function rank/name cue extraction & AST -> Chain lowering
+# ---------------------------------------------------------------------------
+
+def _extract_body_cues(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    param_names: set[str],
+    np_name: str | None,
+) -> tuple[dict[str, int], dict[tuple[str, int], str], list[set[str]]]:
+    """Extract (exact_ranks, preferred_axis_names, equal_rank_groups) from body cues."""
+    ranks: dict[str, int] = {}
+    axis_names: dict[tuple[str, int], str] = {}
+    equal_groups: list[set[str]] = []
+
+    def is_param_shape(node: ast.AST) -> str | None:
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == "shape"
+            and isinstance(node.value, ast.Name)
+            and node.value.id in param_names
+        ):
+            return node.value.id
+        return None
+
+    def is_param_ndim(node: ast.AST) -> str | None:
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == "ndim"
+            and isinstance(node.value, ast.Name)
+            and node.value.id in param_names
+        ):
+            return node.value.id
+        return None
+
+    for node in _walk_without_nested_defs(fn):
+        # 1. `b, c, h, w = x.shape`
+        if isinstance(node, ast.Assign):
+            pname = is_param_shape(node.value)
+            if pname is not None:
+                for tgt in node.targets:
+                    if isinstance(tgt, (ast.Tuple, ast.List)) and not any(isinstance(e, ast.Starred) for e in tgt.elts):
+                        ranks[pname] = len(tgt.elts)
+                        for i, elt in enumerate(tgt.elts):
+                            if isinstance(elt, ast.Name) and elt.id != "_" and elt.id.isidentifier():
+                                axis_names[(pname, i)] = elt.id
+            # `n = x.shape[0]`
+            if (
+                isinstance(node.value, ast.Subscript)
+                and (pname2 := is_param_shape(node.value.value)) is not None
+            ):
+                idx = _int_literal(node.value.slice)
+                if idx is not None and idx >= 0:
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id != "_":
+                            axis_names.setdefault((pname2, idx), tgt.id)
+
+        # 2. `assert x.ndim == 3` / `assert x.shape == y.shape`
+        elif isinstance(node, ast.Assert) and isinstance(node.test, ast.Compare) and len(node.test.ops) == 1:
+            op = node.test.ops[0]
+            left, right = node.test.left, node.test.comparators[0]
+            if isinstance(op, ast.Eq):
+                if (p := is_param_ndim(left)) is not None and (r := _int_literal(right)) is not None and r >= 0:
+                    ranks[p] = r
+                elif (p := is_param_ndim(right)) is not None and (r := _int_literal(left)) is not None and r >= 0:
+                    ranks[p] = r
+                elif (p1 := is_param_shape(left)) is not None and (p2 := is_param_shape(right)) is not None:
+                    equal_groups.append({p1, p2})
+
+        # 3. `x.transpose((0, 2, 1))` / `np.transpose(x, (0, 2, 1))`
+        elif isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "transpose"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in param_names
+            ):
+                if len(node.args) == 1:
+                    perm = _parse_int_or_tuple(node.args[0])
+                    if isinstance(perm, tuple):
+                        ranks[node.func.value.id] = len(perm)
+                elif len(node.args) > 1 and all(_int_literal(a) is not None for a in node.args):
+                    ranks[node.func.value.id] = len(node.args)
+            elif _is_np_attr(node.func, np_name) == "transpose" and len(node.args) >= 2:
+                if isinstance(node.args[0], ast.Name) and node.args[0].id in param_names:
+                    perm = _parse_int_or_tuple(node.args[1])
+                    if isinstance(perm, tuple):
+                        ranks[node.args[0].id] = len(perm)
+            # 4. `np.einsum("ij,jk->ik", a, b)` -> exact ranks + dim names!
+            elif _is_np_attr(node.func, np_name) == "einsum" and len(node.args) >= 2:
+                if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    spec = node.args[0].value.replace(" ", "")
+                    lhs = spec.split("->", 1)[0]
+                    terms = lhs.split(",")
+                    if len(terms) == len(node.args) - 1 and all("..." not in t and t.isalpha() for t in terms):
+                        for term, arg in zip(terms, node.args[1:]):
+                            if isinstance(arg, ast.Name) and arg.id in param_names:
+                                ranks[arg.id] = len(term)
+                                for i, ch in enumerate(term):
+                                    axis_names.setdefault((arg.id, i), ch)
+            # 5. `np.concatenate([x, y], ...)` / `np.stack([x, y], ...)` -> equal ranks
+            elif _is_np_attr(node.func, np_name) in ("concatenate", "stack") and node.args:
+                if isinstance(node.args[0], (ast.List, ast.Tuple)):
+                    pnames = {
+                        elt.id for elt in node.args[0].elts
+                        if isinstance(elt, ast.Name) and elt.id in param_names
+                    }
+                    if len(pnames) >= 2:
+                        equal_groups.append(pnames)
+
+    return ranks, axis_names, equal_groups
+
+
+def _propagate_equal_ranks(ranks: dict[str, int], groups: list[set[str]]) -> None:
+    """Propagate known ranks across equal-rank parameter groups until fixed point."""
+    changed = True
+    while changed:
+        changed = False
+        for group in groups:
+            known = {ranks[p] for p in group if p in ranks}
+            if len(known) == 1:
+                r = next(iter(known))
+                for p in group:
+                    if p not in ranks:
+                        ranks[p] = r
+                        changed = True
+
+
+def _is_overloaded(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for dec in fn.decorator_list:
+        if isinstance(dec, ast.Name) and dec.id == "overload":
+            return True
+        if isinstance(dec, ast.Attribute) and dec.attr == "overload":
+            return True
+    return False
+
+
+def lower_function(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    qualname: str,
+    np_name: str | None,
+    callsites: dict[str, list[ObservedArray]],
+    *,
+    is_method: bool = False,
+) -> tuple[FunctionChain | None, str | None]:
+    """Lower one function AST into a ``FunctionChain``, or return ``(None, skip_reason)``."""
+    if _is_overloaded(fn):
+        return None, None
+
+    all_params = list(fn.args.posonlyargs) + list(fn.args.args) + list(fn.args.kwonlyargs)
+    if is_method and all_params and all_params[0].arg in ("self", "cls"):
+        all_params = all_params[1:]
+    if not all_params:
+        return None, None
+
+    param_names = {p.arg for p in all_params}
+    ranks, body_axis_names, equal_groups = _extract_body_cues(fn, param_names, np_name)
+
+    # Merge existing annotations & same-file call-site observations.
+    param_dtypes: dict[str, str | None] = {}
+    for p in all_params:
+        ann_rank, ann_dtype, ann_dim_names = _existing_annotation_info(p.annotation)
+        if ann_rank is not None:
+            ranks.setdefault(p.arg, ann_rank)
+        if ann_dtype is not None:
+            param_dtypes[p.arg] = ann_dtype
+        if ann_dim_names is not None:
+            for i, dname in enumerate(ann_dim_names):
+                if dname is not None:
+                    # Existing user-written dim names take priority over body guesses.
+                    body_axis_names[(p.arg, i)] = dname
+
+        obs_list = callsites.get(p.arg, [])
+        if obs_list:
+            obs_ranks = {o.rank for o in obs_list}
+            if len(obs_ranks) == 1:
+                ranks.setdefault(p.arg, next(iter(obs_ranks)))
+            obs_dtypes = {o.dtype for o in obs_list if o.dtype is not None}
+            joined = join_dtype_heads(obs_dtypes)
+            if joined is not None and p.arg not in param_dtypes:
+                param_dtypes[p.arg] = joined
+
+    _propagate_equal_ranks(ranks, equal_groups)
+
+    array_params = [p.arg for p in all_params if p.arg in ranks]
+    if not array_params:
+        return None, None
+
+    # Build internal unique axis names for each array parameter:
+    # `p__0`, `p__1`, ... so shaperules never collides two parameters' raw names.
+    param_axis_names: dict[str, tuple[str, ...]] = {}
+    inputs: dict[str, tuple[str, ...]] = {}
+    preferred_names: dict[str, str] = {}
+    for pname in array_params:
+        r = ranks[pname]
+        axes = tuple(f"{pname}__{i}" for i in range(r))
+        param_axis_names[pname] = axes
+        inputs[pname] = axes
+        for i, internal in enumerate(axes):
+            if (pname, i) in body_axis_names:
+                preferred_names[internal] = body_axis_names[(pname, i)]
+
+    # Walk straight-line body statements and emit shaperules Steps.
+    steps: list[Step] = []
+    env: dict[str, Ref | tuple[Any, ...]] = {p: Ref(p) for p in array_params}
+    # Scalar/dim variable environment: maps local int var -> int | str (internal axis name or dim expr)
+    dim_env: dict[str, int | str] = {}
+    # Dtypes of local array refs (best-effort single-file tracking for return dtype)
+    ref_dtypes: dict[str, str | None] = {p: param_dtypes.get(p) for p in array_params}
+    step_dtypes: list[str | None] = []
+    facts = sr.Facts()
+    incomplete_reasons: list[str] = []
+    return_refs: list[Ref | tuple[Any, ...] | None] = []
+    return_dtypes: list[str | None] = []
+    return_non_array = False
+
+    def add_step(step: Step, dtype: str | None = None) -> Ref:
+        idx = len(steps)
+        steps.append(step)
+        step_dtypes.append(dtype)
+        return Ref(idx)
+
+    def dtype_of(val: Ref | tuple[Any, ...] | None) -> str | None:
+        if isinstance(val, Ref):
+            if isinstance(val.to, str):
+                return ref_dtypes.get(val.to)
+            if 0 <= val.to < len(step_dtypes):
+                return step_dtypes[val.to]
+        return None
+
+    def resolve_dim_expr(node: ast.AST) -> int | str | None:
+        """Resolve a dim expression inside reshape/etc. (int literal, -1, or unpacked axis name)."""
+        v = _int_literal(node)
+        if v is not None:
+            return v
+        if isinstance(node, ast.Name) and node.id in dim_env:
+            return dim_env[node.id]
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "shape"
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id in param_axis_names
+        ):
+            idx = _int_literal(node.slice)
+            axes = param_axis_names[node.value.value.id]
+            if idx is not None and -len(axes) <= idx < len(axes):
+                return axes[idx]
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "len"
+            and len(node.args) == 1
+        ):
+            arg = node.args[0]
+            if isinstance(arg, ast.Name) and arg.id in param_axis_names and param_axis_names[arg.id]:
+                return param_axis_names[arg.id][0]
+        return None
+
+    def resolve_shape_arg(args: list[ast.expr]) -> tuple[int | str, ...] | None:
+        if len(args) == 1 and isinstance(args[0], (ast.Tuple, ast.List)):
+            elts = args[0].elts
+        else:
+            elts = args
+        if not elts:
+            return ()
+        dims: list[int | str] = []
+        for elt in elts:
+            d = resolve_dim_expr(elt)
+            if d is None:
+                return None
+            dims.append(d)
+        return tuple(dims)
+
+    def resolve_index_item(node: ast.AST) -> Any:
+        if isinstance(node, ast.Constant) and node.value is Ellipsis:
+            return Ellipsis
+        if _is_newaxis(node, np_name):
+            return None
+        v = _int_literal(node)
+        if v is not None:
+            return v
+        if isinstance(node, ast.Slice):
+            lo = None if node.lower is None else _int_literal(node.lower)
+            hi = None if node.upper is None else _int_literal(node.upper)
+            st = None if node.step is None else _int_literal(node.step)
+            if (
+                (node.lower is not None and lo is None)
+                or (node.upper is not None and hi is None)
+                or (node.step is not None and st is None)
+            ):
+                return _UNRESOLVED
+            return slice(lo, hi, st)
+        return _UNRESOLVED
+
+    def lower_expr(expr: ast.AST) -> Ref | tuple[Any, ...] | None:
+        if isinstance(expr, ast.Name):
+            return env.get(expr.id)
+
+        if isinstance(expr, ast.Attribute) and expr.attr == "T":
+            base = lower_expr(expr.value)
+            if base is None:
+                return None
+            return add_step(Step("transpose", base), dtype_of(base))
+
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
+            return lower_expr(expr.operand)
+
+        if isinstance(expr, ast.BinOp):
+            left = lower_expr(expr.left)
+            right = lower_expr(expr.right)
+            if isinstance(expr.op, ast.MatMult):
+                if left is not None and right is not None:
+                    dt = _promote_simple_dtypes(dtype_of(left), dtype_of(right))
+                    return add_step(Step("matmul", left, right), dt)
+                return None
+            if isinstance(
+                expr.op,
+                (
+                    ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv,
+                    ast.Mod, ast.Pow, ast.BitAnd, ast.BitOr, ast.BitXor,
+                ),
+            ):
+                if left is not None and right is not None:
+                    dt = _promote_simple_dtypes(
+                        dtype_of(left), dtype_of(right), is_truediv=isinstance(expr.op, ast.Div)
+                    )
+                    return add_step(Step("broadcast", left, right), dt)
+                if left is not None and _is_scalar_expr(expr.right, set(env)):
+                    return left
+                if right is not None and _is_scalar_expr(expr.left, set(env)):
+                    return right
+                # Scalar variable (non-array) + array: keeps array shape!
+                if left is not None and isinstance(expr.right, ast.Name) and expr.right.id not in env:
+                    return left
+                if right is not None and isinstance(expr.left, ast.Name) and expr.left.id not in env:
+                    return right
+                return None
+
+        if isinstance(expr, ast.Compare) and len(expr.ops) == 1:
+            left = lower_expr(expr.left)
+            right = lower_expr(expr.comparators[0])
+            if left is not None and right is not None:
+                return add_step(Step("broadcast", left, right), "Bool")
+            if left is not None:
+                return add_step(Step("like", left), "Bool")
+            if right is not None:
+                return add_step(Step("like", right), "Bool")
+            return None
+
+        if isinstance(expr, ast.Subscript):
+            base = lower_expr(expr.value)
+            if base is None:
+                return None
+            sl = expr.slice
+            if isinstance(sl, ast.Tuple):
+                items = [resolve_index_item(elt) for elt in sl.elts]
+                if any(it is _UNRESOLVED for it in items):
+                    incomplete_reasons.append(f"line {expr.lineno}: dynamic indexing")
+                    return None
+                key: Any = tuple(items)
+            else:
+                item = resolve_index_item(sl)
+                if item is _UNRESOLVED:
+                    incomplete_reasons.append(f"line {expr.lineno}: dynamic indexing")
+                    return None
+                key = item
+            return add_step(Step("index", base, key), dtype_of(base))
+
+        if isinstance(expr, ast.Call):
+            return lower_call(expr)
+
+        return None
+
+    def lower_call(call: ast.Call) -> Ref | tuple[Any, ...] | None:
+        # 1. Method calls on a tracked array: `a.reshape(...)`, `a.sum(axis=1)`, ...
+        if isinstance(call.func, ast.Attribute) and _is_np_attr(call.func, np_name) is None:
+            recv = lower_expr(call.func.value)
+            if recv is None:
+                return None
+            m = call.func.attr
+            dt = dtype_of(recv)
+            if m in _SHAPE_PRESERVING_METHODS:
+                if m == "astype" and call.args:
+                    dt = _dtype_from_expr(call.args[0], np_name) or dt
+                return add_step(Step("like", recv), dt)
+            if m == "reshape":
+                shape = resolve_shape_arg(list(call.args))
+                if shape is None:
+                    incomplete_reasons.append(f"line {call.lineno}: dynamic reshape target")
+                    return None
+                return add_step(Step("reshape", recv, shape), dt)
+            if m in ("ravel", "flatten"):
+                return add_step(Step("ravel", recv), dt)
+            if m == "transpose":
+                if not call.args:
+                    return add_step(Step("transpose", recv), dt)
+                axes = _parse_int_or_tuple(call.args[0]) if len(call.args) == 1 else tuple(
+                    v for a in call.args if (v := _int_literal(a)) is not None
+                )
+                if isinstance(axes, tuple) and (len(call.args) == 1 or len(axes) == len(call.args)):
+                    return add_step(Step("transpose", recv, axes), dt)
+                return None
+            if m == "swapaxes" and len(call.args) == 2:
+                a1, a2 = _int_literal(call.args[0]), _int_literal(call.args[1])
+                if a1 is not None and a2 is not None:
+                    return add_step(Step("swapaxes", recv, a1, a2), dt)
+            if m == "squeeze":
+                ax_node = call.args[0] if call.args else _kwarg(call, "axis")
+                ax = None if ax_node is None else _parse_int_or_tuple(ax_node)
+                if ax_node is not None and ax is None:
+                    return None
+                return add_step(Step("squeeze", recv, ax), dt)
+            if m in _REDUCTION_NAMES:
+                return lower_reduction(m, recv, call.args, call.keywords, dt)
+            if m in ("argmax", "argmin"):
+                return lower_arg_reduce(recv, call.args, call.keywords)
+            if m in ("cumsum", "cumprod"):
+                ax_node = call.args[0] if call.args else _kwarg(call, "axis")
+                ax = None if ax_node is None else _int_literal(ax_node)
+                if ax_node is not None and ax is None:
+                    return None
+                return add_step(Step("cumulative", recv, axis=ax), dt)
+            if m == "dot" and call.args:
+                other = lower_expr(call.args[0])
+                if other is not None:
+                    return add_step(Step("dot", recv, other), _promote_simple_dtypes(dt, dtype_of(other)))
+            return None
+
+        # 2. `np.<func>(...)` calls
+        fn_name = _is_np_attr(call.func, np_name)
+        if fn_name is None:
+            return None
+
+        if fn_name in _SHAPE_PRESERVING_NP_FUNCS and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is None:
+                return None
+            out_dt = "Bool" if fn_name in ("isfinite", "isinf", "isnan", "logical_not") else dtype_of(arg)
+            return add_step(Step("like", arg), out_dt)
+
+        if fn_name in _BINARY_BROADCAST_NP_FUNCS and len(call.args) >= 2:
+            a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
+            if a is not None and b is not None:
+                out_dt = (
+                    "Bool"
+                    if fn_name in ("equal", "not_equal", "less", "less_equal", "greater", "greater_equal",
+                                   "logical_and", "logical_or", "logical_xor")
+                    else _promote_simple_dtypes(
+                        dtype_of(a), dtype_of(b), is_truediv=fn_name in ("divide", "true_divide")
+                    )
+                )
+                return add_step(Step("broadcast", a, b), out_dt)
+            if a is not None:
+                return a
+            if b is not None:
+                return b
+            return None
+
+        if fn_name == "where" and len(call.args) == 3:
+            c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
+            if c is not None and a is not None and b is not None:
+                return add_step(Step("where", c, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+            if c is not None and a is not None:
+                return add_step(Step("broadcast", c, a), dtype_of(a))
+            if c is not None and b is not None:
+                return add_step(Step("broadcast", c, b), dtype_of(b))
+            return None
+
+        if fn_name in ("matmul", "dot", "inner", "outer") and len(call.args) >= 2:
+            a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
+            if a is not None and b is not None:
+                return add_step(Step(fn_name, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+            return None
+
+        if fn_name == "tensordot" and len(call.args) >= 2:
+            a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
+            axes_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axes")
+            axes: Any = 2 if axes_node is None else _parse_int_or_tuple(axes_node)
+            if a is not None and b is not None and axes is not None:
+                return add_step(Step("tensordot", a, b, axes=axes), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+            return None
+
+        if fn_name in _REDUCTION_NAMES and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is None:
+                return None
+            return lower_reduction(fn_name, arg, call.args[1:], call.keywords, dtype_of(arg))
+
+        if fn_name in ("argmax", "argmin") and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is None:
+                return None
+            return lower_arg_reduce(arg, call.args[1:], call.keywords)
+
+        if fn_name in ("cumsum", "cumprod") and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is None:
+                return None
+            ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
+            ax = None if ax_node is None else _int_literal(ax_node)
+            if ax_node is not None and ax is None:
+                return None
+            return add_step(Step("cumulative", arg, axis=ax), dtype_of(arg))
+
+        if fn_name == "reshape" and len(call.args) >= 2:
+            arg = lower_expr(call.args[0])
+            shape = resolve_shape_arg(list(call.args[1:]))
+            if arg is not None and shape is not None:
+                return add_step(Step("reshape", arg, shape), dtype_of(arg))
+            return None
+
+        if fn_name == "ravel" and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is not None:
+                return add_step(Step("ravel", arg), dtype_of(arg))
+            return None
+
+        if fn_name == "transpose" and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is None:
+                return None
+            ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axes")
+            if ax_node is None:
+                return add_step(Step("transpose", arg), dtype_of(arg))
+            axes = _parse_int_or_tuple(ax_node)
+            if isinstance(axes, tuple):
+                return add_step(Step("transpose", arg, axes), dtype_of(arg))
+            return None
+
+        if fn_name == "swapaxes" and len(call.args) >= 3:
+            arg = lower_expr(call.args[0])
+            a1, a2 = _int_literal(call.args[1]), _int_literal(call.args[2])
+            if arg is not None and a1 is not None and a2 is not None:
+                return add_step(Step("swapaxes", arg, a1, a2), dtype_of(arg))
+            return None
+
+        if fn_name == "moveaxis" and len(call.args) >= 3:
+            arg = lower_expr(call.args[0])
+            src = _parse_int_or_tuple(call.args[1])
+            dst = _parse_int_or_tuple(call.args[2])
+            if arg is not None and src is not None and dst is not None:
+                return add_step(Step("moveaxis", arg, src, dst), dtype_of(arg))
+            return None
+
+        if fn_name == "squeeze" and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is None:
+                return None
+            ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
+            ax = None if ax_node is None else _parse_int_or_tuple(ax_node)
+            if ax_node is not None and ax is None:
+                return None
+            return add_step(Step("squeeze", arg, ax), dtype_of(arg))
+
+        if fn_name == "expand_dims" and len(call.args) >= 2:
+            arg = lower_expr(call.args[0])
+            ax = _parse_int_or_tuple(call.args[1])
+            if arg is not None and ax is not None:
+                return add_step(Step("expand_dims", arg, ax), dtype_of(arg))
+            return None
+
+        if fn_name in ("concatenate", "stack", "vstack", "hstack", "dstack", "column_stack") and call.args:
+            seq = call.args[0]
+            if not isinstance(seq, (ast.List, ast.Tuple)) or not seq.elts:
+                return None
+            items: list[Ref | tuple[Any, ...]] = []
+            dts: list[str | None] = []
+            for elt in seq.elts:
+                r = lower_expr(elt)
+                if r is None:
+                    return None
+                items.append(r)
+                dts.append(dtype_of(r))
+            out_dt = join_dtype_heads({d for d in dts if d is not None})
+            if fn_name in ("concatenate", "stack"):
+                ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
+                ax = 0 if ax_node is None else _int_literal(ax_node)
+                if ax is None:
+                    return None
+                return add_step(Step(fn_name, items, axis=ax), out_dt)
+            return add_step(Step(fn_name, items), out_dt)
+
+        if fn_name == "diff" and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is None:
+                return None
+            n_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "n")
+            ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
+            n = 1 if n_node is None else _int_literal(n_node)
+            ax = -1 if ax_node is None else _int_literal(ax_node)
+            if n is None or ax is None:
+                return None
+            return add_step(Step("diff", arg, n=n, axis=ax), dtype_of(arg))
+
+        if fn_name == "pad" and len(call.args) >= 2:
+            arg = lower_expr(call.args[0])
+            pw = _parse_pad_width(call.args[1])
+            if arg is not None and pw is not None:
+                return add_step(Step("pad", arg, pw), dtype_of(arg))
+            return None
+
+        if fn_name == "broadcast_to" and len(call.args) >= 2:
+            arg = lower_expr(call.args[0])
+            shape = resolve_shape_arg([call.args[1]])
+            if arg is not None and shape is not None:
+                return add_step(Step("broadcast_to", arg, shape), dtype_of(arg))
+            return None
+
+        if fn_name in _SHAPE_CONSTRUCTORS and call.args:
+            shape = resolve_shape_arg([call.args[0]])
+            if shape is not None:
+                dt = _dtype_from_expr(_kwarg(call, "dtype"), np_name) or "F64"
+                return add_step(Step("like", shape), dt)
+            return None
+
+        return None
+
+    def lower_reduction(
+        name: str,
+        operand: Ref | tuple[Any, ...],
+        pos_args: list[ast.expr],
+        keywords: list[ast.keyword],
+        dt: str | None,
+    ) -> Ref | None:
+        kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
+        ax_node = pos_args[0] if pos_args else kw_map.get("axis")
+        kd_node = kw_map.get("keepdims")
+        ax: int | tuple[int, ...] | None
+        if ax_node is None or (isinstance(ax_node, ast.Constant) and ax_node.value is None):
+            ax = None
+        else:
+            ax = _parse_int_or_tuple(ax_node)
+            if ax is None:
+                return None
+        kd = False if kd_node is None else _bool_literal(kd_node)
+        if kd is None:
+            return None
+        op_name = name.removeprefix("nan") if name.startswith("nan") else name
+        if op_name in ("amin", "amax"):
+            op_name = op_name[1:]
+        rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
+        out_dt = "Bool" if rule_op in ("any", "all") else dt
+        if ax is None and not kd:
+            # Full reduction in NumPy returns a scalar, not an ndarray.
+            add_step(Step("reduce_shape", rule_op, operand, axis=None, keepdims=False), out_dt)
+            return None
+        return add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd), out_dt)
+
+    def lower_arg_reduce(
+        operand: Ref | tuple[Any, ...],
+        pos_args: list[ast.expr],
+        keywords: list[ast.keyword],
+    ) -> Ref | None:
+        kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
+        ax_node = pos_args[0] if pos_args else kw_map.get("axis")
+        kd_node = kw_map.get("keepdims")
+        ax: int | None
+        if ax_node is None or (isinstance(ax_node, ast.Constant) and ax_node.value is None):
+            ax = None
+        else:
+            ax = _int_literal(ax_node)
+            if ax is None:
+                return None
+        kd = False if kd_node is None else _bool_literal(kd_node)
+        if kd is None:
+            return None
+        if ax is None and not kd:
+            add_step(Step("arg_reduce", operand, axis=None, keepdims=False), "Intp")
+            return None
+        return add_step(Step("arg_reduce", operand, axis=ax, keepdims=kd), "Intp")
+
+    # Walk straight-line top-level statements of the function body.
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+            continue  # docstring
+        if isinstance(stmt, ast.Assign):
+            # Track `b, d = x.shape` dim aliases before lowering expressions.
+            if (
+                isinstance(stmt.value, ast.Attribute)
+                and stmt.value.attr == "shape"
+                and isinstance(stmt.value.value, ast.Name)
+                and stmt.value.value.id in param_axis_names
+            ):
+                axes = param_axis_names[stmt.value.value.id]
+                for tgt in stmt.targets:
+                    if isinstance(tgt, (ast.Tuple, ast.List)) and len(tgt.elts) == len(axes):
+                        for elt, internal in zip(tgt.elts, axes):
+                            if isinstance(elt, ast.Name) and elt.id != "_":
+                                dim_env[elt.id] = internal
+                continue
+            # Track scalar int bindings (`n = x.shape[0]`, `k = 4`).
+            dim_val = resolve_dim_expr(stmt.value)
+            if dim_val is not None:
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name):
+                        dim_env[tgt.id] = dim_val
+                continue
+            ref = lower_expr(stmt.value)
+            for tgt in stmt.targets:
+                if isinstance(tgt, ast.Name):
+                    if ref is not None:
+                        env[tgt.id] = ref
+                    else:
+                        env.pop(tgt.id, None)
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            dim_val = resolve_dim_expr(stmt.value)
+            if dim_val is not None and isinstance(stmt.target, ast.Name):
+                dim_env[stmt.target.id] = dim_val
+                continue
+            ref = lower_expr(stmt.value)
+            if isinstance(stmt.target, ast.Name):
+                if ref is not None:
+                    env[stmt.target.id] = ref
+                else:
+                    env.pop(stmt.target.id, None)
+        elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+            if stmt.target.id in env:
+                binop = ast.BinOp(left=ast.Name(id=stmt.target.id, ctx=ast.Load()), op=stmt.op, right=stmt.value)
+                ast.copy_location(binop, stmt)
+                ref = lower_expr(binop)
+                if ref is not None:
+                    env[stmt.target.id] = ref
+        elif isinstance(stmt, ast.Expr):
+            lower_expr(stmt.value)
+        elif isinstance(stmt, ast.Assert):
+            facts = _extract_assert_facts(stmt.test, dim_env, param_axis_names, facts)
+        elif isinstance(stmt, ast.Return):
+            if stmt.value is None:
+                return_non_array = True
+            else:
+                r = lower_expr(stmt.value)
+                if r is None:
+                    return_non_array = True
+                    return_refs.append(None)
+                    return_dtypes.append(None)
+                else:
+                    return_refs.append(r)
+                    return_dtypes.append(dtype_of(r))
+        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.If, ast.Try, ast.With, ast.AsyncWith, ast.Match)):
+            incomplete_reasons.append(f"line {stmt.lineno}: control flow ({type(stmt).__name__}) not yet lowered")
+
+    # Project the returned array ref as the final step so `path.shape` is the return shape.
+    has_return_array = False
+    return_dtype: str | None = None
+    if not return_non_array and len(return_refs) == 1 and return_refs[0] is not None:
+        ret_ref = return_refs[0]
+        return_dtype = return_dtypes[0]
+        if not (isinstance(ret_ref, Ref) and isinstance(ret_ref.to, int) and ret_ref.to == len(steps) - 1):
+            add_step(Step("like", ret_ref), return_dtype)
+        has_return_array = True
+
+    chain = Chain(inputs=inputs, steps=steps)
+    return FunctionChain(
+        node=fn,
+        qualname=qualname,
+        array_params=array_params,
+        param_ranks={p: ranks[p] for p in array_params},
+        param_dtypes={p: param_dtypes.get(p) for p in array_params},
+        preferred_names=preferred_names,
+        param_axis_names=param_axis_names,
+        chain=chain,
+        facts=facts,
+        has_return_array=has_return_array,
+        return_dtype=return_dtype,
+        return_is_non_array=return_non_array,
+        incomplete_reasons=incomplete_reasons,
+    ), None
+
+
+_UNRESOLVED = object()
+
+
+def _parse_pad_width(node: ast.AST) -> Any:
+    v = _int_literal(node)
+    if v is not None:
+        return v
+    if isinstance(node, (ast.Tuple, ast.List)) and node.elts:
+        items = []
+        for elt in node.elts:
+            sub = _parse_int_or_tuple(elt)
+            if sub is None:
+                return None
+            items.append(sub)
+        return tuple(items)
+    return None
+
+
+def _promote_simple_dtypes(a: str | None, b: str | None, *, is_truediv: bool = False) -> str | None:
+    if is_truediv:
+        if a in ("F32", "F16") and b in ("F32", "F16"):
+            return "F32"
+        if a is not None or b is not None:
+            return "F64"
+        return None
+    if a == b:
+        return a
+    if a is None:
+        return b
+    if b is None:
+        return a
+    if "F64" in (a, b):
+        return "F64"
+    if "F32" in (a, b):
+        return "F32"
+    return join_dtype_heads({a, b})
+
+
+def _extract_assert_facts(
+    test: ast.AST,
+    dim_env: dict[str, int | str],
+    param_axis_names: dict[str, tuple[str, ...]],
+    facts: sr.Facts,
+) -> sr.Facts:
+    """Read simple ``assert d >= 1`` / ``assert a == b`` guards into ``shaperules.Facts``."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        for val in test.values:
+            facts = _extract_assert_facts(val, dim_env, param_axis_names, facts)
+        return facts
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1):
+        return facts
+
+    def dim_of(node: ast.AST) -> int | str | None:
+        v = _int_literal(node)
+        if v is not None:
+            return v
+        if isinstance(node, ast.Name) and node.id in dim_env:
+            return dim_env[node.id]
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "shape"
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id in param_axis_names
+        ):
+            idx = _int_literal(node.slice)
+            axes = param_axis_names[node.value.value.id]
+            if idx is not None and -len(axes) <= idx < len(axes):
+                return axes[idx]
+        return None
+
+    left, op, right = dim_of(test.left), test.ops[0], dim_of(test.comparators[0])
+    if left is None or right is None:
+        return facts
+    try:
+        if isinstance(left, str) and isinstance(right, int):
+            if isinstance(op, ast.GtE):
+                return facts.at_least(left, right)
+            if isinstance(op, ast.Gt):
+                return facts.at_least(left, right + 1)
+            if isinstance(op, ast.LtE):
+                return facts.at_most(left, right)
+            if isinstance(op, ast.Lt) and right >= 1:
+                return facts.at_most(left, right - 1)
+            if isinstance(op, ast.Eq):
+                return facts.equal(left, right)
+            if isinstance(op, ast.NotEq):
+                return facts.not_equal(left, right)
+        elif isinstance(left, str) and isinstance(right, str) and isinstance(op, ast.Eq):
+            return facts.equal(left, right)
+    except Exception:
+        return facts
+    return facts

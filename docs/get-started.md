@@ -12,7 +12,7 @@ pip install "numty @ git+https://github.com/sofeikov/numty" mypy
 
     The name `numty` on PyPI belongs to an unrelated project. Install from GitHub as shown above.
 
-numty ships as regular packages (`numty` plus the plugin and three tools, each with its own PEP 561 `py.typed` marker), so no `PYTHONPATH` or `mypy_path` is needed.
+numty ships as regular packages (`numty`, the plugin, and its companion tools including `numty_infer`, `numty_convert`, `numty_codmod` and `numty_report`, each with its own PEP 561 `py.typed` marker), so no `PYTHONPATH` or `mypy_path` is needed.
 
 ## Turn the plugin on
 
@@ -69,7 +69,7 @@ forward(np.zeros((32, 8)), np.zeros((8, 16)), np.zeros(4))
 error: call-site shape conflict for 'hid': 16 (argument 'w', axis 1) vs 4 (argument 'b', axis 0)  [numty-callsite]
 ```
 
-Continue with [Annotating shapes](guide/annotations.md).
+Continue with [Annotating shapes](guide/annotations.md), or let [`python -m numty_infer`](guide/infer.md) infer signatures for existing NumPy functions.
 
 ## JAX
 

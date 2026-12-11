@@ -274,6 +274,10 @@ Every example on this page is a file in [tests/fixtures](https://github.com/sofe
 
     `torch`, `nn.Module` and the heads of `numty.torch`, by torch's rules.
 
+-   :material-auto-fix: **[Inferring annotations](guide/infer.md)**
+
+    Infer `F64[...]` signatures for unannotated NumPy functions with `python -m numty_infer`.
+
 -   :material-swap-horizontal: **[Coming from jaxtyping](jaxtyping.md)**
 
     The same look, checked statically. A converter rewrites existing files.
