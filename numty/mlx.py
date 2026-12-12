@@ -67,6 +67,12 @@ if TYPE_CHECKING:
     class RMSNorm(mlx.nn.RMSNorm, Generic[_OutT]):
         """An `mlx.nn.RMSNorm` whose type holds `dims`, the size of the last axis it normalizes."""
 
+    class GroupNorm(mlx.nn.GroupNorm, Generic[_InT, _OutT]):
+        """An `mlx.nn.GroupNorm` whose type holds `(num_groups, dims)`; `dims` is the last axis."""
+
+    class BatchNorm(mlx.nn.BatchNorm, Generic[_OutT]):
+        """An `mlx.nn.BatchNorm` whose type holds `num_features`, the size of the last axis."""
+
 else:
 
     class _ArrayMeta(type):
@@ -111,6 +117,8 @@ else:
     Embedding = _layer_carrier("Embedding", mlx.nn.Embedding)
     LayerNorm = _layer_carrier("LayerNorm", mlx.nn.LayerNorm)
     RMSNorm = _layer_carrier("RMSNorm", mlx.nn.RMSNorm)
+    GroupNorm = _layer_carrier("GroupNorm", mlx.nn.GroupNorm)
+    BatchNorm = _layer_carrier("BatchNorm", mlx.nn.BatchNorm)
 
 
 TsFam = TypeVarTuple("TsFam")
@@ -255,8 +263,8 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Array", "Bool", "C64", "Embedding", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer",
-    "LayerNorm", "Linear", "RMSNorm", "U8", "U16", "U32", "U64",
+    "Arr", "Array", "BatchNorm", "Bool", "C64", "Embedding", "F16", "F32", "F64", "Floating", "GroupNorm", "I8",
+    "I16", "I32", "I64", "Integer", "LayerNorm", "Linear", "RMSNorm", "U8", "U16", "U32", "U64",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
     "width",
 ]

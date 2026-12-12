@@ -362,7 +362,15 @@ _MLX_NN_EMBEDDING = "mlx.nn.layers.embedding.Embedding"
 _MLX_NN_NORMS = {
     "mlx.nn.layers.normalization.LayerNorm": "LayerNorm",
     "mlx.nn.layers.normalization.RMSNorm": "RMSNorm",
+    "mlx.nn.layers.normalization.GroupNorm": "GroupNorm",
+    "mlx.nn.layers.normalization.BatchNorm": "BatchNorm",
 }
+# Each norm's constructor arguments that are sizes. The last is the size of the last axis.
+_NORM_SIZES = {
+    "LayerNorm": ("dims",), "RMSNorm": ("dims",), "GroupNorm": ("num_groups", "dims"), "BatchNorm": ("num_features",),
+}
+# Layers whose call keeps a float array's shape and dtype, as the activations do.
+_MLX_SAME_SHAPE_CALLS = frozenset({"mlx.nn.layers.dropout.Dropout.__call__"})
 
 
 def _sizes_init(name: str, labels: tuple[str, ...]) -> Callable[[FunctionContext], Type]:
@@ -406,7 +414,7 @@ def norm_call_hook(name: str) -> Callable[[MethodContext], Type]:
     """`norm(x)` of a float32 array: its last axis must be the norm's size, and the shape is kept."""
 
     def hook(ctx: MethodContext) -> Type:
-        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, 1)
+        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, len(_NORM_SIZES[name]))
         given = _named_arg(ctx, "x", 0)
         if args is None or given is None:
             return erase_hook(ctx)
@@ -415,7 +423,7 @@ def norm_call_hook(name: str) -> Callable[[MethodContext], Type]:
             if parts is None or not parts[0] or isinstance(parts[0][-1], UnpackType):
                 return erase_hook(ctx)
             dims, dtype = parts
-            if not _check_axis_dim(ctx, dims[-1], args[0], layer=name, axis_desc="last dimension", dims=dims):
+            if not _check_axis_dim(ctx, dims[-1], args[-1], layer=name, axis_desc="last dimension", dims=dims):
                 return AnyType(TypeOfAny.from_error)
             if _dtype_fullname(dtype) != "numpy.float32":
                 return erase_hook(ctx)
@@ -503,7 +511,7 @@ class MlxRouter:
         if fullname == _MLX_NN_EMBEDDING:
             return _sizes_init("Embedding", ("num_embeddings", "dims"))
         if fullname in _MLX_NN_NORMS:
-            return _sizes_init(_MLX_NN_NORMS[fullname], ("dims",))
+            return _sizes_init(_MLX_NN_NORMS[fullname], _NORM_SIZES[_MLX_NN_NORMS[fullname]])
         if fullname.startswith(_MLX_ACTIVATIONS) and fullname[len(_MLX_ACTIVATIONS):] in MLX_NN_FUNCTIONS:
             return mlx_hook(activation_hook)
         return self._solver(fullname) or widen_hook
@@ -517,6 +525,8 @@ class MlxRouter:
         for norm in _MLX_NN_NORMS.values():
             if fullname == f"{MLX_MODULE}.{norm}.__call__":
                 return norm_call_hook(norm)
+        if fullname in _MLX_SAME_SHAPE_CALLS:
+            return mlx_hook(activation_hook)
         if fullname.startswith(_MLX_ACTIVATIONS) and fullname.endswith(".__call__"):
             layer = fullname[len(_MLX_ACTIVATIONS):-len(".__call__")]
             return mlx_hook(activation_hook) if layer in MLX_NN_ACTIVATIONS else None
