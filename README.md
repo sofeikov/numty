@@ -1,7 +1,7 @@
 <h1 align="center">numty</h1>
 
 <p align="center">
-  <b>Static shape checking, symbolic dim algebra, stateful layers, and whole-repo shape inference for NumPy, JAX and PyTorch.</b><br>
+  <b>Static shape checking, symbolic dim algebra, stateful layers, and whole-repo shape inference for NumPy, JAX, PyTorch and MLX.</b><br>
   Wrong-shaped arrays, tensors, and neural-network layers become mypy errors before anything runs.
 </p>
 
@@ -12,6 +12,7 @@
   <a href="https://sofeikov.github.io/numty/guide/infer/">Infer annotations</a> ·
   <a href="https://sofeikov.github.io/numty/guide/jax/">JAX</a> ·
   <a href="https://sofeikov.github.io/numty/guide/torch/">PyTorch</a> ·
+  <a href="https://sofeikov.github.io/numty/guide/mlx/">MLX</a> ·
   <a href="https://sofeikov.github.io/numty/internals/limitations/">Limitations</a>
 </p>
 
@@ -21,6 +22,7 @@
   <img alt="NumPy 2.5+" src="https://img.shields.io/badge/numpy-2.5%2B-blue">
   <img alt="JAX 0.12+" src="https://img.shields.io/badge/jax-0.12%2B-blue">
   <img alt="PyTorch 2.6+" src="https://img.shields.io/badge/pytorch-2.6%2B-blue">
+  <img alt="MLX 0.32.5+" src="https://img.shields.io/badge/mlx-0.32.5%2B-blue">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -59,7 +61,7 @@ train.py:12: error: true_divide shapes disagree: broadcast shapes disagree at tr
 
 | Capability | Details | Guide |
 |---|---|---|
-| **Three libraries, one plugin** | NumPy (`numpy.ndarray`), JAX (`numty.jax.Array`, `jax.jit`, `JAX_ENABLE_X64`), PyTorch (`numty.torch.Tensor`, `nn.Module`), each checked by its own dtype/shape rules — even in the same file. | [JAX](https://sofeikov.github.io/numty/guide/jax/) · [PyTorch](https://sofeikov.github.io/numty/guide/torch/) |
+| **Four libraries, one plugin** | NumPy (`numpy.ndarray`), JAX (`numty.jax.Array`, `jax.jit`, `JAX_ENABLE_X64`), PyTorch (`numty.torch.Tensor`, `nn.Module`), MLX (`numty.mlx.Array`, `mx.compile`), each checked by its own dtype/shape rules — even in the same file. | [JAX](https://sofeikov.github.io/numty/guide/jax/) · [PyTorch](https://sofeikov.github.io/numty/guide/torch/) · [MLX](https://sofeikov.github.io/numty/guide/mlx/) |
 | **Symbolic dim algebra** | jaxtyping-style heads (`F64["batch time"]`, `F32["batch 3 height width"]`) solve `time-1`, `time//2+1`, `2*time`, `*Ts` rank polymorphism, and index-bound checks statically. | [Annotations](https://sofeikov.github.io/numty/guide/annotations/) · [Symbolic](https://sofeikov.github.io/numty/guide/symbolic/) |
 | **Stateful layers & models** | `nn.Linear`, `nn.Conv1d/2d/3d`, `nn.Embedding`, `nn.LayerNorm`, `nn.BatchNorm*`, `nn.GroupNorm`, `nn.MaxPool*`/`AvgPool*`, `nn.Flatten`, `nn.Softmax`, `nn.Sequential`, `nn.Parameter`, plus `Generic[I, O]` custom layers with derived dims and scope-leak checks. | [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) |
 | **Whole-repo shape inference** | `python -m numty_infer` infers heads across unannotated NumPy/JAX/PyTorch repos (including `__init__`-bound `nn.Module` layers) with **zero LLMs**, `--stubs`, `--refine`, `--verify --rollback`, and `--show-guards`. | [Infer](https://sofeikov.github.io/numty/guide/infer/) · [Guards](https://sofeikov.github.io/numty/guide/guards/) |

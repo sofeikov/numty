@@ -1,0 +1,217 @@
+"""numty for MLX: shapes of `mlx.core` code, checked by mypy.
+
+MLX's own stubs type every array as `mlx.core.array`, with no shape and
+no dtype. With the numty plugin on, an `mlx.core` call returns `Array`
+below: an `mlx.core.array` whose type also holds the shape and the
+dtype, as `numpy.ndarray`'s does. It is an `mlx.core.array` to every
+signature that asks for one.
+
+The heads spell shapes in annotations, as `numty.F64` does for NumPy:
+
+    import mlx.core as mx
+    from numty.mlx import F32
+
+    def loss(w: F32["features classes"], x: F32["batch features"]) -> F32["batch classes"]:
+        return x @ w
+
+The rules are MLX's on its CPU device, not NumPy's: `mx.zeros((2, 3))`
+is float32, a Python int is int32, an int32 array with a float32 one
+gives float32, `matmul` takes floats only, and a boolean index is
+refused. The dtype is named as NumPy names it (`np.dtype[np.float32]`);
+numpy is only a vocabulary here.
+
+Importing this module imports MLX. `import numty` alone does not.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, TypeVarTuple, Unpack
+
+import mlx.core as mx
+import numpy as np
+
+# The ready-made dim names and reveal_guard are numty's own: `F32[batch, features]`.
+from numty import (  # noqa: F401
+    batch, channel, classes, depth, features, head, height, hid, hidden, inp, out, reveal_guard, seq, width,
+)
+
+_ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
+_DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
+
+if TYPE_CHECKING:
+
+    class Array(mx.array, Generic[_ShapeT_co, _DTypeT_co]):
+        """An `mlx.core.array` whose type holds its shape and dtype.
+
+        `Array[tuple[Literal[2], Literal[3]], np.dtype[np.float32]]` is a
+        2 by 3 float32 array. The plugin gives this type to the results
+        of `mlx.core` calls; write a head (`F32[2, 3]`) in annotations.
+        """
+
+else:
+
+    class _ArrayMeta(type):
+        """Runtime `Array`: every MLX array is one, whatever its shape."""
+
+        def __instancecheck__(cls, obj: object) -> bool:
+            return isinstance(obj, mx.array)
+
+        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+            raise TypeError(
+                "numty.mlx.Array is a type for annotations, not a constructor; "
+                "build the array with MLX (e.g. mx.zeros(...))"
+            )
+
+    class Array(metaclass=_ArrayMeta):
+        """An `mlx.core.array` whose type holds its shape and dtype (see the stub above)."""
+
+        def __class_getitem__(cls, params: Any) -> Any:
+            return cls
+
+
+TsFam = TypeVarTuple("TsFam")
+
+
+class _HeadMeta(type):
+    """Metaclass that makes the MLX heads answer `isinstance` at runtime.
+
+    Statically the plugin rewrites `F32[...]` in annotations to `Array`,
+    so `isinstance(x, F32)` narrows `x` to an array. At runtime a head
+    matches the arrays of its dtype. Rank and dims are not checked.
+    Heads are annotations, never values, so calling one raises.
+    """
+
+    _numty_dtype: Any = None
+    _numty_any_dtype: bool = False
+    _numty_family: Any = None
+
+    def __instancecheck__(cls, obj: object) -> bool:
+        if not isinstance(obj, mx.array):
+            return False
+        if cls._numty_dtype is not None:
+            return bool(obj.dtype == cls._numty_dtype)
+        if cls._numty_family is not None:
+            return bool(mx.issubdtype(obj.dtype, cls._numty_family))
+        return cls._numty_any_dtype
+
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+        raise TypeError(
+            f"{cls.__name__} is a shape annotation, not a constructor; "
+            "build the array with MLX (e.g. mx.zeros(..., dtype=...))"
+        )
+
+
+class _StringDims(metaclass=_HeadMeta):
+    """Runtime side of the heads: a string spec (`"batch features"`) is kept out of `typing`."""
+
+    def __class_getitem__(cls, params: Any) -> Any:
+        try:
+            return super().__class_getitem__(params)  # ty: ignore[unresolved-attribute]  # pyright: ignore[reportAttributeAccessIssue]
+        except (SyntaxError, TypeError):
+            return cls
+
+
+class F32(_StringDims, Generic[Unpack[TsFam]]):
+    """float32 array with flat dims, e.g. F32[batch, features]. MLX's default float."""
+
+    _numty_dtype = mx.float32
+
+
+class F16(_StringDims, Generic[Unpack[TsFam]]):
+    """float16 array with flat dims."""
+
+    _numty_dtype = mx.float16
+
+
+class F64(_StringDims, Generic[Unpack[TsFam]]):
+    """float64 array with flat dims. MLX makes float64 on its CPU device only."""
+
+    _numty_dtype = mx.float64
+
+
+class I64(_StringDims, Generic[Unpack[TsFam]]):
+    """int64 array with flat dims."""
+
+    _numty_dtype = mx.int64
+
+
+class I32(_StringDims, Generic[Unpack[TsFam]]):
+    """int32 array with flat dims, e.g. I32[batch]. MLX's default int."""
+
+    _numty_dtype = mx.int32
+
+
+class I16(_StringDims, Generic[Unpack[TsFam]]):
+    """int16 array with flat dims."""
+
+    _numty_dtype = mx.int16
+
+
+class I8(_StringDims, Generic[Unpack[TsFam]]):
+    """int8 array with flat dims."""
+
+    _numty_dtype = mx.int8
+
+
+class U8(_StringDims, Generic[Unpack[TsFam]]):
+    """uint8 array with flat dims, e.g. U8[height, width, 3] for an image."""
+
+    _numty_dtype = mx.uint8
+
+
+class U16(_StringDims, Generic[Unpack[TsFam]]):
+    """uint16 array with flat dims."""
+
+    _numty_dtype = mx.uint16
+
+
+class U32(_StringDims, Generic[Unpack[TsFam]]):
+    """uint32 array with flat dims, e.g. U32[batch] for `argmax` or U32[2] for `mx.random.key`."""
+
+    _numty_dtype = mx.uint32
+
+
+class U64(_StringDims, Generic[Unpack[TsFam]]):
+    """uint64 array with flat dims."""
+
+    _numty_dtype = mx.uint64
+
+
+class Bool(_StringDims, Generic[Unpack[TsFam]]):
+    """boolean array with flat dims, e.g. Bool[batch, seq] for a mask."""
+
+    _numty_dtype = mx.bool_
+
+
+class C64(_StringDims, Generic[Unpack[TsFam]]):
+    """complex64 array with flat dims. MLX's only complex type."""
+
+    _numty_dtype = mx.complex64
+
+
+DT = TypeVar("DT", bound=np.generic)
+
+
+class Arr(_StringDims, Generic[DT, Unpack[TsFam]]):
+    """Array with the dtype as a parameter and flat dims, e.g. Arr[T, batch, features]."""
+
+    _numty_any_dtype = True
+
+
+class Floating(_StringDims, Generic[Unpack[TsFam]]):
+    """Array of any float dtype with flat dims."""
+
+    _numty_family = mx.floating
+
+
+class Integer(_StringDims, Generic[Unpack[TsFam]]):
+    """Array of any integer dtype, signed or unsigned, with flat dims."""
+
+    _numty_family = mx.integer
+
+
+__all__ = [
+    "Arr", "Array", "Bool", "C64", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer",
+    "U8", "U16", "U32", "U64",
+    "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
+    "width",
+]

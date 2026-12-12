@@ -981,8 +981,8 @@ def _literal_positions_overrun(
     is. The list may be nested; a list with anything but integer
     literals in it is not looked at.
     """
-    if not isinstance(size, int) or not isinstance(expr, ListExpr) or LIB.jax:
-        # JAX clamps a position past the end, in a list as in `x[..., 4]`.
+    if not isinstance(size, int) or not isinstance(expr, ListExpr) or LIB.jax or LIB.mlx:
+        # JAX and MLX clamp or allow a position past the end, in a list as in `x[..., 4]`.
         return False
     pending: list[Expression] = list(expr.items)
     values: list[int] = []
@@ -1220,6 +1220,8 @@ def _index_refusal(
             f"size of axis is {_mask_side(have)} but size of corresponding boolean axis is {_mask_side(mask)} "
             f"(shape {shape})"
         )
+    elif kind == "index-boolean":
+        message = f"MLX takes no boolean index (shape {shape}): select with mx.where(mask, x, other)"
     elif kind == "slice-step-zero":
         message = "slice step is zero"
     elif kind == "index-negative-step":

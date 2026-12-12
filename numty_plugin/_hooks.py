@@ -110,7 +110,7 @@ from ._aliases import masked_function_hook, masked_method_hook
 from ._table import _NUMPY_FUNCTION_HOOKS
 from ._export import wrap_infer_export
 from ._require import reveal_guard_hook
-from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, torch_mode
+from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, mlx_mode, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
     imports_jax as _imports_jax, numpy_hook, user_hook,
@@ -119,6 +119,9 @@ from ._torch import (
     TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_TENSOR_NAMES, imports_torch, torch_annotation_hook,
 )
 from ._torch_layers import TORCH_CARRIER_PREFIX, TorchLayerRouter
+from ._mlx import (
+    MLX_ARRAY_NAMES, MLX_CARRIER_METHOD, MLX_HEAD_DTYPES, MLX_MODULE, MlxRouter, imports_mlx, mlx_annotation_hook,
+)
 
 
 
@@ -316,7 +319,7 @@ class NumtyPlugin(Plugin):
             return partial(join_signature_hook, op=join)
         if fullname.startswith(("numpy.", "numty.")):
             return contraction_signature_hook(fullname)  # np.dot, np.inner (issue 326), else None
-        if fullname.startswith(("jax.", "torch.")):
+        if fullname.startswith(("jax.", "torch.", "mlx.")):
             return None
         return user_hook(self.callsite_signature_hook)
 
@@ -386,7 +389,7 @@ class NumtyPlugin(Plugin):
             "numpy.ndarray.__imatmul__",
         }:
             return _matmul_signature_hook
-        if fullname.startswith(("numpy.", "numty.", "jax.", "torch.")):
+        if fullname.startswith(("numpy.", "numty.", "jax.", "torch.", "mlx.")):
             return None
         # mypy names the call after the class of the callee, not after
         # the class that declares `__call__` (numba._dispatcher.Dispatcher).
@@ -691,8 +694,11 @@ class NumtyPlugin(Plugin):
             return array_annotation_hook
         if fullname in TORCH_TENSOR_NAMES:
             return torch_annotation_hook
+        if fullname in MLX_ARRAY_NAMES:
+            return mlx_annotation_hook
         for heads, arr, mode in (
             (JAX_HEAD_DTYPES, "numty.jax.Arr", jax_mode), (TORCH_HEAD_DTYPES, "numty.torch.Arr", torch_mode),
+            (MLX_HEAD_DTYPES, "numty.mlx.Arr", mlx_mode),
         ):
             # The heads of numty.jax and numty.torch: the same spelling, and
             # the type is the library's (see _fam_build).
@@ -887,7 +893,7 @@ class NumtyPlugin(Plugin):
         The plugin gives `jax.numpy` calls the type `numty.jax.Array`,
         which must be in the build for a file that never names it.
         """
-        if file.fullname.partition(".")[0] in ("jax", "jaxlib", "numty", "torch", "functorch", "torchgen"):
+        if file.fullname.partition(".")[0] in ("jax", "jaxlib", "numty", "torch", "functorch", "torchgen", "mlx"):
             # A library's own modules need nothing of numty's, and a
             # dependency from them would tie it and numty into one cycle.
             return []
@@ -901,6 +907,9 @@ class NumtyPlugin(Plugin):
             if imports_torch(node) and file.fullname not in LIB.torch_files:
                 LIB.torch_files.add(file.fullname)
                 deps.append((PRI_MED, TORCH_MODULE, -1))
+            if imports_mlx(node) and file.fullname not in LIB.mlx_files:
+                LIB.mlx_files.add(file.fullname)
+                deps.append((PRI_MED, MLX_MODULE, -1))
         LIB.loaded = LIB.loaded or bool(deps)
         return deps
 
@@ -909,6 +918,8 @@ class NumtyPlugin(Plugin):
             return self._jax.function(fullname)
         if fullname.startswith("torch."):
             return self._torch.function(fullname)
+        if fullname.startswith("mlx."):
+            return self._mlx.function(fullname)
         hook = self._solved_function_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
@@ -951,6 +962,11 @@ class NumtyPlugin(Plugin):
         return JaxRouter(**self._solvers)
 
     @cached_property
+    def _mlx(self) -> MlxRouter:
+        """The MLX names, routed to the hooks below (_mlx)."""
+        return MlxRouter(**self._solvers)
+
+    @cached_property
     def _torch(self) -> TorchLayerRouter:
         """The torch names, routed to the hooks below (_torch, _torch_layers)."""
         return TorchLayerRouter(**self._solvers, lookup=self.lookup_fully_qualified)
@@ -970,6 +986,8 @@ class NumtyPlugin(Plugin):
             return self._jax.attribute(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.attribute(fullname)
+        if fullname.startswith(("mlx.", MLX_CARRIER_METHOD)):
+            return self._mlx.attribute(fullname)
         hook = self._solved_attribute_hook(fullname)
         return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
 
@@ -987,6 +1005,8 @@ class NumtyPlugin(Plugin):
             return self._jax.method(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.method(fullname)
+        if fullname.startswith(("mlx.", MLX_CARRIER_METHOD)):
+            return self._mlx.method(fullname)
         if LIB.torch_files and fullname.endswith(".__call__"):
             called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module
             if called is not None:

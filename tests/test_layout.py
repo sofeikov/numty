@@ -578,6 +578,7 @@ _LAYERS = (
     "_torch",
     "_spatial",
     "_torch_layers",
+    "_mlx",
     "_hooks",
 )
 
