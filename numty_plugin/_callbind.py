@@ -26,10 +26,10 @@ from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._unknowns import _fresh_own_size
 from shaperules import forms as _sf
-from ._forms import _names, _substitute
+from ._forms import _as_name, _names, _substitute
 from shaperules.forms import PolyForm
 
-from ._forms import _form_has_unknown, _is_unknown_fullname, _scaled_name
+from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_in, _scaled_name
 from ._exprs import (
     _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_of, _iter_tvarlikes,
     _lookup_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
@@ -763,6 +763,64 @@ def _callsite_expr_bindings(
     from numty_plugin import _resolve_dim
     bindings: dict[str, int | Type | PolyForm] = {}
     own_ids = {v.id for v in sig.variables}
+    later: list[tuple[PolyForm, int | Type, int, int]] = []
+
+    def solve(form_f: PolyForm, adim: int | Type, i: int, dim: int, m_full: str, shown: PolyForm) -> None:
+        """Bind `M` of `c*M + k` from the actual size `adim`, where that divides exactly.
+
+        `c` and `k` may be forms over names already bound (`C*D` with `C`
+        bound is `C*M`). Anything else leaves M unbound, and the return
+        dims that need it become unknown. `shown` is the formal as written.
+        """
+        if m_full in bindings:
+            return
+        split = _linear_in(form_f, m_full)
+        if split is None:
+            return
+        coef, rest = split
+        scale = _sf.as_constant(coef)
+        if scale is not None and scale <= 0:
+            return
+        fa = _resolve_dim(adim)
+        if fa is None or _form_has_unknown(fa):
+            return
+        solved = _sf.exact_div(_sf.sub(fa, rest), coef)
+        value = _sf.as_constant(fa)
+        if value is not None and scale is not None:
+            fixed = None if solved is None else _sf.as_constant(solved)
+            if fixed is None or fixed < 0:
+                # A fixed size no value of M can produce.
+                said = _expr_str(shown) if shown == form_f else f"{_expr_str(shown)} = {_expr_str(form_f)}"
+                ctx.api.fail(
+                    f"call-site shape conflict: no size '{_short_var(m_full)}' "
+                    f"makes {said} equal {value} "
+                    f"({_arg_phrase(_formal_name(sig, i))}, axis {dim})",
+                    ctx.context,
+                    code=NUMTY_CALLSITE,
+                )
+                return
+            bindings[m_full] = fixed
+            return
+        if solved is None:
+            return
+        a_full = _as_name(solved)
+        if a_full is None:
+            bindings[m_full] = solved
+            return
+        # M is one of the caller's own names: bind its object,
+        # so the result is that variable and not a lookalike.
+        found: Type | None = None
+        if isinstance(adim, TypeVarType):
+            if adim.fullname == a_full:
+                found = adim
+            else:
+                found = _lookup_ns(
+                    _expr_constituents.get(adim.fullname, {}), _ns_of_ctx(ctx), a_full
+                )
+        if found is None:
+            found = _lookup_ns(_seen_vars, _ns_of_ctx(ctx), a_full)
+        bindings[m_full] = found if found is not None else solved
+
     for i, positions in formals:
         if i >= len(ctx.args):
             continue
@@ -805,52 +863,13 @@ def _callsite_expr_bindings(
                 # Expr formal in one name, c*M + k: the actual A gives
                 # M = (A - k) / c whenever that divides exactly
                 # (M+1 vs K+1, M+1 vs 6, M+1 vs N+3, 2*M vs 2*N+4).
-                # Anything else leaves M unbound, and the return dims
-                # that need it become unknown.
+                # A product, a division or a max (`C*D`, issue 582) waits
+                # for the other arguments to bind all of its names but one.
                 named = _scaled_name(form_f)
                 if named is None:
+                    later.append((form_f, adim, i, dim))
                     continue
-                m_full, scale = named
-                if scale <= 0 or m_full in bindings:
-                    continue
-                fa = _resolve_dim(adim)
-                if fa is None or _form_has_unknown(fa):
-                    continue
-                solved = _sf.exact_div(_sf.sub(fa, _sf.const(_sf.constant(form_f))), _sf.const(scale))
-                value = _sf.as_constant(fa)
-                if value is not None:
-                    fixed = None if solved is None else _sf.as_constant(solved)
-                    if fixed is None or fixed < 0:
-                        # A fixed size no value of M can produce.
-                        ctx.api.fail(
-                            f"call-site shape conflict: no size '{_short_var(m_full)}' "
-                            f"makes {_expr_str(form_f)} equal {value} "
-                            f"({_arg_phrase(_formal_name(sig, i))}, axis {dim})",
-                            ctx.context,
-                            code=NUMTY_CALLSITE,
-                        )
-                        continue
-                    bindings[m_full] = fixed
-                    continue
-                if solved is None:
-                    continue
-                a_full = _sf.as_name(solved)
-                if a_full is None:
-                    bindings[m_full] = solved
-                    continue
-                # M is one of the caller's own names: bind its object,
-                # so the result is that variable and not a lookalike.
-                found: Type | None = None
-                if isinstance(adim, TypeVarType):
-                    if adim.fullname == a_full:
-                        found = adim
-                    else:
-                        found = _lookup_ns(
-                            _expr_constituents.get(adim.fullname, {}), _ns_of_ctx(ctx), a_full
-                        )
-                if found is None:
-                    found = _lookup_ns(_seen_vars, _ns_of_ctx(ctx), a_full)
-                bindings[m_full] = found if found is not None else solved
+                solve(form_f, adim, i, dim, named[0], form_f)
             except Exception:
                 _swallowed(ctx, "_callsite_expr_bindings")
                 continue
@@ -874,6 +893,23 @@ def _callsite_expr_bindings(
             continue
         if isinstance(size, (int, TypeVarType)) and not isinstance(size, bool):
             bindings[tvar.fullname] = size
+    # A formula of more than one name binds the last one left, once the
+    # rest are bound (issue 582): `C*D` given 12 with `C` bound to 3 is
+    # `3*D`, so `D` is 4, and given `C*D` with `C` bound to `C` it is
+    # `D`. Nothing is solved from a name inside a division or a max.
+    for form_f, adim, i, dim in later:
+        try:
+            values: dict[str, int | PolyForm] = {}
+            for name in _names(form_f):
+                b = bindings.get(name)
+                fb = b if isinstance(b, (int, PolyForm)) else _resolve_dim(b) if b is not None else None
+                if fb is not None and not _form_has_unknown(fb):
+                    values[name] = fb
+            left = [name for name in _names(form_f) if name not in values]
+            if values and len(left) == 1:
+                solve(_substitute(form_f, values), adim, i, dim, left[0], form_f)
+        except Exception:
+            _swallowed(ctx, "_callsite_expr_bindings")
     # Unknown-rank actuals (plain NDArray) never infer: bind the
     # formal's still-unbound tvars to Any so the result keeps its rank
     # instead of collapsing to Never (issue #62) and stays compatible
@@ -1399,7 +1435,7 @@ def _substitute_return_exprs(
                 new_dims.append(fixed)
                 changed = True
                 continue
-            only_full = _sf.as_name(new_form)
+            only_full = _as_name(new_form)
             if only_full is not None:
                 # Single var: the caller's object, or nothing.
                 obj = obj_by_fullname.get(only_full)

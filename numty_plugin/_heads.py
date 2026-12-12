@@ -17,7 +17,7 @@ from ._exprs import (
 )
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
-from ._forms import _extreme
+from ._forms import _as_name, _extreme, _never_size
 from ._state import STATE
 from ._types import (
     INT_FULLNAME, _dim_eq, _dim_str, _dim_value,
@@ -305,7 +305,7 @@ def _fam_parse_dims(
         if isinstance(d, int) and d < 0:
             raise _FamFail(f"{head} dim {d} is negative; a size cannot be below 0")
         form = _form_of(d)
-        if form is not None and _sf.never_size(form):
+        if form is not None and _never_size(form):
             raise _FamFail(
                 f"{head} dim {_expr_str(form)} is negative for every size;"
                 " a size cannot be below 0"
@@ -458,8 +458,8 @@ def _spec_words(text: str) -> list[str]:
             depth += 1
         elif ch == ")":
             depth -= 1
-        if not ch.isspace():
-            word.append(ch)
+        # A space inside stays: `ast` reads `max(M, N)`, and refuses `(M N)`.
+        word.append(ch)
     if word:
         words.append("".join(word))
     return words
@@ -635,7 +635,13 @@ def _fam_expr(
             return _sf.neg(inner) if isinstance(e.op, ast.USub) else inner
         if isinstance(e, ast.Call):
             assert isinstance(e.func, ast.Name)
-            return _extreme(e.func.id, [walk(a) for a in e.args])
+            found = _extreme(e.func.id, [walk(a) for a in e.args])
+            if found is None:
+                raise _FamFail(
+                    f'{head} string dim "{word}": numty cannot bound its {e.func.id}(...) from below;'
+                    ' keep differences of sizes out of it (e.g. "max(M,N)-1", not "max(M-N,N-M)")'
+                )
+            return found
         if not isinstance(e, ast.BinOp):
             raise _FamFail(allowed)
         left, right = walk(e.left), walk(e.right)
@@ -661,7 +667,7 @@ def _fam_expr(
     value = _sf.as_constant(form)
     if value is not None:
         return value
-    only = _sf.as_name(form)
+    only = _as_name(form)
     for v in resolved.values():
         if isinstance(v, TypeVarType) and v.fullname == only:
             # `N*1`, `(N)` or `max(N, N)` is the name itself.
@@ -1441,7 +1447,7 @@ def _index_recorded_exceeds(rec: int | Type, size: int | Type) -> bool:
             return False
         if _form_has_unknown(fa) or _form_has_unknown(fb):
             return False
-        return _sf.never_size(_sf.sub(fb, fa))
+        return _never_size(_sf.sub(fb, fa))
     except Exception:
         _swallowed(None, "_index_recorded_exceeds")
         return False
@@ -1468,7 +1474,7 @@ def _index_head(ctx: AnalyzeTypeContext, late_bound: set[str]) -> Type:
             if isinstance(d, int) and d < 0:
                 raise _FamFail(f"{head} dim {d} is negative; a size cannot be below 0")
             form = _form_of(d)
-            if form is not None and _sf.never_size(form):
+            if form is not None and _never_size(form):
                 raise _FamFail(
                     f"{head} dim {_expr_str(form)} is negative for every size;"
                     " a size cannot be below 0"

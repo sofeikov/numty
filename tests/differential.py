@@ -1870,21 +1870,25 @@ def dtype_names(node: Node) -> set[str] | None:
 
 
 def _eval_dim(text: str, sizes: dict[str, int] = SYMBOL_SIZES) -> int | None:
-    """A revealed dim (`N`, `N+1`, `N*M`, `N//2+1`) under `sizes`."""
+    """A revealed dim (`N`, `N+1`, `N*M`, `N//2+1`, `max(M, N)-1`) under `sizes`."""
     try:
         tree = ast.parse(text, mode="eval")
     except SyntaxError:
         return None
     allowed = (
         ast.Expression, ast.BinOp, ast.UnaryOp, ast.Name, ast.Constant, ast.Load,
-        ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.USub,
+        ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.USub, ast.Call,
     )
+    calls = {"max": max, "min": min}
+    called = {id(sub.func) for sub in ast.walk(tree) if isinstance(sub, ast.Call)}
     for sub in ast.walk(tree):
         if not isinstance(sub, allowed):
             return None
-        if isinstance(sub, ast.Name) and sub.id not in sizes:
+        if isinstance(sub, ast.Call) and not (isinstance(sub.func, ast.Name) and sub.func.id in calls):
             return None
-    value = eval(compile(tree, "<dim>", "eval"), {"__builtins__": {}}, dict(sizes))
+        if isinstance(sub, ast.Name) and sub.id not in sizes and not (id(sub) in called and sub.id in calls):
+            return None
+    value = eval(compile(tree, "<dim>", "eval"), {"__builtins__": calls}, dict(sizes))
     return value if isinstance(value, int) else None
 
 

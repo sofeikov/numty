@@ -16,7 +16,7 @@ from mypy.types import AnyType, Type, TypeOfAny, TypeVarId, TypeVarLikeType, Typ
 
 from ._errors import _swallowed
 from shaperules import forms as _sf
-from ._forms import _extreme_of, _names
+from ._forms import _as_name, _extreme_of, _names
 from shaperules.forms import PolyForm
 
 from ._forms import _eval_form
@@ -307,7 +307,7 @@ def _materialize_dim(
         return value
     if prefer is not None and _resolve_dim(prefer) == form:
         return prefer
-    want = _sf.as_name(form)
+    want = _as_name(form)
     if want is not None:
         # Issue #146: the process-wide `_expr_constituents`/`_seen_vars`
         # registries hold whichever module was checked first, so a stale

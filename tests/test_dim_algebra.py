@@ -374,3 +374,63 @@ def test_string_dims_mean_what_python_says(seed: int, tmp_path: Path) -> None:
             assert got == expected, (formula, shape[1], env)
         solved += 1
     assert solved >= 200 and refused >= 1, (solved, refused)
+
+
+def _random_size_formula(rng: random.Random, depth: int = 0) -> str:
+    """`_random_formula` with products of names, `//` and max/min (issue 582)."""
+    roll = rng.random()
+    if depth > 2 or roll < 0.25:
+        return rng.choice(SHORT)
+    if roll < 0.35:
+        return str(rng.randint(0, 5))
+    left, right = _random_size_formula(rng, depth + 1), _random_size_formula(rng, depth + 1)
+    if roll < 0.55:
+        return f"{left}{rng.choice('+-')}{right}"
+    if roll < 0.7:
+        return f"({left})*({right})"
+    if roll < 0.8:
+        return f"({left})//{rng.randint(1, 4)}"
+    return f"{rng.choice(['max', 'min'])}({left}, {right})"
+
+
+# What the parser may refuse a formula for, other than its value.
+_SIZE_REFUSALS = ("is negative", "cannot bound its", "terms multiplied out")
+
+
+@pytest.mark.parametrize("seed", [3, 4])
+def test_size_formulas_mean_what_python_says(seed: int, tmp_path: Path) -> None:
+    # A formula with a product, a division or a max/min is the size Python
+    # computes from it at every size, or is refused for a reason that
+    # holds: a refusal as negative must be right.
+    rng = random.Random(seed)
+    formulas = [_random_size_formula(rng) for _ in range(250)]
+    source = ["from typing import TypeVar", "import numpy as np", "from numty import F64"]
+    source += [f'{name} = TypeVar("{name}", bound=int)' for name in SHORT]
+    lines = []
+    for i, formula in enumerate(formulas):
+        source.append(f'def f{i}(a: F64["{formula}"]) -> None:')
+        source.append("    reveal_type(a)")
+        lines.append(len(source))
+    reveals, errors, raw = d.run_mypy("\n".join(source) + "\n", tmp_path)
+    assert "INTERNAL ERROR" not in raw and "Traceback" not in raw, raw[-3000:]
+    envs: list[dict[str, int]] = [
+        dict(zip(SHORT, vals)) for vals in itertools.product((0, 1, 2, 7, 50), repeat=len(SHORT))
+    ]
+    refused = solved = 0
+    for formula, line in zip(formulas, lines):
+        want = [eval(formula, {"__builtins__": {"max": max, "min": min}}, dict(env)) for env in envs]
+        problems = errors.get(line - 1, [])
+        if problems:
+            assert len(problems) == 1 and any(r in problems[0] for r in _SIZE_REFUSALS), (formula, problems)
+            if "is negative" in problems[0]:
+                assert all(w < 0 for w in want), (formula, problems)
+            refused += 1
+            continue
+        shape = re.match(r"numpy\.ndarray\[tuple\[(.*)\], numpy\.dtype", reveals[line])
+        assert shape is not None, (formula, reveals[line])
+        literal = re.fullmatch(r"Literal\[(-?\d+)\]", shape[1])
+        for env, expected in zip(envs, want):
+            got = int(literal[1]) if literal else d._eval_dim(shape[1], env)
+            assert got == expected, (formula, shape[1], env)
+        solved += 1
+    assert solved >= 150, (solved, refused)

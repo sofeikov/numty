@@ -29,10 +29,10 @@ from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
-    "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_eval_form", "_extreme", "_extreme_of", "_form_has_clash",
+    "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_as_name", "_eval_form", "_extreme", "_extreme_of", "_form_has_clash",
     "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_provably_ne",
     "_is_extreme_fullname", "_is_own_size_fullname", "_is_site_unknown_fullname", "_is_unknown_fullname",
-    "_linear_coeffs", "_names", "_scaled_name", "_substitute",
+    "_linear_coeffs", "_linear_in", "_names", "_never_size", "_scaled_name", "_substitute",
 ]
 
 
@@ -41,7 +41,10 @@ __all__ = [
 # no atom for it, so it is a name whose text holds its arguments
 # (`__numty_max__.(<form>, <form>)`), sorted, so that equal sizes are one
 # name. `_names` and `_substitute` see through it to the names it is
-# made of; to shaperules it is a size like any other name.
+# made of; to shaperules it is a size like any other name, which every
+# bound it proves takes to be an integer of 0 or more. `_extreme` moves a
+# shared constant out to keep it so (`max(M-1, N-1)` is `max(M, N)-1`)
+# and refuses what it cannot prove (`max(M-N, N-M)`).
 _EXTREME_PREFIXES = {"max": "__numty_max__.", "min": "__numty_min__."}
 _extremes: dict[str, tuple[str, tuple[PolyForm, ...]] | None] = {}
 
@@ -68,26 +71,57 @@ def _extreme_of(name: str) -> tuple[str, tuple[PolyForm, ...]] | None:
     return found
 
 
+def _as_name(form: PolyForm) -> str | None:
+    """`shaperules.forms.as_name`, but a `max` or `min` is no name: it is a formula."""
+    name = _sf.as_name(form)
+    return None if name is None or _is_extreme_fullname(name) else name
+
+
 def _at_least(a: PolyForm, b: PolyForm) -> bool:
     """Whether `a >= b` for every value of the names."""
     low = _sf.lower_bound(_sf.sub(a, b))
     return low is not None and low >= 0
 
 
-def _extreme(kind: str, args: list[PolyForm]) -> PolyForm:
-    """`max(*args)` (`kind` "max") or `min(*args)` as a form.
+def _shifted_extreme(form: PolyForm, kind: str) -> tuple[tuple[PolyForm, ...], int] | None:
+    """`(args, c)` for a form that is one `kind` atom plus the constant `c`, else None."""
+    named = [(mono, coeff) for mono, coeff in form.terms if mono]
+    if len(named) != 1 or named[0][1] != 1 or len(named[0][0]) != 1 or not isinstance(named[0][0][0], str):
+        return None
+    inner = _extreme_of(named[0][0][0])
+    if inner is None or inner[0] != kind:
+        return None
+    return inner[1], _sf.constant(form)
+
+
+def _build_extreme(kind: str, args: list[PolyForm]) -> PolyForm:
+    """The atom of `args` as they stand: sorted, two or more, each already shifted."""
+    args = sorted(args, key=repr)
+    name = f"{_EXTREME_PREFIXES[kind]}{tuple(args)!r}"
+    _extremes[name] = (kind, tuple(args))
+    return _sf.atom(name)
+
+
+def _extreme(kind: str, args: list[PolyForm]) -> PolyForm | None:
+    """`max(*args)` (`kind` "max") or `min(*args)` as a form, or None.
 
     A nested one of the same kind is spread, equal arguments are one,
     and an argument another bounds is dropped: `max(M, M+1)` is `M+1`
-    and `max(3, 5)` is `5`. What is left of two or more is one name.
+    and `max(3, 5)` is `5`. The least constant of the arguments, `c`,
+    comes out: `max(M-2, N-2)` is `max(M, N)-2`, and `max(N, 3)` stays.
+    What is left of two or more is one atom, which must be at least 0
+    for every value of the names, as shaperules takes every atom to be:
+    for `max` one argument less `c` is, for `min` every one. Where that
+    is not proven (`max(M-N, N-M)`), None.
     """
     flat: list[PolyForm] = []
     for arg in args:
-        name = _sf.as_name(arg)
-        inner = _extreme_of(name) if name is not None else None
-        for part in inner[1] if inner is not None and inner[0] == kind else (arg,):
+        nested = _shifted_extreme(arg, kind)
+        parts = [_sf.add(a, _sf.const(nested[1])) for a in nested[0]] if nested is not None else [arg]
+        for part in parts:
             if part not in flat:
                 flat.append(part)
+
     def beats(a: PolyForm, b: PolyForm) -> bool:
         return _at_least(a, b) if kind == "max" else _at_least(b, a)
 
@@ -100,10 +134,34 @@ def _extreme(kind: str, args: list[PolyForm]) -> PolyForm:
     ]
     if len(kept) == 1:
         return kept[0]
-    kept.sort(key=repr)
-    name = f"{_EXTREME_PREFIXES[kind]}{tuple(kept)!r}"
-    _extremes[name] = (kind, tuple(kept))
-    return _sf.atom(name)
+    shift = min(_sf.constant(arg) for arg in kept)
+    floor_ok = [_at_least(arg, _sf.const(shift)) for arg in kept]
+    if not (any(floor_ok) if kind == "max" else all(floor_ok)):
+        return None
+    return _sf.add(_build_extreme(kind, [_sf.sub(arg, _sf.const(shift)) for arg in kept]), _sf.const(shift))
+
+
+def _never_size(form: PolyForm) -> bool:
+    """`shaperules.forms.never_size`, reading a `max` or `min` through its arguments.
+
+    `min(M, 5)-10` is below 0 for every `M`, as `5-10` is: a `min` with
+    a positive coefficient is the least of the forms with each argument
+    in its place, so one of them below 0 is enough. A `max` there needs
+    every one of them below 0, and a negative coefficient swaps the two.
+    """
+    if _sf.never_size(form):
+        return True
+    for mono, coeff in form.terms:
+        if len(mono) != 1 or not isinstance(mono[0], str):
+            continue
+        inner = _extreme_of(mono[0])
+        if inner is None or any(mono[0] in _sf.names(PolyForm(((m, 1),))) for m, _ in form.terms if m != mono):
+            continue
+        kind, args = inner
+        rest = _sf.sub(form, PolyForm(((mono, coeff),)))
+        each = [_never_size(_sf.add(rest, _sf.scale(arg, coeff))) for arg in args]
+        return any(each) if (kind == "min") == (coeff > 0) else all(each)
+    return False
 
 
 def _names(form: object) -> tuple[str, ...]:
@@ -127,7 +185,9 @@ def _substitute(form: PolyForm, values: Mapping[str, int | PolyForm]) -> PolyFor
         if inner is not None and name not in values:
             kind, args = inner
             if any(n in values for arg in args for n in _names(arg)):
-                extra[name] = _extreme(kind, [_substitute(arg, values) for arg in args])
+                put = [_substitute(arg, values) for arg in args]
+                # Sizes put in for sizes keep the atom at least 0, proven or not.
+                extra[name] = _extreme(kind, put) or _build_extreme(kind, put)
     return _sf.substitute(form, {**values, **extra} if extra else values)
 
 
@@ -146,6 +206,33 @@ def _linear_coeffs(form: PolyForm) -> dict[str, int] | None:
             return None
         coeffs[mono[0]] = coeff
     return coeffs
+
+
+def _linear_in(form: PolyForm, name: str) -> tuple[PolyForm, PolyForm] | None:
+    """`(coef, rest)` with `form == coef*name + rest`, neither mentioning `name`, else None.
+
+    `C*D + D + 2` in `D` is `(C + 1, 2)`. A name under a power, in a
+    division or in a `max` gives None.
+    """
+    co = left = _sf.ZERO
+    found = False
+    for mono, c in form.terms:
+        if mono.count(name) > 1:
+            return None
+        term = _sf.const(c)
+        for a in mono:
+            if a != name:
+                term = _sf.mul(term, _sf.atom(a))
+        if name in mono:
+            found = True
+            co = _sf.add(co, term)
+        else:
+            left = _sf.add(left, term)
+    if not found:
+        return None
+    if name in _names(co) or name in _names(left):
+        return None
+    return co, left
 
 
 def _scaled_name(form: PolyForm) -> tuple[str, int] | None:

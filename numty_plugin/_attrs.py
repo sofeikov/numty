@@ -16,7 +16,7 @@ from mypy.types import (
     get_proper_type,
 )
 from shaperules import forms as _sf
-from ._forms import _names, _substitute
+from ._forms import _as_name, _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._errors import NUMTY_ANNOTATION, _swallowed
@@ -89,7 +89,7 @@ def _subst_expr_dim(
     fixed = _sf.as_constant(result)
     if fixed is not None:
         return fixed
-    only = _sf.as_name(result)
+    only = _as_name(result)
     if only is not None:
         # A single substituted var: return the real object, not a lookalike.
         for tp in mapping.values():

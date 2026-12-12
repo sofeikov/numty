@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from shaperules import forms as _sf
-from ._forms import _extreme, _names, _substitute
+from ._forms import _as_name, _extreme, _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import (
@@ -628,7 +628,7 @@ def _is_bare_name_dim(d: int | Type) -> bool:
     if isinstance(d, int):
         return True
     form = _resolve_dim(d)
-    return form is not None and _sf.as_name(form) is not None and not _form_has_unknown(form)
+    return form is not None and _as_name(form) is not None and not _form_has_unknown(form)
 
 
 def _linear_product(dims: Sequence[int | Type]) -> PolyForm | None:
@@ -1526,7 +1526,8 @@ def _extreme_dim(ctx: FunctionContext | MethodContext, kind: str, dims: list[int
         if form is None or _form_has_unknown(form):
             return None
         forms.append(form)
-    return _materialize_dim(ctx, kind, 0, _extreme(kind, forms))
+    found = _extreme(kind, forms)
+    return None if found is None else _materialize_dim(ctx, kind, 0, found)
 
 
 def _fold_dim_expr(

@@ -28,3 +28,25 @@ def pair(p: F64["C*D"], w: F64[C, D]) -> None: ...
 
 def caller() -> None:
     pair(np.zeros(13), np.zeros((3, 4)))
+
+
+def unflat(p: F64["C*D"], c: C) -> F64[C, D]:
+    return p.reshape(c, -1, order="F")
+
+
+def unflat_both(p: F64["C*D"], c: C, d: D) -> F64[C, D]:
+    return p.reshape(c, d, order="F")
+
+
+def sizes() -> None:
+    unflat(np.zeros(13), 3)
+    unflat_both(np.zeros(13), 3, 4)
+
+
+def never(a: F64["min(M-10, -5)"]) -> None: ...
+
+
+def joined(a: F64["(M N)"]) -> None: ...
+
+
+def unbounded(a: F64["max(M-N, N-M)"]) -> None: ...

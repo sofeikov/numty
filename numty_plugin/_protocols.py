@@ -30,7 +30,7 @@ from mypy.typevars import fill_typevars
 
 from ._errors import _swallowed
 from shaperules import forms as _sf
-from ._forms import _names, _substitute
+from ._forms import _as_name, _names, _substitute
 
 from ._exprs import _EXPR_PREFIX, _expr_forms, _expr_ids, _expr_str, _form_of
 
@@ -123,7 +123,7 @@ def _renamed(
         new_form = _substitute(form, names)
         if _sf.as_constant(new_form) is not None:
             return None
-        single = _sf.as_name(new_form)
+        single = _as_name(new_form)
         if single is not None:
             target = targets.get(single)
             if target is None:
