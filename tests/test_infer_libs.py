@@ -706,3 +706,76 @@ def run():
     assert fn.library == "mlx"
     assert fn.params["x"].head == "I32"
     ast.parse(res.source_out)
+
+
+def test_mlx_module_layers_lower_channels_last() -> None:
+    src = """\
+import mlx.core as mx
+import mlx.nn as nn
+
+IN_DIM = 784
+
+
+class MLP(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(IN_DIM, 128)
+        self.act = nn.ReLU()
+        self.norm = nn.LayerNorm(128)
+        self.fc2 = nn.Linear(128, 10)
+
+    def __call__(self, x):
+        b, d = x.shape
+        return self.fc2(self.norm(self.act(self.fc1(x))))
+
+
+class ConvBlock(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.body = nn.Sequential(nn.Conv2d(3, 16, 3, padding=1), nn.GELU(), nn.BatchNorm(16))
+
+    def __call__(self, x):
+        b, h, w, c = x.shape
+        return self.body(x)
+
+
+class Tokens(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed = nn.Embedding(1000, 64)
+
+    def __call__(self, ids):
+        b, t = ids.shape
+        return self.embed(ids)
+"""
+    res = infer_source(src)
+    fns = {f.qualname: f for f in res.functions}
+    mlp, block, tokens = fns["MLP.__call__"], fns["ConvBlock.__call__"], fns["Tokens.__call__"]
+    assert {mlp.library, block.library, tokens.library} == {"mlx"}
+    assert mlp.params["x"].format() == 'F32["b 784"]'
+    assert mlp.returns is not None and mlp.returns.format() == 'F32["b 10"]'
+    assert block.params["x"].format() == 'F32["b h w 3"]'
+    assert block.returns is not None and block.returns.format() == 'F32["b h w 16"]'
+    assert tokens.params["ids"].format() == 'I32["b t"]'
+    assert tokens.returns is not None and tokens.returns.format() == 'F32["b t 64"]'
+    assert "from numty.mlx import" in res.source_out
+
+
+def test_mlx_module_layers_verify(tmp_path: Path) -> None:
+    pytest.importorskip("mlx.core")
+    (tmp_path / "net.py").write_text(
+        "import mlx.core as mx\n"
+        "import mlx.nn as nn\n\n\n"
+        "class MLP(nn.Module):\n"
+        "    def __init__(self) -> None:\n"
+        "        super().__init__()\n"
+        "        self.fc1 = nn.Linear(784, 128)\n"
+        "        self.fc2 = nn.Linear(128, 10)\n\n"
+        "    def __call__(self, x):\n"
+        "        b, d = x.shape\n"
+        "        return self.fc2(nn.relu(self.fc1(x)))\n"
+    )
+    repo_res = infer_repo([tmp_path], verify=True)
+    assert repo_res.verified is True, f"verify failed: {[d.raw for d in repo_res.verify_diagnostics]}"
+    out = repo_res.files[(tmp_path / "net.py").resolve()].source_out
+    assert 'F32["b 784"]' in out

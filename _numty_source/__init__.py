@@ -136,6 +136,20 @@ def mlx_alias(tree: ast.Module) -> str | None:
     return None
 
 
+def mlx_nn_alias(tree: ast.Module) -> str | None:
+    """The `nn` in `import mlx.nn as nn` or `from mlx import nn`."""
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "mlx.nn":
+                    return a.asname or "mlx.nn"
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "mlx":
+            for a in node.names:
+                if a.name == "nn":
+                    return a.asname or "nn"
+    return None
+
+
 def torch_alias(tree: ast.Module) -> str | None:
     """The `torch` in `import torch [as ...]`."""
     for node in tree.body:
