@@ -274,7 +274,7 @@ def _product_guard(op: str, hook: Callable[..., Type]) -> Callable[..., Type]:
     """A product of two arrays whose element types MLX has no loop for: reported, as MLX raises."""
 
     def solved(ctx: FunctionContext | MethodContext) -> Type:
-        operands = [ctx.type] if isinstance(ctx, MethodContext) else []
+        operands: list[Type] = [ctx.type] if isinstance(ctx, MethodContext) else []
         operands += [tp for types in ctx.arg_types[:2] for tp in types[:1]]
         names = []
         with mlx_mode():  # `numty.mlx.Array` reads as an array inside

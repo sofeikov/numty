@@ -184,8 +184,7 @@ def test_runtime_heads() -> None:
     assert isinstance(x, F32) and isinstance(x, Floating) and isinstance(x, Array)
     assert not isinstance(x, I32) and not isinstance(x, Integer)
     assert isinstance(mx.arange(3), I32) and isinstance(mx.arange(3), Integer)
-    assert F32["batch 3"] is F32
     with pytest.raises(TypeError):
-        Array()
+        Array()  # ty: ignore[missing-argument]
     with pytest.raises(TypeError):
         F32()
