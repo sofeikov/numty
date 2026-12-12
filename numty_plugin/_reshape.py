@@ -46,7 +46,7 @@ from ._dtypes import (
     _DTYPE_BASE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
 )
 from ._types import (
-    _fold_dim_expr, _has_unknown_shape,
+    _is_extreme_call, _fold_dim_expr, _has_unknown_shape,
 )
 from ._types import (
     _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _reshape_to_unpack, _union_dim_int,
@@ -162,7 +162,7 @@ def _reshape_fold_arithmetic(
     int_instance = ctx.api.named_generic_type(INT_FULLNAME, [])
 
     def folded(expr: Expression | None, index: int) -> Type | None:
-        if not isinstance(expr, OpExpr) or _fold_int(expr) is not None:
+        if not (isinstance(expr, OpExpr) or _is_extreme_call(expr)) or _fold_int(expr) is not None:
             return None
         dim = _fold_dim_expr(ctx, expr, index)
         if dim is None:

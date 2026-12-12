@@ -50,7 +50,8 @@ from mypy.typevars import fill_typevars
 from mypy.types import Instance, TupleType, TypeVarType, get_proper_type
 from shaperules import Facts
 from shaperules import dims as _sd
-from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+from ._forms import _as_name, _names, _substitute
 
 from ._errors import _swallowed
 from ._forms import _is_unknown_fullname
@@ -578,7 +579,7 @@ def _sizes_at_one(ctx: _Ctx | None) -> frozenset[str]:
             if proper is None or _is_unknown_fullname(proper.fullname):
                 continue
             form = _resolve_dim(proper)
-            name = _sf.as_name(form) if form is not None else None
+            name = _as_name(form) if form is not None else None
             if name is not None and not _is_unknown_fullname(name):
                 names.add(name)
         return frozenset(names)
@@ -601,9 +602,10 @@ def _one_there(d: object, ones: frozenset[str]) -> bool:
         return False
     from numty_plugin import _resolve_dim
     form = _resolve_dim(d)
-    if form is None or not any(name in ones for name in _sf.names(form)):
+    if form is None or not any(name in ones for name in _names(form)):
         return False
-    return _sd.equal(form, 1, facts=_fixed_at_one(ones))
+    # Put the ones in first: shaperules cannot put them in a `max(M, N)` (issue 582).
+    return _sd.equal(_substitute(form, dict.fromkeys(ones, 1)), 1, facts=_fixed_at_one(ones))
 
 
 def _equal_there(a: object, b: object, ones: frozenset[str]) -> bool:
@@ -614,6 +616,7 @@ def _equal_there(a: object, b: object, ones: frozenset[str]) -> bool:
     fa, fb = _resolve_dim(a), _resolve_dim(b)
     if fa is None or fb is None:
         return False
-    if not any(name in ones for name in (*_sf.names(fa), *_sf.names(fb))):
+    if not any(name in ones for name in (*_names(fa), *_names(fb))):
         return False
-    return _sd.equal(fa, fb, facts=_fixed_at_one(ones))
+    at_one: dict[str, int | PolyForm] = dict.fromkeys(ones, 1)
+    return _sd.equal(_substitute(fa, at_one), _substitute(fb, at_one), facts=_fixed_at_one(ones))

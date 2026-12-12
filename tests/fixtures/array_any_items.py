@@ -17,7 +17,7 @@ T = TypeVar("T", bound=int)
 
 def table(d: Any, frames: I64[N], spacing: float) -> F64[int, 4]:
     rows = []
-    for i in range(min(3, len(frames))):  # a count numty cannot read (`range(3)` is 3)
+    for i in range(int(spacing) + 1):  # a count numty cannot read (`range(3)` is 3, `min(3, len(frames))` min(N, 3))
         rows.append((frames[i], np.nanmin(d), np.nan if i else np.nanmax(d), (d[i] - d[0]) / spacing, 1.0, 2.0))
     c = np.array(rows, dtype=float)
     gap = np.diff(c[:, 0])

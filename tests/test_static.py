@@ -2970,7 +2970,7 @@ def test_sklearn_ridge_clean_and_runs() -> None:
 def test_f64_str_bad_token_rejected() -> None:
     assert_single_error(
         run_mypy(FIXTURES / "bad_f64_str_token.py"),
-        'F64 string dim "foo!" is not a name or linear expression',
+        'F64 string dim "foo!" is not a name or formula',
         'space-separated names like "batch features"',
     )
 
@@ -3818,11 +3818,17 @@ def test_star_kwargs_bad() -> None:
 
 
 def test_expr_dims_rejected() -> None:
-    # Expression dims stay linear: name*name and division fail loudly
+    # A formula takes names, integers, +, -, *, // by an integer,
+    # parentheses and max/min (issue 582); anything else fails loudly
     # instead of going quietly Any.
     for bad, fragment in (
-        ('F64["N*M"]', "is not linear"),
-        ('F64["N//2"]', "is not linear"),
+        ('F64["N/2"]', "is not a formula of sizes"),
+        ('F64["N**2"]', "is not a formula of sizes"),
+        ('F64["N%2"]', "is not a formula of sizes"),
+        ('F64["abs(N)"]', "is not a formula of sizes"),
+        ('F64["max(N)"]', "is not a formula of sizes"),
+        ('F64["N//M"]', '"//" takes a positive integer'),
+        ('F64["N//0"]', '"//" takes a positive integer'),
     ):
         fixture = FIXTURES / "_tmp_expr_bad.py"
         fixture.write_text(
@@ -3832,6 +3838,90 @@ def test_expr_dims_rejected() -> None:
             assert_single_error(run_mypy(fixture), fragment)
         finally:
             fixture.unlink(missing_ok=True)
+
+
+def test_formula_annotations_ok() -> None:
+    # Issue 582: a product, a floor division and max/min are written in
+    # an annotation and are the sizes the solver infers for the same
+    # code, so they check both ways.
+    result = run_mypy(FIXTURES / "formula_annotations_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.ndarray[tuple[{}], numpy.dtype[numpy.float64]]"
+    assert reveals_by_line(result) == {
+        26: f'"{f64.format("C*D")}"',
+        39: f'"{f64.format("max(M, N)")}"',
+        40: f'"{f64.format("M")}"',
+        53: f'"{f64.format("C*D")}"',
+        # The size argument binds C, and then C*D given 12 binds D.
+        54: f'"{f64.format("Literal[3], Literal[4]")}"',
+        55: f'"{f64.format("N//2+1")}"',
+        56: f'"{f64.format("max(N, 3)-1")}"',
+        57: f'"{f64.format("Literal[6]")}"',
+        58: f'"{f64.format("Literal[3]")}"',
+        # The review of #585: a bare max or min through a call, a shared
+        # constant moved out, a size argument and a protocol.
+        107: f'"{f64.format("min(M, N)")}"',
+        108: f'"{f64.format("max(N, 3)")}"',
+        109: f'"{f64.format("max(M, N)")}"',
+        110: f'"{f64.format("max(M, N)-1")}"',
+        111: f'"{f64.format("Literal[4]")}"',
+        112: f'"{f64.format("C, D")}"',
+        113: f'"{f64.format("max(M, N), N, M")}"',
+    }, result.stdout
+    assert _run_fixture("formula_annotations_ok.py") == [
+        "(12,)",
+        "(12,)",
+        "(3, 4)",
+        "(8, 8)",
+        "(5,)",
+        "(5,)",
+        "(3,)",
+        "(3,)",
+        "(4,)",
+        "(3,)",
+        "(12,)",
+        "(12,)",
+        "(3, 4)",
+        "(6,)",
+        "(9,)",
+        "(6,)",
+        "(3,)",
+        "(1,)",
+        "(3, 4)",
+        "(4,)",
+        "(2,)",
+        "(5,)",
+        "(5,)",
+        "(4,)",
+        "(4,)",
+        "(12,)",
+        "(3, 4)",
+        "(5, 5, 2)",
+    ]
+
+
+def test_formula_annotations_bad() -> None:
+    # Issue 582: the same sizes off by a term are reported, and so is a
+    # product parameter against the names other arguments give it, a
+    # size that is never at least 0, and a max that may be below 0.
+    result = run_mypy(FIXTURES / "bad_formula_annotations.py")
+    errors = [line for line in result.stdout.splitlines() if ": error:" in line]
+    assert len(errors) == 9, result.stdout
+    assert ":15: error:" in errors[0] and "tuple[C*D+D, C*D+D]" in errors[0], result.stdout
+    assert "tuple[C*D, C*D]" in errors[0], result.stdout
+    assert ":19: error:" in errors[1] and "tuple[N//2+1]" in errors[1] and "tuple[N//2]" in errors[1], result.stdout
+    assert ":23: error:" in errors[2] and "tuple[max(M, N)-2]" in errors[2], result.stdout
+    assert "tuple[max(M, N)-1]" in errors[2], result.stdout
+    assert ":30: error: call-site shape conflict for 'C*D': C = 3 (argument 'w', axis 0)" in errors[3], result.stdout
+    assert "D = 4 (argument 'w', axis 1) makes C*D equal 12, not 13 (argument 'p', axis 0)" in errors[3], result.stdout
+    assert ":42: error: call-site shape conflict: no size 'D' makes C*D = 3*D equal 13" in errors[4], result.stdout
+    assert ":43: error: call-site shape conflict for 'C*D'" in errors[5], result.stdout
+    assert "C = 3 (argument 'c') and D = 4 (argument 'd')" in errors[5], result.stdout
+    assert ":46: error: F64 dim min(M, 5)-10 is negative for every size" in errors[6], result.stdout
+    assert ':49: error: F64 string dim "(M N)" is not a name or formula' in errors[7], result.stdout
+    assert ':52: error: F64 string dim "max(M-N, N-M)": numty cannot bound its max(...) from below' in errors[8], (
+        result.stdout
+    )
 
 
 def test_named_dims_clean_and_runs() -> None:

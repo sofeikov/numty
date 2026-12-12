@@ -38,7 +38,7 @@ from ._types import _rule_size, _tuple_unpack_dims
 from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
-    _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _report_names,
+    _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _is_extreme_call, _report_names,
     _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _dims_fit_intp,
     INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
@@ -120,7 +120,7 @@ def _builder_shape(
     if listed is not None:
         return listed
     if expr is not None and not isinstance(expr, (TupleExpr, ListExpr, StarExpr)):
-        if isinstance(expr, (OpExpr, NameExpr)) and _fold_int(expr) is None:
+        if (isinstance(expr, (OpExpr, NameExpr)) or _is_extreme_call(expr)) and _fold_int(expr) is None:
             try:
                 folded = _builder_fold_dim_expr(ctx, expr, 0)
                 if isinstance(folded, int):
@@ -163,7 +163,7 @@ def _builder_shape(
     for i, (item, item_tp) in enumerate(zip(expr.items, proper.items)):
         if isinstance(item, StarExpr):
             return None
-        if isinstance(item, (OpExpr, NameExpr)) and _fold_int(item) is None:
+        if (isinstance(item, (OpExpr, NameExpr)) or _is_extreme_call(item)) and _fold_int(item) is None:
             try:
                 folded = _builder_fold_dim_expr(ctx, item, i)
                 if isinstance(folded, int):

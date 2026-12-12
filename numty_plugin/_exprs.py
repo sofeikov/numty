@@ -16,6 +16,7 @@ from mypy.types import AnyType, Type, TypeOfAny, TypeVarId, TypeVarLikeType, Typ
 
 from ._errors import _swallowed
 from shaperules import forms as _sf
+from ._forms import _as_name, _extreme_of, _names
 from shaperules.forms import PolyForm
 
 from ._forms import _eval_form
@@ -218,7 +219,11 @@ def _enclosing_scope_vars(ctx: object) -> dict[str, TypeVarType]:
 
 
 def _short_var(fullname: str) -> str:
-    """Display name for a var: ?U name when unknown, else the short name."""
+    """Display name for a var: ?U name when unknown, `max(M, N)` for a larger of sizes, else the short name."""
+    inner = _extreme_of(fullname)
+    if inner is not None:
+        kind, args = inner
+        return f"{kind}({', '.join(_expr_str(arg) for arg in args)})"
     return _unknown_names.get(fullname) or fullname.rsplit(".", 1)[-1]
 
 
@@ -290,12 +295,12 @@ def _expr_var(
     )
     # Remember current-scope constituents so a later diff of this inferred
     # expr finds its own M (concat N -> N+1 -> diff -> N roundtrip).
-    if _sf.names(form):
+    if _names(form):
         try:
             current = _current_scope_vars(ctx)
             consts = {
                 (_ns_of_ctx(ctx), fullname_c): current[fullname_c]
-                for fullname_c in _sf.names(form)
+                for fullname_c in _names(form)
                 if fullname_c in current
             }
             if consts:
@@ -327,7 +332,7 @@ def _materialize_dim(
         return value
     if prefer is not None and _resolve_dim(prefer) == form:
         return prefer
-    want = _sf.as_name(form)
+    want = _as_name(form)
     if want is not None:
         # Issue #146: the process-wide `_expr_constituents`/`_seen_vars`
         # registries hold whichever module was checked first, so a stale
@@ -417,7 +422,7 @@ def _form_names(tv: TypeVarLikeType) -> set[str]:
     """Fullnames a size names: its own, or for a formula (`N+1`) the names in it."""
     form = _form_of(tv) if isinstance(tv, TypeVarType) else None
     if form is not None:
-        return set(_sf.names(form))
+        return set(_names(form))
     return {tv.fullname}
 
 

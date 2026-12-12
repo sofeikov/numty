@@ -18,7 +18,7 @@ from mypy.types import Type, TypeVarType
 from shaperules import forms as _sf
 
 from ._exprs import _expr_var, _form_of
-from ._forms import _form_has_unknown
+from ._forms import _as_name, _form_has_unknown
 from ._types import INT_FULLNAME
 
 
@@ -99,7 +99,7 @@ def spatial_out_dim(
         const = _sf.as_constant(result)
         if const is not None:
             return const, None
-        only = _sf.as_name(result)
+        only = _as_name(result)
         if only == dim.fullname:
             return dim, None
         return _expr_var(ctx, "spatial", axis_index, result), None
