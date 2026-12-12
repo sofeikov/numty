@@ -21,7 +21,7 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom, TypeInfo
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
@@ -430,7 +430,8 @@ def linear_param_hook(name: str) -> Callable[[AttributeContext], Type]:
 
     def hook(ctx: AttributeContext) -> Type:
         args = _carrier_args(ctx.type, MLX_LINEAR_FULLNAME, 2)
-        dtype = _construct_dtype(ctx, "numpy.float32")
+        # Only the context's `api` is read, which an attribute's context has too.
+        dtype = _construct_dtype(cast("FunctionContext", ctx), "numpy.float32")
         if args is None or dtype is None:
             return widen_hook(ctx)
         in_tp, out_tp = args
