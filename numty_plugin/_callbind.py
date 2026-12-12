@@ -790,6 +790,10 @@ def _callsite_expr_bindings(
                 get_proper_type(adim), UnpackType
             ):
                 continue
+            if _is_plain_int(adim):
+                # An `int` axis binds nothing: a later argument may bind
+                # the name (`combine(x: F64[M, int], y: F64[L])`).
+                continue
             try:
                 form_f = _form_of(tvar)
                 if form_f is None and tvar.id not in own_ids:

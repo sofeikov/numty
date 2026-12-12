@@ -252,11 +252,24 @@ def _walk_nodes(root: object) -> Iterator[object]:
         if not isinstance(item, (Expression, _Statement, _Block)):
             continue
         yield item
-        for attr in getattr(type(item), "__mypyc_attrs__", ()):
+        for attr in _node_attrs(item):
             if attr not in _SKIPPED_ATTRS:
                 value = getattr(item, attr, None)
                 if isinstance(value, (list, tuple, Expression, _Statement, _Block)):
                     stack.append(value)
+
+
+def _node_attrs(item: object) -> tuple[str, ...]:
+    """A node's attribute names: mypyc lists them; an interpreted mypy has `__slots__` and `__dict__`."""
+    listed = getattr(type(item), "__mypyc_attrs__", None)
+    if listed:
+        return tuple(listed)
+    names: list[str] = []
+    for klass in type(item).__mro__:
+        slots = klass.__dict__.get("__slots__", ())
+        names.extend((slots,) if isinstance(slots, str) else slots)
+    names.extend(getattr(item, "__dict__", {}))
+    return tuple(dict.fromkeys(names))
 
 
 def _single_rvalue(func_node: object | None, varname: str) -> Expression | None:

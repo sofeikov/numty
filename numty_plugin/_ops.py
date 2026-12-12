@@ -10,6 +10,7 @@ from mypy.nodes import Expression, ListExpr, StarExpr, TupleExpr
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
+from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _DTYPE_INFO
 from ._rules import Dim, Known, Refused, Run, Unknown, _sr
@@ -1760,6 +1761,12 @@ def _atleast_lift(ctx: FunctionContext, tp: Type, rank: int) -> Type:
     return _ndarray_type(ctx, out, dtype)
 
 
+def _is_array_member(member: Type) -> bool:
+    """Whether a union member is an array (not a number)."""
+    proper = get_proper_type(member)
+    return isinstance(proper, Instance) and _is_array_class(proper.type.fullname)
+
+
 def atleast_function_hook(ctx: FunctionContext, rank: int) -> Type:
     """np.atleast_1d/2d/3d of one array operand.
 
@@ -1770,7 +1777,8 @@ def atleast_function_hook(ctx: FunctionContext, rank: int) -> Type:
     answer: the declared union refuses the lifted members, and mypy
     types a local from its first binding.
 
-    A union of arrays keeps the stubs' answer (issue 354). A test on
+    A union of arrays keeps the stubs' answer (issue 354), also with a
+    scalar member next to two or more array members. A test on
     `.ndim` narrows a union now, but code that lifts one (`num =
     np.atleast_2d(b)` with `b: F64[N] | F64[R, N]`) relies on tests
     numty does not read: the lifted union assigned before the test, an
@@ -1785,8 +1793,13 @@ def atleast_function_hook(ctx: FunctionContext, rank: int) -> Type:
     tp = pairs[0][0]
     if _union_members(tp) is not None:
         return ctx.default_return_type
-    if _scalar_union_members(tp) is not None:
+    members = _scalar_union_members(tp)
+    if members is not None:
         if _value_of_rebound_name(ctx, ctx.context) or _value_of_rebound_target(ctx, ctx.context):
+            return ctx.default_return_type
+        if sum(1 for member in members if _is_array_member(member)) > 1:
+            # Two array members with a scalar (`F64[N, K] | F64[N] |
+            # float`, scipy's ltisys) are issue 354's union of arrays.
             return ctx.default_return_type
         dist = _distribute_solve([tp], lambda member: _atleast_lift(ctx, member, rank))
         if dist is not None:

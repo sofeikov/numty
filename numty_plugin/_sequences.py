@@ -484,10 +484,12 @@ def _list_uses(func_node: object, var: Var) -> tuple[list[int | None], list[Stat
     """How a list local is used: the indexes written (None for a runtime one) and the `v.append(...)` statements.
 
     None for any other use that may change its length or let other code
-    change it (another method, `del`, `+=`, a slice write, an alias).
-    Reading an item, iterating over it and passing it to a call keep it.
+    change it (another method, `del`, `+=`, a slice write, an alias, a
+    rebinding). Reading an item, iterating over it and passing it to a
+    call keep it. An item written anywhere a target can be (`v[i] = `,
+    `v[i] += `, `a, v[i] = `, `for v[i] in`, `with ... as v[i]`, a
+    comprehension's target) is a write.
     """
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ExpressionStmt as _ExpressionStmt
     from mypy.nodes import ForStmt as _ForStmt
     from mypy.nodes import GeneratorExpr as _GeneratorExpr
@@ -501,18 +503,20 @@ def _list_uses(func_node: object, var: Var) -> tuple[list[int | None], list[Stat
     written: list[int | None] = []
     appends: list[Statement] = []
     for node in _walk_nodes(getattr(func_node, "body", None)):
+        for target, binding in _store_targets(node):
+            if ours(target):
+                if not binding:
+                    return None
+                # The one binding (`_single_rvalue` checked it).
+                fine += 1
+            elif isinstance(target, _IndexExpr) and ours(target.base):
+                if binding is None or isinstance(target.index, _SliceExpr):
+                    return None
+                written.append(_fold_int(target.index))
         if ours(node):
             seen += 1
-        elif isinstance(node, _AssignmentStmt):
-            for lv in node.lvalues:
-                if ours(lv):
-                    # The one binding (`_single_rvalue` checked it).
-                    fine += 1
-                elif isinstance(lv, _IndexExpr) and ours(lv.base):
-                    if isinstance(lv.index, _SliceExpr):
-                        return None
-                    written.append(_fold_int(lv.index))
         elif isinstance(node, _IndexExpr) and ours(node.base):
+            # A read, or a write `_store_targets` took above.
             fine += 1
         elif isinstance(node, CallExpr):
             fine += sum(1 for arg in node.args if ours(arg))
@@ -526,11 +530,51 @@ def _list_uses(func_node: object, var: Var) -> tuple[list[int | None], list[Stat
             and isinstance(node.expr.callee, MemberExpr)
             and node.expr.callee.name == "append"
             and ours(node.expr.callee.expr)
-            and len(node.expr.args) == 1
+            and node.expr.arg_kinds == [ARG_POS]
         ):
             fine += 1
             appends.append(node)
     return (written, appends) if seen == fine else None
+
+
+def _store_targets(node: object) -> list[tuple[Expression, bool | None]]:
+    """The targets a node stores to, unpacked: True for a plain `=`, False for any other store, None for `del`."""
+    from mypy.nodes import AssignmentStmt as _AssignmentStmt
+    from mypy.nodes import DelStmt as _DelStmt
+    from mypy.nodes import DictionaryComprehension as _DictionaryComprehension
+    from mypy.nodes import ForStmt as _ForStmt
+    from mypy.nodes import GeneratorExpr as _GeneratorExpr
+    from mypy.nodes import OperatorAssignmentStmt as _OperatorAssignmentStmt
+    from mypy.nodes import TupleExpr as _TupleExpr
+    from mypy.nodes import WithStmt as _WithStmt
+
+    found: list[tuple[Expression, bool | None]] = []
+
+    def add(target: Expression | None, binding: bool | None) -> None:
+        if isinstance(target, (_TupleExpr, ListExpr)):
+            for item in target.items:
+                add(item, binding)
+        elif isinstance(target, StarExpr):
+            add(target.expr, binding)
+        elif target is not None:
+            found.append((target, binding))
+
+    if isinstance(node, _AssignmentStmt):
+        for lvalue in node.lvalues:
+            add(lvalue, True)
+    elif isinstance(node, _OperatorAssignmentStmt):
+        add(node.lvalue, False)
+    elif isinstance(node, _DelStmt):
+        add(node.expr, None)
+    elif isinstance(node, _ForStmt):
+        add(node.index, False)
+    elif isinstance(node, _WithStmt):
+        for target in node.target:
+            add(target, False)
+    elif isinstance(node, (_GeneratorExpr, _DictionaryComprehension)):
+        for index in node.indices:
+            add(index, False)
+    return found
 
 
 def _known_length(length: int | Type | None) -> int | Type | None:

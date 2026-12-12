@@ -12806,3 +12806,41 @@ def test_kept_sizes_and_lengths_catch() -> None:
             "annotate the items or ignore  [numty-bail]"
         ],
     }, result.stdout
+
+
+def test_list_writes_and_int_axes_ok() -> None:
+    # PR 583 review: `del`, `+=`, unpacked and loop-target writes of a
+    # list local; tuple and array sums; an `int` axis binds nothing;
+    # atleast of a union with two array members keeps the stubs' answer.
+    result = run_mypy(FIXTURES / "list_writes_and_int_axes.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        20: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        23: f'"{_ND}[tuple[int, M], {_F64}]"',
+        26: f'"{_ND}[tuple[int, int], {_F64}]"',
+        29: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        33: f'"{_ND}[tuple[int, M], {_F64}]"',
+        39: f'"{_ND}[tuple[?U@39, K, K], {_F64}]"',
+        44: f'"{_ND}[tuple[?U@44, K, K], {_F64}]"',
+        63: f'"{_ND}[tuple[M+1, L+1], {_F64}]"',
+        64: f'"{_ND}[tuple[M-P, int], {_F64}]"',
+        68: f'"{_ND}[tuple[Any, ...], numpy.dtype[Any]]"',
+        69: (
+            f'"{_ND}[tuple[Literal[1], Literal[3]], {_F64}] | '
+            f'{_ND}[tuple[Literal[1], Literal[1]], numpy.dtype[Any]]"'
+        ),
+    }, result.stdout
+
+
+def test_list_writes_and_int_axes_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_list_writes_and_int_axes.py")
+    assert _messages_by_line(result) == {
+        17: [
+            "call-site shape conflict for '*Ts': (C, ?) (argument 'x') vs (N,) (argument 'y'): "
+            "runs of different lengths  [numty-callsite]"
+        ],
+        18: [
+            "call-site binding of '*Ts' (argument 'x', axis 0, and argument 'y', axis 0): "
+            "C and M are different names  [numty-names]"
+        ],
+    }, result.stdout

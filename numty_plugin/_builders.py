@@ -1391,10 +1391,9 @@ def _is_dynamic_sequence(tp: Type, expr: Expression | None) -> bool:
     """
     if isinstance(expr, (GeneratorExpr, ListComprehension)):
         return True
-    if _list_sum_sides(expr) is not None:
-        # `[...] + [...]` of two lists built at runtime (issue 581).
-        return True
-    if not isinstance(expr, (NameExpr, MemberExpr)):
+    # A list-typed name or attribute, or `[...] + [...]` of two lists
+    # built at runtime (issue 581); a tuple or an array sum is no list.
+    if not isinstance(expr, (NameExpr, MemberExpr)) and _list_sum_sides(expr) is None:
         return False
     proper = get_proper_type(tp)
     return (

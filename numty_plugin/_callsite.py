@@ -295,7 +295,9 @@ def _report_run_bindings(
     for i, (formal, kind) in enumerate(zip(sig.arg_types, sig.arg_kinds)):
         if kind not in (ARG_POS, ARG_OPT, ARG_NAMED, ARG_NAMED_OPT) or len(ctx.args[i]) != 1:
             continue
-        actual = _parts_or_unpack(_actual_type(ctx, ctx.args[i][0], overrides))
+        actual_tp = _actual_type(ctx, ctx.args[i][0], overrides)
+        # An `int` axis (`F64[C, int]`) still has a place in the run.
+        actual = _parts_or_unpack(actual_tp) or _known_rank_parts(actual_tp)
         found = _run_of(formal, list(actual[0])) if actual is not None else None
         if found is None or found[0].id not in own:
             continue
