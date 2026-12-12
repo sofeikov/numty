@@ -33,6 +33,7 @@ FIXTURES = ROOT / "tests" / "mlx_fixtures"
 # The arrays every expression may name.
 PRELUDE = """\
 import mlx.core as mx
+import mlx.nn as nn
 
 a = mx.zeros((4, 3))
 b = mx.ones((3, 5))
@@ -46,6 +47,7 @@ u = mx.zeros((4, 3), dtype=mx.uint8)
 m = a > 0
 i = mx.arange(6)
 z = mx.zeros(())
+lin = nn.Linear(3, 5)
 """
 
 EXPRESSIONS = [
@@ -78,9 +80,12 @@ EXPRESSIONS = [
     "mx.where(m, a, 0.0)", "mx.clip(a, 0, 1)", "mx.round(a)", "mx.isclose(a, a)", "a.astype(mx.int32)",
     "k.astype(mx.float16)", "mx.tril(a)", "mx.diagonal(mx.zeros((3, 3)))", "mx.take(a, mx.array([0, 2]), axis=0)",
     "mx.outer(v, v)", "mx.inner(a, v)", "mx.tensordot(a, b, 1)",
+    # mlx.nn: activations keep the shape, a Linear layer replaces the last axis.
+    "nn.relu(a)", "nn.gelu(c)", "nn.softmax(a)", "nn.silu(h)", "nn.ReLU()(a)", "nn.GELU()(c)", "nn.Softmax()(a)",
+    "lin(a)", "lin(c)", "lin(v)", "lin.weight", "lin.bias",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
-"a + mx.ones((5,))", "c @ a",
+"a + mx.ones((5,))", "c @ a", "lin(b)",
 ]
 
 _NBIT = r"numpy\._typing\._nbit_base\._(\d+)Bit"

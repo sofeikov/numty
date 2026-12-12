@@ -303,6 +303,18 @@ def _product_guard(op: str, hook: Callable[..., Type]) -> Callable[..., Type]:
 
 MLX_LINEAR_FULLNAME = MLX_MODULE + ".Linear"
 _MLX_NN_LINEAR = "mlx.nn.layers.linear.Linear"
+_MLX_ACTIVATIONS = "mlx.nn.layers.activations."
+# `nn.relu(x)` and the rest: a float array comes back with its shape and dtype.
+MLX_NN_FUNCTIONS = frozenset({
+    "sigmoid", "relu", "relu2", "relu6", "leaky_relu", "log_softmax", "elu", "softmax", "softplus", "softsign",
+    "softshrink", "celu", "silu", "log_sigmoid", "gelu", "gelu_approx", "gelu_fast_approx", "selu", "mish",
+    "hardswish", "hard_tanh", "hard_shrink", "tanh",
+})
+# The layers `nn.ReLU()` and the rest, whose call is the function's.
+MLX_NN_ACTIVATIONS = frozenset({
+    "Sigmoid", "ReLU", "ReLU2", "ReLU6", "LeakyReLU", "LogSoftmax", "ELU", "Softmax", "Softplus", "Softsign",
+    "Softshrink", "CELU", "SiLU", "LogSigmoid", "GELU", "SELU", "Mish", "Hardswish", "HardTanh", "HardShrink", "Tanh",
+})
 
 
 def _mlx_layer(api: Any, name: str, args: list[Type]) -> Instance | None:
@@ -343,6 +355,23 @@ def linear_call_hook(ctx: MethodContext) -> Type:
         shape = TupleType(items, fallback=fallback)
         made = _carrier(ctx.api, shape, dtype, MLX)
     return erase_hook(ctx) if made is None else made
+
+
+def linear_param_hook(name: str) -> Callable[[AttributeContext], Type]:
+    """`layer.weight` is `(output_dims, input_dims)` float32, `layer.bias` `(output_dims,)`."""
+
+    def hook(ctx: AttributeContext) -> Type:
+        args = _carrier_args(ctx.type, MLX_LINEAR_FULLNAME, 2)
+        dtype = _construct_dtype(ctx, "numpy.float32")
+        if args is None or dtype is None:
+            return widen_hook(ctx)
+        in_tp, out_tp = args
+        dims = [_axis_of(out_tp), _axis_of(in_tp)] if name == "weight" else [_axis_of(out_tp)]
+        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+        made = _carrier(ctx.api, TupleType([_dim_to_type(ctx, d) for d in dims], fallback=fallback), dtype, MLX)
+        return widen_hook(ctx) if made is None else made
+
+    return hook
 
 
 class MlxRouter:
@@ -402,12 +431,17 @@ class MlxRouter:
         """The hook of an MLX function: a solver's, else the stubs' type made to fit a head."""
         if fullname == _MLX_NN_LINEAR:
             return linear_init_hook
+        if fullname.startswith(_MLX_ACTIVATIONS) and fullname[len(_MLX_ACTIVATIONS):] in MLX_NN_FUNCTIONS:
+            return mlx_hook(activation_hook)
         return self._solver(fullname) or widen_hook
 
     def method(self, fullname: str) -> Callable[..., Type] | None:
         """The hook of a method of an MLX array, or of a layer's call."""
         if fullname == MLX_LINEAR_FULLNAME + ".__call__":
             return linear_call_hook
+        if fullname.startswith(_MLX_ACTIVATIONS) and fullname.endswith(".__call__"):
+            layer = fullname[len(_MLX_ACTIVATIONS):-len(".__call__")]
+            return mlx_hook(activation_hook) if layer in MLX_NN_ACTIVATIONS else None
         if fullname.startswith(MLX_MODULE + ".") and not fullname.startswith(MLX_CARRIER_METHOD):
             return None
         for prefix in (MLX_CARRIER_METHOD, MLX_METHOD):
@@ -427,7 +461,9 @@ class MlxRouter:
         return erase_hook
 
     def attribute(self, fullname: str) -> Callable[..., Type] | None:
-        """The hook of an attribute `mlx.core.array` declares."""
+        """The hook of an attribute `mlx.core.array` or a layer declares."""
+        if fullname in (_MLX_NN_LINEAR + ".weight", _MLX_NN_LINEAR + ".bias"):
+            return linear_param_hook(fullname.rpartition(".")[2])
         if not fullname.startswith(MLX_METHOD):
             return widen_hook
         twin = MLX_ATTRIBUTES.get(fullname[len(MLX_METHOD):])
