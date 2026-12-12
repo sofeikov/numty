@@ -42,8 +42,9 @@ from typing import TYPE_CHECKING, NamedTuple
 from mypy.expandtype import expand_type_by_instance
 from mypy.maptype import map_instance_to_supertype
 from mypy.nodes import (
-    AssertStmt, Block, ClassDef, ComparisonExpr, Decorator, Expression, ExpressionStmt, FuncDef, IfStmt, IndexExpr,
-    IntExpr, MemberExpr, NameExpr, OpExpr, OverloadedFuncDef, ReturnStmt, StrExpr, UnaryExpr, Var,
+    ARG_POS, AssertStmt, AssignmentStmt, Block, CallExpr, ClassDef, ComparisonExpr, Decorator, Expression,
+    ExpressionStmt, FuncDef, IfStmt, IndexExpr, IntExpr, MemberExpr, NameExpr, OpExpr, OverloadedFuncDef,
+    ReturnStmt, StrExpr, UnaryExpr, Var,
 )
 from mypy.typevars import fill_typevars
 from mypy.types import Instance, TupleType, TypeVarType, get_proper_type
@@ -53,6 +54,7 @@ from shaperules import forms as _sf
 
 from ._errors import _swallowed
 from ._forms import _is_unknown_fullname
+from ._library import is_array_class as _is_array_class
 from ._unknowns import _module_ast
 
 if TYPE_CHECKING:
@@ -304,6 +306,24 @@ def _mypy_chain(expr: Expression) -> _Chain | None:
     if isinstance(expr, IndexExpr) and _int_literal(expr.index) is not None:
         head = _mypy_chain(expr.base)
         return None if head is None else (*head, "[]")
+    arg = _len_arg(expr)
+    if arg is not None:
+        # `len(z)` is what `z.shape[0]` is (issue 580).
+        head = _mypy_chain(arg)
+        return None if head is None else (*head, "len()")
+    return None
+
+
+def _len_arg(expr: Expression) -> Expression | None:
+    """`z` of a call `len(z)`, else None."""
+    if (
+        isinstance(expr, CallExpr)
+        and isinstance(expr.callee, NameExpr)
+        and expr.callee.fullname == "builtins.len"
+        and len(expr.args) == 1
+        and expr.arg_kinds == [ARG_POS]
+    ):
+        return expr.args[0]
     return None
 
 
@@ -367,8 +387,12 @@ def _mypy_test(body: Block, stmt: ast.If | ast.Assert) -> Expression | None:
     return None
 
 
-def _site_equalities(ctx: _Ctx) -> list[tuple[Expression, int]]:
-    """The equalities `E == c` that certainly hold at the site of `ctx`, with mypy's node for `E`."""
+def _site_equalities(ctx: _Ctx) -> list[tuple[Expression, int, list[Expression]]]:
+    """The equalities `E == c` that certainly hold at the site of `ctx`, with mypy's node for `E`.
+
+    With each, the values a local `E` is bound to when each binding of
+    it is a plain `E = <value>` (see `_plain_bindings`), else no values.
+    """
     site = _site(ctx)
     if site is None or not site.tests or site.scope is None:
         return []
@@ -378,7 +402,7 @@ def _site_equalities(ctx: _Ctx) -> list[tuple[Expression, int]]:
     if not isinstance(body, Block):
         return []
     at = (ctx.context.line, ctx.context.column)
-    out: list[tuple[Expression, int]] = []
+    out: list[tuple[Expression, int, list[Expression]]] = []
     for test in site.tests:
         cond = _mypy_test(body, test.stmt)
         if cond is None:
@@ -386,8 +410,38 @@ def _site_equalities(ctx: _Ctx) -> list[tuple[Expression, int]]:
         for expr, value in _equalities(cond, test.holds):
             chain = _mypy_chain(expr)
             if chain is not None and not _rebound(chain, _start(test.stmt), at, site.scope):
-                out.append((expr, value))
+                values = _plain_bindings(body, chain, site.scope) if len(chain) == 1 else []
+                out.append((expr, value, values))
     return out
+
+
+def _plain_bindings(body: Block, chain: _Chain, scope: _Scope) -> list[Expression]:
+    """The values a local is bound to, when every binding of it is a plain `name = <value>`; else none.
+
+    `if flag: length = len(z)` and `else: length = z.shape[0]`: mypy
+    types `length` as `int` (a name bound twice may be rebound to any
+    int), but each value it can hold at a test is one of these (issue
+    580). A parameter, an augmented assignment, a loop or `with`
+    target, a tuple target, a walrus and any other store make it none.
+    """
+    name = chain[0]
+    if name in scope.params:
+        return []
+    count = sum(1 for stored, _ in scope.stores if stored == chain)
+    values: list[Expression] = []
+    todo: list[Block] = [body]
+    while todo:
+        for node in todo.pop().body:
+            if (
+                isinstance(node, AssignmentStmt)
+                and len(node.lvalues) == 1
+                and isinstance(node.lvalues[0], NameExpr)
+                and node.lvalues[0].name == name
+            ):
+                values.append(node.rvalue)
+            if not isinstance(node, _MYPY_SCOPES):
+                todo.extend(_blocks_of(node))
+    return values if values and len(values) == count else []
 
 
 def _property_return(owner: Instance, name: str) -> tuple[FuncDef, Expression] | None:
@@ -447,6 +501,11 @@ def _size_type(lookup: Callable[[Expression], Type | None], expr: Expression) ->
     proper = get_proper_type(tp) if tp is not None else None
     if isinstance(proper, TypeVarType):
         return proper
+    arg = _len_arg(expr)
+    if arg is not None:
+        # `len(z)` bound to a name that is bound again is typed `int`
+        # (`_sequences.len_function_hook`): its size is `z`'s first axis.
+        return _first_axis(lookup(arg))
     if not isinstance(expr, MemberExpr):
         return None
     owner_tp = lookup(expr.expr)
@@ -469,6 +528,29 @@ def _size_type(lookup: Callable[[Expression], Type | None], expr: Expression) ->
     return found if isinstance(found, TypeVarType) else None
 
 
+def _first_axis(tp: Type | None) -> TypeVarType | None:
+    """The named size of the first axis of an array type, else None."""
+    proper = get_proper_type(tp) if tp is not None else None
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
+        return None
+    shape = get_proper_type(proper.args[0])
+    if not isinstance(shape, TupleType) or not shape.items:
+        return None
+    first = get_proper_type(shape.items[0])
+    return first if isinstance(first, TypeVarType) else None
+
+
+def _same_size(lookup: Callable[[Expression], Type | None], values: list[Expression]) -> TypeVarType | None:
+    """The one named size every value is, else None."""
+    found: TypeVarType | None = None
+    for value in values:
+        size = _size_type(lookup, value)
+        if size is None or (found is not None and (size.id != found.id or size.fullname != found.fullname)):
+            return None
+        found = size
+    return found
+
+
 def _sizes_at_one(ctx: _Ctx | None) -> frozenset[str]:
     """Fullnames of the named sizes a test fixes at 1 where `ctx` is (issue 404).
 
@@ -487,10 +569,12 @@ def _sizes_at_one(ctx: _Ctx | None) -> frozenset[str]:
             return frozenset()
         from numty_plugin import _resolve_dim
         names: set[str] = set()
-        for expr, value in equalities:
+        for expr, value, values in equalities:
             if value != 1:
                 continue
             proper = _size_type(lookup, expr)
+            if proper is None and values:
+                proper = _same_size(lookup, values)
             if proper is None or _is_unknown_fullname(proper.fullname):
                 continue
             form = _resolve_dim(proper)

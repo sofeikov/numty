@@ -793,7 +793,7 @@ def _name_born_sizes(
             return tp
         try:
             items = [
-                _name_born_array(ctx, item, index, len(proper.items)) for index, item in enumerate(proper.items)
+                _name_born_item(ctx, item, index, len(proper.items)) for index, item in enumerate(proper.items)
             ]
             if all(new is old for new, old in zip(items, proper.items)):
                 return tp
@@ -802,6 +802,27 @@ def _name_born_sizes(
             _swallowed(ctx, "_name_born_sizes")
             return tp
     return _name_born_array(ctx, tp, None, 0)
+
+
+def _name_born_item(
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    tp: Type,
+    item: int,
+    length: int,
+) -> Type:
+    """`_name_born_array` for the item `item` of a tuple, each array member of a union item included.
+
+    `pick(x)` returning `tuple[F64[N], np.float64 | F64[K]]` forwarded
+    as the same tuple: the union's `F64[?K]` takes `K` as it does when
+    the union is returned alone (issue 580).
+    """
+    proper = get_proper_type(tp)
+    if not isinstance(proper, UnionType):
+        return _name_born_array(ctx, tp, item, length)
+    members = [_name_born_array(ctx, member, item, length) for member in proper.items]
+    if all(new is old for new, old in zip(members, proper.items)):
+        return tp
+    return UnionType.make_union(members, proper.line, proper.column)
 
 
 def _at_site(line: int, col: int) -> Callable[[ast.AST], bool]:

@@ -192,6 +192,31 @@ def _current_scope_vars(
     return found
 
 
+def _enclosing_scope_vars(ctx: object) -> dict[str, TypeVarType]:
+    """TypeVars the functions being checked bind, by fullname: the innermost function's win.
+
+    The variables of each function on the checker's scope stack (its
+    signature's) and of each class there, so a size that cancels back
+    to a bare name (`(N+1)-1`) is this function's `N` (issue 580).
+    """
+    found: dict[str, TypeVarType] = {}
+    try:
+        scope = getattr(getattr(ctx, "api", None), "scope", None)
+        for item in reversed(getattr(scope, "stack", None) or []):
+            tp = get_proper_type(getattr(item, "type", None))
+            if isinstance(tp, CallableType):
+                for tv in tp.variables:
+                    if isinstance(tv, TypeVarType):
+                        found.setdefault(tv.fullname, tv)
+            defn = getattr(item, "defn", None)
+            for tv in getattr(defn, "type_vars", None) or []:
+                if isinstance(tv, TypeVarType):
+                    found.setdefault(tv.fullname, tv)
+    except Exception:
+        _swallowed(ctx, "_enclosing_scope_vars")
+    return found
+
+
 def _short_var(fullname: str) -> str:
     """Display name for a var: ?U name when unknown, else the short name."""
     return _unknown_names.get(fullname) or fullname.rsplit(".", 1)[-1]
@@ -316,6 +341,15 @@ def _materialize_dim(
             current = _current_scope_vars(ctx)
             if want in current:
                 return current[want]
+            # 1a) A name the function being checked (or one around it,
+            # or its class) binds in its signature: that object, never
+            # another function's (issue 580). `len(x) + 1` and `k + 1`
+            # are ints, so the formula they make records no constituent
+            # of this function, and the registries below would hand
+            # back whichever function named the same TypeVar first.
+            enclosing = _enclosing_scope_vars(ctx)
+            if want in enclosing:
+                return enclosing[want]
             # 1b) Transitive (issue #43): the current call's args hold an
             # expr (e.g. repeat's N*2 feeding reshape's -1), not the bare
             # var. That expr's constituents were just recorded by the
