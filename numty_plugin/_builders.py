@@ -54,7 +54,7 @@ from ._types import (
     _enum_member_count,
 )
 from ._sequences import (
-    _list_length, _list_of_shape, _list_sum_sides, _union_item_parts,
+    _builder_seq_shape, _list_length, _list_of_shape, _list_sum_sides, _union_item_parts,
 )
 from ._reshape import (
     _construct_dtype, _is_mixed_shape, _is_numpy_scalar, _is_plain_int, _literal_positions, _ndarrays_in,
@@ -119,6 +119,10 @@ def _builder_shape(
     listed = _list_of_shape(ctx, expr)
     if listed is not None:
         return listed
+    if not (isinstance(expr, TupleExpr) and not any(isinstance(i, StarExpr) for i in expr.items)):
+        seq = _builder_seq_shape(ctx, tp, expr)
+        if seq is not None:
+            return seq
     if expr is not None and not isinstance(expr, (TupleExpr, ListExpr, StarExpr)):
         if (isinstance(expr, (OpExpr, NameExpr)) or _is_extreme_call(expr)) and _fold_int(expr) is None:
             try:

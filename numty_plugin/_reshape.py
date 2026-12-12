@@ -25,7 +25,7 @@ from ._dtypes import (
 from shaperules import Facts as _Facts, dims as _sd, forms as _sf
 from shaperules.forms import PolyForm
 
-from ._forms import _form_has_unknown
+from ._forms import _extreme_positive, _form_has_unknown
 from ._rules import (
     AnyDim, Dim, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
     _normalized_axis, _rule_dims, _sr,
@@ -599,7 +599,8 @@ def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type
     # no non-empty assignment can ever satisfy total_old == total_new.
     facts = _Facts()
     for name in set(_sd.names(operand)) | set(_sd.names(tuple(asked))):
-        facts = facts.at_least(name, 1)
+        if _extreme_positive(name):
+            facts = facts.at_least(_sf.atom(name), 1)
     return isinstance(_sr.reshape(operand, asked, facts=facts), Refused)
 
 

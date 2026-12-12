@@ -11,7 +11,6 @@ N = TypeVar("N", bound=int)
 W = TypeVar("W", bound=int)
 k_ar = TypeVar("k_ar", bound=int)
 neqs = TypeVar("neqs", bound=int)
-n_eig = TypeVar("n_eig", bound=int)
 n_vec = TypeVar("n_vec", bound=int)
 nvar = TypeVar("nvar", bound=int)
 
@@ -46,12 +45,12 @@ def sigma(s: float | F64[N] | F64[N, N], n: N) -> F64[N] | None:
 
 def convolve(x: F64["c n"], weights: F64[W]) -> F64["c n"]:
     n_w = weights.shape[0]
-    padded: F64["c n_padded"] = np.pad(x, ((0, 0), (n_w // 2, n_w - 1 - n_w // 2)))
+    padded: F64["c", "n+W-1"] = np.pad(x, ((0, 0), (n_w // 2, n_w - 1 - n_w // 2)))
     windows = sliding_window_view(padded, n_w, axis=1)
     return windows @ weights[::-1]
 
 
-def svd_eig(x: F64["nobs", nvar], full: bool) -> tuple[F64[n_eig], F64[nvar, n_vec]]:
+def svd_eig(x: F64["nobs", nvar], full: bool) -> tuple[F64["min(nobs,nvar)"], F64[nvar, n_vec]]:
     u, s, v = np.linalg.svd(x, full_matrices=full)
     return s**2.0, v.T
 

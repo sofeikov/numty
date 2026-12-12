@@ -29,8 +29,8 @@ from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
-    "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_as_name", "_eval_form", "_extreme", "_extreme_of", "_form_has_clash",
-    "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_provably_ne",
+    "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_as_name", "_eval_form", "_extreme", "_extreme_of", "_extreme_positive",
+    "_form_has_clash", "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_provably_ne",
     "_is_extreme_fullname", "_is_own_size_fullname", "_is_site_unknown_fullname", "_is_unknown_fullname",
     "_linear_coeffs", "_linear_in", "_names", "_never_size", "_scaled_name", "_substitute",
 ]
@@ -69,6 +69,28 @@ def _extreme_of(name: str) -> tuple[str, tuple[PolyForm, ...]] | None:
         found = None
     _extremes[name] = found
     return found
+
+
+def _extreme_positive(name: str) -> bool:
+    """Whether `name` is at least 1 when every real name in it is at least 1.
+
+    A regular name is assumed >= 1 when excluding empty arrays in reshape.
+    A `max`/`min` atom is shifted by +1 for each name inside it and checked
+    via `lower_bound`: `max(M, N)` and `min(M, N)` are >= 1, while
+    `min(M // 2, N)` can still be 0 when M = 1.
+    """
+    inner = _extreme_of(name)
+    if inner is None:
+        return True
+    kind, args = inner
+    lbs = []
+    for arg in args:
+        shift_map = {n: _sf.add(_sf.atom(n), _sf.const(1)) for n in _names(arg)}
+        shifted = _substitute(arg, shift_map) if shift_map else arg
+        lbs.append(_sf.lower_bound(shifted))
+    if kind == "max":
+        return any(lb is not None and lb >= 1 for lb in lbs)
+    return all(lb is not None and lb >= 1 for lb in lbs)
 
 
 def _as_name(form: PolyForm) -> str | None:

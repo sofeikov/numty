@@ -33,8 +33,8 @@ def factors(a: F64[M, N], sq: F64[D, D], st: F64[3, M, N]) -> None:
     reveal_type(np.linalg.svd(a).S)  # the NamedTuple fields stay readable
 
 
-def wide(a: F64[M, N]) -> None:
-    # (M, ?K) @ (M, N) runs when M <= N (then ?K is M): not provably
+def wide(a: F64[M, int]) -> None:
+    # (M, ?K) @ (M, int) runs when M <= int (then ?K is M): not provably
     # wrong, so it is not reported, and the rank stays.
     q, _ = np.linalg.qr(a)
     reveal_type(q @ a)
@@ -51,7 +51,7 @@ def declared(a: F64[M, N], n: int) -> F64[M, N]:
     return (Q @ Uhat) * s @ Vt
 
 
-def scaled(X: F64[M, N], reg: float) -> tuple[F64[R], F64[N, R]]:
+def scaled(X: F64[M, N], reg: float) -> tuple[F64["min(M,N)"], F64[N, "min(M,N)"]]:
     _, S, Vt = np.linalg.svd(X, full_matrices=False)
     scaling = (S**2) / X.shape[0]
     scaling = ((1 - reg) * scaling) + reg

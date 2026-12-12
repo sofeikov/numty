@@ -59,7 +59,7 @@ from mypy.nodes import (
     TupleExpr, UnaryExpr,
 )
 from mypy.types import (
-    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnpackType, get_proper_type,
+    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
 from ._linalg import (
     _dtype_base, _kind_of, _scalar_of_dtype, _string_value,
@@ -1501,15 +1501,20 @@ def _check_write(
         if _scalar_key(value_type) is not None:
             return ctx.default_return_type
         if _is_scalar_target(ctx, lhs_type, index_pair):
-            value_parts = _ndarray_parts(value_type) or _movable_parts(value_type)
-            if value_parts is None or not value_parts[0]:
-                return ctx.default_return_type
-            ctx.api.fail(
-                f"cannot assign value of shape {_dims_str(value_parts[0])} "
-                f"into scalar target (shape {_dims_str(lhs_dims)})",
-                ctx.context,
-                code=NUMTY_BROADCAST,
-            )
+            proper_val = get_proper_type(value_type)
+            members = list(proper_val.items) if isinstance(proper_val, UnionType) else [value_type]
+            for member in members:
+                if _scalar_key(member) is not None or isinstance(get_proper_type(member), AnyType):
+                    continue
+                value_parts = _ndarray_parts(member) or _movable_parts(member)
+                if value_parts is not None and value_parts[0]:
+                    ctx.api.fail(
+                        f"cannot assign value of shape {_dims_str(value_parts[0])} "
+                        f"into scalar target (shape {_dims_str(lhs_dims)})",
+                        ctx.context,
+                        code=NUMTY_BROADCAST,
+                    )
+                    break
         return ctx.default_return_type
     target_dims = target_parts[0]
     # Issue 354: each array member of a union value is checked, the first
@@ -1552,14 +1557,19 @@ def _value_fits(
 ) -> bool:
     """Whether a value of this shape fits a write target: False after the error."""
     if len(value_dims) > len(target_dims):
-        ctx.api.fail(
-            f"cannot assign value of shape {_dims_str(value_dims)} "
-            f"into target of shape {_dims_str(target_dims)}",
-            ctx.context,
-            code=NUMTY_BROADCAST,
-        )
-        return False
-    if _inplace_never_fits(list(target_dims), list(value_dims)):
+        extra = len(value_dims) - len(target_dims)
+        if not all(isinstance(d, int) and d == 1 for d in value_dims[:extra]):
+            ctx.api.fail(
+                f"cannot assign value of shape {_dims_str(value_dims)} "
+                f"into target of shape {_dims_str(target_dims)}",
+                ctx.context,
+                code=NUMTY_BROADCAST,
+            )
+            return False
+        checked = value_dims[extra:]
+    else:
+        checked = value_dims
+    if _inplace_never_fits(list(target_dims), list(checked)):
         # A named value size into a literal-1 target axis fits only when
         # the name is 1 (issue 361), as for `col += P`.
         ctx.api.fail(
@@ -1569,8 +1579,8 @@ def _value_fits(
             code=NUMTY_BROADCAST,
         )
         return False
-    offset = len(target_dims) - len(value_dims)
-    for t, v in zip(target_dims[offset:], value_dims):
+    offset = len(target_dims) - len(checked)
+    for t, v in zip(target_dims[offset:], checked):
         if _dim_eq(t, v) or _unchecked_axis(t) or _unchecked_axis(v):
             continue
         if isinstance(v, int) and v == 1:

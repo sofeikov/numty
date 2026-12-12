@@ -4431,8 +4431,8 @@ def test_svdvals_is_svd_without_uv() -> None:
     f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
     got = {line: re.sub(r"\?U@\d+[a-z]?", "?U", note) for line, note in reveals_by_line(result).items()}
     assert got == {
-        15: f'"{_ND}[tuple[?U], {_F64}]"',
-        16: f'"{_ND}[tuple[B, ?U], {f32}]"',
+        15: f'"{_ND}[tuple[min(K, N)], {_F64}]"',
+        16: f'"{_ND}[tuple[B, min(K, N)], {f32}]"',
         17: f'"{_ND}[tuple[N], {_F64}]"',
         18: f'"{_ND}[tuple[Literal[3]], {_F64}]"',
         19: f'"{_ND}[tuple[Literal[2]], {f32}]"',
@@ -7817,9 +7817,9 @@ def test_construct_shapes_ok_clean_and_runs() -> None:
         for line, note in reveals_by_line(result).items()
     }
     assert notes == {
-        41: f'"{f64.format("?U")}"',
-        42: f'"{f64.format("?U")}"',
-        43: f'"{f64.format("?U")}"',
+        41: f'"{f64.format("max(N, 3)")}"',
+        42: f'"{f64.format("max(N, 3)-min(N, 3)+1")}"',
+        43: f'"{f64.format("max(N, 3)-min(N, 3)+1")}"',
         44: f'"{f64.format("N+2")}"',
         49: f'"{f64.format("Literal[2], Literal[3], Literal[1]")}"',
         50: f'"{f64.format("Literal[2], Literal[3], Literal[2]")}"',
@@ -11410,27 +11410,27 @@ def test_svd_qr_symbolic() -> None:
     assert result.returncode == 0, result.stdout
     notes = reveals_by_line(result)
     svd = "numpy.linalg._linalg.SVDResult[Any, Any]"
-    assert notes[21] == f'"{_ND}[tuple[M, ?U@20], {_F64}]"', result.stdout
-    assert notes[22] == f'"{_ND}[tuple[?U@20, N], {_F64}]"', result.stdout
-    assert notes[24] == f'"{_ND}[tuple[M, ?U@23], {_F64}]"', result.stdout
-    assert notes[25] == f'"{_ND}[tuple[?U@23], {_F64}]"', result.stdout
-    assert notes[26] == f'"{_ND}[tuple[?U@23, N], {_F64}]"', result.stdout
+    assert notes[21] == f'"{_ND}[tuple[M, min(M, N)], {_F64}]"', result.stdout
+    assert notes[22] == f'"{_ND}[tuple[min(M, N), N], {_F64}]"', result.stdout
+    assert notes[24] == f'"{_ND}[tuple[M, min(M, N)], {_F64}]"', result.stdout
+    assert notes[25] == f'"{_ND}[tuple[min(M, N)], {_F64}]"', result.stdout
+    assert notes[26] == f'"{_ND}[tuple[min(M, N), N], {_F64}]"', result.stdout
     assert notes[27] == (
-        f'"tuple[{_ND}[tuple[M, M], {_F64}], {_ND}[tuple[?U@27], {_F64}], '
+        f'"tuple[{_ND}[tuple[M, M], {_F64}], {_ND}[tuple[min(M, N)], {_F64}], '
         f'{_ND}[tuple[N, N], {_F64}], fallback={svd}]"'
     ), result.stdout
-    assert notes[28] == f'"{_ND}[tuple[?U@28], {_F64}]"', result.stdout
+    assert notes[28] == f'"{_ND}[tuple[min(M, N)], {_F64}]"', result.stdout
     assert notes[29] == (
         f'"tuple[{_ND}[tuple[D, D], {_F64}], {_ND}[tuple[D], {_F64}], '
         f'{_ND}[tuple[D, D], {_F64}], fallback={svd}]"'
     ), result.stdout
     assert notes[30] == (
-        f'"tuple[{_ND}[tuple[Literal[3], M, ?U@30], {_F64}], {_ND}[tuple[Literal[3], ?U@30], {_F64}], '
-        f'{_ND}[tuple[Literal[3], ?U@30, N], {_F64}], fallback={svd}]"'
+        f'"tuple[{_ND}[tuple[Literal[3], M, min(M, N)], {_F64}], {_ND}[tuple[Literal[3], min(M, N)], {_F64}], '
+        f'{_ND}[tuple[Literal[3], min(M, N), N], {_F64}], fallback={svd}]"'
     ), result.stdout
-    assert notes[31] == f'"{_ND}[tuple[?U@20, N], {_F64}]"', result.stdout
+    assert notes[31] == f'"{_ND}[tuple[min(M, N), N], {_F64}]"', result.stdout
     assert notes[32] == f'"{_ND}[tuple[M, N], {_F64}]"', result.stdout
-    assert notes[40] == f'"{_ND}[tuple[M, N], {_F64}]"', result.stdout
+    assert notes[40] == f'"{_ND}[tuple[M, int], {_F64}]"', result.stdout
     names = run_mypy(FIXTURES / "svd_qr_symbolic_ok.py", flags=("--enable-error-code", "numty-names"))
     assert names.returncode == 0, names.stdout
     assert _run_fixture("svd_qr_symbolic_ok.py") == [
@@ -11446,8 +11446,8 @@ def test_svd_qr_symbolic_reduced_is_not_square() -> None:
     result = run_mypy(FIXTURES / "bad_svd_symbolic.py")
     errors = _errors_by_line(result)
     assert sorted(errors) == [13, 17], result.stdout
-    assert '(got "ndarray[tuple[?U@12, d], dtype[float64]]", expected "ndarray[tuple[d, d]' in errors[13][0]
-    assert '(got "ndarray[tuple[?U@17, d], dtype[float64]]", expected "ndarray[tuple[d, d]' in errors[17][0]
+    assert '(got "ndarray[tuple[min(d, n), d], dtype[float64]]", expected "ndarray[tuple[d, d]' in errors[13][0]
+    assert '(got "ndarray[tuple[min(d, n), d], dtype[float64]]", expected "ndarray[tuple[d, d]' in errors[17][0]
     assert all(errors[line][0].endswith("[return-value]") for line in errors), result.stdout
     assert _run_fixture("bad_svd_symbolic.py") == ["(2, 3) (2, 3) (3, 3)"]
 
@@ -11852,7 +11852,7 @@ def test_contraction_operands_ok() -> None:
         33: f'"{_ND}[tuple[M, N], {_F64}]"',
         35: f'"{_ND}[tuple[M, N], {_F64}]"',
         36: f'"{_ND}[tuple[M, N], {_F64}]"',
-        37: f'"{_ND}[tuple[?U@34], {_F64}]"',
+        37: f'"{_ND}[tuple[min(M, N)], {_F64}]"',
         # Every pair, as `a @ b` gives: two parameters vary apart.
         41: (
             f'"{_ND}[tuple[Literal[2], Literal[1]], {_F64}] | {_ND}[tuple[Literal[2], Literal[7]], {_F64}] | '
@@ -12245,8 +12245,8 @@ def test_symbolic_args_ok() -> None:
         # A product of two names is an unknown, as a local bound to one is `int`.
         28: f'"{_ND}[tuple[n, ?U@28], {_F64}]"',
         29: f'"{_ND}[tuple[Literal[6], Literal[4]], {_F64}]"',
-        31: f'"{_ND}[tuple[?U@30], {_F64}]"',
-        32: f'"{_ND}[tuple[?U@30c, n], {_F64}]"',
+        31: f'"{_ND}[tuple[min(c, n)], {_F64}]"',
+        32: f'"{_ND}[tuple[?U@30b, n], {_F64}]"',
         33: f'"{_ND}[tuple[c, n-1], {_F64}]"',
         34: f'"{_ND}[tuple[Literal[4], Literal[3]], {_F64}]"',
         35: f'"{_ND}[tuple[c, ?U@35], {_F64}]"',
@@ -12975,5 +12975,67 @@ def test_list_writes_and_int_axes_catch() -> None:
         18: [
             "call-site binding of '*Ts' (argument 'x', axis 0, and argument 'y', axis 0): "
             "C and M are different names  [numty-names]"
+        ],
+    }, result.stdout
+
+
+def test_issues_586_587_ok() -> None:
+    result = run_mypy(FIXTURES / "issues_586_587_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = f"{_ND}[tuple[{{}}], {_F64}]"
+    i_any = f"{_ND}[tuple[Literal[1], max(M, N)], numpy.dtype[numpy.signedinteger[{_NB}_32Bit | {_NB}_64Bit]]]"
+    assert reveals_by_line(result) == {
+        27: f'"{f64.format("Literal[1], max(M, N)-1")}"',
+        28: f'"{f64.format("Literal[1], max(M, N)-1")}"',
+        29: f'"{f64.format("Literal[1], max(M, N)-1")}"',
+        30: f'"{f64.format("Literal[1], max(M, N)-1")}"',
+        32: f'"{i_any}"',
+        34: f'"{f64.format("Literal[1], min(M, N)")}"',
+        43: f'"{f64.format("C, int")}"',
+        44: f'"{f64.format("C, int")}"',
+        45: f'"{f64.format("C, int")}"',
+        46: f'"{f64.format("C, Literal[4]")}"',
+        48: f'"{f64.format("C, int")}"',
+        52: f'"{f64.format("max(L, N)-min(L, N)+1")}"',
+        53: f'"{f64.format("max(L, N)")}"',
+        58: f'"{f64.format("M+N+1")}"',
+        59: f'"{f64.format("M")}"',
+        60: f'"{f64.format("max(M, N)")}"',
+        65: f'"{f64.format("K")} | {f64.format("?U@65")}"',
+        66: f'"{f64.format("Literal[3]")} | {f64.format("?U@66")}"',
+        77: f'"{_ND}[tuple[Literal[2]], numpy.dtype[Any]]"',
+        78: f'"{f64.format("Literal[2]")}"',
+        79: f'"{f64.format("Literal[1]")}"',
+    }, result.stdout
+    assert _run_fixture("issues_586_587_ok.py") == [
+        "(4, 3)",
+        "(3,)",
+        "(4,)",
+        "(3,) (4, 3) (4, 3)",
+        "int64 float64",
+    ]
+
+
+def test_issues_586_587_bad() -> None:
+    result = run_mypy(FIXTURES / "bad_issues_586_587.py")
+    assert _messages_by_line(result) == {
+        18: ["cannot assign value of shape (K, M) into target of shape (M,)  [numty-broadcast]"],
+        20: ["cannot assign value of shape (2, 3) into target of shape (3,)  [numty-broadcast]"],
+        21: ["cannot assign value of shape (1, 4) into target of shape (3,)  [numty-broadcast]"],
+        22: ["cannot assign value of shape (1,) into scalar target (shape (4, 3))  [numty-broadcast]"],
+        32: ["cannot assign value of shape (3,) into scalar target (shape (2, 3))  [numty-broadcast]"],
+        33: ["cannot assign value of shape (3,) into scalar target (shape (2, 3))  [numty-broadcast]"],
+        34: ["cannot assign value of shape (N,) into scalar target (shape (5, 2))  [numty-broadcast]"],
+        38: [
+            'Incompatible types in assignment (expression has type "ndarray[tuple[C, int], dtype[float64]]", '
+            'variable has type "ndarray[tuple[C], dtype[float64]]")  [assignment]'
+        ],
+        43: ["broadcast shapes disagree at trailing axis 0: 3 vs 2 (shapes (3,) vs (2,))  [numty-broadcast]"],
+        44: ["broadcast shapes disagree at trailing axis 0: 3 vs 2 (shapes (3,) vs (2,))  [numty-broadcast]"],
+        48: ["broadcast at trailing axis 0 (shapes (N,) vs (M,)): N and M are different names  [numty-names]"],
+        49: ["broadcast at trailing axis 0 (shapes (N,) vs (M,)): N and M are different names  [numty-names]"],
+        54: [
+            "assignment of shape (max(L+1, N)-min(L+1, N)+1,) into target of shape (-L+N+1,): "
+            "max(L+1, N)-min(L+1, N)+1 and -L+N+1 are different sizes  [numty-names]"
         ],
     }, result.stdout
