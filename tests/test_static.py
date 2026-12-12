@@ -12484,15 +12484,16 @@ def test_ts_batch_axes_refused_by_the_rules() -> None:
 
 
 def test_concatenate_of_runs_whose_ranks_differ_is_reported() -> None:
-    # shaperules#250: (*Ts,) beside (K, *Ts) on axis 3, and (*Ts, K) beside (*Ts,) on axis 5,
-    # are Unknown. A short run raises for the axis, or for no axes, before the ranks. The ranks
-    # differ at every length, and that is the likely reading, so the call is reported.
+    # (*Ts,) beside (K, *Ts) on axis 0 or axis 3, and (*Ts, K) beside (*Ts,) on axis 5.
+    # An operand has no axes, or the axis is out of range, before the ranks are compared.
+    # The ranks differ at every length of *Ts, so the call is reported.
     result = run_mypy(FIXTURES / "bad_join_ranks_apart.py")
     assert result.returncode == 1, result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [14, 18], result.stdout
-    assert "concatenate ranks differ: (*Ts,), (K, *Ts), (*Ts,)  [numty-shape]" in errors[14][0], result.stdout
-    assert "concatenate ranks differ: (*Ts, K), (*Ts,)  [numty-shape]" in errors[18][0], result.stdout
+    assert sorted(errors) == [14, 19, 24], result.stdout
+    assert "concatenate ranks differ: (*Ts,), (K, *Ts)  [numty-shape]" in errors[14][0], result.stdout
+    assert "concatenate ranks differ: (*Ts,), (K, *Ts), (*Ts,)  [numty-shape]" in errors[19][0], result.stdout
+    assert "concatenate ranks differ: (*Ts, K), (*Ts,)  [numty-shape]" in errors[24][0], result.stdout
 
 
 def test_repair_note_under_a_shape_report() -> None:

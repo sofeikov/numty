@@ -563,10 +563,10 @@ def _join_run(
     The rule answers when the joined axis is outside `*Ts`: among the
     sizes after it for a negative axis, before it for a non-negative
     one. Items that hold `*Ts` beside different numbers of other axes
-    differ in rank at every length of it (shaperules 0.8.1). Where a
-    short run raises for the axis, or for no axes, first, that answer is
-    `Unknown` and the likely reading is still the ranks (shaperules#250).
-    Anything else is the stubs' answer.
+    differ in rank at every length of it (shaperules 0.8.1). Where an
+    operand has no axes, or the axis is out of range while `*Ts` is
+    short, that answer is `Unknown` and the likely reading is still the
+    ranks (shaperules#250). Anything else is the stubs' answer.
     """
     from numty_plugin import _materialize_dim
     if not isinstance(axis, int) or isinstance(axis, bool):
@@ -593,8 +593,8 @@ def _join_run(
         and answer.likely.refusal.axis is None
         and answer.likely.refusal.kind in ("join-rank", "stack-mismatch")
     ):
-        # The ranks differ at every length. A short run raises for the axis, or for no axes, before
-        # the ranks are compared, so the answer is Unknown; the likely reading is that rank refusal.
+        # The ranks differ at every length of *Ts. An operand with no axes, or an axis still out of
+        # range, is raised first, so the answer is Unknown; the likely reading is that rank refusal.
         return _ranks_differ(ctx, op, [dims for dims, _ in items])
     if not isinstance(answer, Known):
         return ctx.default_return_type

@@ -979,7 +979,7 @@ requires-dist = [
     { name = "mlx", marker = "sys_platform == 'darwin' and extra == 'mlx'", specifier = ">=0.32.5" },
     { name = "mlx", extras = ["cpu"], marker = "sys_platform == 'linux' and extra == 'mlx'", specifier = ">=0.32.5" },
     { name = "numpy", specifier = ">=2.5" },
-    { name = "shaperules", specifier = ">=0.19.1,<0.20" },
+    { name = "shaperules", specifier = ">=0.19.0,<0.20" },
     { name = "torch", marker = "extra == 'torch'", specifier = ">=2.6", index = "https://download.pytorch.org/whl/cpu" },
 ]
 provides-extras = ["jax", "torch", "mlx"]
@@ -1272,11 +1272,11 @@ wheels = [
 
 [[package]]
 name = "shaperules"
-version = "0.19.1"
+version = "0.19.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/81/1d/a70a5bbf07c77102e547ca205da62226fe07b56d8c067c9d684a384ab973/shaperules-0.19.1.tar.gz", hash = "sha256:3bed06d93cea848224775c7b7a8476dfbcbb82efa67a67bf8f2579063987b3eb", size = 1803806, upload-time = "2026-12-12T23:08:13.253Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/85/70/f9e9f2ce94e6d3c97249c275d37e05e8ca5f185d357d0f60a2ade80934e7/shaperules-0.19.0.tar.gz", hash = "sha256:47a463727d3d21a7fc68476a16823e7b6a2a99c5830cbd7db30ec27b89eb4dad", size = 1803083, upload-time = "2026-12-12T08:29:10.458Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/28/56/11efc941803a538f77645b57e60d5989c66c06201f5f1eba3ebc35540151/shaperules-0.19.1-py3-none-any.whl", hash = "sha256:55875f7536e220a4a34e066d1f49e092f44f16d2fbfe7fc29cb8b6f58596851d", size = 372452, upload-time = "2026-12-12T23:08:11.876Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/84/f3c6b6cb10546248a358a00f596b9f2f33c3ca0e69c108291713179c9992/shaperules-0.19.0-py3-none-any.whl", hash = "sha256:961c1635fada483d337dcf264050412d77c576470173897a06e433501b3a0667", size = 372455, upload-time = "2026-12-12T08:29:08.719Z" },
 ]
 
 [[package]]
