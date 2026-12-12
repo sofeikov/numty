@@ -93,3 +93,42 @@ def boxed(a: F64[K]) -> Box[K]:
     assert c is not None
     b.v = a
     return b
+
+
+T = TypeVar("T")
+
+
+class Shelf(Generic[T]):
+    def __init__(self) -> None: ...
+
+
+def make_nested() -> Shelf[Shelf[K]]:
+    return Shelf()
+
+
+def nested(a: F64[X]) -> None:
+    b: Shelf[Shelf[X]] = make_nested()
+
+
+class Pair(Generic[K, X]):
+    def __init__(self) -> None: ...
+
+
+def make_diag() -> Pair[K, K]:
+    return Pair()
+
+
+def diag(a: F64[N]) -> None:
+    p: Pair[N, N] = make_diag()
+
+
+class SubBox(Box[K]):
+    pass
+
+
+def sub(a: F64[K]) -> None:
+    s: Box[K] = SubBox()
+
+
+def int_rank(u: np.ndarray[tuple[int, ...], np.dtype[np.complex128]], x: Arr[np.complex128, N]) -> None:
+    reveal_type(u * x)

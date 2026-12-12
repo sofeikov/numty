@@ -12702,11 +12702,13 @@ def test_issue580_correct_code_is_clean() -> None:
     # overload trial and mypy erased it to `ndarray[Any, Any]`); an
     # overload implementation may return a formula; `len(z) == 1` and a
     # local bound to `N` in both arms fix `N` at 1; `b: Box[K] = Box()`
-    # takes `K` from the declared type.
+    # takes `K` from the declared type, also nested (`Shelf[Shelf[K]]`),
+    # through a base class and for `Pair[K, K]` declared `Pair[N, N]`.
+    # A shape of `tuple[int, ...]` has no rank either.
     result = run_mypy(FIXTURES / "issue580_ok.py")
     assert result.returncode == 0, result.stdout
     c128 = f'"{_ND}[tuple[Any, ...], numpy.dtype[numpy.complex128]]"'
-    assert reveals_by_line(result) == {44: c128, 45: c128}, result.stdout
+    assert reveals_by_line(result) == {44: c128, 45: c128, 134: c128}, result.stdout
 
 
 def test_issue580_mistakes_are_still_reported() -> None:
@@ -12715,11 +12717,12 @@ def test_issue580_mistakes_are_still_reported() -> None:
     # declared, a complex value returned as float64 (claimed float64,
     # and so silent, before), a body that returns the wrong formula, a
     # local bound to two sizes or rebound by `+=`, the length of another
-    # array, the `!=` branch, a class of another name.
+    # array, the `!=` branch, a class of another name, and one name
+    # declared as two sizes (`Pair[N, M]` for `-> Pair[K, K]`).
     result = run_mypy(FIXTURES / "bad_issue580.py")
     errors = _errors_by_line(result)
-    assert sorted(errors) == [21, 25, 33, 37, 47, 56, 64, 70, 76, 87], result.stdout
-    codes = {87: "[assignment]", **dict.fromkeys((56, 64, 70, 76), "[numty-names]")}
+    assert sorted(errors) == [21, 25, 33, 37, 47, 56, 64, 70, 76, 87, 99], result.stdout
+    codes = {87: "[assignment]", 99: "[assignment]", **dict.fromkeys((56, 64, 70, 76), "[numty-names]")}
     for line, messages in errors.items():
         code = codes.get(line, "[return-value]")
         assert all(code in message for message in messages), result.stdout

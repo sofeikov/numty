@@ -786,8 +786,16 @@ def _no_loop(op: str | None, dta: Type, dtb: Type) -> bool:
     return _ufunc_dtype(op, [("strong", na), ("strong", nb)]) == _NO_LOOP
 
 
+def _any_or_int(tp: Type) -> bool:
+    """Whether a size is `Any` or a plain `int`."""
+    proper = get_proper_type(tp)
+    return isinstance(proper, AnyType) or (
+        isinstance(proper, Instance) and proper.type.fullname == "builtins.int" and proper.last_known_value is None
+    )
+
+
 def _no_rank_dtype(tp: Type) -> Type | None:
-    """The dtype of an array whose shape gives no rank (`tuple[Any, ...]`, `Any`), else None."""
+    """The dtype of an array whose shape gives no rank (`tuple[Any, ...]`, `tuple[int, ...]`, `Any`), else None."""
     proper = get_proper_type(tp)
     if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
         return None
@@ -798,7 +806,7 @@ def _no_rank_dtype(tp: Type) -> Type | None:
         isinstance(shape, Instance)
         and shape.type.fullname == "builtins.tuple"
         and len(shape.args) == 1
-        and isinstance(get_proper_type(shape.args[0]), AnyType)
+        and _any_or_int(shape.args[0])
     ):
         return proper.args[1]
     return None

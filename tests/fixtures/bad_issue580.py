@@ -85,3 +85,15 @@ class Box(Generic[K]):
 def boxed(a: F64[K], m: F64[M]) -> None:
     b: Box[K] = Box()
     c: Box[M] = b  # E: K is not M
+
+
+class Pair(Generic[K, M]):
+    def __init__(self) -> None: ...
+
+
+def make_diag() -> Pair[K, K]:
+    return Pair()
+
+
+def diag(a: F64[N], b: F64[M]) -> None:
+    p: Pair[N, M] = make_diag()  # E: K is one size
