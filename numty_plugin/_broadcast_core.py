@@ -35,6 +35,7 @@ def _never_equal_pair(sizes: tuple[object, ...]) -> bool:
 
 from ._forms import _forms_provably_ne
 from ._guards import _one_there, _sizes_at_one
+from ._bindings import _same_operand
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import _NO_LOOP, _promote_strong, _promote_weak, _result_type, _ufunc_dtype
 from ._types import (
@@ -199,6 +200,8 @@ def _doubtful_axis(
     one = _side_at_one(ctx, x, y)
     if one is not None:
         return one
+    if _one_value(ctx, x, y):
+        return x
     shown = listing if listing is not None else f"{_dims_str(a)} vs {_dims_str(b)}"
     where = f"broadcast at trailing axis {k} (shapes {shown})"
     _report_names(ctx, x, y, where)
@@ -208,6 +211,22 @@ def _doubtful_axis(
         return kept
     clash = _named_sizes_differ(x, y) or _clash_dim(x) or _clash_dim(y)
     return _fresh_unknown(ctx, "clash" if clash else "bcast", k)
+
+
+def _one_value(ctx: FunctionContext | MethodContext, x: int | Type, y: int | Type) -> bool:
+    """Whether a broadcast pair is one size because both operands are one value (issue 581).
+
+    An unknown never proves equal to itself (issue #63: one site can
+    stand for several sizes), but `x + x` reads one array twice: the
+    same unknown, or the same formula over one (`(N-?m,)`), is one size
+    there.
+    """
+    # A size (a name, an unknown or a formula): an `Any` or `int` axis is
+    # no size, and stays a fresh unknown as before.
+    if not (isinstance(x, TypeVarType) and isinstance(y, TypeVarType) and x.fullname == y.fullname):
+        return False
+    exprs = _operand_exprs(ctx)
+    return exprs is not None and _same_operand(exprs[0], exprs[1])
 
 
 def _side_at_one(ctx: FunctionContext | MethodContext | None, x: int | Type, y: int | Type) -> int | Type | None:
@@ -737,6 +756,19 @@ def _broadcast_types(
     # (issue 411): the rule takes them all.
     a = _broadcast_operand(left)
     b = _broadcast_operand(right)
+    if (a is None) != (b is None):
+        # An array of no known rank (`ndarray[tuple[Any, ...], ...]`,
+        # `ndarray[Any, Any]`) with an array of a known one: no rank, and
+        # the dtype the operands promote to, the same in every overload
+        # trial. The stubs' answer differs from one trial to the next,
+        # and mypy then erases it to `ndarray[Any, Any]`, which a later
+        # operation reads as the other operand's dtype (issue 580).
+        dtype_a = _no_rank_dtype(left) if a is None else a[1]
+        dtype_b = _no_rank_dtype(right) if b is None else b[1]
+        if dtype_a is not None and dtype_b is not None and not _no_loop(op, dtype_a, dtype_b):
+            dtype = _broadcast_dtype(ctx, op, left, right, dtype_a, dtype_b)
+            if dtype is not None:
+                return _any_rank_type(ctx, dtype)
     if a is None or b is None:
         if a is not None:
             return _solve_broadcast_scalar(ctx, a[0], a[1], right)
@@ -763,6 +795,40 @@ def _broadcast_types(
         # `*Ts` met at other axes: no rank, the dtype kept (issue 411).
         return _any_rank_type(ctx, dtype)
     return _ndarray_type(ctx, dims, dtype)
+
+
+def _no_loop(op: str | None, dta: Type, dtb: Type) -> bool:
+    """Whether numpy's table has no loop of the ufunc `op` for two arrays of these dtypes."""
+    na, nb = _dtype_fullname(dta), _dtype_fullname(dtb)
+    if op is None or na is None or nb is None:
+        return False
+    return _ufunc_dtype(op, [("strong", na), ("strong", nb)]) == _NO_LOOP
+
+
+def _any_or_int(tp: Type) -> bool:
+    """Whether a size is `Any` or a plain `int`."""
+    proper = get_proper_type(tp)
+    return isinstance(proper, AnyType) or (
+        isinstance(proper, Instance) and proper.type.fullname == "builtins.int" and proper.last_known_value is None
+    )
+
+
+def _no_rank_dtype(tp: Type) -> Type | None:
+    """The dtype of an array whose shape gives no rank (`tuple[Any, ...]`, `tuple[int, ...]`, `Any`), else None."""
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
+        return None
+    shape = get_proper_type(proper.args[0])
+    if isinstance(shape, AnyType):
+        return proper.args[1]
+    if (
+        isinstance(shape, Instance)
+        and shape.type.fullname == "builtins.tuple"
+        and len(shape.args) == 1
+        and _any_or_int(shape.args[0])
+    ):
+        return proper.args[1]
+    return None
 
 
 def _broadcast_operand(tp: Type) -> tuple[list[int | Type], Type] | None:

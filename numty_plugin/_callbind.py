@@ -11,6 +11,7 @@ from collections.abc import Sequence
 
 from mypy.expandtype import expand_type
 from mypy.maptype import map_instance_to_supertype
+from mypy.subtypes import is_same_type, is_subtype
 from mypy.nodes import (
     ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, CallExpr, Expression, IntExpr, ListExpr, StarExpr,
     TupleExpr,
@@ -832,7 +833,9 @@ def _callsite_expr_bindings(
         except Exception:
             _swallowed(ctx, "_callsite_expr_bindings")
             continue
-        parts = _parts_or_unpack(actual_tp)
+        # An `int` axis next to names (`F64[N, int]`) still binds the
+        # names: `N` of `drop(a, m) -> F64["N-M", K]` (issue 581).
+        parts = _parts_or_unpack(actual_tp) or _parts_with_int(actual_tp)
         if parts is None:
             continue
         adims, _ = parts
@@ -846,6 +849,10 @@ def _callsite_expr_bindings(
             if not isinstance(adim, int) and isinstance(
                 get_proper_type(adim), UnpackType
             ):
+                continue
+            if _is_plain_int(adim):
+                # An `int` axis binds nothing: a later argument may bind
+                # the name (`combine(x: F64[M, int], y: F64[L])`).
                 continue
             try:
                 form_f = _form_of(tvar)
@@ -1000,6 +1007,80 @@ def _parts_with_int(tp: Type) -> tuple[list[int | Type], Type] | None:
     if not any(isinstance(d, TypeVarType) for d in dims):
         return None
     return dims, proper.args[1]
+
+
+def _context_sizes(ctx: FunctionSigContext | MethodSigContext, sig: CallableType) -> frozenset[TypeVarId]:
+    """The size names of the callee's return that the type the call is checked against fixes (issue 580).
+
+    `b: Box[K] = Box()`, `Box[K] | None`, `Box[Box[K]]` and `KBase[K]`
+    for a `KSub()` give the callee's name the declared `K`. A name is
+    left out where the declared type gives it two different sizes
+    (`Pair[N, M]` for `-> Pair[K, K]`), or one that is no size of its
+    bound: mypy would solve it to `Never` and accept the call, where a
+    fresh size per name keeps the mismatch reported.
+    """
+    try:
+        stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+        context = stack[-1] if stack else None
+        if context is None:
+            return frozenset()
+        own = {
+            v.id: v
+            for v in sig.variables
+            if isinstance(v, TypeVarType)
+            and not v.values
+            and not v.fullname.startswith(_EXPR_PREFIX)
+            and _is_int_bound(v)
+        }
+        if not own:
+            return frozenset()
+        found: dict[TypeVarId, Type] = {}
+        clash: set[TypeVarId] = set()
+
+        def match(ret: Type, want: Type, depth: int) -> None:
+            if depth > 20:
+                return
+            have = get_proper_type(ret)
+            if isinstance(have, TypeVarType) and have.id in own:
+                old = found.get(have.id)
+                if old is None:
+                    found[have.id] = want
+                elif not is_same_type(old, want):
+                    clash.add(have.id)
+                return
+            if isinstance(have, Instance):
+                wanted = get_proper_type(want)
+                members = wanted.items if isinstance(wanted, UnionType) else [wanted]
+                hits = [
+                    m
+                    for m in (get_proper_type(member) for member in members)
+                    if isinstance(m, Instance) and m.type in have.type.mro
+                ]
+                if len(hits) != 1:
+                    return
+                mapped = map_instance_to_supertype(have, hits[0].type)
+                if len(mapped.args) == len(hits[0].args):
+                    for a, b in zip(mapped.args, hits[0].args):
+                        match(a, b, depth + 1)
+            elif isinstance(have, TupleType):
+                wanted = get_proper_type(want)
+                if isinstance(wanted, TupleType) and len(wanted.items) == len(have.items):
+                    for a, b in zip(have.items, wanted.items):
+                        match(a, b, depth + 1)
+
+        # The call's whole return: a recursion into `Box[Box[K]]` holds
+        # the inner `Box[K]` alone in `sig`.
+        whole = getattr(ctx, "default_signature", None)
+        match(whole.ret_type if isinstance(whole, CallableType) else sig.ret_type, context, 0)
+        return frozenset(
+            vid
+            for vid, size in found.items()
+            if vid not in clash and is_subtype(size, own[vid].upper_bound)
+            and not isinstance(get_proper_type(size), AnyType)
+        )
+    except Exception:
+        _swallowed(ctx, "_context_sizes")
+        return frozenset()
 
 
 def _substitute_return_exprs(
@@ -1265,8 +1346,23 @@ def _substitute_return_exprs(
                 int_fb = None
             new_args = []
             changed_a = False
+            declared = _context_sizes(ctx, sig)
             for arg in proper_ret.args:
                 ap = get_proper_type(arg)
+                if (
+                    isinstance(ap, TypeVarType)
+                    and ap.id in declared
+                    and ap.fullname not in bindings
+                    and ap.fullname not in inferred
+                ):
+                    # `b: Box[K] = Box()`: no argument fixes the class's
+                    # size name, and the type the call is checked
+                    # against gives it one size. mypy solves the name
+                    # from that type, as it does without the plugin; a
+                    # fresh size there would not be the declared `K`
+                    # (issue 580).
+                    new_args.append(arg)
+                    continue
                 if isinstance(ap, TypeVarType) and ap.fullname in bindings:
                     b = bindings[ap.fullname]
                     if isinstance(b, int):

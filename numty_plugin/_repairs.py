@@ -65,7 +65,7 @@ def _operand_exprs(ctx: FunctionContext | MethodContext) -> list[Expression] | N
     return None
 
 
-def _item_exprs(ctx: FunctionContext) -> list[Expression] | None:
+def _item_exprs(ctx: FunctionContext | MethodContext) -> list[Expression] | None:
     """The items of the sequence a concatenate or a stack is given, as written."""
     context = ctx.context
     if isinstance(context, CallExpr) and context.args and isinstance(context.args[0], (ListExpr, TupleExpr)):

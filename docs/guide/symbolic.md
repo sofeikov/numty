@@ -37,7 +37,7 @@ Sizes stay exact through arithmetic, and a mismatch is reported with the formula
     - `repeat` and `tile` multiply (`N*2`).
     - `pad` adds (`N+2`).
     - `convolve` adds the lengths (`N+M-1`).
-    - `rfft` halves (`N//2+1`).
+    - `rfft` halves (`N//2+1`). An `n=` that is a size gives that size (`fft(x, n=m)` is `(B, M)`, `rfft(b, n=m)` is `(M//2+1,)`, `fft(b, n=2 * len(b))` is `(2*N,)`), and a plain `int` one gives an `int` axis.
     - `split` divides (`N//2`).
 - **Products of names** stay products (`H*D`, `C*H*W`). Flattening `(B, C, H, W)` with `-1` gives `(B, C*H*W)`, `(N, K)` reshaped to `(N, -1)` gives `(N, K)`, and the reshape back is proven by commutativity.
 - **Products of sums** multiply out: `(m + 1) * (n + 1)` on sizes `M` and `N` is `M*N+M+N+1`, and flattening `(N+1, 2)` gives `(2*N+2,)`.
