@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, TypeVarTuple, Unpack
 
 import mlx.core as mx
+import mlx.nn
 import numpy as np
 
 # The ready-made dim names and reveal_guard are numty's own: `F32[batch, features]`.
@@ -36,6 +37,13 @@ from numty import (  # noqa: F401
 
 _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
 _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
+_InT = TypeVar("_InT", bound=int, default=Any)
+_OutT = TypeVar("_OutT", bound=int, default=Any)
+_SpecT = TypeVar("_SpecT", default=Any)
+_BiasT = TypeVar("_BiasT", bound=bool, default=Any)
+_AffineT = TypeVar("_AffineT", bound=bool, default=Any)
+_TrackT = TypeVar("_TrackT", bound=bool, default=Any)
+_LayersTs = TypeVarTuple("_LayersTs")
 
 if TYPE_CHECKING:
 
@@ -46,6 +54,71 @@ if TYPE_CHECKING:
         2 by 3 float32 array. The plugin gives this type to the results
         of `mlx.core` calls; write a head (`F32[2, 3]`) in annotations.
         """
+
+    class Linear(mlx.nn.Linear, Generic[_InT, _OutT, _BiasT]):
+        """An `mlx.nn.Linear` whose type holds its input/output sizes and bias flag.
+
+        `Linear[Literal[784], Literal[128], Literal[True]]` is an `nn.Linear(784, 128)`
+        layer. The plugin gives this type to `nn.Linear(...)` calls, so
+        `layer(x)`, `layer.weight`, and `layer.bias` check statically.
+        """
+
+    class Embedding(mlx.nn.Embedding, Generic[_InT, _OutT]):
+        """An `mlx.nn.Embedding` whose type holds `(num_embeddings, dims)`."""
+
+    class LayerNorm(mlx.nn.LayerNorm, Generic[_OutT, _AffineT, _BiasT]):
+        """An `mlx.nn.LayerNorm` whose type holds `(dims, affine, bias)`."""
+
+    class RMSNorm(mlx.nn.RMSNorm, Generic[_OutT]):
+        """An `mlx.nn.RMSNorm` whose type holds `dims`, the size of the last axis it normalizes."""
+
+    class GroupNorm(mlx.nn.GroupNorm, Generic[_InT, _OutT, _AffineT]):
+        """An `mlx.nn.GroupNorm` whose type holds `(num_groups, dims, affine)`; `dims` is the last axis."""
+
+    class BatchNorm(mlx.nn.BatchNorm, Generic[_OutT, _AffineT, _TrackT]):
+        """An `mlx.nn.BatchNorm` whose type holds `(num_features, affine, track_running_stats)`."""
+
+    class Conv1d(mlx.nn.Conv1d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+        """An `mlx.nn.Conv1d` whose type holds its channels, spatial spec, and bias flag."""
+
+    class Conv2d(mlx.nn.Conv2d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+        """An `mlx.nn.Conv2d` whose type holds its channels, spatial spec, and bias flag."""
+
+    class Conv3d(mlx.nn.Conv3d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+        """An `mlx.nn.Conv3d` whose type holds its channels, spatial spec, and bias flag."""
+
+    class MaxPool3d(mlx.nn.MaxPool3d, Generic[_SpecT]):
+        """An `mlx.nn.MaxPool3d` whose type holds its kernel, stride and padding per axis."""
+
+    class AvgPool3d(mlx.nn.AvgPool3d, Generic[_SpecT]):
+        """An `mlx.nn.AvgPool3d` whose type holds its kernel, stride and padding per axis."""
+
+    class RNN(mlx.nn.RNN, Generic[_InT, _OutT, _BiasT]):
+        """An `mlx.nn.RNN` whose type holds `(input_size, hidden_size, bias)`."""
+
+    class GRU(mlx.nn.GRU, Generic[_InT, _OutT, _BiasT]):
+        """An `mlx.nn.GRU` whose type holds `(input_size, hidden_size, bias)`."""
+
+    class LSTM(mlx.nn.LSTM, Generic[_InT, _OutT, _BiasT]):
+        """An `mlx.nn.LSTM` whose type holds `(input_size, hidden_size, bias)`."""
+
+    class MultiHeadAttention(mlx.nn.MultiHeadAttention, Generic[_OutT]):
+        """An `mlx.nn.MultiHeadAttention` whose type holds `dims`, the last axis of its inputs and its answer."""
+
+    class Sequential(mlx.nn.Sequential, Generic[Unpack[_LayersTs]]):
+        """An `mlx.nn.Sequential` whose type holds its layers' types, in order."""
+
+    class MaxPool1d(mlx.nn.MaxPool1d, Generic[_SpecT]):
+        """An `mlx.nn.MaxPool1d` whose type holds its kernel, stride and padding per axis."""
+
+    class MaxPool2d(mlx.nn.MaxPool2d, Generic[_SpecT]):
+        """An `mlx.nn.MaxPool2d` whose type holds its kernel, stride and padding per axis."""
+
+    class AvgPool1d(mlx.nn.AvgPool1d, Generic[_SpecT]):
+        """An `mlx.nn.AvgPool1d` whose type holds its kernel, stride and padding per axis."""
+
+    class AvgPool2d(mlx.nn.AvgPool2d, Generic[_SpecT]):
+        """An `mlx.nn.AvgPool2d` whose type holds its kernel, stride and padding per axis."""
 
 else:
 
@@ -66,6 +139,47 @@ else:
 
         def __class_getitem__(cls, params: Any) -> Any:
             return cls
+
+    def _layer_carrier(name: str, layer: type[Any]) -> type[Any]:
+        """Runtime `numty.mlx.<name>`: every `mlx.nn.<name>` is one, whatever its sizes."""
+
+        class _LayerMeta(type):
+            def __instancecheck__(cls, obj: object) -> bool:
+                return isinstance(obj, layer)
+
+            def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+                raise TypeError(
+                    f"numty.mlx.{name} is a type for annotations, not a constructor; "
+                    f"build the layer with mlx.nn.{name}(...)"
+                )
+
+        class _Carrier(metaclass=_LayerMeta):
+            def __class_getitem__(cls, params: Any) -> Any:
+                return cls
+
+        _Carrier.__name__ = _Carrier.__qualname__ = name
+        return _Carrier
+
+    Linear = _layer_carrier("Linear", mlx.nn.Linear)
+    Embedding = _layer_carrier("Embedding", mlx.nn.Embedding)
+    LayerNorm = _layer_carrier("LayerNorm", mlx.nn.LayerNorm)
+    RMSNorm = _layer_carrier("RMSNorm", mlx.nn.RMSNorm)
+    GroupNorm = _layer_carrier("GroupNorm", mlx.nn.GroupNorm)
+    BatchNorm = _layer_carrier("BatchNorm", mlx.nn.BatchNorm)
+    Conv1d = _layer_carrier("Conv1d", mlx.nn.Conv1d)
+    Conv2d = _layer_carrier("Conv2d", mlx.nn.Conv2d)
+    Conv3d = _layer_carrier("Conv3d", mlx.nn.Conv3d)
+    MaxPool3d = _layer_carrier("MaxPool3d", mlx.nn.MaxPool3d)
+    AvgPool3d = _layer_carrier("AvgPool3d", mlx.nn.AvgPool3d)
+    Sequential = _layer_carrier("Sequential", mlx.nn.Sequential)
+    RNN = _layer_carrier("RNN", mlx.nn.RNN)
+    GRU = _layer_carrier("GRU", mlx.nn.GRU)
+    LSTM = _layer_carrier("LSTM", mlx.nn.LSTM)
+    MultiHeadAttention = _layer_carrier("MultiHeadAttention", mlx.nn.MultiHeadAttention)
+    MaxPool1d = _layer_carrier("MaxPool1d", mlx.nn.MaxPool1d)
+    MaxPool2d = _layer_carrier("MaxPool2d", mlx.nn.MaxPool2d)
+    AvgPool1d = _layer_carrier("AvgPool1d", mlx.nn.AvgPool1d)
+    AvgPool2d = _layer_carrier("AvgPool2d", mlx.nn.AvgPool2d)
 
 
 TsFam = TypeVarTuple("TsFam")
@@ -210,8 +324,9 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Array", "Bool", "C64", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer",
-    "U8", "U16", "U32", "U64",
-    "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
-    "width",
+    "Arr", "Array", "AvgPool1d", "AvgPool2d", "AvgPool3d", "BatchNorm", "Bool", "C64", "Conv1d", "Conv2d", "Conv3d",
+    "Embedding", "F16", "F32", "F64", "Floating", "GRU", "GroupNorm", "I16", "I32", "I64", "I8", "Integer", "LSTM",
+    "LayerNorm", "Linear", "MaxPool1d", "MaxPool2d", "MaxPool3d", "MultiHeadAttention", "RMSNorm", "RNN", "Sequential",
+    "U16", "U32", "U64", "U8",
+    "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq", "width",
 ]

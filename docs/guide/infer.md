@@ -1,6 +1,6 @@
 # Inferring annotations: `numty_infer`
 
-Already have an unannotated NumPy, JAX, or PyTorch file or repository? `numty_infer` infers `F64[...]` / `F32[...]` signatures (`numty`, `numty.jax`, `numty.torch`) from function bodies and cross-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
+Already have an unannotated NumPy, JAX, PyTorch or MLX file or repository? `numty_infer` infers `F64[...]` / `F32[...]` signatures (`numty`, `numty.jax`, `numty.torch`, `numty.mlx`) from function bodies and cross-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
 
 !!! info "Deterministic static analysis — not an LLM"
     `numty_infer` uses **no LLM, no API keys, and no probabilistic guessing**. Every inferred dimension, linear formula (`"b+1"`, `"t-1"`), and residual precondition (`d % 4 == 0`) is derived algebraically from AST lowering, `shaperules.requires`, and `mypy` call-site observations. Runs offline, produces the same byte-exact diff on every run, and skips anything it cannot prove rather than inventing shapes.
@@ -90,18 +90,19 @@ MYPYPATH=stubs mypy src/
 
 Already have bare `np.ndarray`, `npt.NDArray[np.float32]`, `jax.Array`, or `torch.Tensor` annotations? Pass `--refine` to upgrade them to shaped `F32[...]` / `F64[...]` heads without touching already-shaped signatures.
 
-## NumPy, JAX and PyTorch
+## NumPy, JAX, PyTorch and MLX
 
 `numty_infer` detects each function's library automatically and runs `shaperules` in that library's dialect:
 
-| | NumPy | JAX | PyTorch |
-| --- | --- | --- | --- |
-| Emitted import | `from numty import ...` | `from numty.jax import ...` | `from numty.torch import ...` |
-| Detected from | `np.*`, `ndarray` calls | `@jax.jit`, `jnp.*`, `jax.nn.*`, `jax.random.*` | `nn.Module`, `torch.*`, `F.*`, `view`/`permute`/`dim=` |
-| Full reduction (`sum()`) | scalar (not array-typed) | `F32[()]` (0-d array) | `F32[()]` (0-d tensor) |
-| `argmax` return head | `Intp` | `I32` (`I64` if `JAX_ENABLE_X64=1`) | `I64` |
-| `squeeze(1)` on `(b, c)` | pins `c = 1` | pins `c = 1` | no-op (`c` stays symbolic) |
-| `--refine` targets | `np.ndarray`, `NDArray[...]`, `LooseArray` | `jax.Array` | `torch.Tensor` |
+| | NumPy | JAX | PyTorch | MLX |
+| --- | --- | --- | --- | --- |
+| Emitted import | `from numty import ...` | `from numty.jax import ...` | `from numty.torch import ...` | `from numty.mlx import ...` |
+| Detected from | `np.*`, `ndarray` calls | `@jax.jit`, `jnp.*`, `jax.nn.*`, `jax.random.*` | `nn.Module`, `torch.*`, `F.*`, `view`/`permute`/`dim=` | `@mx.compile`, `mx.*`, an `mlx.nn.Module` in a file without `torch` |
+| Full reduction (`sum()`) | scalar (not array-typed) | `F32[()]` (0-d array) | `F32[()]` (0-d tensor) | `F32[()]` (0-d array) |
+| `argmax` return head | `Intp` | `I32` (`I64` if `JAX_ENABLE_X64=1`) | `I64` | `U32` |
+| `squeeze(1)` on `(b, c)` | pins `c = 1` | pins `c = 1` | no-op (`c` stays symbolic) | pins `c = 1` |
+| `--refine` targets | `np.ndarray`, `NDArray[...]`, `LooseArray` | `jax.Array` | `torch.Tensor` | `mx.array` |
+| Model method | | | `forward` | `__call__` |
 
 If a single file mixes libraries (for example a NumPy helper and a `@jax.jit` function), the primary library uses `from numty import ...` and secondary heads are qualified (`import numty.jax as _numty_jax` → `_numty_jax.F32[...]`) so names never collide.
 
@@ -154,7 +155,7 @@ If the function already checks a condition with `assert t >= 2` or `if t < 2: ra
 
 ## What it infers and what it leaves alone
 
-- **Inferred:** straight-line top-level functions and class methods (including `@jax.jit` and `nn.Module.forward`) across NumPy, JAX, and PyTorch, with cross-file call-site harvesting, multi-round fixed-point convergence, and same-repo helper inlining.
+- **Inferred:** straight-line top-level functions and class methods (including `@jax.jit`, `@mx.compile`, `nn.Module.forward` and `mlx.nn.Module.__call__`) across NumPy, JAX, PyTorch and MLX, with cross-file call-site harvesting, multi-round fixed-point convergence, and same-repo helper inlining.
 - **Left alone (never guessed):** `@overload` functions, functions with loops or non-guard branches (`for`/`while`/`if-else`/`try`), functions whose parameter ranks or dtypes cannot be observed (unless `--default-dtype` is supplied), dynamic reshape/slice targets, and stateful PyTorch layers (`nn.Linear`, `nn.Conv2d`) whose shapes live in `__init__` arguments.
 
 The examples on this page and in [Inferring a whole repo](../examples/infer-repo.md) are pinned by [tests/test_infer.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer.py), [tests/test_infer_repo.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer_repo.py), [tests/test_infer_libs.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer_libs.py), and [tests/test_infer_docs.py](https://github.com/sofeikov/numty/tree/main/tests/test_infer_docs.py).

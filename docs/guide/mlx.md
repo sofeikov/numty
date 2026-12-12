@@ -61,6 +61,10 @@ The `mlx.core` functions and array methods with a NumPy counterpart: the constru
 
 `tests/test_mlx.py` type-checks about 125 expressions with numty and evaluates each with MLX on the CPU; their shapes, dtypes and refusals agree.
 
+## Layers: `mlx.nn`
+
+`nn.Linear`, `nn.Conv2d`, the norms, pools, recurrent layers, `nn.MultiHeadAttention`, `nn.Sequential` and the activations carry their sizes, channels last, as the [layers guide](layers.md#mlx-mlxnnmodule-channels-last) describes. `numty_infer` reads the layers an `mlx.nn.Module` sets up in `__init__` and writes its `__call__`'s heads.
+
 ## Inferring annotations
 
 `python -m numty_infer` reads `import mlx.core as mx` and writes `numty.mlx` heads for functions whose arrays are MLX's: a function under `@mx.compile`, or one that calls `mx.*` and not `np.*`. Constructors default to float32 and int32, positions from `argmax` to `uint32`, and `mx.random.normal(shape)` and `uniform(low, high, shape)` give the shape asked.
@@ -73,8 +77,8 @@ def forward(x: F32["n m"], w: F32["m k"], b: F32[k]) -> F32["n k"]:
 
 ## What stays unknown
 
-- `mlx.nn` layers' sizes: `nn.Linear(784, 128)(x)` is an array of which nothing is known.
-- `mx.linalg`, `mx.fft`, `mx.fast`, the quantized products, `mx.vmap` and `mx.grad`.
-- `x.flatten(start_axis, end_axis)`, `mx.arange(stop, step)`, `mx.split`, `mx.topk`, `mx.searchsorted`.
+- `mlx.nn` layers other than those the [layers guide](layers.md#mlx-mlxnnmodule-channels-last) lists: `nn.Transformer` and its encoder and decoder layers, `nn.Upsample`, `nn.QuantizedLinear`, `nn.ConvTranspose*`, and a `Sequential` holding one of them. A conv or pool whose kernel, stride or padding is not a literal is not read.
+- `mx.linalg` other than `inv`, `cholesky`, `pinv` and `norm(a)` with no `ord` or `axis`; `mx.fft` other than `fft`, `ifft`, `rfft` and `irfft`; `mx.fast`, the quantized products, `mx.vmap` and `mx.grad`.
+- `mx.split(a, [i, j])` whose pieces differ in shape, and `mx.flatten` across a symbolic axis.
 - `argmax` and `argmin` of an empty array, which MLX refuses, are not reported.
 - Devices and streams: the rules answer for the CPU, so a `float64` array, which MLX refuses on the GPU, is not reported.

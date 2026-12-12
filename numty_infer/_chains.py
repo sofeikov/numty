@@ -22,6 +22,7 @@ from shaperules.chains import Chain, Ref, Step
 
 from ._dialects import (
     JAX_NN_SHAPE_PRESERVING,
+    MLX_NN_SHAPE_PRESERVING,
     MLX_SHAPE_PRESERVING,
     TORCH_BINARY_BROADCAST_FUNCS,
     TORCH_CAST_METHODS,
@@ -475,6 +476,9 @@ def collect_same_file_callsites(
             for member in stmt.body:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name == "forward":
                     forward_defs[stmt.name] = member
+                elif isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name == "__call__":
+                    # An `mlx.nn.Module` is called through its own `__call__`.
+                    forward_defs.setdefault(stmt.name, member)
     observed: dict[str, dict[str, list[ObservedArray]]] = {}
 
     def eval_obs(expr: ast.AST, env: dict[str, ObservedArray]) -> ObservedArray | None:
@@ -631,6 +635,7 @@ def is_refinable_array_annotation(ann: ast.expr | None, aliases: LibAliases) -> 
     if isinstance(ann, ast.Attribute):
         if ann.attr in _BARE_ARRAY_NAMES:
             return True, None
+        # `mx.array`, MLX's array type.
         return attr_of_dotted(ann, aliases.mx) == "array", None
     if isinstance(ann, ast.Subscript):
         base = ann.value
@@ -1219,7 +1224,7 @@ def lower_function(
             return True
         if attr_of_dotted(func, cur_aliases.jnp) is not None:
             return True
-        if attr_of_dotted(func, cur_aliases.mx) is not None:
+        if attr_of_dotted(func, cur_aliases.mx) is not None or attr_of_dotted(func, cur_aliases.mlx_nn) is not None:
             return True
         if attr_of_dotted(func, cur_aliases.torch) is not None:
             return True
@@ -1269,8 +1274,8 @@ def lower_function(
                 and isinstance(arg_ref.to, str)
                 and param_dtypes.get(arg_ref.to) is None
             ):
-                param_dtypes[arg_ref.to] = "I64"
-                ref_dtypes[arg_ref.to] = "I64"
+                param_dtypes[arg_ref.to] = layer.index_dtype
+                ref_dtypes[arg_ref.to] = layer.index_dtype
             expanded = add_step(Step("expand_dims", arg_ref, -1), layer.dtype)
             return add_step(Step("matmul", expanded, (1, layer.embedding_dim)), layer.dtype)
         if isinstance(layer, LayerNormLayer):
@@ -1311,6 +1316,8 @@ def lower_function(
             ):
                 param_dtypes[arg_ref.to] = layer.dtype
                 ref_dtypes[arg_ref.to] = layer.dtype
+            if layer.channels_last:
+                return add_step(Step("matmul", arg_ref, (layer.in_channels, layer.out_channels)), dt)
             swapped = add_step(Step("swapaxes", arg_ref, 1, -1), dt)
             projected = add_step(Step("matmul", swapped, (layer.in_channels, layer.out_channels)), dt)
             return add_step(Step("swapaxes", projected, 1, -1), dt)
@@ -1456,6 +1463,11 @@ def lower_function(
                     return add_step(Step(op_name, recv, other), _promote_simple_dtypes(dt, dtype_of(other)))
             return None
 
+        # 2a''. `nn.relu(x)` and the other `mlx.nn` activation functions
+        if isinstance(call.func, ast.Attribute) and cur_aliases.mlx_nn is not None and call.args:
+            if attr_of_dotted(call.func, cur_aliases.mlx_nn) in MLX_NN_SHAPE_PRESERVING:
+                arg = lower_expr(call.args[0])
+                return None if arg is None else add_step(Step("like", arg), dtype_of(arg) or "F32")
         # 2a'. `mx.sigmoid(x)` and the other MLX functions NumPy has no counterpart for
         if isinstance(call.func, ast.Attribute) and cur_aliases.mx is not None:
             m_name = attr_of_dotted(call.func, cur_aliases.mx)

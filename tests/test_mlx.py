@@ -34,6 +34,7 @@ FIXTURES = ROOT / "tests" / "mlx_fixtures"
 PRELUDE = """\
 import numpy as np
 import mlx.core as mx
+import mlx.nn as nn
 
 a = mx.zeros((4, 3))
 b = mx.ones((3, 5))
@@ -50,6 +51,17 @@ i = mx.arange(6)
 z = mx.zeros(())
 np_f64 = np.zeros((2,), dtype=np.float64)
 np_i64 = np.zeros((2,), dtype=np.int64)
+lin = nn.Linear(3, 5)
+emb = nn.Embedding(10, 8)
+ln = nn.LayerNorm(3)
+rms = nn.RMSNorm(3)
+gn = nn.GroupNorm(3, 3)
+bn = nn.BatchNorm(3)
+drop = nn.Dropout(0.5)
+conv = nn.Conv2d(3, 16, 3, padding=1)
+conv1 = nn.Conv1d(3, 8, 5, stride=2)
+img = mx.zeros((2, 28, 28, 3))
+seq3 = mx.zeros((2, 50, 3))
 """
 
 EXPRESSIONS = [
@@ -85,10 +97,51 @@ EXPRESSIONS = [
     "k.astype(mx.float16)", "mx.tril(a)", "mx.diagonal(mx.zeros((3, 3)))", "mx.take(a, mx.array([0, 2]), axis=0)",
     "mx.outer(v, v)", "mx.inner(a, v)", "mx.tensordot(a, b, 1)", "mx.einsum('ij->ji', k)",
     "mx.einsum('ij,ij->ij', k, k)", "mx.einsum('ij,jk->ik', a, k.T)",
+    # mlx.nn: activations keep the shape, a Linear layer replaces the last axis.
+    "nn.relu(a)", "nn.gelu(c)", "nn.softmax(a)", "nn.silu(h)", "nn.ReLU()(a)", "nn.GELU()(c)", "nn.Softmax()(a)",
+    "lin(a)", "lin(c)", "lin(v)", "lin.weight", "lin.bias",
+    "emb(i)", "emb(k)", "emb(mx.zeros((2, 4), dtype=mx.int32))", "ln(a)", "ln(c)", "rms(a)", "rms(c)",
+    "conv(img)", "conv1(seq3)", "nn.Conv2d(3, 4, (3, 5), stride=(1, 2))(img)", "nn.Conv2d(3, 4, 3, dilation=2)(img)",
+    "nn.MaxPool2d(2)(img)", "nn.AvgPool2d(3, stride=2, padding=1)(img)", "nn.MaxPool1d(4)(seq3)",
+    "nn.AvgPool1d(3, 1)(seq3)", "nn.MaxPool2d((2, 4))(img)",
+    "nn.Conv3d(3, 4, 3)(mx.zeros((2, 8, 8, 8, 3)))", "nn.MaxPool3d(2)(mx.zeros((2, 8, 8, 8, 3)))",
+    "nn.AvgPool3d(2, 1)(mx.zeros((1, 4, 6, 8, 2)))", "nn.Dropout2d(0.5)(img)",
+    "nn.Dropout3d(0.5)(mx.zeros((2, 4, 4, 4, 3)))",
+    "nn.Sequential(nn.Conv2d(3, 8, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2))(img)",
+    "nn.Sequential(nn.Linear(3, 6), nn.GELU(), nn.Linear(6, 2))(a)", "nn.Sequential()(a)",
+    "nn.RNN(3, 6)(c)", "nn.GRU(3, 6)(a)", "nn.LSTM(3, 6)(c)[0]", "nn.LSTM(3, 6)(c)[1]",
+    "nn.MultiHeadAttention(3, 1)(c, c, c)",
+    "nn.MultiHeadAttention(4, 2)(mx.zeros((2, 5, 4)), mx.zeros((2, 7, 4)), mx.zeros((2, 7, 4)))",
+    "conv.weight", "conv.bias", "conv1.weight", "nn.Conv2d(4, 8, 3, groups=2).weight", "nn.Conv3d(3, 4, 2).weight",
+    "emb.weight", "ln.weight", "ln.bias", "rms.weight", "gn.weight", "bn.bias", "bn.running_var",
+    "nn.RNN(3, 6).Wxh", "nn.RNN(3, 6).Whh", "nn.RNN(3, 6).bias", "nn.GRU(3, 6).Wx", "nn.GRU(3, 6).b",
+    "nn.GRU(3, 6).bhn", "nn.LSTM(3, 6).Wh", "nn.LSTM(3, 6).bias",
+    "mx.searchsorted(i, k)", "mx.searchsorted(v, a)", "c.flatten(0, 1)", "c.flatten(1)", "mx.flatten(c, 1)",
+    "mx.flatten(c, -2, -1)", "mx.arange(10, step=3)", "mx.arange(9, step=3)", "mx.split(c, [2], axis=1)[0]",
+    "mx.split(a, [1, 2, 3])[1]", "mx.topk(a, 2)", "mx.topk(c, 1, axis=1)", "mx.topk(a, 3, axis=None)",
+    "mx.linalg.norm(a)", "mx.linalg.norm(c)", "mx.linalg.inv(mx.eye(3))", "mx.linalg.pinv(a)", "mx.linalg.pinv(c)",
+    "mx.linalg.cholesky(mx.eye(4))", "mx.fft.fft(a)", "mx.fft.ifft(c, axis=1)", "mx.fft.rfft(a)",
+    "mx.fft.rfft(c, n=8)", "mx.fft.irfft(mx.fft.rfft(a))", "mx.fft.irfft(mx.fft.rfft(a), n=7)",
+    "mx.fft.fft(a, n=6, axis=0)", "mx.arange(10, step=None)", "mx.split(a, 2)[0]",
+    "nn.Identity()(a)", "nn.Identity()(k)", "lin(h)", "lin(k)",
+    "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
     "a + mx.ones((5,))", "c @ a", "mx.einsum('ij,jk->ik', k, k.T)", "mx.argsort(z)", "mx.sort(z)",
-    "mx.cumsum(z, axis=0)",
+    "mx.cumsum(z, axis=0)", "lin(b)", "ln(b)",
+    "conv(mx.zeros((2, 28, 28, 4)))", "conv(c)", "nn.Sequential(nn.Linear(3, 6), nn.Linear(5, 2))(a)",
+    "bn(b)", "mx.linalg.inv(a)", "mx.linalg.cholesky(c)", "nn.RNN(4, 6)(c)",
+    "nn.MultiHeadAttention(4, 2)(c, c, c)", "nn.MultiHeadAttention(6, 4)", "gn(mx.zeros((2, 4, 5)))",
+    "mx.linalg.inv(mx.eye(3, dtype=mx.float16))", "mx.linalg.cholesky(mx.eye(3, dtype=mx.float16))",
+    "mx.linalg.pinv(h)", "nn.RNN(3, 6)(v)", "nn.GroupNorm(3, 3)(v)", "nn.BatchNorm(3)(v)",
+    "nn.BatchNorm(3)(mx.zeros((1, 2, 2, 2, 3)))", "nn.GroupNorm(3, 5)", "nn.Conv2d(4, 8, 3, groups=3)",
+    "nn.MaxPool2d(2)(mx.zeros((28, 28, 3)))",
+    "nn.MultiHeadAttention(4, 2)(mx.zeros((5, 4)), mx.zeros((7, 4)), mx.zeros((7, 4)))",
+    "nn.MultiHeadAttention(4, 2)(mx.zeros((2, 5, 4)), mx.zeros((2, 7, 4)), mx.zeros((2, 9, 4)))",
+    "mx.topk(a, 100, axis=None)", "mx.topk(a, 100, axis=1)", "mx.searchsorted(a, v)",
+    "mx.fft.irfft(mx.fft.rfft(a), n=0)", "nn.Linear(3, 5, bias=False).bias",
+    "nn.Conv2d(3, 4, 3, bias=False).bias", "nn.LayerNorm(3, affine=False).weight",
+    "nn.BatchNorm(3, track_running_stats=False).running_var",
 ]
 
 _NBIT = r"numpy\._typing\._nbit_base\._(\d+)Bit"
@@ -170,7 +223,12 @@ def test_known_types(tmp_path: Path) -> None:
     must = [
         "mx.zeros((2, 3))", "mx.full((2, 3), 1.5)", "mx.full((2, 3), 2)", "mx.repeat(a, 2, axis=0)",
         "mx.where(m, a, a)", "mx.array(np_f64)", "mx.array(np_i64)", "d + a", "abs(cx)",
-        "a @ b", "mx.arange(5)", "a.sum(axis=0)", "mx.argmax(a, axis=1)", "k + 1.5", "a[0]",
+        "a @ b", "mx.arange(5)", "mx.arange(10, step=None)", "a.sum(axis=0)", "mx.argmax(a, axis=1)",
+        "k + 1.5", "a[0]", "lin(a)", "lin.weight", "lin.bias", "emb(i)", "conv(img)", "conv.weight",
+        "nn.MaxPool2d(2)(img)", "nn.RNN(3, 6)(c)", "nn.LSTM(3, 6)(c)[0]", "nn.Identity()(k)",
+        "nn.MultiHeadAttention(3, 1)(c, c, c)", "mx.searchsorted(i, k)", "c.flatten(0, 1)",
+        "mx.split(a, 2)[0]", "mx.split(c, [2], axis=1)[0]", "mx.topk(a, 2)", "mx.linalg.inv(mx.eye(3))",
+        "mx.fft.irfft(mx.fft.rfft(a), n=7)",
     ]
     source = PRELUDE + "".join(f"reveal_type({expr})\n" for expr in must)
     path = tmp_path / "known.py"
@@ -180,6 +238,19 @@ def test_known_types(tmp_path: Path) -> None:
     for n, expr in enumerate(must):
         shape, dtype = _numty_type(reveals.get(start + n, ""))
         assert shape is not None and dtype is not None, (expr, reveals.get(start + n))
+
+
+def test_recurrent_no_bias_is_none(tmp_path: Path) -> None:
+    """`nn.RNN/GRU/LSTM(..., bias=False)` sets bias attributes to `None`, matching MLX."""
+    path = tmp_path / "rnn_nobias.py"
+    path.write_text(
+        "import mlx.nn as nn\n"
+        "reveal_type(nn.RNN(3, 6, bias=False).bias)\n"
+        "reveal_type(nn.GRU(3, 6, bias=False).b)\n"
+        "reveal_type(nn.LSTM(3, 6, bias=False).bias)\n"
+    )
+    reveals = _by_line(_mypy(tmp_path / "cache", path).stdout, "Revealed type is")
+    assert reveals == {2: '"None"', 3: '"None"', 4: '"None"'}, reveals
 
 
 def test_builtins_and_reveal_guard(tmp_path: Path) -> None:
@@ -243,15 +314,35 @@ def test_mlx_differential_matrix(tmp_path: Path) -> None:
     assert not disagree, "\n".join(disagree)
 
 
-def test_fixtures(tmp_path: Path) -> None:
-    """The examples of docs/guide/mlx.md, each error pinned."""
-    result = _mypy(tmp_path / "cache", FIXTURES / "doc_model.py")
-    errors = _by_line(result.stdout, ": error: ")
-    assert errors == {
+# Each MLX example of the README and the docs: the pages that show it, and its errors by line.
+_DOCUMENTED = {
+    "doc_model.py": (("README.md", "docs/index.md", "docs/guide/mlx.md"), {
         12: "matmul inner dimensions disagree: 128 vs 64  [numty-shape]",
         17: "MLX's matmul takes floats only: int32 and int32  [numty-shape]",
         18: "MLX takes no boolean index (shape (64, 10)): select with mx.where(mask, x, other)  [numty-axis]",
-    }, result.stdout
+    }),
+    "doc_first.py": (("docs/get-started.md",), {
+        5: "matmul inner dimensions disagree: 784 vs 10  [numty-shape]",
+    }),
+    "doc_cnn.py": (("docs/guide/layers.md",), {
+        21: "Conv2d expects last dimension 1, got 28 (shape (8, 1, 28, 28))  [numty-shape]",
+        22: "MultiHeadAttention dims 64 is not a multiple of num_heads 6  [numty-shape]",
+    }),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_DOCUMENTED))
+def test_documented_examples(tmp_path: Path, name: str) -> None:
+    """The MLX examples of the README and the docs: the code and the errors, as the pages print them."""
+    pages, expected = _DOCUMENTED[name]
+    result = _mypy(tmp_path / "cache", FIXTURES / name)
+    assert _by_line(result.stdout, ": error: ") == expected, result.stdout
+    source = (FIXTURES / name).read_text()
+    for page in pages:
+        text = (ROOT / page).read_text()
+        assert source in text, f"{page} no longer shows {name}"
+        for line, message in expected.items():
+            assert f":{line}: error: {message}" in text, (page, message)
 
 
 def test_runtime_heads() -> None:
@@ -266,3 +357,13 @@ def test_runtime_heads() -> None:
         cast(Any, Array)()
     with pytest.raises(TypeError):
         F32()
+
+
+def test_linear_layer(tmp_path: Path) -> None:
+    """`nn.Linear(784, 128)` carries its sizes: a call checks the last axis and gives the output size."""
+    result = _mypy(tmp_path / "cache", FIXTURES / "doc_layers.py")
+    errors = _by_line(result.stdout, ": error: ")
+    assert errors == {
+        17: "Linear expects last dimension 784, got 100 (shape (32, 100))  [numty-shape]",
+        19: "Linear expects last dimension 64, got 128 (shape (8, 128))  [numty-shape]",
+    }, result.stdout

@@ -115,6 +115,28 @@ model.py:5: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]
 
 Annotate with the heads of `numty.torch` (`from numty.torch import F32`), on plain functions and on the `forward` of an `nn.Module`. The answers follow torch's rules: float32 and int64 by default, and a tensor of no axes where NumPy returns a scalar. See [PyTorch](guide/torch.md).
 
+## MLX
+
+The same plugin checks `mlx.core` code. Install the `mlx` extra (MLX's CPU build on Linux); the `mypy.ini` above is unchanged:
+
+```sh
+pip install "numty[mlx] @ git+https://github.com/sofeikov/numty" mypy
+```
+
+```python title="model.py"
+import mlx.core as mx
+
+x = mx.zeros((32, 784))
+w = mx.zeros((10, 784))  # transposed: should be (784, 10)
+logits = x @ w
+```
+
+```text
+model.py:5: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]
+```
+
+Annotate with the heads of `numty.mlx` (`from numty.mlx import F32`), on plain functions, under `mx.compile`, and on the `__call__` of an `mlx.nn.Module`. The answers follow MLX's rules: float32 and int32 by default, uint32 positions, and no boolean index. See [MLX](guide/mlx.md).
+
 ## Recommended mypy settings
 
 **`allow_redefinition = True`.** Ordinary NumPy code rebinds names to new shapes (`x = x.sum(axis=1)`, `a = a.T`). Under default mypy each is an `[assignment]` error. With the flag on, the solver stays precise through the rebinding.

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ._dialects import LibAliases, attr_of_dotted, dtype_from_expr, is_dotted_attr
 
@@ -30,6 +30,7 @@ class EmbeddingLayer:
     num_embeddings: int | None
     embedding_dim: int | None
     dtype: str = "F32"
+    index_dtype: str = "I64"
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +71,7 @@ class ConvSameSpatialLayer:
     in_channels: int | None
     out_channels: int | None
     dtype: str = "F32"
+    channels_last: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +105,111 @@ _SAME_SHAPE_NN = frozenset({
     "Softshrink", "Hardshrink", "Threshold", "RReLU",
     "Dropout", "AlphaDropout", "Identity",
 })
+
+
+# MLX's layers whose call keeps a float array's shape and dtype.
+_SAME_SHAPE_MLX = frozenset({
+    "Sigmoid", "ReLU", "ReLU2", "ReLU6", "LeakyReLU", "LogSoftmax", "ELU", "Softmax", "Softplus", "Softsign",
+    "Softshrink", "CELU", "SiLU", "LogSigmoid", "GELU", "SELU", "Mish", "Hardswish", "HardTanh", "HardShrink", "Tanh",
+    "Dropout", "Dropout2d", "Dropout3d", "Identity",
+})
+# MLX's norms, by the position and name of the size of the last axis each normalizes.
+_MLX_NORMS = {
+    "LayerNorm": (0, "dims"), "RMSNorm": (0, "dims"), "GroupNorm": (1, "dims"), "BatchNorm": (0, "num_features"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class MlxNames:
+    """How a file names `mlx.nn`: its alias, and the layers it imports by name."""
+
+    alias: str | None = None
+    direct: Mapping[str, str] = field(default_factory=dict)
+
+
+def mlx_nn_names_of_module(tree: ast.Module) -> MlxNames:
+    """The `nn` of `import mlx.nn as nn` or `from mlx import nn`, and `from mlx.nn import Linear` names."""
+    alias: str | None = None
+    direct: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for name in stmt.names:
+                if name.name == "mlx.nn":
+                    alias = name.asname or "mlx.nn"
+        elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0:
+            if stmt.module == "mlx":
+                for name in stmt.names:
+                    if name.name == "nn":
+                        alias = name.asname or "nn"
+            elif stmt.module == "mlx.nn":
+                for name in stmt.names:
+                    if name.name != "*":
+                        direct[name.asname or name.name] = name.name
+    return MlxNames(alias, direct)
+
+
+def _mlx_layer_name(func: ast.AST, mlx: MlxNames) -> str | None:
+    if isinstance(func, ast.Name):
+        return mlx.direct.get(func.id)
+    return None if mlx.alias is None else attr_of_dotted(func, mlx.alias)
+
+
+def _arg(call: ast.Call, position: int, name: str) -> ast.expr | None:
+    return call.args[position] if len(call.args) > position else _kwarg(call, name)
+
+
+def _parse_mlx_layer(call: ast.Call, name: str, mlx: MlxNames, consts: Mapping[str, int]) -> LayerSpec | None:
+    """An `mlx.nn` layer's spec, by MLX's argument names and its channels-last layout."""
+    if name in _SAME_SHAPE_MLX:
+        return SameShapeLayer()
+    if name == "Linear":
+        in_f = _eval_int(_arg(call, 0, "input_dims"), consts)
+        out_f = _eval_int(_arg(call, 1, "output_dims"), consts)
+        bias_node = _arg(call, 2, "bias")
+        if (in_f is not None and in_f < 0) or (out_f is not None and out_f < 0):
+            return None
+        bias = True if bias_node is None else _eval_bool(bias_node)
+        return LinearLayer(in_features=in_f, out_features=out_f, bias=bias)
+    if name == "Embedding":
+        num_e = _eval_int(_arg(call, 0, "num_embeddings"), consts)
+        emb_d = _eval_int(_arg(call, 1, "dims"), consts)
+        if (num_e is not None and num_e < 0) or (emb_d is not None and emb_d < 0):
+            return None
+        return EmbeddingLayer(num_embeddings=num_e, embedding_dim=emb_d, index_dtype="I32")
+    if name in _MLX_NORMS:
+        position, label = _MLX_NORMS[name]
+        d = _eval_int(_arg(call, position, label), consts)
+        return LayerNormLayer(normalized_shape=(d,) if d is not None and d >= 1 else None)
+    if name in ("Conv1d", "Conv2d", "Conv3d"):
+        in_c = _eval_int(_arg(call, 0, "in_channels"), consts)
+        out_c = _eval_int(_arg(call, 1, "out_channels"), consts)
+        k = _eval_int(_arg(call, 2, "kernel_size"), consts)
+        s_node, p_node, d_node = _arg(call, 3, "stride"), _arg(call, 4, "padding"), _arg(call, 5, "dilation")
+        stride = 1 if s_node is None else _eval_int(s_node, consts)
+        pad = 0 if p_node is None else _eval_int(p_node, consts)
+        dil = 1 if d_node is None else _eval_int(d_node, consts)
+        groups_node = _arg(call, 6, "groups")
+        groups = 1 if groups_node is None else _eval_int(groups_node, consts)
+        if (
+            stride == 1 and groups == 1 and k is not None and pad is not None and dil is not None
+            and 2 * pad == dil * (k - 1) and in_c is not None and out_c is not None and in_c > 0 and out_c > 0
+        ):
+            return ConvSameSpatialLayer(in_channels=in_c, out_channels=out_c, channels_last=True)
+        return None
+    if name == "Sequential":
+        children: list[LayerSpec] = []
+        for arg in call.args:
+            child = None if not isinstance(arg, ast.Call) else _parse_mlx_call(arg, mlx, consts)
+            if child is None:
+                return None
+            children.append(child)
+        return SequentialLayer(layers=tuple(children))
+    return None
+
+
+def _parse_mlx_call(call: ast.Call, mlx: MlxNames, consts: Mapping[str, int]) -> LayerSpec | None:
+    name = _mlx_layer_name(call.func, mlx)
+    return None if name is None else _parse_mlx_layer(call, name, mlx, consts)
 
 
 def nn_aliases_of_module(tree: ast.Module) -> tuple[str | None, dict[str, str]]:
@@ -320,6 +427,7 @@ def extract_class_layers(
     nn_alias: str | None,
     nn_direct: Mapping[str, str],
     module_consts: Mapping[str, int],
+    mlx: MlxNames | None = None,
 ) -> dict[str, LayerSpec]:
     """Extract ``self.<attr> = nn.<Layer>(...)`` specs from ``cls.__init__``."""
     consts = dict(module_consts)
@@ -369,7 +477,9 @@ def extract_class_layers(
             and target.value.id == "self"
             and isinstance(value, ast.Call)
         ):
-            spec = _parse_layer_call(value, aliases, nn_alias, nn_direct, local_consts)
+            spec = None if mlx is None else _parse_mlx_call(value, mlx, local_consts)
+            if spec is None:
+                spec = _parse_layer_call(value, aliases, nn_alias, nn_direct, local_consts)
             if spec is not None:
                 layers[target.attr] = spec
             else:

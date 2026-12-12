@@ -34,7 +34,13 @@ from ._ir import (
     InferredFunction as InferredFunction,
     InferResult as InferResult,
 )
-from ._layers import LayerSpec, extract_class_layers, module_int_constants, nn_aliases_of_module
+from ._layers import (
+    LayerSpec,
+    extract_class_layers,
+    mlx_nn_names_of_module,
+    module_int_constants,
+    nn_aliases_of_module,
+)
 from ._repo import (
     RepoInferResult as RepoInferResult,
     RolledBackFunction as RolledBackFunction,
@@ -63,6 +69,7 @@ def _iter_functions(
     Returns ``(node, qualname, is_method, is_nn_module_method, class_layers)``.
     """
     nn_alias, nn_direct = nn_aliases_of_module(tree)
+    mlx_nn = mlx_nn_names_of_module(tree)
     mod_consts = module_int_constants(tree)
     found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool, bool, dict[str, LayerSpec]]] = []
     for stmt in tree.body:
@@ -70,7 +77,7 @@ def _iter_functions(
             found.append((stmt, stmt.name, False, False, {}))
         elif isinstance(stmt, ast.ClassDef):
             nn_mod = _is_nn_module_class(stmt)
-            layers = extract_class_layers(stmt, aliases, nn_alias, nn_direct, mod_consts)
+            layers = extract_class_layers(stmt, aliases, nn_alias, nn_direct, mod_consts, mlx_nn)
             for member in stmt.body:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     found.append((member, f"{stmt.name}.{member.name}", True, nn_mod, layers))

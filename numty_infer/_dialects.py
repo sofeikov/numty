@@ -9,6 +9,7 @@ from _numty_source import (
     jax_alias,
     jax_numpy_alias,
     mlx_alias,
+    mlx_nn_alias,
     numpy_alias,
     torch_alias,
     torch_functional_alias,
@@ -27,6 +28,7 @@ class LibAliases:
     torch: str | None = None
     torch_f: str | None = None
     mx: str | None = None
+    mlx_nn: str | None = None
 
     def default_library(self) -> str:
         """Primary library when only one array library is imported in the file."""
@@ -37,7 +39,7 @@ class LibAliases:
             present.append("jax")
         if self.torch is not None or self.torch_f is not None:
             present.append("torch")
-        if self.mx is not None:
+        if self.mx is not None or self.mlx_nn is not None:
             present.append("mlx")
         if len(present) == 1:
             return present[0]
@@ -52,6 +54,7 @@ def aliases_of_module(tree: ast.Module) -> LibAliases:
         torch=torch_alias(tree),
         torch_f=torch_functional_alias(tree),
         mx=mlx_alias(tree),
+        mlx_nn=mlx_nn_alias(tree),
     )
 
 
@@ -116,6 +119,12 @@ JAX_NN_SHAPE_PRESERVING = frozenset({
 
 # `mx.<op>(x)` with no NumPy counterpart that keeps a float array's shape and dtype.
 MLX_SHAPE_PRESERVING = frozenset({"sigmoid", "erf", "erfinv", "rsqrt", "stop_gradient", "softmax"})
+# `nn.relu(x)` and the other `mlx.nn` activation functions: each keeps a float array's shape and dtype.
+MLX_NN_SHAPE_PRESERVING = frozenset({
+    "sigmoid", "relu", "relu2", "relu6", "leaky_relu", "log_softmax", "elu", "softmax", "softplus", "softsign",
+    "softshrink", "celu", "silu", "log_sigmoid", "gelu", "gelu_approx", "gelu_fast_approx", "selu", "mish",
+    "hardswish", "hard_tanh", "hard_shrink", "tanh",
+})
 
 # Shape-preserving PyTorch activations/functions (`torch.<op>` / `F.<op>`).
 TORCH_SHAPE_PRESERVING_FUNCS = frozenset({
@@ -173,7 +182,13 @@ def detect_function_library(
     if len(observed_libs) == 1:
         return next(iter(observed_libs))
     if is_nn_module_method:
-        return "torch"
+        # A module class subclasses `mlx.nn.Module` where the file imports MLX and not PyTorch.
+        mlx = aliases.mx is not None or aliases.mlx_nn is not None
+        has_torch = aliases.torch is not None or aliases.torch_f is not None
+        if mlx and not has_torch:
+            return "mlx"
+        if not mlx:
+            return "torch"
     for dec in fn.decorator_list:
         if aliases.jax is not None and is_dotted_attr(dec, aliases.jax, "jit"):
             return "jax"
@@ -194,7 +209,7 @@ def detect_function_library(
                 votes.add("jax")
             elif attr_of_dotted(node, aliases.torch) is not None or attr_of_dotted(node, aliases.torch_f) is not None:
                 votes.add("torch")
-            elif attr_of_dotted(node, aliases.mx) is not None:
+            elif attr_of_dotted(node, aliases.mx) is not None or attr_of_dotted(node, aliases.mlx_nn) is not None:
                 votes.add("mlx")
             elif attr_of_dotted(node, aliases.np) is not None:
                 votes.add("numpy")
@@ -207,6 +222,12 @@ def detect_function_library(
 
     if len(votes) == 1:
         return next(iter(votes))
+    if is_nn_module_method:
+        if "mlx" in votes and "torch" not in votes:
+            return "mlx"
+        if fn.name == "__call__" and "torch" not in votes:
+            return "mlx"
+        return "torch"
     if "torch" in votes and "numpy" not in votes:
         return "torch"
     if "jax" in votes and "numpy" not in votes:

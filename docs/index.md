@@ -1,5 +1,5 @@
 ---
-title: Static shape checking for NumPy, JAX and PyTorch
+title: Static shape checking for NumPy, JAX, PyTorch and MLX
 description: numty catches wrong-shaped NumPy arrays, JAX arrays and PyTorch tensors in mypy, before anything runs. No annotations needed to start.
 hide:
   - navigation
@@ -50,19 +50,19 @@ mypy reports both without executing a line. numty worked out that `reshape(64, -
 
     With 10 samples instead of 64, NumPy would broadcast `(10, 10) / (10,)` without complaint and return probabilities normalised along the wrong axis. No exception, no warning, wrong numbers.
 
-## Not only NumPy: JAX and PyTorch
+## Not only NumPy: JAX, PyTorch and MLX
 
-The same plugin checks `jax.numpy` and `torch` code, each by its own library's rules. A file that imports `jax` or `torch` needs no other setup, and one file can use all three.
+The same plugin checks `jax.numpy`, `torch` and `mlx.core` code, each by its own library's rules. A file that imports `jax`, `torch` or `mlx` needs no other setup, and one file can mix them.
 
-| | NumPy | JAX | PyTorch |
-|---|---|---|---|
-| Checked when the file imports | `numpy` | `jax` | `torch` |
-| The array type | `numpy.ndarray` | `numty.jax.Array` | `numty.torch.Tensor` |
-| Heads for annotations | `from numty import F64` | `from numty.jax import F32` | `from numty.torch import F32` |
-| `zeros` of `(2, 3)` | float64 | float32 | float32 |
-| `arange(6)` | int64 | int32 | int64 |
-| `arange(6) / 2` | float64 | float32 | float32 |
-| `x.sum()` | a scalar | an array of no axes | a tensor of no axes |
+| | NumPy | JAX | PyTorch | MLX |
+|---|---|---|---|---|
+| Checked when the file imports | `numpy` | `jax` | `torch` | `mlx` |
+| The array type | `numpy.ndarray` | `numty.jax.Array` | `numty.torch.Tensor` | `numty.mlx.Array` |
+| Heads for annotations | `from numty import F64` | `from numty.jax import F32` | `from numty.torch import F32` | `from numty.mlx import F32` |
+| `zeros` of `(2, 3)` | float64 | float32 | float32 | float32 |
+| `arange(6)` | int64 | int32 | int64 | int32 |
+| `arange(6) / 2` | float64 | float32 | float32 | float32 |
+| `x.sum()` | a scalar | an array of no axes | a tensor of no axes | an array of no axes |
 
 ### JAX
 
@@ -138,6 +138,41 @@ model.py:21: note: "forward" of "Classifier" declares parameter "images" with sh
 torch's stubs type every tensor as `torch.Tensor`, with no shape and no dtype, and the call `model(x)` as `Any`. numty checks `model(x)` against the `forward` of its class, and answers by torch's rules: `torch.zeros(2, 3)` is float32, `x.sum()` is a tensor of no axes, and `x.squeeze(1)` leaves an axis whose size is not 1. `view`, `permute`, `unsqueeze`, `cat` and `dim=` are read as written. A file of plain torch calls, with no annotation, gets the same checks.
 
 [The PyTorch guide](guide/torch.md) lists every solved name and where torch and NumPy differ.
+
+### MLX
+
+A function on `mlx.core` arrays, annotated with the heads of `numty.mlx`:
+
+```python title="model.py"
+import mlx.core as mx
+from numty.mlx import F32
+
+
+def predict(w1: F32["784 128"], w2: F32["128 10"], x: F32["batch 784"]) -> F32["batch 10"]:
+    return mx.softmax((x @ w1) @ w2, axis=-1)
+
+
+w1 = mx.random.normal((784, 128))
+w2 = mx.random.normal((64, 10))  # should be (128, 10)
+images = mx.zeros((64, 784))
+hidden = images @ w1 @ w2
+logits = predict(w1, mx.zeros((128, 10)), images)
+
+steps = mx.arange(64)
+labels = mx.argmax(logits, axis=1)
+counts = steps @ steps  # MLX multiplies floats only
+picked = logits[logits > 0]  # MLX has no boolean index
+```
+
+```text
+model.py:12: error: matmul inner dimensions disagree: 128 vs 64  [numty-shape]
+model.py:17: error: MLX's matmul takes floats only: int32 and int32  [numty-shape]
+model.py:18: error: MLX takes no boolean index (shape (64, 10)): select with mx.where(mask, x, other)  [numty-axis]
+```
+
+MLX's stubs type every array as `mlx.core.array`, with no shape and no dtype, so mypy alone reports none of the three. numty answers by MLX's rules: `mx.zeros((2, 3))` is float32, `mx.arange(6)` int32, positions from `argmax` uint32, and `matmul` refuses integer arrays as MLX does. `mlx.nn` layers are checked channels last ([Stateful layers](guide/layers.md#mlx-mlxnnmodule-channels-last)).
+
+[The MLX guide](guide/mlx.md) lists every solved name and where MLX and NumPy differ.
 
 ## Name the sizes once and it does the algebra
 
