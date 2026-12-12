@@ -140,6 +140,9 @@ def _module_head_libraries(tree: ast.Module) -> dict[str, str]:
             elif stmt.module == "numty.torch":
                 for a in stmt.names:
                     libs[a.asname or a.name] = "torch"
+            elif stmt.module == "numty.mlx":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "mlx"
             elif stmt.module == "numty":
                 for a in stmt.names:
                     libs[a.asname or a.name] = "numpy"
@@ -149,6 +152,8 @@ def _module_head_libraries(tree: ast.Module) -> dict[str, str]:
                     libs[a.asname or "numty.jax"] = "jax"
                 elif a.name == "numty.torch":
                     libs[a.asname or "numty.torch"] = "torch"
+                elif a.name == "numty.mlx":
+                    libs[a.asname or "numty.mlx"] = "mlx"
                 elif a.name == "numty":
                     libs[a.asname or "numty"] = "numpy"
     return libs

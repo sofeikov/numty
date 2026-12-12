@@ -1,4 +1,4 @@
-"""Library dialect helpers (NumPy, JAX, PyTorch) for ``numty_infer``."""
+"""Library dialect helpers (NumPy, JAX, PyTorch, MLX) for ``numty_infer``."""
 from __future__ import annotations
 
 import ast
@@ -8,23 +8,25 @@ from dataclasses import dataclass
 from _numty_source import (
     jax_alias,
     jax_numpy_alias,
+    mlx_alias,
     numpy_alias,
     torch_alias,
     torch_functional_alias,
 )
 
-from ._ir import NUMPY_DTYPE_TO_HEAD, TORCH_DTYPE_TO_HEAD
+from ._ir import MLX_DTYPE_TO_HEAD, NUMPY_DTYPE_TO_HEAD, TORCH_DTYPE_TO_HEAD
 
 
 @dataclass(frozen=True, slots=True)
 class LibAliases:
-    """Module-level aliases for NumPy, JAX, and PyTorch in one file."""
+    """Module-level aliases for NumPy, JAX, PyTorch and MLX in one file."""
 
     np: str | None = None
     jnp: str | None = None
     jax: str | None = None
     torch: str | None = None
     torch_f: str | None = None
+    mx: str | None = None
 
     def default_library(self) -> str:
         """Primary library when only one array library is imported in the file."""
@@ -35,6 +37,8 @@ class LibAliases:
             present.append("jax")
         if self.torch is not None or self.torch_f is not None:
             present.append("torch")
+        if self.mx is not None:
+            present.append("mlx")
         if len(present) == 1:
             return present[0]
         return "numpy"
@@ -47,6 +51,7 @@ def aliases_of_module(tree: ast.Module) -> LibAliases:
         jax=jax_alias(tree),
         torch=torch_alias(tree),
         torch_f=torch_functional_alias(tree),
+        mx=mlx_alias(tree),
     )
 
 
@@ -96,6 +101,9 @@ def dtype_from_expr(node: ast.AST | None, aliases: LibAliases) -> str | None:
     t_attr = attr_of_dotted(node, aliases.torch)
     if t_attr is not None and t_attr in TORCH_DTYPE_TO_HEAD:
         return TORCH_DTYPE_TO_HEAD[t_attr]
+    m_attr = attr_of_dotted(node, aliases.mx)
+    if m_attr is not None and m_attr in MLX_DTYPE_TO_HEAD:
+        return MLX_DTYPE_TO_HEAD[m_attr]
     return None
 
 
@@ -105,6 +113,9 @@ JAX_NN_SHAPE_PRESERVING = frozenset({
     "hard_tanh", "leaky_relu", "log_sigmoid", "log_softmax", "relu", "relu6",
     "selu", "sigmoid", "silu", "softmax", "softplus", "soft_sign", "swish", "tanh",
 })
+
+# `mx.<op>(x)` with no NumPy counterpart that keeps a float array's shape and dtype.
+MLX_SHAPE_PRESERVING = frozenset({"sigmoid", "erf", "erfinv", "rsqrt", "stop_gradient", "softmax"})
 
 # Shape-preserving PyTorch activations/functions (`torch.<op>` / `F.<op>`).
 TORCH_SHAPE_PRESERVING_FUNCS = frozenset({
@@ -158,7 +169,7 @@ def detect_function_library(
     *,
     is_nn_module_method: bool = False,
 ) -> str:
-    """Choose ``"numpy"``, ``"jax"``, or ``"torch"`` for ``fn``."""
+    """Choose ``"numpy"``, ``"jax"``, ``"torch"`` or ``"mlx"`` for ``fn``."""
     if len(observed_libs) == 1:
         return next(iter(observed_libs))
     if is_nn_module_method:
@@ -168,6 +179,8 @@ def detect_function_library(
             return "jax"
         if isinstance(dec, ast.Call) and aliases.jax is not None and is_dotted_attr(dec.func, aliases.jax, "jit"):
             return "jax"
+        if aliases.mx is not None and attr_of_dotted(dec, aliases.mx) == "compile":
+            return "mlx"
 
     votes: set[str] = set()
     for node in ast.walk(fn):
@@ -181,6 +194,8 @@ def detect_function_library(
                 votes.add("jax")
             elif attr_of_dotted(node, aliases.torch) is not None or attr_of_dotted(node, aliases.torch_f) is not None:
                 votes.add("torch")
+            elif attr_of_dotted(node, aliases.mx) is not None:
+                votes.add("mlx")
             elif attr_of_dotted(node, aliases.np) is not None:
                 votes.add("numpy")
             elif node.attr in ("view", "permute", "unsqueeze", "flatten", "contiguous", "detach"):
@@ -196,4 +211,6 @@ def detect_function_library(
         return "torch"
     if "jax" in votes and "numpy" not in votes:
         return "jax"
+    if "mlx" in votes and "numpy" not in votes:
+        return "mlx"
     return aliases.default_library()

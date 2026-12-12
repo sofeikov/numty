@@ -657,3 +657,52 @@ class ConvBlock(nn.Module):
     cb = next(f for f in res.functions if f.qualname == "ConvBlock.forward")
     assert cb.params["x"].format() == 'F32["b 3 h w"]'
     assert cb.returns is not None and cb.returns.format() == 'F32["b 16 h w"]'
+
+
+def test_mlx_compile_infers_numty_mlx_f32() -> None:
+    src = """\
+import mlx.core as mx
+
+
+@mx.compile
+def forward(x, w, b):
+    return mx.sigmoid(x @ w + b)
+
+
+def scores(x):
+    return mx.argmax(x, axis=1)
+
+
+def run():
+    out = forward(mx.zeros((8, 4)), mx.random.normal((4, 2)), mx.zeros((2,)))
+    return scores(out)
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.name == "forward")
+    assert fn.library == "mlx"
+    assert {p.head for p in fn.params.values()} == {"F32"}
+    assert fn.params["x"].dims[1] == fn.params["w"].dims[0]
+    assert fn.params["w"].dims[1] == fn.params["b"].dims[0]
+    assert fn.returns is not None and fn.returns.head == "F32"
+    assert fn.returns.dims == (fn.params["x"].dims[0], fn.params["w"].dims[1])
+    assert "from numty.mlx import F32" in res.source_out
+    ast.parse(res.source_out)
+
+
+def test_mlx_dtype_and_constructor_defaults() -> None:
+    src = """\
+import mlx.core as mx
+
+
+def double(x):
+    return x * 2
+
+
+def run():
+    return double(mx.zeros((3, 5), dtype=mx.int32))
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.name == "double")
+    assert fn.library == "mlx"
+    assert fn.params["x"].head == "I32"
+    ast.parse(res.source_out)

@@ -21,6 +21,15 @@ LIBRARY_IMPORT_MODULE: dict[str, str] = {
     "numpy": "numty",
     "jax": "numty.jax",
     "torch": "numty.torch",
+    "mlx": "numty.mlx",
+}
+
+# `mx.float32` and the other MLX element types, by head. `bfloat16` has none.
+MLX_DTYPE_TO_HEAD: dict[str, str] = {
+    "float64": "F64", "float32": "F32", "float16": "F16",
+    "int64": "I64", "int32": "I32", "int16": "I16", "int8": "I8",
+    "uint64": "U64", "uint32": "U32", "uint16": "U16", "uint8": "U8",
+    "bool_": "Bool", "complex64": "C64",
 }
 
 TORCH_DTYPE_TO_HEAD: dict[str, str] = {
