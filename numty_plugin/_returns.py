@@ -57,6 +57,7 @@ from ._exprs import (
     _short_var, _signature_names,
 )
 from shaperules import forms as _sf
+from ._forms import _substitute
 from shaperules.forms import PolyForm
 
 from ._bindings import _is_conditional_branch, _single_rvalue_of
@@ -1396,7 +1397,7 @@ def _forms_equal_at_one(a: PolyForm, b: PolyForm, ones: frozenset[str]) -> bool:
     if not ones:
         return False
     vals = {name: 1 for name in ones}
-    return _sf.substitute(a, vals) == _sf.substitute(b, vals)
+    return _substitute(a, vals) == _substitute(b, vals)
 
 
 def _format_count_form(form: PolyForm, display: dict[str, str]) -> str:

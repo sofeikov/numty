@@ -17,6 +17,7 @@ from mypy.types import Type, TypeVarType
 
 from ._bindings import _single_rvalue_of
 from shaperules import forms as _sf
+from ._forms import _names as _size_names
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_coeffs
@@ -245,7 +246,7 @@ def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceEx
         return None
     if any((_sf.as_constant(bound) or 0) < 0 for bound in (lo, hi)):
         return None
-    if not any(_is_unknown_fullname(name) for name in (*_sf.names(lo), *_sf.names(hi))):
+    if not any(_is_unknown_fullname(name) for name in (*_size_names(lo), *_size_names(hi))):
         return None
     form = _sf.sub(hi, lo)
     if _linear_coeffs(form) is None:

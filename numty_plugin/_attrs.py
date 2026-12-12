@@ -16,6 +16,7 @@ from mypy.types import (
     get_proper_type,
 )
 from shaperules import forms as _sf
+from ._forms import _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._errors import NUMTY_ANNOTATION, _swallowed
@@ -69,7 +70,7 @@ def _subst_expr_dim(
     if form is None:
         return None
     values: dict[str, int | PolyForm] = {}
-    for name in _sf.names(form):
+    for name in _names(form):
         if _is_unknown_fullname(name):
             continue
         actual = mapping.get(name)
@@ -84,7 +85,7 @@ def _subst_expr_dim(
             return None
     if not values:
         return dim
-    result = _sf.substitute(form, values)
+    result = _substitute(form, values)
     fixed = _sf.as_constant(result)
     if fixed is not None:
         return fixed

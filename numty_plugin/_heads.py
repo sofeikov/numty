@@ -16,6 +16,8 @@ from ._exprs import (
     _iter_tvarlikes, _normalize_ns, _seen_vars,
 )
 from shaperules import forms as _sf
+from shaperules.forms import PolyForm
+from ._forms import _extreme
 from ._state import STATE
 from ._types import (
     INT_FULLNAME, _dim_eq, _dim_str, _dim_value,
@@ -437,6 +439,32 @@ def _fam_arg(
     )
 
 
+def _spec_words(text: str) -> list[str]:
+    """The words of a string spec: split at spaces outside parentheses.
+
+    `"batch max(M, N)"` is two words, so a `max` or `min` may be written
+    with a space after its commas (issue 582).
+    """
+    words: list[str] = []
+    word: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch.isspace() and depth <= 0:
+            if word:
+                words.append("".join(word))
+                word = []
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if not ch.isspace():
+            word.append(ch)
+    if word:
+        words.append("".join(word))
+    return words
+
+
 def _fam_string(
     ctx: AnalyzeTypeContext,
     head: str,
@@ -455,15 +483,16 @@ def _fam_string(
     before any hook runs, so it still needs a declared name. The rest
     of the lookup path is `_fam_bare`.
 
-    A word may also be a linear expression over names (`"N+1"`,
-    `"N-1"`, `"2*N"`, `"N+M"`), spelled without spaces so it stays one
-    dim (issue #32: offsets/lengths duality). Each name inside resolves
-    like a bare name (declared or implicit); the whole word denotes the
-    linear form, so `I64["N+1"]` unifies with the `N+1` that
+    A word may also be a formula over names (`"N+1"`, `"2*N"`, `"C*D"`,
+    `"N//2+1"`, `"max(M, N)-1"`), spelled with no space outside
+    parentheses so it stays one dim (issue #32: offsets/lengths duality;
+    issue 582). Each name inside
+    resolves like a bare name (declared or implicit); the whole word
+    denotes the form, so `I64["N+1"]` unifies with the `N+1` that
     `concatenate([[0], cumsum(x)])` infers, and `np.diff` of it is `N`.
-    Only linear forms are supported; anything else fails loudly.
+    Anything `_fam_expr` does not read fails loudly.
     """
-    words = text.split()
+    words = _spec_words(text)
     if not words:
         raise _FamFail(
             f'{head} string dims must name at least one dim, e.g. "batch features";'
@@ -515,22 +544,30 @@ def _fam_expr(
     word: str,
     node: RawExpressionType | UnboundType,
     late_bound: set[str]) -> int | Type:
-    """A linear expression dim (`N+1`, `N-1`, `2*N`, `N+M`) for issue #32.
+    """A formula dim (`N+1`, `2*N`, `C*D`, `N//2+1`, `max(M,N)-1`), issue #32 and issue 582.
 
-    Parses the word with `ast` (names, int constants, `+`/`-`/`*`
-    only), resolves each name like a bare dim (declared TypeVar or
-    implicit mint), and returns the dim for the canonical linear form:
-    a plain int for const-only, otherwise a scope-bound variable whose
-    registry form is the linear combination. Non-linear or unparsable
-    words fail loudly so unsupported shapes never go quietly Any.
+    Parses the word with `ast` (names, int constants, `+`, `-`, `*`,
+    `//` by a positive constant, parentheses, and `max(...)` or
+    `min(...)` of two or more), resolves each name like a bare dim
+    (declared TypeVar or implicit mint), and returns the dim for the
+    canonical form: a plain int for const-only, otherwise a scope-bound
+    variable whose registry form is the formula, the same variable the
+    solver gives the same size inferred (`ravel` of `(C, D)` is `C*D`,
+    `rfft` of `(N,)` is `N//2+1`). Anything else fails loudly, so an
+    unsupported shape never goes quietly Any.
     """
+    allowed = (
+        f'{head} string dim "{word}" is not a formula of sizes;'
+        ' only names, integers, "+", "-", "*", "//" by an integer, parentheses,'
+        ' and max(...) or min(...) (e.g. "N+1", "C*D", "N//2+1", "max(M,N)")'
+    )
     try:
         tree = ast.parse(word, mode="eval")
     except SyntaxError:
         raise _FamFail(
-            f'{head} string dim "{word}" is not a name or linear expression;'
+            f'{head} string dim "{word}" is not a name or formula;'
             ' write space-separated names like "batch features"'
-            ' or linear forms like "N+1"'
+            ' or formulas like "N+1"'
         ) from None
     names: list[str] = []
     seen: set[str] = set()
@@ -543,28 +580,29 @@ def _fam_expr(
         elif isinstance(e, ast.Constant):
             return
         elif isinstance(e, ast.BinOp) and isinstance(
-            e.op, (ast.Add, ast.Sub, ast.Mult)
+            e.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv)
         ):
             collect(e.left)
             collect(e.right)
         elif isinstance(e, ast.UnaryOp) and isinstance(e.op, (ast.UAdd, ast.USub)):
             collect(e.operand)
+        elif (
+            isinstance(e, ast.Call)
+            and isinstance(e.func, ast.Name)
+            and e.func.id in ("max", "min")
+            and len(e.args) >= 2
+            and not e.keywords
+            and not any(isinstance(a, ast.Starred) for a in e.args)
+        ):
+            for a in e.args:
+                collect(a)
         else:
-            raise _FamFail(
-                f'{head} string dim "{word}" is not linear;'
-                ' only names, integers, "+", "-", "*" (e.g. "N+1", "2*N")'
-            )
+            raise _FamFail(allowed)
 
-    try:
-        collect(tree.body)
-    except _FamFail:
-        raise
+    collect(tree.body)
     for name in names:
         if not name.isidentifier() or keyword.iskeyword(name):
-            raise _FamFail(
-                f'{head} string dim "{word}" is not linear;'
-                ' only names, integers, "+", "-", "*" (e.g. "N+1", "2*N")'
-            )
+            raise _FamFail(allowed)
     # Bind constituent names exactly like bare dims (declared lookup or
     # implicit mint), then resolve each to its TypeVar or int value.
     minted = _fam_bind_words(ctx, names, node, late_bound)
@@ -576,79 +614,58 @@ def _fam_expr(
             resolved[name] = _fam_bare(
                 ctx, head, UnboundType(name, [], line=node.line, column=node.column),
                 late_bound)
-    coeffs: dict[str, int] = {}
-    const = 0
 
-    def add_scaled(fullname: str, c: int) -> None:
-        if c:
-            coeffs[fullname] = coeffs.get(fullname, 0) + c
-
-    def walk(e: ast.expr) -> tuple[dict[str, int], int]:
+    def walk(e: ast.expr) -> PolyForm:
         if isinstance(e, ast.Name):
             v = resolved[e.id]
             if isinstance(v, int):
-                return {}, v
+                return _sf.const(v)
             if isinstance(v, TypeVarType):
-                return {v.fullname: 1}, 0
+                return _sf.atom(v.fullname)
             raise _FamFail(
                 f'{head} dim "{e.id}" must be a TypeVar, an integer,'
                 " Unpack[Ts], or Literal[...]"
             )
         if isinstance(e, ast.Constant):
             if isinstance(e.value, bool) or not isinstance(e.value, int):
-                raise _FamFail(
-                    f'{head} string dim "{word}" is not linear;'
-                    ' only names, integers, "+", "-", "*" (e.g. "N+1", "2*N")'
-                )
-            return {}, e.value
+                raise _FamFail(allowed)
+            return _sf.const(e.value)
         if isinstance(e, ast.UnaryOp) and isinstance(e.op, (ast.UAdd, ast.USub)):
-            sub_c, sub_k = walk(e.operand)
-            if isinstance(e.op, ast.USub):
-                return ({k: -v for k, v in sub_c.items()}, -sub_k)
-            return sub_c, sub_k
-        if isinstance(e, ast.BinOp) and isinstance(e.op, (ast.Add, ast.Sub)):
-            lc, lk = walk(e.left)
-            rc, rk = walk(e.right)
-            if isinstance(e.op, ast.Sub):
-                rc = {k: -v for k, v in rc.items()}
-                rk = -rk
-            merged = dict(lc)
-            for k, v in rc.items():
-                merged[k] = merged.get(k, 0) + v
-            return ({k: v for k, v in merged.items() if v}, lk + rk)
-        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mult):
-            lc, lk = walk(e.left)
-            rc, rk = walk(e.right)
-            if lc and rc:
-                raise _FamFail(
-                    f'{head} string dim "{word}" is not linear'
-                    ' (name * name); use "+", "-", or a single "*"'
-                    ' with a constant (e.g. "N+1", "2*N")'
-                )
-            if lc:
-                if rk == 0:
-                    return {}, 0
-                return ({k: v * rk for k, v in lc.items()}, lk * rk)
-            if rc:
-                if lk == 0:
-                    return {}, 0
-                return ({k: v * lk for k, v in rc.items()}, rk * lk)
-            return {}, lk * rk
-        raise _FamFail(
-            f'{head} string dim "{word}" is not linear;'
-            ' only names, integers, "+", "-", "*" (e.g. "N+1", "2*N")'
-        )
+            inner = walk(e.operand)
+            return _sf.neg(inner) if isinstance(e.op, ast.USub) else inner
+        if isinstance(e, ast.Call):
+            assert isinstance(e.func, ast.Name)
+            return _extreme(e.func.id, [walk(a) for a in e.args])
+        if not isinstance(e, ast.BinOp):
+            raise _FamFail(allowed)
+        left, right = walk(e.left), walk(e.right)
+        if isinstance(e.op, ast.Add):
+            return _sf.add(left, right)
+        if isinstance(e.op, ast.Sub):
+            return _sf.sub(left, right)
+        if isinstance(e.op, ast.Mult):
+            product = _sf.mul(left, right)
+            if len(product.terms) > _sf.MAX_TERMS:
+                raise _FamFail(f'{head} string dim "{word}" has more than {_sf.MAX_TERMS} terms multiplied out')
+            return product
+        assert isinstance(e.op, ast.FloorDiv)
+        div = _sf.as_constant(right)
+        if div is None or div <= 0:
+            raise _FamFail(
+                f'{head} string dim "{word}" divides by "{ast.unparse(e.right)}";'
+                ' "//" takes a positive integer (e.g. "N//2")'
+            )
+        return _sf.floor_div(left, div)
 
-    part_c, part_k = walk(tree.body)
-    for fullname, c in part_c.items():
-        add_scaled(fullname, c)
-    const = part_k
-    coeffs = {k: v for k, v in coeffs.items() if v}
-    if not coeffs:
-        return const
-    form = _sf.const(const)
-    for fullname, c in coeffs.items():
-        form = _sf.add(form, _sf.scale(_sf.atom(fullname), c))
+    form = walk(tree.body)
+    value = _sf.as_constant(form)
+    if value is not None:
+        return value
+    only = _sf.as_name(form)
+    for v in resolved.values():
+        if isinstance(v, TypeVarType) and v.fullname == only:
+            # `N*1`, `(N)` or `max(N, N)` is the name itself.
+            return v
     # Form-keyed identity shared with inferred expressions (_expr_var):
     # the same canonical form is the same variable everywhere, so an
     # inferred `N+1` is identical to an annotated `I64["N+1"]` and

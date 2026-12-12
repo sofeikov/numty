@@ -45,9 +45,12 @@ Sizes stay exact through arithmetic, and a mismatch is reported with the formula
 - **`sliding_window_view`** puts the window after the shortened axes (`N-w+1`, for symbolic sizes too; with a literal window this is the convolution output size).
     - A window that is a size (`w.shape[0]` of `(W,)`) is `W` on the window axis and leaves the shortened axis `int`. Code pads the input to a size with its own name first (`n_padded`, really `n + w - 1`), and `n_padded - W + 1` would not be `n`.
     - An `int` window keeps the rank, with `int` sizes.
-- **Annotations** take linear formulas: `I64["N+1"]` is one more than `N`.
-    - Accepted for each axis: `N+1`, `N-1`, `2*N`, `N+M`, and constants (`"5"` is `Literal[5]`).
-    - Anything else (`N*M`, `N//2`) is an error, not a silent `Any`.
+- **`max` and `min`** of sizes are sizes (issue 582): `np.arange(max(m, n))` on sizes `M` and `N` is `(max(M, N),)`, and so is `max(len(a), len(b))`. Its slice `[:m]` is `(M,)`, as of any axis, and a call puts its arguments' sizes in: `max(M, N)-1` is `6` for arrays of 3 and 7. An argument another bounds is dropped (`max(N, N+1)` is `N+1`). A local `k = max(m, n)` stays `int`, as a local product does.
+- **Annotations** take the same formulas: `I64["N+1"]` is one more than `N`.
+    - Accepted for each axis: names and integers with `+`, `-`, `*`, `//` by a positive integer, parentheses, and `max(...)` or `min(...)` of two or more: `N+1`, `2*N`, `N+M`, `C*D`, `(C+1)*D`, `N//2+1`, `max(M,N)-1`, and constants (`"5"` is `Literal[5]`). A formula is one word, so it has no space outside parentheses (`max(M, N)-1` is one word).
+    - An annotated formula is the size the solver infers for the same code: `ravel` of `F64[C, D]` checks against `F64["C*D"]`, `rfft` of `F64[N]` against `F64["N//2+1"]`, and `np.kron` of `(D, D)` and `(C+1, C+1)` is reported against `F64["C*D", "C*D"]` (it is `C*D+D`).
+    - Anything else (`N/2`, `N**2`, `N//M`) is an error, not a silent `Any`.
+    - At a call, a formula of one name solves it (`N+1` given 6 is 5). A product, a division or a `max` binds none of its names; it is compared once the other arguments bind them: `p: F64["C*D"]` beside `w: F64[C, D]` is reported for an `F64[13]` and an `F64[3, 4]`.
     - Offsets and lengths check both ways with no `type: ignore`: `np.diff` of `I64["N+1"]` is `I64[N]`, and `np.concatenate([[0], np.cumsum(lengths)])` of `I64[N]` is `I64["N+1"]`.
 
 ## What that unlocks

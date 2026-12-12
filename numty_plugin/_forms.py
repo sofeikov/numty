@@ -20,17 +20,115 @@ No mypy import, no package imports.
 """
 from __future__ import annotations
 
+import ast
 import re
+from collections.abc import Mapping
 
 from shaperules import forms as _sf
 from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
-    "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_eval_form", "_form_has_clash", "_form_has_floor",
-    "_form_has_site_unknown", "_form_has_unknown", "_forms_provably_ne", "_is_own_size_fullname",
-    "_is_site_unknown_fullname", "_is_unknown_fullname", "_linear_coeffs", "_scaled_name",
+    "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_eval_form", "_extreme", "_extreme_of", "_form_has_clash",
+    "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_provably_ne",
+    "_is_extreme_fullname", "_is_own_size_fullname", "_is_site_unknown_fullname", "_is_unknown_fullname",
+    "_linear_coeffs", "_names", "_scaled_name", "_substitute",
 ]
+
+
+# The larger or smaller of several sizes (issue 582): `max(M, N)`, as
+# `np.arange(max(m, n))` and scipy's `lfilter_zi` build. shaperules has
+# no atom for it, so it is a name whose text holds its arguments
+# (`__numty_max__.(<form>, <form>)`), sorted, so that equal sizes are one
+# name. `_names` and `_substitute` see through it to the names it is
+# made of; to shaperules it is a size like any other name.
+_EXTREME_PREFIXES = {"max": "__numty_max__.", "min": "__numty_min__."}
+_extremes: dict[str, tuple[str, tuple[PolyForm, ...]] | None] = {}
+
+
+def _is_extreme_fullname(name: str) -> bool:
+    return name.startswith(("__numty_max__.", "__numty_min__."))
+
+
+def _extreme_of(name: str) -> tuple[str, tuple[PolyForm, ...]] | None:
+    """`("max", args)` or `("min", args)` for a name `_extreme` made, else None."""
+    if not _is_extreme_fullname(name):
+        return None
+    if name in _extremes:
+        return _extremes[name]
+    kind, _, text = name.partition("__.")
+    found: tuple[str, tuple[PolyForm, ...]] | None = None
+    try:
+        tree = ast.parse(text, mode="eval").body
+        if isinstance(tree, ast.Tuple) and len(tree.elts) >= 2:
+            found = (kind[len("__numty_"):], tuple(_eval_form(elt) for elt in tree.elts))
+    except (SyntaxError, ValueError):
+        found = None
+    _extremes[name] = found
+    return found
+
+
+def _at_least(a: PolyForm, b: PolyForm) -> bool:
+    """Whether `a >= b` for every value of the names."""
+    low = _sf.lower_bound(_sf.sub(a, b))
+    return low is not None and low >= 0
+
+
+def _extreme(kind: str, args: list[PolyForm]) -> PolyForm:
+    """`max(*args)` (`kind` "max") or `min(*args)` as a form.
+
+    A nested one of the same kind is spread, equal arguments are one,
+    and an argument another bounds is dropped: `max(M, M+1)` is `M+1`
+    and `max(3, 5)` is `5`. What is left of two or more is one name.
+    """
+    flat: list[PolyForm] = []
+    for arg in args:
+        name = _sf.as_name(arg)
+        inner = _extreme_of(name) if name is not None else None
+        for part in inner[1] if inner is not None and inner[0] == kind else (arg,):
+            if part not in flat:
+                flat.append(part)
+    def beats(a: PolyForm, b: PolyForm) -> bool:
+        return _at_least(a, b) if kind == "max" else _at_least(b, a)
+
+    # An argument another beats goes; of two that beat each other (one
+    # value spelled two ways), the first stays.
+    kept = [
+        arg
+        for i, arg in enumerate(flat)
+        if not any(j != i and beats(other, arg) and (j < i or not beats(arg, other)) for j, other in enumerate(flat))
+    ]
+    if len(kept) == 1:
+        return kept[0]
+    kept.sort(key=repr)
+    name = f"{_EXTREME_PREFIXES[kind]}{tuple(kept)!r}"
+    _extremes[name] = (kind, tuple(kept))
+    return _sf.atom(name)
+
+
+def _names(form: object) -> tuple[str, ...]:
+    """`shaperules.forms.names`, with a `max` or `min` read as the names in its arguments."""
+    found: set[str] = set()
+    for name in _sf.names(form):
+        inner = _extreme_of(name)
+        if inner is None:
+            found.add(name)
+        else:
+            for arg in inner[1]:
+                found.update(_names(arg))
+    return tuple(sorted(found))
+
+
+def _substitute(form: PolyForm, values: Mapping[str, int | PolyForm]) -> PolyForm:
+    """`shaperules.forms.substitute`, into the arguments of a `max` or `min` too."""
+    extra: dict[str, int | PolyForm] = {}
+    for name in _sf.names(form):
+        inner = _extreme_of(name)
+        if inner is not None and name not in values:
+            kind, args = inner
+            if any(n in values for arg in args for n in _names(arg)):
+                extra[name] = _extreme(kind, [_substitute(arg, values) for arg in args])
+    return _sf.substitute(form, {**values, **extra} if extra else values)
 
 
 def _linear_coeffs(form: PolyForm) -> dict[str, int] | None:
@@ -44,7 +142,7 @@ def _linear_coeffs(form: PolyForm) -> dict[str, int] | None:
     for mono, coeff in form.terms:
         if not mono:
             continue
-        if len(mono) != 1 or not isinstance(mono[0], str):
+        if len(mono) != 1 or not isinstance(mono[0], str) or _is_extreme_fullname(mono[0]):
             return None
         coeffs[mono[0]] = coeff
     return coeffs
@@ -76,7 +174,7 @@ def _is_unknown_fullname(name: str) -> bool:
 
 def _form_has_unknown(form: object) -> bool:
     """Whether a form mentions any ?U unknown, inside a division too."""
-    return any(_is_unknown_fullname(name) for name in _sf.names(form))
+    return any(_is_unknown_fullname(name) for name in _names(form))
 
 
 # An unknown minted where a broadcast paired two different names (role
@@ -88,7 +186,7 @@ _CLASH_RE = re.compile(r"_\d+_\d+_clash_\d+$")
 
 def _form_has_clash(form: object) -> bool:
     """Whether a form mentions an unknown from a two-names broadcast."""
-    return any(_is_unknown_fullname(n) and _CLASH_RE.search(n) is not None for n in _sf.names(form))
+    return any(_is_unknown_fullname(n) and _CLASH_RE.search(n) is not None for n in _names(form))
 
 
 # A selection count (`x[keep]`, one per mask variable, issue 288) and the
@@ -122,7 +220,7 @@ def _form_has_site_unknown(form: object) -> bool:
     so nothing is proved from it; so is an own size minted in a loop or
     a comprehension. Any other own size is one size, like a name.
     """
-    return any(_is_site_unknown_fullname(n) for n in _sf.names(form))
+    return any(_is_site_unknown_fullname(n) for n in _names(form))
 
 
 def _forms_provably_ne(fa: object, fb: object, nonzero: bool = False) -> bool:
@@ -139,4 +237,12 @@ def _forms_provably_ne(fa: object, fb: object, nonzero: bool = False) -> bool:
     its literal-factor check already reads totals up to a zero factor
     (issues #63, #137).
     """
-    return _sf.provably_ne(fa, fb, nonzero, is_wild=_is_site_unknown_fullname)
+    return _sf.provably_ne(fa, fb, nonzero, is_wild=_is_wild)
+
+
+def _is_wild(name: str) -> bool:
+    """A site unknown, or a `max` or `min` of one."""
+    inner = _extreme_of(name)
+    if inner is None:
+        return _is_site_unknown_fullname(name)
+    return any(_is_site_unknown_fullname(n) for arg in inner[1] for n in _names(arg))

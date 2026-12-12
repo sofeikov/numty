@@ -6,7 +6,7 @@ for a monkeypatch seam (_LAZY_SEAMS).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypeIs, cast
 
 from mypy.errorcodes import ARG_TYPE
 from mypy.nodes import (
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from shaperules import forms as _sf
+from ._forms import _extreme, _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import (
@@ -374,7 +375,7 @@ def _rule_back(
     if not isinstance(size, PolyForm):
         return _fresh_unknown(ctx, op, index)
     values: dict[str, int | PolyForm] = {}
-    for name in _sf.names(size):
+    for name in _names(size):
         if "#" not in name:
             continue
         own = held.get(_sf.atom(name))
@@ -382,7 +383,7 @@ def _rule_back(
         if form is None:
             return _fresh_unknown(ctx, op, index)
         values[name] = form
-    return _materialize_dim(ctx, op, index, _sf.substitute(size, values) if values else size)
+    return _materialize_dim(ctx, op, index, _substitute(size, values) if values else size)
 
 
 def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
@@ -1493,6 +1494,41 @@ def _enum_member_count(info) -> int | None:
     return len(values)
 
 
+def _is_extreme_call(expr: Expression | None) -> TypeIs[CallExpr]:
+    """Whether `expr` is a call of the builtin `max` or `min` on two or more plain arguments."""
+    return _extreme_call(expr) is not None
+
+
+def _extreme_call(expr: Expression | None) -> str | None:
+    """"max" or "min" for a call of the builtin on two or more plain arguments, else None."""
+    if not (
+        isinstance(expr, CallExpr)
+        and isinstance(expr.callee, NameExpr)
+        and expr.callee.fullname in ("builtins.max", "builtins.min")
+        and len(expr.args) >= 2
+        and all(kind == ARG_POS for kind in expr.arg_kinds)
+    ):
+        return None
+    return expr.callee.name
+
+
+def _extreme_dim(ctx: FunctionContext | MethodContext, kind: str, dims: list[int | Type | None]) -> int | Type | None:
+    """The larger (`kind` "max") or smaller of sizes, as one size (issue 582); None when one is no size.
+
+    `max(m, n)` of sizes `M` and `N` is `max(M, N)`, a size of its own
+    that the arguments' names make: a slice `[:m]` of it is `(M,)`, as
+    of any axis, and a call puts its arguments' sizes in.
+    """
+    from numty_plugin import _materialize_dim, _resolve_dim
+    forms: list[PolyForm] = []
+    for dim in dims:
+        form = None if dim is None else _resolve_dim(dim)
+        if form is None or _form_has_unknown(form):
+            return None
+        forms.append(form)
+    return _materialize_dim(ctx, kind, 0, _extreme(kind, forms))
+
+
 def _fold_dim_expr(
     ctx: FunctionContext | MethodContext, expr: Expression, index: int, depth: int = 0
 ) -> int | Type | None:
@@ -1535,6 +1571,10 @@ def _fold_dim_expr(
         if isinstance(left, int):
             return left // right
         return _dim_div(ctx, op, index, left, right, 0)
+    kind = _extreme_call(expr)
+    if kind is not None:
+        assert isinstance(expr, CallExpr)
+        return _extreme_dim(ctx, kind, [_fold_dim_expr(ctx, a, index, depth + 1) for a in expr.args])
     lookup = getattr(ctx.api, "lookup_type_or_none", None)
     tp = lookup(expr) if lookup is not None else None
     if tp is None:
@@ -1593,6 +1633,10 @@ def _int_expr_dim(ctx: MethodContext | FunctionContext, expr: Expression | None,
             if k is not None:
                 return combine(0, _int_expr_dim(ctx, other, depth + 1), k)
         return None
+    kind = _extreme_call(expr)
+    if kind is not None:
+        assert isinstance(expr, CallExpr)
+        return _extreme_dim(ctx, kind, [_int_expr_dim(ctx, a, depth + 1) for a in expr.args])
     if isinstance(expr, CallExpr):
         callee = expr.callee
         if isinstance(callee, NameExpr) and callee.fullname == "builtins.len" and len(expr.args) == 1:

@@ -338,3 +338,72 @@ def test_string_word_typevar_overload_parity() -> None:
         assert "tuple[Literal[5], Literal[3]]" in cold.stdout, cold.stdout
         assert "ndarray[tuple[Literal[3]]," in cold.stdout, cold.stdout
         assert "tuple[K, G]" in cold.stdout, cold.stdout
+
+
+LIBMOD582 = '''\
+from typing import TypeVar
+
+import numpy as np
+
+from numty import F64
+
+C = TypeVar("C", bound=int)
+D = TypeVar("D", bound=int)
+M = TypeVar("M", bound=int)
+N = TypeVar("N", bound=int)
+
+
+def flat(w: F64[C, D]) -> F64["C*D"]:
+    return w.ravel()
+
+
+def spectrum(x: F64[N]) -> F64["N//2+1"]:
+    return np.abs(np.fft.rfft(x))
+
+
+def zi_len(b: F64[M], a: F64[N]) -> F64["max(M,N)-1"]:
+    return np.zeros(max(len(a), len(b)) - 1)
+'''
+
+USEMOD582 = '''\
+from typing import TypeVar
+
+import numpy as np
+
+from libmod import flat, spectrum, zi_len
+from numty import F64
+
+P = TypeVar("P", bound=int)
+Q = TypeVar("Q", bound=int)
+
+
+def use(x: F64[P], y: F64[Q], w: F64[P, Q]) -> None:
+    reveal_type(flat(w))
+    reveal_type(spectrum(x))
+    reveal_type(zi_len(x, y))
+    reveal_type(zi_len(np.zeros(3), np.zeros(7)))
+    z: F64["max(Q,P)-1"] = zi_len(y, x)
+'''
+
+
+def test_formula_annotations_cold_warm_parity() -> None:
+    """A product, a division and a max read back from the cache (issue 582)."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (work / "libmod.py").write_text(LIBMOD582)
+        (work / "usemod.py").write_text(USEMOD582)
+        cache = work / "cache"
+
+        cold = _run_mypy(work, cache)
+        with open(work / "usemod.py", "a") as fh:
+            fh.write("# edit\n")
+        warm = _run_mypy(work, cache)
+
+        assert cold.stdout == warm.stdout, (
+            f"--- cold ---\n{cold.stdout}\n--- warm ---\n{warm.stdout}"
+        )
+        assert "error" not in cold.stdout, cold.stdout
+        for shape in ("tuple[P*Q]", "tuple[P//2+1]", "tuple[max(P, Q)-1]", "tuple[Literal[6]]"):
+            assert shape in cold.stdout, cold.stdout

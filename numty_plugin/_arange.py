@@ -19,8 +19,8 @@ from shaperules import forms as _sf
 from ._forms import _form_has_unknown
 from ._dtypes import _DTYPE_INFO, _WEAK_DEFAULT, _promote_many, _promote_weak
 from ._types import (
-    _builder_dim_add_const, _builder_fold_dim_expr, _dim_eq, _dim_value, _int_expr_dim, _int_value, _ndarray_parts,
-    _ndarray_type,
+    _builder_dim_add_const, _builder_fold_dim_expr, _dim_eq, _dim_value, _is_extreme_call, _int_expr_dim, _int_value,
+    _ndarray_parts, _ndarray_type,
 )
 from ._reshape import _all_positionals, _construct_dtype, _dtype_fullname, _fold_flag, _formal_pair, _normalize_axis
 from ._builders import (
@@ -56,11 +56,11 @@ def _arange_stop(
 ) -> int | TypeVarType | None:
     """The stop of an arange as a size: a name, or arithmetic over sizes.
 
-    `m`, `len(a)`, `m + 1`, `len(a) + 1`, `2 * m` (issue #298): the
-    builders fold the same expressions for a size argument.
+    `m`, `len(a)`, `m + 1`, `len(a) + 1`, `2 * m` (issue #298), `max(m, n)`
+    (issue 582): the builders fold the same expressions for a size argument.
     """
     tp, expr = pair
-    if isinstance(expr, OpExpr):
+    if isinstance(expr, OpExpr) or _is_extreme_call(expr):
         try:
             folded = _builder_fold_dim_expr(ctx, expr, 0)
         except Exception:

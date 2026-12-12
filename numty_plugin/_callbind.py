@@ -26,6 +26,7 @@ from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._unknowns import _fresh_own_size
 from shaperules import forms as _sf
+from ._forms import _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_unknown_fullname, _scaled_name
@@ -540,7 +541,7 @@ def _union_formula_formals(
                 form is not None
                 and tvar.id in own_ids
                 and tvar.id not in elsewhere
-                and all(name in bindings for name in _sf.names(form))
+                and all(name in bindings for name in _names(form))
             )
 
         shapes: list[tuple[int, Instance, TupleType]] = []
@@ -571,7 +572,7 @@ def _union_formula_formals(
                 if form is None:
                     names = [tvar.fullname] if tvar.id in own_ids and tvar.fullname in bindings else []
                 elif bound_formula(tvar):
-                    names = list(_sf.names(form))
+                    names = list(_names(form))
                 else:
                     names = []
                 if not names:
@@ -1020,7 +1021,7 @@ def _substitute_return_exprs(
             for tv in get_all_type_vars(formal):
                 form = _form_of(tv) if isinstance(tv, TypeVarType) else None
                 if form is not None:
-                    in_formula.update(_sf.names(form))
+                    in_formula.update(_names(form))
         except Exception:
             _swallowed(ctx, "_substitute_return_exprs")
     try:
@@ -1350,7 +1351,7 @@ def _substitute_return_exprs(
                 continue
             else:
                 form_r = form_early
-            for cfull in _sf.names(form_r):
+            for cfull in _names(form_r):
                 if cfull not in bindings and cfull in receiver:
                     # A name of the receiver's class (`-> F64[N, "J-1"]`
                     # on `MN[N, Literal[4]]`): mypy puts the class's
@@ -1372,7 +1373,7 @@ def _substitute_return_exprs(
                     own = _fresh_own_size(ctx, cfull.rsplit(".", 1)[-1], cfull)
                     bindings = {**bindings, cfull: own}
                     obj_by_fullname[own.fullname] = own
-            if any(cfull not in bindings for cfull in _sf.names(form_r)):
+            if any(cfull not in bindings for cfull in _names(form_r)):
                 # A name the call did not bind: mypy's own answer if
                 # the whole dim is a formal dim, else nothing is known.
                 if d.fullname in inferred:
@@ -1382,17 +1383,17 @@ def _substitute_return_exprs(
                     changed = True
                 continue
             values: dict[str, int | PolyForm] = {}
-            for cfull in _sf.names(form_r):
+            for cfull in _names(form_r):
                 b = bindings[cfull]
                 fb = b if isinstance(b, (int, PolyForm)) else _resolve_dim(b)
                 if fb is not None:
                     values[cfull] = fb
-            if len(values) < len(_sf.names(form_r)):
+            if len(values) < len(_names(form_r)):
                 # A name bound to something that is no size.
                 new_dims.append(_fresh_unknown(ctx, "callsite-return", index))
                 changed = True
                 continue
-            new_form = _sf.substitute(form_r, values)
+            new_form = _substitute(form_r, values)
             fixed = _sf.as_constant(new_form)
             if fixed is not None:
                 new_dims.append(fixed)
@@ -1429,7 +1430,7 @@ def _substitute_return_exprs(
             # Constituents for later diff() of this inferred expr.
             try:
                 const_map: dict[tuple[str, str], TypeVarType] = {}
-                for cfull in _sf.names(new_form):
+                for cfull in _names(new_form):
                     o = obj_by_fullname.get(cfull)
                     if o is not None:
                         const_map[(_ns_of_ctx(ctx), cfull)] = o

@@ -30,6 +30,7 @@ from mypy.typevars import fill_typevars
 
 from ._errors import _swallowed
 from shaperules import forms as _sf
+from ._forms import _names, _substitute
 
 from ._exprs import _EXPR_PREFIX, _expr_forms, _expr_ids, _expr_str, _form_of
 
@@ -90,7 +91,7 @@ def _formula_names(tp: Type) -> set[str]:
     for tv in get_all_type_vars(tp):
         form = _form_of(tv) if isinstance(tv, TypeVarType) else None
         if form is not None:
-            out.update(_sf.names(form))
+            out.update(_names(form))
     return out
 
 
@@ -117,9 +118,9 @@ def _renamed(
         form = _form_of(tv) if isinstance(tv, TypeVarType) else None
         if not isinstance(tv, TypeVarType) or form is None or tv.id in full_env:
             continue
-        if not any(name in names for name in _sf.names(form)):
+        if not any(name in names for name in _names(form)):
             continue
-        new_form = _sf.substitute(form, names)
+        new_form = _substitute(form, names)
         if _sf.as_constant(new_form) is not None:
             return None
         single = _sf.as_name(new_form)

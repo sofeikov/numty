@@ -26,6 +26,7 @@ from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, NUMTY_NAMES, _swallowed
 from ._exprs import _expr_str, _form_of, _iter_tvarlikes, _short_var
 from shaperules import forms as _sf
+from ._forms import _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
@@ -328,6 +329,7 @@ def _report_formula_bindings(
     # name -> (its value, the expression that gave it, the size there,
     # argument, axis, whether that position was the plain name)
     bound: dict[str, tuple[PolyForm, str, int | Type, str, int, bool]] = {}
+    found: list[tuple[str, int, int | Type, PolyForm, PolyForm, bool]] = []
     for i, (tp, kind) in enumerate(zip(sig.arg_types, sig.arg_kinds)):
         if kind not in (ARG_POS, ARG_OPT, ARG_NAMED, ARG_NAMED_OPT) or len(ctx.args[i]) != 1:
             continue
@@ -343,38 +345,47 @@ def _report_formula_bindings(
                 if tvar.id not in own_ids:
                     continue
                 form = _sf.atom(tvar.fullname)
-            names = _sf.names(form)
-            if not names or any(n not in own for n in names):
-                continue
-            if any(n not in bound for n in names):
-                named = _scaled_name(form)
-                if named is not None and named[1] > 0:
-                    # Solve the one name: (A - k) / c, when that divides exactly.
-                    name, scale = named
-                    value = _sf.exact_div(_sf.sub(fa, _sf.const(_sf.constant(form))), _sf.const(scale))
-                    fixed = None if value is None else _sf.as_constant(value)
-                    if value is not None and (fixed is None or fixed >= 0):
-                        bound[name] = (value, _expr_str(form), adim, fname, axis, plain)
-                continue
-            if plain and bound[names[0]][5]:
-                # Two plain positions: the call-site check's.
-                continue
-            expected = _sf.substitute(form, {n: bound[n][0] for n in names})
-            if not _forms_provably_ne(expected, fa):
-                continue
-            src_expr, src_dim, src_arg, src_axis, _ = bound[names[0]][1:]
+            found.append((fname, axis, adim, fa, form, plain))
+    # A formula no one size solves (`C*D`, `N//2+1`, `max(M, N)`) binds
+    # nothing, so it is compared after every position that does, wherever
+    # it stands (issue 582).
+    found.sort(key=lambda item: _scaled_name(item[4]) is None)
+    for fname, axis, adim, fa, form, plain in found:
+        names = _names(form)
+        if not names or any(n not in own for n in names):
+            continue
+        if any(n not in bound for n in names):
+            named = _scaled_name(form)
+            if named is not None and named[1] > 0:
+                # Solve the one name: (A - k) / c, when that divides exactly.
+                name, scale = named
+                value = _sf.exact_div(_sf.sub(fa, _sf.const(_sf.constant(form))), _sf.const(scale))
+                fixed = None if value is None else _sf.as_constant(value)
+                if value is not None and (fixed is None or fixed >= 0):
+                    bound[name] = (value, _expr_str(form), adim, fname, axis, plain)
+            continue
+        if plain and bound[names[0]][5]:
+            # Two plain positions: the call-site check's.
+            continue
+        expected = _substitute(form, {n: bound[n][0] for n in names})
+        if not _forms_provably_ne(expected, fa):
+            continue
+        givens = []
+        for n in names:
+            src_expr, src_dim, src_arg, src_axis, _ = bound[n][1:]
             given = src_expr if _dim_str(src_dim) == src_expr else f"{src_expr} = {_dim_str(src_dim)}"
-            # The caller's name may print as the callee's (`N` for `N`).
-            want, said = _expr_str(form), _expr_str(expected)
-            makes = f"gives {said}" if want == said else f"makes {want} equal {said}"
-            ctx.api.fail(
-                f"call-site shape conflict for '{_short_var(names[0])}': "
-                f"{given} ({_arg_phrase(src_arg)}, {_where(src_axis)}) {makes}, "
-                f"not {_dim_str(adim)} ({_arg_phrase(fname)}, {_where(axis)})",
-                ctx.context,
-                code=NUMTY_CALLSITE,
-            )
-            return
+            givens.append(f"{given} ({_arg_phrase(src_arg)}, {_where(src_axis)})")
+        # The caller's name may print as the callee's (`N` for `N`).
+        want, said = _expr_str(form), _expr_str(expected)
+        makes = f"gives {said}" if want == said else f"makes {want} equal {said}"
+        ctx.api.fail(
+            f"call-site shape conflict for '{_expr_str(form) if len(names) > 1 else _short_var(names[0])}': "
+            f"{' and '.join(givens)} {makes}, "
+            f"not {_dim_str(adim)} ({_arg_phrase(fname)}, {_where(axis)})",
+            ctx.context,
+            code=NUMTY_CALLSITE,
+        )
+        return
 
 
 def _index_formal_recorded(ann: object | None) -> int | str | None:
