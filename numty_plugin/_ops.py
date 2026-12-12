@@ -6,7 +6,7 @@ for a monkeypatch seam (_LAZY_SEAMS).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from mypy.nodes import Expression, ListExpr, StarExpr, TupleExpr
+from mypy.nodes import Expression, ListExpr, NameExpr, OpExpr, StarExpr, TupleExpr
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
@@ -16,11 +16,11 @@ from ._dtypes import _DTYPE_INFO
 from ._rules import Dim, Known, Refused, Run, Unknown, _sr
 from shaperules import forms as _sf
 
-from ._forms import _form_has_unknown
+from ._forms import _extreme, _form_has_unknown
 from ._heads import _record_index_on
 
 from ._types import (
-    _builder_fold_dim_expr,
+    _builder_fold_dim_expr, _extreme_dim, _is_extreme_call,
     _dims_provably_ne, _report_mask_names, _report_names,
     _int_value, _dim_value, _dim_eq, _dim_add_const, _dim_add2, _dim_div,
     _fold_int, _ndarray_parts, _parts_or_unpack, _has_unpack, _ndarray_type, _shape_from_arg,
@@ -48,9 +48,6 @@ from ._reshape import (
 from ._builders import _default_dtype, _scalar_spec
 from ._linalg import (
     _string_value,
-)
-from mypy.nodes import (
-    NameExpr,
 )
 
 
@@ -458,25 +455,27 @@ def _convolve_same_size(
 ) -> int | Type:
     """Symbolic `same`-mode length: max(na, nb), else a fresh unknown.
 
-    The order of two symbolic lengths is unprovable in general; only an
-    exact match keeps the dim, everything else stays honest instead of
+    An exact match keeps the dim; two named sizes give `max(na, nb)`;
+    anything with an `int` or unknown size stays honest instead of
     claiming the `full` length.
     """
     from numty_plugin import _fresh_unknown
     if _dim_eq(na, nb):
         return na
-    return _fresh_unknown(ctx, op, 0)
+    found = _extreme_dim(ctx, "max", [na, nb])
+    return found if found is not None else _fresh_unknown(ctx, op, 0)
 
 
 def _convolve_valid_size(
     ctx: FunctionContext, op: str, na: int | Type, nb: int | Type
 ) -> int | Type:
-    """Symbolic `valid`-mode length: |na - nb| + 1, else a fresh unknown.
+    """Symbolic `valid`-mode length: `max(na, nb) - min(na, nb) + 1`, else a fresh unknown.
 
-    An equal pair gives 1; a constant difference folds exactly, anything
-    whose sign is unprovable stays honest instead of claiming `full`.
+    An equal pair gives 1; a constant difference folds directly, two
+    named sizes give `max(na, nb) - min(na, nb) + 1`, and anything with
+    an `int` or unknown size stays honest instead of claiming `full`.
     """
-    from numty_plugin import _resolve_dim, _fresh_unknown
+    from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     fa = _resolve_dim(na)
     fb = _resolve_dim(nb)
     if fa is None or fb is None:
@@ -484,7 +483,13 @@ def _convolve_valid_size(
     gap = _sf.as_constant(_sf.sub(fa, fb))
     if gap is not None:
         return abs(gap) + 1
-    return _fresh_unknown(ctx, op, 0)
+    if _form_has_unknown(fa) or _form_has_unknown(fb):
+        return _fresh_unknown(ctx, op, 0)
+    hi = _extreme("max", [fa, fb])
+    lo = _extreme("min", [fa, fb])
+    if hi is None or lo is None:
+        return _fresh_unknown(ctx, op, 0)
+    return _materialize_dim(ctx, op, 0, _sf.add(_sf.sub(hi, lo), _sf.const(1)))
 
 
 def convolve_function_hook(ctx: FunctionContext) -> Type:
@@ -839,18 +844,30 @@ def repeat_method_hook(ctx: MethodContext) -> Type:
     return _repeat_solve(ctx, dims, dtype, repeats_pair, axis)
 
 
-def _pad_side(expr: Expression, tp: Type | None) -> int | Type | None | str:
-    """A pad width side: int, a size (`k: K`, `x.shape[1]`), None when unknown, 'bad' when garbage."""
+def _pad_side(
+    ctx: FunctionContext, expr: Expression, tp: Type | None, index: int = 0
+) -> int | Type | None | str:
+    """A pad width side: int, a size or formula (`k: K`, `x.shape[1] + 1`), None when unknown, 'bad' when garbage."""
     value = _fold_int(expr)
     if value is not None:
         return value
+    if isinstance(expr, (OpExpr, NameExpr)) or _is_extreme_call(expr):
+        try:
+            folded = _builder_fold_dim_expr(ctx, expr, index)
+            if isinstance(folded, (int, TypeVarType)):
+                return folded
+        except Exception:
+            _swallowed(ctx, "_pad_side")
+    if tp is None:
+        lookup = getattr(ctx.api, "lookup_type_or_none", None)
+        tp = lookup(expr) if lookup is not None else None
     if tp is None or _is_none_type(tp):
         return "bad"
     return _pad_side_fallback_single(tp)
 
 
 def _pad_widths(
-    pair: tuple[Type, Expression | None] | None, ndim: int
+    ctx: FunctionContext, pair: tuple[Type, Expression | None] | None, ndim: int
 ) -> list[tuple[int | Type | None, int | Type | None]] | str | None:
     """Per-axis (before, after) pad widths (None = unknown side).
 
@@ -863,7 +880,7 @@ def _pad_widths(
     if _is_none_type(tp):
         return None
 
-    def entry(e: Expression, t: Type | None) -> tuple[int | Type | None, int | Type | None] | str:
+    def entry(e: Expression, t: Type | None, index: int) -> tuple[int | Type | None, int | Type | None] | str:
         if isinstance(e, (TupleExpr, ListExpr)) and len(e.items) == 2:
             proper = get_proper_type(t) if t is not None else None
             subs: list[Type | None]
@@ -871,12 +888,12 @@ def _pad_widths(
                 subs = list(proper.items)
             else:
                 subs = [None, None]
-            before = _pad_side(e.items[0], subs[0])
-            after = _pad_side(e.items[1], subs[1])
+            before = _pad_side(ctx, e.items[0], subs[0], index * 2)
+            after = _pad_side(ctx, e.items[1], subs[1], index * 2 + 1)
             if isinstance(before, str) or isinstance(after, str):
                 return "bad"
             return (before, after)
-        single = _pad_side(e, t)
+        single = _pad_side(ctx, e, t, index * 2)
         if isinstance(single, str):
             return "bad"
         return (single, single)
@@ -907,8 +924,8 @@ def _pad_widths(
             isinstance(e, (TupleExpr, ListExpr)) for e in expr.items
         ):
             # The pair's own type reads an `int` side (issue 351).
-            return collect([entry(expr, tp)])
-        return collect([entry(e, t) for e, t in zip(expr.items, types)])
+            return collect([entry(expr, tp, 0)])
+        return collect([entry(e, t, i) for i, (e, t) in enumerate(zip(expr.items, types))])
     proper = get_proper_type(tp)
     if isinstance(proper, TupleType):
         nested = [
@@ -922,6 +939,13 @@ def _pad_widths(
         value = _fold_int(expr)
     if isinstance(value, int) and not isinstance(value, bool):
         return [(value, value)] * ndim
+    if expr is not None and (isinstance(expr, (OpExpr, NameExpr)) or _is_extreme_call(expr)):
+        try:
+            folded = _builder_fold_dim_expr(ctx, expr, 0)
+            if isinstance(folded, (int, TypeVarType)):
+                return [(folded, folded)] * ndim
+        except Exception:
+            _swallowed(ctx, "_pad_widths")
     dim = _dim_value(tp)
     return None if dim is None else [(dim, dim)] * ndim
 
@@ -968,7 +992,7 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
     if found == "incomplete" or found is None:
         return ctx.default_return_type
     assert not isinstance(found, str)
-    widths = _pad_widths(found, len(dims))
+    widths = _pad_widths(ctx, found, len(dims))
     if widths is None:
         return ctx.default_return_type
     if widths == "mismatch":

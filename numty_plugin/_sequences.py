@@ -15,7 +15,8 @@ from __future__ import annotations
 import ast
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Expression, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr, StarExpr, Statement, Var,
+    ARG_POS, CallExpr, Expression, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr, StarExpr, Statement,
+    TupleExpr, Var,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
@@ -29,7 +30,7 @@ from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._unknowns import _OWN_SIZE_MARK, _module_ast
 from ._types import (
-    _builder_fold_dim_expr, _dim_eq, _enum_member_count, _kept_name, _linear_product,
+    _builder_fold_dim_expr, _dim_eq, _enum_member_count, _is_extreme_call, _kept_name, _linear_product,
     _named_size, _ndarray_parts, _ndarray_type, _union_members,
     INT_FULLNAME, _dim_add2, _dim_value, _fold_int,
 )
@@ -661,3 +662,96 @@ def _list_sum_sides(expr: Expression | None) -> tuple[Expression, Expression] | 
     if any(isinstance(side, OpExpr) and _list_sum_sides(side) is None for side in sides):
         return None
     return sides
+
+
+def _shape_item_dim(ctx: FunctionContext | MethodContext, item: Expression, index: int) -> int | Type | None:
+    """One dimension from an expression inside a list or starred/concatenated tuple shape."""
+    value = _fold_int(item)
+    if value is not None:
+        return value
+    if isinstance(item, (OpExpr, NameExpr)) or _is_extreme_call(item):
+        try:
+            folded = _builder_fold_dim_expr(ctx, item, index)
+            if isinstance(folded, (int, TypeVarType)):
+                return folded
+        except Exception:
+            _swallowed(ctx, "_shape_item_dim")
+    lookup = getattr(ctx.api, "lookup_type_or_none", None)
+    item_tp = lookup(item) if lookup is not None else None
+    if item_tp is None:
+        with ctx.api.msg.filter_errors():
+            item_tp = ctx.api.get_expression_type(item)
+    if item_tp is None:
+        return None
+    dim = _dim_value(item_tp)
+    if dim is not None:
+        return dim
+    plain = get_proper_type(item_tp)
+    if isinstance(plain, Instance) and plain.type.fullname == INT_FULLNAME:
+        return plain.copy_modified(last_known_value=None)
+    return None
+
+
+def _shape_sequence_dims(
+    ctx: FunctionContext | MethodContext, tp: Type | None, expr: Expression | None, depth: int = 0
+) -> tuple[str, list[int | Type]] | None:
+    """`(kind, dims)` of a list or tuple shape built with slices, stars or `+`, else None."""
+    if depth > 6:
+        return None
+    if isinstance(expr, OpExpr) and expr.op == "+":
+        left = _shape_sequence_dims(ctx, None, expr.left, depth + 1)
+        right = _shape_sequence_dims(ctx, None, expr.right, depth + 1)
+        if left is not None and right is not None and left[0] == right[0]:
+            return left[0], left[1] + right[1]
+        return None
+    if isinstance(expr, ListExpr) or (
+        isinstance(expr, TupleExpr) and (depth > 0 or any(isinstance(i, StarExpr) for i in expr.items))
+    ):
+        kind = "list" if isinstance(expr, ListExpr) else "tuple"
+        out: list[int | Type] = []
+        for item in expr.items:
+            if isinstance(item, StarExpr):
+                inner = _shape_sequence_dims(ctx, None, item.expr, depth + 1)
+                if inner is None:
+                    return None
+                out.extend(inner[1])
+            else:
+                dim = _shape_item_dim(ctx, item, len(out))
+                if dim is None:
+                    return None
+                out.append(dim)
+        return kind, out
+    listed = _list_of_shape(ctx, expr)
+    if listed is not None:
+        return "list", listed
+    if tp is not None and isinstance(get_proper_type(tp), TupleType):
+        proper = get_proper_type(tp)
+        assert isinstance(proper, TupleType)
+        sizes: list[int | Type] = []
+        for item_tp in proper.items:
+            if isinstance(item_tp, UnpackType):
+                return None
+            dim = _dim_value(item_tp)
+            if dim is None:
+                plain = get_proper_type(item_tp)
+                if not (isinstance(plain, Instance) and plain.type.fullname == INT_FULLNAME):
+                    return None
+                dim = plain.copy_modified(last_known_value=None)
+            sizes.append(dim)
+        return "tuple", sizes
+    if expr is not None:
+        tuple_dims = _tuple_sizes(ctx, expr)
+        if tuple_dims is not None:
+            return "tuple", tuple_dims
+    return None
+
+
+def _builder_seq_shape(
+    ctx: FunctionContext | MethodContext, tp: Type, expr: Expression | None
+) -> list[int | Type] | None:
+    """Dims of a list/concatenated/starred shape sequence when at least one axis is provable."""
+    found = _shape_sequence_dims(ctx, tp, expr)
+    if found is None:
+        return None
+    _, dims = found
+    return dims if any(isinstance(d, (int, TypeVarType)) for d in dims) else None

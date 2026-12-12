@@ -19,8 +19,8 @@ from ._forms import _form_has_unknown
 from ._bindings import _value_of_local_bound_once, _value_of_rebound_name, _value_of_rebound_target
 from ._types import (
     DTYPE_FULLNAME, _dim_eq, _dim_mul_const, _distribute_solve, _fold_dim_expr,
-    _fold_int, _has_unpack, _ndarray_parts, _ndarray_type,
-    _parts_or_unpack, _scalar_union_members,
+    _fold_int, _has_unpack, _is_scalar_member, _ndarray_parts, _ndarray_type,
+    _parts_or_unpack, _scalar_union_members, _union_results,
 )
 from ._reshape import (
     _all_positionals, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts, _promote_all,
@@ -36,7 +36,10 @@ if TYPE_CHECKING:
     from mypy.plugin import MethodContext
 
 # Runtime-only (bodies check isinstance / read arg kinds).
-from mypy.nodes import Expression, FloatExpr, IndexExpr, ListComprehension, ListExpr, OpExpr, TupleExpr
+from mypy.nodes import (
+    ComplexExpr, Expression, FloatExpr, IndexExpr, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr,
+    TupleExpr, UnaryExpr,
+)
 from mypy.types import (
     AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, UnionType,
     get_proper_type,
@@ -46,6 +49,32 @@ from ._reshape import (
 )
 
 
+def _literal_float_or_complex(expr: Expression | None) -> str | None:
+    """`'builtins.float'` or `'builtins.complex'` for a literal expression, else None."""
+    while isinstance(expr, UnaryExpr) and expr.op in ("+", "-"):
+        expr = expr.expr
+    if isinstance(expr, FloatExpr):
+        return "builtins.float"
+    if isinstance(expr, ComplexExpr):
+        return "builtins.complex"
+    if isinstance(expr, OpExpr) and expr.op in ("+", "-"):
+        def _num_kind(node: Expression) -> str | None:
+            while isinstance(node, UnaryExpr) and node.op in ("+", "-"):
+                node = node.expr
+            if isinstance(node, ComplexExpr):
+                return "c"
+            if isinstance(node, FloatExpr):
+                return "f"
+            if _fold_int(node) is not None:
+                return "i"
+            return None
+
+        lk, rk = _num_kind(expr.left), _num_kind(expr.right)
+        if lk is not None and rk is not None and "c" in (lk, rk):
+            return "builtins.complex"
+    return None
+
+
 def _display_element_kind(tp: Type, expr: Expression | None) -> str | None:
     """weak scalar kind of a flat display element, else None to bail."""
     value = _fold_int(expr) if expr is not None else None
@@ -53,6 +82,9 @@ def _display_element_kind(tp: Type, expr: Expression | None) -> str | None:
         return "builtins.bool"
     if isinstance(value, int):
         return "builtins.int"
+    lit = _literal_float_or_complex(expr)
+    if lit is not None:
+        return lit
     proper = get_proper_type(tp)
     if isinstance(proper, LiteralType):
         if isinstance(proper.value, bool):
@@ -64,11 +96,6 @@ def _display_element_kind(tp: Type, expr: Expression | None) -> str | None:
         if isinstance(proper.value, complex):
             return "builtins.complex"
         return None
-    if isinstance(proper, Instance) and proper.type.fullname in (
-        "builtins.float",
-        "builtins.complex",
-    ):
-        return proper.type.fullname
     return None
 
 
@@ -91,8 +118,9 @@ def _scalar_item(tp: Type, expr: Expression | None) -> tuple[str, str | None] | 
     if isinstance(proper, LiteralType):
         weak = _weak_name(proper)
         return ("exact", _WEAK_DEFAULT[weak]) if weak is not None else None
-    if isinstance(expr, FloatExpr):
-        return ("exact", "numpy.float64")
+    lit = _literal_float_or_complex(expr)
+    if lit is not None:
+        return ("exact", _WEAK_DEFAULT[lit])
     weak = _weak_name(tp)
     if weak is not None:
         return ("exact", "numpy.bool") if weak == "builtins.bool" else ("loose", weak)
@@ -279,6 +307,30 @@ def _solve_asarray(ctx: FunctionContext) -> Type:
         dist = _distribute_solve([pairs[0][0]], lambda t: _asarray_array_type(ctx, t, named, scalars=False))
     if dist is not None:
         return dist
+    proper_in = get_proper_type(pairs[0][0])
+    if (
+        isinstance(proper_in, UnionType)
+        and any(_parts_or_unpack(m) is not None for m in proper_in.items)
+        and any(_is_dynamic_seq_type(m) for m in proper_in.items)
+        and all(
+            _parts_or_unpack(m) is not None
+            or _is_dynamic_seq_type(m)
+            or _is_scalar_member(m)
+            or isinstance(get_proper_type(m), AnyType)
+            for m in proper_in.items
+        )
+    ):
+        has_scalar = any(_is_scalar_member(m) for m in proper_in.items)
+
+        def solve_member(m: Type, scalars: bool) -> Type:
+            if _is_dynamic_seq_type(m):
+                return _asarray_dynamic(ctx, m, None, named, from_union=True)
+            return _asarray_array_type(ctx, m, named, scalars=scalars)
+
+        res = _union_results([solve_member(m, True) for m in proper_in.items])
+        if has_scalar and (not _value_of_local_bound_once(ctx, ctx.context) or not _fits_context(ctx, res)):
+            res = _union_results([solve_member(m, False) for m in proper_in.items])
+        return res
     part = _parts_or_unpack(pairs[0][0])
     if part is not None:
         dims = _apply_ndmin(ctx, part[0])
@@ -531,8 +583,18 @@ def _display_result(ctx: FunctionContext, shape: _Shape | None, named: Type | No
     return _ndarray_type(ctx, dims, dtype if dtype is not None else _default_dtype(ctx))
 
 
+def _is_dynamic_seq_type(tp: Type) -> bool:
+    """Whether `tp` is `list[T]` or `tuple[T, ...]` with one item type argument."""
+    proper = get_proper_type(tp)
+    return (
+        isinstance(proper, Instance)
+        and proper.type.fullname in ("builtins.list", "builtins.tuple")
+        and len(proper.args) == 1
+    )
+
+
 def _asarray_dynamic(
-    ctx: FunctionContext, tp: Type, expr: Expression | None, named: Type | None
+    ctx: FunctionContext, tp: Type, expr: Expression | None, named: Type | None, *, from_union: bool = False
 ) -> Type:
     """`np.array` of a list built at runtime: one unknown axis in front (issue 283).
 
@@ -548,7 +610,9 @@ def _asarray_dynamic(
 
     if isinstance(expr, ListComprehension):
         item = _element_expr_type(ctx, expr.generator.left_expr)
-    elif _is_dynamic_sequence(tp, expr):
+    elif (from_union and _is_dynamic_seq_type(tp)) or _is_dynamic_sequence(tp, expr) or (
+        isinstance(expr, (NameExpr, MemberExpr)) and _is_dynamic_seq_type(tp)
+    ):
         proper = get_proper_type(tp)
         item = proper.args[0] if isinstance(proper, Instance) and proper.args else None
     else:
@@ -585,7 +649,18 @@ def _asarray_dynamic(
     exact = name if kind == "strong" else ("numpy.bool" if name == "builtins.bool" else None)
     dtype = _construct_dtype(ctx, exact) if exact is not None else None
     if dtype is None:
-        dtype = _default_dtype(ctx)
+        default_dt = _default_dtype(ctx)
+        default_proper = get_proper_type(default_dt)
+        default_is_any = (
+            isinstance(default_proper, Instance)
+            and default_proper.type.fullname == DTYPE_FULLNAME
+            and len(default_proper.args) == 1
+            and isinstance(get_proper_type(default_proper.args[0]), AnyType)
+        )
+        if default_is_any and name in ("builtins.float", "builtins.complex"):
+            dtype = _construct_dtype(ctx, _WEAK_DEFAULT[name]) or default_dt
+        else:
+            dtype = default_dt
     return _ndarray_type(ctx, dims, dtype)
 
 

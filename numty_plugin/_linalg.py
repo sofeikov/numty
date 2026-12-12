@@ -8,14 +8,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from shaperules import forms as _sf
+
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
-from ._forms import _form_has_unknown
+from ._forms import _extreme_of, _form_has_unknown
 from ._dtypes import (
     _GENERIC_KIND, _NAME_OF_KIND_SIZE,
 )
 from ._types import (
-    TUPLE_FULLNAME, _check_dim_eq, _dim_add2, _dim_eq, _dim_str, _dims_provably_ne, _has_unpack, _int_value,
-    _distribute_solve, _ndarray_parts, _ndarray_type, _report_mask_names, _report_names, _union_members,
+    TUPLE_FULLNAME, _check_dim_eq, _dim_add2, _dim_eq, _dim_str, _dims_provably_ne, _extreme_dim, _has_unpack,
+    _int_value, _distribute_solve, _ndarray_parts, _ndarray_type, _report_mask_names, _report_names, _union_members,
 )
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
@@ -75,13 +77,15 @@ def _linalg_named(ctx: FunctionContext, items: list[Type]) -> Type:
 
 def _linalg_min_dim(ctx: FunctionContext, rows: int | Type, cols: int | Type, op: str) -> int | Type:
     """min(M, N) of a matrix: an int, the one size of a square matrix,
-    else one fresh unknown for the call, shared by every factor (issue 330)."""
+    `min(M, N)` for named sizes (issue 587), else one fresh unknown for
+    the call, shared by every factor (issue 330)."""
     from numty_plugin import _fresh_unknown
     if isinstance(rows, int) and isinstance(cols, int):
         return min(rows, cols)
     if _dim_eq(rows, cols):
         return rows
-    return _fresh_unknown(ctx, op, 0)
+    found = _extreme_dim(ctx, "min", [rows, cols])
+    return found if found is not None else _fresh_unknown(ctx, op, 0)
 
 
 def _linalg_real_name(kind: str, size: int) -> str | None:
@@ -213,10 +217,18 @@ def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
         )
         return ctx.default_return_type
     rows = dims_b[0] if len(dims_b) == 1 else dims_b[-2]
-    if not _check_rows(ctx, "solve", size, rows, dims_a, dims_b):
+    a_rows = dims_a[-2] if unknown_square else size
+    if not _check_rows(ctx, "solve", a_rows, rows, dims_a, dims_b):
         return ctx.default_return_type
     if unknown_square:
-        size = next((d for d in (size, dims_a[-2], rows) if not _is_plain_int(d) and not _mentions_unknown(d)), rows)
+        size = next(
+            (
+                d
+                for d in (size, dims_a[-2], rows)
+                if not _is_plain_int(d) and not _mentions_unknown(d) and not _is_extreme_dim(d)
+            ),
+            rows,
+        )
     elif _is_plain_int(size):
         size = rows
     if len(dims_b) == 1:
@@ -252,10 +264,38 @@ def _int_axis_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
 
 
 def _unknown_square(x: int | Type, y: int | Type) -> bool:
-    """Two sizes of a matrix that differ, are not provably different, and mention an unknown (`?U`)."""
+    """Two sizes of a matrix that differ, are not provably different, and mention an unknown (`?U`) or `min`/`max`."""
     if _dim_eq(x, y) or _dims_provably_ne(x, y):
         return False
-    return _mentions_unknown(x) or _mentions_unknown(y)
+    return _mentions_unknown(x) or _mentions_unknown(y) or _extreme_contains(x, y) or _extreme_contains(y, x)
+
+
+def _extreme_contains(ext: int | Type, other: int | Type) -> bool:
+    """Whether `ext` is a `min(...)` or `max(...)` atom whose arguments contain `other`."""
+    from numty_plugin import _resolve_dim
+
+    f_ext = _resolve_dim(ext)
+    f_other = _resolve_dim(other)
+    if f_ext is None or f_other is None:
+        return False
+    atom = _sf.as_name(f_ext)
+    if atom is None:
+        return False
+    inner = _extreme_of(atom)
+    return inner is not None and f_other in inner[1]
+
+
+def _is_extreme_dim(d: int | Type) -> bool:
+    """Whether `d` resolves to a bare `min(...)` or `max(...)` atom."""
+    from numty_plugin import _resolve_dim
+
+    if isinstance(d, int):
+        return False
+    f = _resolve_dim(d)
+    if f is None:
+        return False
+    atom = _sf.as_name(f)
+    return atom is not None and _extreme_of(atom) is not None
 
 
 def _mentions_unknown(d: int | Type) -> bool:

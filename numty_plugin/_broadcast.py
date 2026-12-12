@@ -364,7 +364,7 @@ def inplace_method_hook(ctx: MethodContext) -> Type:
             part = _ndarray_parts(member) or _known_rank_parts(member)
             if part is None:
                 return ctx.default_return_type
-            checked, message = _inplace_check(lhs_dims, part[0], None)
+            checked, message = _inplace_check(lhs_dims, part[0], None if paired else ctx)
             if message is None:
                 if paired:
                     return _checked_stub_type(ctx) if checked else ctx.default_return_type

@@ -95,6 +95,10 @@ def _union_verdict(left: Type, right: Type, matmul: bool) -> str | None:
         messages = [_shape_clash(member, other, matmul) for other in _members_or_self(right)]
         if all(message is not None for message in messages):
             return messages[0]
+    for other in _members_or_self(right):
+        messages = [_shape_clash(member, other, matmul) for member in _members_or_self(left)]
+        if all(message is not None for message in messages):
+            return messages[0]
     return None
 
 
@@ -309,7 +313,7 @@ def _union_reflected_hook(
                 fits.append(member)
             elif first is None:
                 first = message
-        if first is not None and loose:
+        if first is not None and (loose or _array_union(operands[0]) is None):
             _union_fail(ctx, first, name)
             return ctx.default_return_type
         if not fits:
