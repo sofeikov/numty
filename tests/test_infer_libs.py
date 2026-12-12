@@ -675,7 +675,7 @@ def scores(x):
 
 def run():
     out = forward(mx.zeros((8, 4)), mx.random.normal((4, 2)), mx.zeros((2,)))
-    return scores(out)
+    return scores(mx.sigmoid(mx.zeros((8, 2))))
 """
     res = infer_source(src)
     fn = next(f for f in res.functions if f.name == "forward")
@@ -685,7 +685,11 @@ def run():
     assert fn.params["w"].dims[1] == fn.params["b"].dims[0]
     assert fn.returns is not None and fn.returns.head == "F32"
     assert fn.returns.dims == (fn.params["x"].dims[0], fn.params["w"].dims[1])
-    assert "from numty.mlx import F32" in res.source_out
+    sc = next(f for f in res.functions if f.name == "scores")
+    assert sc.library == "mlx"
+    assert sc.params["x"].head == "F32"
+    assert sc.returns is not None and sc.returns.head == "U32"
+    assert "from numty.mlx import" in res.source_out
     ast.parse(res.source_out)
 
 
@@ -794,3 +798,23 @@ def gram(x: mx.array):
     fn = next(f for f in res.functions if f.name == "gram")
     assert fn.params["x"].format() == 'F32["n m"]'
     assert fn.returns is not None and fn.returns.format() == 'F32["n n"]'
+
+
+def test_mlx_cross_file_harvest(tmp_path: Path) -> None:
+    pytest.importorskip("mlx.core")
+    (tmp_path / "lib.py").write_text(
+        "import mlx.core as mx\n\n"
+        "def proj(x, w):\n"
+        "    return x @ w\n"
+    )
+    (tmp_path / "caller.py").write_text(
+        "import mlx.core as mx\n"
+        "from lib import proj\n\n"
+        "def run():\n"
+        "    return proj(mx.zeros((8, 4)), mx.zeros((4, 2)))\n"
+    )
+    res = infer_repo([tmp_path], verify=True)
+    assert res.verified is True, f"verify failed: {[d.raw for d in res.verify_diagnostics]}"
+    lib_out = res.files[(tmp_path / "lib.py").resolve()].source_out
+    assert "from numty.mlx import F32" in lib_out
+    assert "def proj(x: F32[" in lib_out

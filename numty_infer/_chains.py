@@ -320,14 +320,15 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
         return None
 
     # --- MLX (`mx.*`) constructors: float32 and int32 defaults, the shape first ---
+    _mlx_random_pos = {"normal": 0, "uniform": 2, "truncated_normal": 2, "gumbel": 0, "laplace": 0}
     if (
         aliases.mx is not None
         and isinstance(call.func, ast.Attribute)
         and attr_of_dotted(call.func.value, aliases.mx) == "random"
-        and call.func.attr in ("normal", "uniform", "truncated_normal")
+        and call.func.attr in _mlx_random_pos
     ):
         shape_node = _kwarg(call, "shape")
-        position = {"normal": 0, "uniform": 2, "truncated_normal": 2}[call.func.attr]
+        position = _mlx_random_pos[call.func.attr]
         if shape_node is None and len(call.args) > position:
             shape_node = call.args[position]
         shape = _parse_constructor_shape(shape_node) if shape_node is not None else None
@@ -523,6 +524,8 @@ def collect_same_file_callsites(
                 or attr_of_dotted(expr.func, aliases.mx)
             )
             if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args:
+                return eval_obs(expr.args[0], env)
+            if attr_of_dotted(expr.func, aliases.mx) in MLX_SHAPE_PRESERVING and expr.args:
                 return eval_obs(expr.args[0], env)
             fn_t = attr_of_dotted(expr.func, aliases.torch) or attr_of_dotted(expr.func, aliases.torch_f)
             if fn_t in TORCH_SHAPE_PRESERVING_FUNCS and expr.args:
@@ -1473,7 +1476,9 @@ def lower_function(
                 return None if arg is None else add_step(Step("like", arg), dtype_of(arg))
             if attr_of_dotted(call.func.value, cur_aliases.mx) == "random":
                 shape_node = _kwarg(call, "shape")
-                position = {"normal": 0, "uniform": 2, "truncated_normal": 2}.get(call.func.attr)
+                position = {"normal": 0, "uniform": 2, "truncated_normal": 2, "gumbel": 0, "laplace": 0}.get(
+                    call.func.attr
+                )
                 if shape_node is None and position is not None and len(call.args) > position:
                     shape_node = call.args[position]
                 shape = None if shape_node is None else resolve_shape_arg([shape_node])
@@ -2050,7 +2055,14 @@ def lower_function(
             idx_dt = "I64" if jax_x64_enabled() else "I32"
         else:
             idx_dt = "Intp"
-        ref = add_step(Step("arg_reduce", operand, axis=ax, keepdims=kd), idx_dt)
+        # shaperules 0.19.0's MLX arg_reduce leaves symbolic shapes open (no paths);
+        # reduce_shape("sum") has the same output shape with U32 positions.
+        step = (
+            Step("reduce_shape", "sum", operand, axis=ax, keepdims=kd)
+            if is_mlx
+            else Step("arg_reduce", operand, axis=ax, keepdims=kd)
+        )
+        ref = add_step(step, idx_dt)
         if ax is None and not kd and not (is_jax or is_torch or is_mlx):
             return None
         return ref

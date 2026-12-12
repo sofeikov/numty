@@ -32,6 +32,7 @@ FIXTURES = ROOT / "tests" / "mlx_fixtures"
 
 # The arrays every expression may name.
 PRELUDE = """\
+import numpy as np
 import mlx.core as mx
 import mlx.nn as nn
 
@@ -44,9 +45,12 @@ d = mx.zeros((4, 3), dtype=mx.float64)
 k = mx.zeros((4, 3), dtype=mx.int32)
 q = mx.zeros((4, 3), dtype=mx.int64)
 u = mx.zeros((4, 3), dtype=mx.uint8)
+cx = mx.zeros((4, 3), dtype=mx.complex64)
 m = a > 0
 i = mx.arange(6)
 z = mx.zeros(())
+np_f64 = np.zeros((2,), dtype=np.float64)
+np_i64 = np.zeros((2,), dtype=np.int64)
 lin = nn.Linear(3, 5)
 emb = nn.Embedding(10, 8)
 ln = nn.LayerNorm(3)
@@ -68,10 +72,11 @@ EXPRESSIONS = [
     "mx.zeros((2, 3), dtype=mx.int32)", "mx.zeros((2, 3), dtype=mx.float16)", "mx.zeros_like(k)",
     "mx.ones_like(h)", "mx.tri(3)",
     "mx.random.normal((3, 4))", "mx.random.uniform(shape=(2, 2))",
+    "mx.array(np_f64)", "mx.array(np_i64)", "mx.array(d)",
     # Operators and ufuncs.
     "a + b.T[:4]", "a + v", "a * 2", "a + 1", "k + 1", "k + 1.5", "k * a", "q + a", "u + k", "d + a", "h + a",
-    "k / k", "k // 2", "a ** 2", "-a", "a > v", "m & m", "mx.exp(a)", "mx.exp(k)", "mx.abs(k)", "mx.sqrt(a)",
-    "mx.maximum(a, v)", "mx.add(a, k)", "mx.sigmoid(a)", "a.exp()", "a.abs()", "k.square()",
+    "k / k", "k // 2", "a ** 2", "-a", "abs(cx)", "a > v", "m & m", "mx.exp(a)", "mx.exp(k)", "mx.abs(k)",
+    "mx.sqrt(a)", "mx.maximum(a, v)", "mx.add(a, k)", "mx.sigmoid(a)", "a.exp()", "a.abs()", "k.square()",
     "a + c", "a @ b", "c @ b", "v @ b", "a @ v", "mx.matmul(a, b)",
     # Shapes.
     "a.reshape(3, 4)", "a.reshape((2, 6))", "mx.reshape(a, (12,))", "a.T", "a.transpose()", "c.transpose(1, 0, 2)",
@@ -83,13 +88,15 @@ EXPRESSIONS = [
     "a.sum()", "a.sum(axis=0)", "mx.sum(a, axis=1, keepdims=True)", "k.sum()", "u.sum()", "a.mean(axis=0)",
     "k.mean()", "mx.max(a, axis=1)", "mx.min(a)", "a.max(axis=0)", "mx.prod(k, axis=0)", "a.var()", "a.std(0)",
     "mx.argmax(a, axis=1)", "a.argmin(axis=0)", "mx.argsort(a, axis=1)", "mx.sort(a)", "mx.all(m)", "mx.any(m, 1)",
-    "mx.cumsum(a, axis=0)", "mx.cumsum(k, axis=1)", "mx.median(a, axis=0)",
+    "mx.cumsum(a, axis=0)", "mx.cumsum(k, axis=1)", "mx.median(a, axis=0)", "mx.sort(z, axis=None)",
+    "mx.argsort(z, axis=None)", "mx.cumsum(z)",
     # Indexing.
-    "a[0]", "a[1:3]", "a[:, 0]", "a[None]", "a[..., 1]", "a[-1]", "a[0, 1]", "c[:, 1:, ::2]",
+    "a[0]", "a[1:3]", "a[:, 0]", "a[None]", "a[..., 1]", "a[-1]", "a[0, 1]", "c[:, 1:, ::2]", "a[[99]]",
     # Elementwise others.
     "mx.where(m, a, 0.0)", "mx.clip(a, 0, 1)", "mx.round(a)", "mx.isclose(a, a)", "a.astype(mx.int32)",
     "k.astype(mx.float16)", "mx.tril(a)", "mx.diagonal(mx.zeros((3, 3)))", "mx.take(a, mx.array([0, 2]), axis=0)",
-    "mx.outer(v, v)", "mx.inner(a, v)", "mx.tensordot(a, b, 1)",
+    "mx.outer(v, v)", "mx.inner(a, v)", "mx.tensordot(a, b, 1)", "mx.einsum('ij->ji', k)",
+    "mx.einsum('ij,ij->ij', k, k)", "mx.einsum('ij,jk->ik', a, k.T)",
     # mlx.nn: activations keep the shape, a Linear layer replaces the last axis.
     "nn.relu(a)", "nn.gelu(c)", "nn.softmax(a)", "nn.silu(h)", "nn.ReLU()(a)", "nn.GELU()(c)", "nn.Softmax()(a)",
     "lin(a)", "lin(c)", "lin(v)", "lin.weight", "lin.bias",
@@ -118,7 +125,8 @@ EXPRESSIONS = [
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
-"a + mx.ones((5,))", "c @ a", "lin(b)", "ln(b)",
+    "a + mx.ones((5,))", "c @ a", "mx.einsum('ij,jk->ik', k, k.T)", "mx.argsort(z)", "mx.sort(z)",
+    "mx.cumsum(z, axis=0)", "lin(b)", "ln(b)",
     "conv(mx.zeros((2, 28, 28, 4)))", "conv(c)", "nn.Sequential(nn.Linear(3, 6), nn.Linear(5, 2))(a)",
     "bn(b)", "mx.linalg.inv(a)", "mx.linalg.cholesky(c)", "nn.RNN(4, 6)(c)",
     "nn.MultiHeadAttention(4, 2)(c, c, c)", "nn.MultiHeadAttention(6, 4)", "gn(mx.zeros((2, 4, 5)))",
@@ -126,6 +134,7 @@ EXPRESSIONS = [
 
 _NBIT = r"numpy\._typing\._nbit_base\._(\d+)Bit"
 _KINDS = {"floating": "float", "signedinteger": "int", "unsignedinteger": "uint", "complexfloating": "complex"}
+_ALIAS_DTYPE = re.compile(r"numpy\.dtype\[numpy\.(float(?:16|32|64)|int(?:8|16|32|64)|uint(?:8|16|32|64)|complex64)\]$")
 
 
 def _numty_type(revealed: str) -> tuple[tuple[int, ...] | None, str | None]:
@@ -138,6 +147,9 @@ def _numty_type(revealed: str) -> tuple[tuple[int, ...] | None, str | None]:
     shape = tuple(int(size[8:-1]) for size in sizes) if all(re.fullmatch(r"Literal\[\d+\]", s) for s in sizes) else None
     if dtype == "numpy.dtype[numpy.bool[builtins.bool]]" or dtype == "numpy.dtype[numpy.bool[bool]]":
         return shape, "bool"
+    alias = _ALIAS_DTYPE.match(dtype)
+    if alias is not None:
+        return shape, alias.group(1)
     kind = re.match(rf"numpy\.dtype\[numpy\.(\w+)\[{_NBIT}(?:, {_NBIT})?\]\]$", dtype)
     if kind is None or kind.group(1) not in _KINDS:
         return shape, None
@@ -196,7 +208,11 @@ def test_mlx_agrees_with_numty(tmp_path: Path) -> None:
 
 def test_known_types(tmp_path: Path) -> None:
     """The oracle leaves a type unclaimed where numty knows nothing: these it must know."""
-    must = ["mx.zeros((2, 3))", "a @ b", "mx.arange(5)", "a.sum(axis=0)", "mx.argmax(a, axis=1)", "k + 1.5", "a[0]"]
+    must = [
+        "mx.zeros((2, 3))", "mx.full((2, 3), 1.5)", "mx.full((2, 3), 2)", "mx.repeat(a, 2, axis=0)",
+        "mx.where(m, a, a)", "mx.array(np_f64)", "mx.array(np_i64)", "d + a", "abs(cx)",
+        "a @ b", "mx.arange(5)", "a.sum(axis=0)", "mx.argmax(a, axis=1)", "k + 1.5", "a[0]",
+    ]
     source = PRELUDE + "".join(f"reveal_type({expr})\n" for expr in must)
     path = tmp_path / "known.py"
     path.write_text(source)
@@ -205,6 +221,67 @@ def test_known_types(tmp_path: Path) -> None:
     for n, expr in enumerate(must):
         shape, dtype = _numty_type(reveals.get(start + n, ""))
         assert shape is not None and dtype is not None, (expr, reveals.get(start + n))
+
+
+def test_builtins_and_reveal_guard(tmp_path: Path) -> None:
+    """`len`, `abs` and `reveal_guard` work on `numty.mlx.Array`."""
+    path = tmp_path / "builtins_guard.py"
+    path.write_text(
+        "import mlx.core as mx\n"
+        "from numty.mlx import F32, reveal_guard\n\n"
+        "a = mx.zeros((4, 3))\n"
+        "reveal_type(len(a))\n"
+        "reveal_type(abs(mx.zeros((4, 3), dtype=mx.complex64)))\n\n"
+        "def proj(x: F32['b m'], w: F32['m n']) -> F32['b n']:\n"
+        "    return x @ w\n\n"
+        "reveal_guard(proj)\n"
+    )
+    result = _mypy(tmp_path / "cache", path)
+    reveals = _by_line(result.stdout, "Revealed type is")
+    assert reveals[5] == '"Literal[4]?"', result.stdout
+    assert _numty_type(reveals[6]) == ((4, 3), "float32"), result.stdout
+    assert "no extra guards" in result.stdout.lower() or "guard" in result.stdout.lower(), result.stdout
+
+
+def test_mlx_differential_matrix(tmp_path: Path) -> None:
+    """Matrixed dtype x op differential check against MLX on CPU."""
+    names = ["h", "a", "d", "k", "q", "u", "cx"]
+    exprs: list[str] = []
+    for i_idx, left in enumerate(names):
+        for right in names[i_idx:]:
+            exprs.append(f"{left} + {right}")
+            exprs.append(f"{left} * {right}")
+        exprs.append(f"{left} @ {left}.T")
+        exprs.append(f"mx.sum({left}, axis=0)")
+        exprs.append(f"mx.mean({left}, axis=1)")
+    start = PRELUDE.count("\n") + 1
+    path = tmp_path / "matrix.py"
+    path.write_text(PRELUDE + "".join(f"reveal_type({expr})\n" for expr in exprs))
+    result = _mypy(tmp_path / "cache", path)
+    reveals = _by_line(result.stdout, "Revealed type is")
+    errors = _by_line(result.stdout, ": error: ")
+    scope: dict[str, object] = {}
+    exec(PRELUDE, scope)  # noqa: S102
+    disagree = []
+    for n, expr in enumerate(exprs):
+        line = start + n
+        try:
+            value = eval(expr, scope)  # noqa: S307
+            mx.eval(value)
+        except Exception as exc:  # noqa: BLE001
+            if line not in errors:
+                disagree.append(f"{expr}: MLX raises {type(exc).__name__}, numty reports nothing")
+            continue
+        if line in errors:
+            disagree.append(f"{expr}: MLX gives {value.shape}/{value.dtype}, numty reports {errors[line]}")
+            continue
+        shape, dtype = _numty_type(reveals.get(line, ""))
+        want = str(value.dtype).rpartition(".")[2]
+        if shape is not None and shape != tuple(value.shape):
+            disagree.append(f"{expr}: MLX shape {tuple(value.shape)}, numty {shape}")
+        if dtype is not None and dtype != want:
+            disagree.append(f"{expr}: MLX dtype {want}, numty {dtype}")
+    assert not disagree, "\n".join(disagree)
 
 
 # Each MLX example of the README and the docs: the pages that show it, and its errors by line.

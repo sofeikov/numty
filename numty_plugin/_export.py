@@ -18,6 +18,7 @@ from mypy.types import Instance, Type, get_proper_type
 from ._errors import _swallowed
 from ._library import (
     JAX_ARRAY_FULLNAME,
+    MLX_ARRAY_FULLNAME,
     NDARRAY_FULLNAME,
     TORCH_PARAMETER_FULLNAME,
     TORCH_TENSOR_FULLNAME,
@@ -59,6 +60,7 @@ _SKIP_PREFIXES = (
     "numty.",
     "jax.",
     "torch.",
+    "mlx.",
     "os.",
     "sys.",
     "pathlib.",
@@ -116,6 +118,8 @@ def _describe_array(tp: Type) -> dict[str, Any] | None:
         lib = "jax"
     elif fullname in (TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME):
         lib = "torch"
+    elif fullname == MLX_ARRAY_FULLNAME:
+        lib = "mlx"
     else:
         return None
     with both_arrays_mode():

@@ -246,7 +246,7 @@ class I64(_StringDims, Generic[Unpack[TsFam]]):
 
 
 class I32(_StringDims, Generic[Unpack[TsFam]]):
-    """int32 array with flat dims, e.g. I32[batch]. MLX's default int, and the type of `argmax`."""
+    """int32 array with flat dims, e.g. I32[batch]. MLX's default int."""
 
     _numty_dtype = mx.int32
 
@@ -276,7 +276,7 @@ class U16(_StringDims, Generic[Unpack[TsFam]]):
 
 
 class U32(_StringDims, Generic[Unpack[TsFam]]):
-    """uint32 array with flat dims, e.g. U32[2] for a `mx.random.key`."""
+    """uint32 array with flat dims, e.g. U32[batch] for `argmax` or U32[2] for `mx.random.key`."""
 
     _numty_dtype = mx.uint32
 
