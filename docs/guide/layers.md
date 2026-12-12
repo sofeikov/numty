@@ -1,6 +1,6 @@
 # Stateful layers and models
 
-numty checks shapes across layer construction, stored weights, and forward calls — turning checking from function-level to model-level across PyTorch, NumPy, and JAX.
+numty checks shapes across layer construction, stored weights, and forward calls — turning checking from function-level to model-level across PyTorch, MLX, NumPy, and JAX.
 
 ## PyTorch `nn.Module` (zero extra syntax)
 
@@ -41,6 +41,53 @@ If `nn.Linear(256, 10)` is mistyped as `nn.Linear(128, 10)`, or `forward` declar
 
 Constructor arguments that are dynamic `int`s (such as `nn.Linear(cfg.d, cfg.h)`) degrade silently to `int` axes without false errors.
 
+## MLX `mlx.nn.Module` (channels last)
+
+MLX's layers are typed the same way: with the plugin, `nn.Conv2d(1, 16, 3, padding=1)` is a `numty.mlx.Conv2d` carrying its channels and its kernel, stride, padding, dilation and groups, and a call answers by MLX's rules. MLX puts channels last, so a conv, a pool and a norm read the last axis: `(batch, height, width, channels)`, where PyTorch reads axis 1. A model's `__call__` with a `numty.mlx` head on its input is checked through its layers:
+
+```python
+import mlx.core as mx
+import mlx.nn as nn
+
+from numty.mlx import F32
+
+
+class CNN(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.features = nn.Sequential(nn.Conv2d(1, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2))
+        self.norm = nn.LayerNorm(16)
+        self.head = nn.Linear(16 * 14 * 14, 10)
+
+    def __call__(self, x: F32["batch 28 28 1"]) -> F32["batch 10"]:
+        h = self.norm(self.features(x))  # (batch, 14, 14, 16)
+        return self.head(h.reshape(x.shape[0], -1))
+
+
+images = mx.zeros((8, 28, 28, 1))
+logits = CNN()(images)
+CNN().features(mx.zeros((8, 1, 28, 28)))  # channels first
+nn.MultiHeadAttention(64, 6)
+```
+
+```text
+doc_cnn.py:21: error: Conv2d expects last dimension 1, got 28 (shape (8, 1, 28, 28))  [numty-shape]
+doc_cnn.py:22: error: MultiHeadAttention dims 64 is not a multiple of num_heads 6  [numty-shape]
+```
+
+Inside `__call__`, `h` is `(batch, 14, 14, 16)` and the answer `(batch, 10)`, matching the annotation. A `__call__` whose input is a bare `mx.array` gets no shape through its layers.
+
+### Supported MLX carriers
+
+- **Linear & embeddings:** `nn.Linear` (`(*Ts, input_dims) -> (*Ts, output_dims)`), `nn.Embedding` (integer positions, `(*Ts) -> (*Ts, dims)` float32).
+- **Normalization:** `nn.LayerNorm`, `nn.RMSNorm`, `nn.GroupNorm`, `nn.BatchNorm`, each checking the last axis.
+- **Spatial & pooling:** `nn.Conv1d`/`2d`/`3d` (channel axis, rank, and each spatial size from literal kernel, stride, padding and dilation), `nn.MaxPool1d`/`2d`/`3d`, `nn.AvgPool1d`/`2d`/`3d`.
+- **Sequence:** `nn.RNN`, `nn.GRU`, `nn.LSTM` (`(..., length, input_size) -> (..., length, hidden_size)`, the LSTM a pair of hidden and cell states), `nn.MultiHeadAttention(dims, num_heads)` (each input's last axis is `dims`, the answer shaped as the queries; `dims` not a multiple of `num_heads` is reported).
+- **Same shape & composition:** the activations (`nn.ReLU()`, `nn.relu`, ...), `nn.Dropout`/`2d`/`3d`, and `nn.Sequential(...)`, which runs each child's call in turn.
+- **Parameters:** `.weight`, `.bias` and the other parameters of each of these are float32 arrays of MLX's shapes: a conv's weight is `(out_channels, *kernel, in_channels // groups)`, a recurrent layer's weights stack its gates (`GRU`'s `Wx` is `(3 * hidden_size, input_size)`).
+
+Every call above is held to MLX's own answer by an oracle test that runs it with MLX 0.32.5.
+
 ## Polymorphic layers with `Generic` (PyTorch, NumPy, JAX)
 
 For reusable blocks parameterized by dimension sizes, use standard `Generic[...]` (or PEP 695 `class Block[D: int, H: int]`):
@@ -70,6 +117,8 @@ class Linear(Generic[I, O]):
 ## Backward shape inference on stateful modules
 
 `numty_infer` scans `ClassDef.__init__` for `self.<attr> = nn.<Layer>(...)` assignments (`Linear`, `Embedding`, `LayerNorm`, `BatchNorm*`, `GroupNorm`, `Flatten`, `Softmax`, `Sequential`, spatial-preserving `Conv*`, and activations) and lowers `self.<attr>(x)` directly into backward shape constraints. An unannotated `nn.Module` can infer its full `forward` signature straight from `__init__` — even with zero call sites — and `--verify` checks the body against the live carriers.
+
+An `mlx.nn.Module` is read the same way, its `__call__` in place of `forward`, by MLX's argument names (`input_dims`, `dims`) and channels last: `Linear`, `Embedding` (int32 positions), the four norms, a same-size `Conv*`, the activations and dropouts, `nn.relu` and the other `mlx.nn` functions, and `Sequential` of them. A class `MLP(nn.Module)` with `self.fc1 = nn.Linear(784, 128)` and `self.fc2 = nn.Linear(128, 10)` gets `def __call__(self, x: F32["b 784"]) -> F32["b 10"]`.
 
 ## Boundaries
 

@@ -61,6 +61,10 @@ The `mlx.core` functions and array methods with a NumPy counterpart: the constru
 
 `tests/test_mlx.py` type-checks about 125 expressions with numty and evaluates each with MLX on the CPU; their shapes, dtypes and refusals agree.
 
+## Layers: `mlx.nn`
+
+`nn.Linear`, `nn.Conv2d`, the norms, pools, recurrent layers, `nn.MultiHeadAttention`, `nn.Sequential` and the activations carry their sizes, channels last, as the [layers guide](layers.md#mlx-mlxnnmodule-channels-last) describes. `numty_infer` reads the layers an `mlx.nn.Module` sets up in `__init__` and writes its `__call__`'s heads.
+
 ## Inferring annotations
 
 `python -m numty_infer` reads `import mlx.core as mx` and writes `numty.mlx` heads for functions whose arrays are MLX's: a function under `@mx.compile`, or one that calls `mx.*` and not `np.*`. Constructors default to float32 and int32, positions from `argmax` to `uint32`, and `mx.random.normal(shape)` and `uniform(low, high, shape)` give the shape asked.
@@ -73,7 +77,7 @@ def forward(x: F32["n m"], w: F32["m k"], b: F32[k]) -> F32["n k"]:
 
 ## What stays unknown
 
-- `mlx.nn` layers other than `nn.Linear`, `nn.Embedding`, the norms, `nn.Dropout`, `nn.Conv1d`, `nn.Conv2d`, the 1-d and 2-d pools and the activations. `nn.Embedding(n, d)(x)` of integer positions is `x`'s shape and `d`, float32; `nn.LayerNorm(d)`, `nn.RMSNorm(d)`, `nn.GroupNorm(g, d)` and `nn.BatchNorm(d)` check that a float32 array's last axis is `d` and keep its shape, and `nn.Dropout(p)` keeps a float array's shape and dtype. `nn.Conv1d` and `nn.Conv2d` take MLX's channels-last layout, `(batch, *spatial, channels)`: a call checks the channel axis against `in_channels` and gives each spatial size from the kernel, stride, padding and dilation, written as literals. `nn.MaxPool1d`, `MaxPool2d`, `AvgPool1d` and `AvgPool2d` give each spatial size the same way and keep the channels. `nn.Linear(784, 128)` is `numty.mlx.Linear[784, 128]`: a call checks the last axis of its input and gives the output size, and `weight` is `(128, 784)`, `bias` `(128,)`. `nn.relu(x)`, `nn.ReLU()(x)` and the other activations keep a float array's shape and dtype.
+- `mlx.nn` layers other than those the [layers guide](layers.md#mlx-mlxnnmodule-channels-last) lists: `nn.Transformer` and its encoder and decoder layers, `nn.Upsample`, `nn.QuantizedLinear`, `nn.ConvTranspose*`, and a `Sequential` holding one of them. A conv or pool whose kernel, stride or padding is not a literal is not read.
 - `mx.linalg`, `mx.fft`, `mx.fast`, the quantized products, `mx.vmap` and `mx.grad`.
 - `x.flatten(start_axis, end_axis)`, `mx.arange(stop, step)`, `mx.split`, `mx.topk`, `mx.searchsorted`.
 - `argmax` and `argmin` of an empty array, which MLX refuses, are not reported.

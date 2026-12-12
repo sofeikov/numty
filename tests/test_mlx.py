@@ -234,3 +234,13 @@ def test_linear_layer(tmp_path: Path) -> None:
         17: "Linear expects last dimension 784, got 100 (shape (32, 100))  [numty-shape]",
         19: "Linear expects last dimension 64, got 128 (shape (8, 128))  [numty-shape]",
     }, result.stdout
+
+
+def test_cnn_layers(tmp_path: Path) -> None:
+    """The layers guide's channels-last CNN: a channels-first input and an attention of uneven heads are reported."""
+    result = _mypy(tmp_path / "cache", FIXTURES / "doc_cnn.py")
+    errors = _by_line(result.stdout, ": error: ")
+    assert errors == {
+        21: "Conv2d expects last dimension 1, got 28 (shape (8, 1, 28, 28))  [numty-shape]",
+        22: "MultiHeadAttention dims 64 is not a multiple of num_heads 6  [numty-shape]",
+    }, result.stdout
