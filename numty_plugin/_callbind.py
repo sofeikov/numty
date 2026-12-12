@@ -774,7 +774,9 @@ def _callsite_expr_bindings(
         except Exception:
             _swallowed(ctx, "_callsite_expr_bindings")
             continue
-        parts = _parts_or_unpack(actual_tp)
+        # An `int` axis next to names (`F64[N, int]`) still binds the
+        # names: `N` of `drop(a, m) -> F64["N-M", K]` (issue 581).
+        parts = _parts_or_unpack(actual_tp) or _parts_with_int(actual_tp)
         if parts is None:
             continue
         adims, _ = parts
@@ -788,6 +790,10 @@ def _callsite_expr_bindings(
             if not isinstance(adim, int) and isinstance(
                 get_proper_type(adim), UnpackType
             ):
+                continue
+            if _is_plain_int(adim):
+                # An `int` axis binds nothing: a later argument may bind
+                # the name (`combine(x: F64[M, int], y: F64[L])`).
                 continue
             try:
                 form_f = _form_of(tvar)

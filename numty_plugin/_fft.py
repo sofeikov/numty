@@ -115,7 +115,7 @@ def fft_function_hook(ctx: FunctionContext) -> Type:
     if target is None or (n is None and _no_points(ctx, "fft", dims, [target], "n")):
         return ctx.default_return_type
     out = list(dims)
-    if isinstance(n, int):
+    if n is not None:
         out[target] = n
     return _ndarray_type(ctx, out, _complex_dtype(ctx, dtype))
 
@@ -197,7 +197,7 @@ def irfft_function_hook(ctx: FunctionContext, op: str = "irfft") -> Type:
     if target is None:
         return ctx.default_return_type
     out = list(dims)
-    if isinstance(n, int):
+    if n is not None:
         out[target] = n
     else:
         if _no_output_points(ctx, op, dims, target, "n"):
@@ -226,7 +226,7 @@ def _rfft_complex_input(ctx: FunctionContext, op: str) -> Type:
 
 
 def _rfft_solve(
-    ctx: FunctionContext, op: str, arg: Type, axis: int, n: int | None
+    ctx: FunctionContext, op: str, arg: Type, axis: int, n: int | Type | None
 ) -> Type:
     parts = _ndarray_parts(arg)
     if parts is None:
@@ -240,6 +240,9 @@ def _rfft_solve(
     out = list(dims)
     if isinstance(n, int):
         out[target] = n // 2 + 1
+    elif n is not None:
+        # A runtime n (issue 581): `K//2+1` for a size, `int` for an `int`.
+        out[target] = n if _is_plain_int(n) else _rfft_size(ctx, op, target, n)
     else:
         out[target] = _rfft_size(ctx, op, target, out[target])
     return _ndarray_type(ctx, out, _complex_dtype(ctx, dtype))
@@ -261,13 +264,21 @@ def rfft_function_hook(ctx: FunctionContext, op: str = "rfft") -> Type:
     return _rfft_solve(ctx, op, pairs[0][0], axis, n)
 
 
-def _fft_axis_n(ctx: FunctionContext) -> tuple[int | None, int] | None:
-    """(n, axis) for fft/rfft: None to bail, axis defaulting to -1."""
+def _fft_axis_n(ctx: FunctionContext) -> tuple[int | Type | None, int] | None:
+    """(n, axis) for fft/rfft: None to bail, axis defaulting to -1.
+
+    An n that is not a literal is read like a builder's size (issue 581):
+    a size (`m: M`, `2 * len(b)`) or a plain `int`, which stays `int`.
+    """
     found = _bound_args(ctx, "a", ("n", "axis"), (1, 2), slots_first=True)
     if found is None:
         return None
-    n = _int_or_none(found[0])
+    n: int | Type | None | str = _int_or_none(found[0])
     axis = _int_or_none(found[1])
+    if n == "bail" and found[0] is not None:
+        n = _size_arg(ctx, found[0])
+        if n is None:
+            return None
     if n == "bail" or axis == "bail":
         return None
     assert not isinstance(n, str) and not isinstance(axis, str)
