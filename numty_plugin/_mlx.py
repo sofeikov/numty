@@ -41,7 +41,7 @@ from ._jax import (
 )
 from ._torch_layers import _axis_of, _carrier_args, _check_axis_dim, _dim_to_type, _dim_type_arg, _named_arg
 from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, mlx_mode
-from ._reshape import _construct_dtype, _dtype_fullname
+from ._reshape import _construct_dtype, _dtype_fullname, _is_none_type
 from ._types import _dims_str, _parts_or_unpack
 
 MLX_MODULE = "numty.mlx"
@@ -526,6 +526,65 @@ def conv_call_hook(name: str, n: int) -> Callable[[MethodContext], Type]:
     return hook
 
 
+_MLX_NN_POOLS = {f"mlx.nn.layers.pooling.{kind}Pool{n}d": n for kind in ("Max", "Avg") for n in (1, 2)}
+
+
+def _pool_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
+    """`nn.MaxPool2d(kernel_size, stride, padding)`: `numty.mlx.MaxPool2d[spec]`; no stride is the kernel's."""
+
+    def hook(ctx: FunctionContext) -> Type:
+        kernel_arg = _named_arg(ctx, "kernel_size", 0)
+        kernel = _literal_ints(None if kernel_arg is None else kernel_arg[0], n, None)
+        stride_arg = _named_arg(ctx, "stride", 1)
+        if stride_arg is None or _is_none_type(stride_arg[0]):
+            stride = kernel
+        else:
+            stride = _literal_ints(stride_arg[0], n, None)
+        padding_arg = _named_arg(ctx, "padding", 2)
+        padding = _literal_ints(None if padding_arg is None else padding_arg[0], n, 0)
+        if kernel is None or stride is None or padding is None:
+            return ctx.default_return_type
+        int_type = ctx.api.named_generic_type("builtins.int", [])
+        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+        spec = TupleType([LiteralType(v, fallback=int_type) for v in [*kernel, *stride, *padding]], fallback=fallback)
+        made = _mlx_layer(ctx.api, name, [spec])
+        return ctx.default_return_type if made is None else made
+
+    return hook
+
+
+def pool_call_hook(name: str, n: int) -> Callable[[MethodContext], Type]:
+    """`pool(x)` of `(batch, *spatial, channels)` float32: each spatial size pooled, the channels kept."""
+
+    def hook(ctx: MethodContext) -> Type:
+        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, 1)
+        given = _named_arg(ctx, "x", 0)
+        spec = None if args is None else _literal_ints(args[0], 3 * n, None)
+        if spec is None or given is None:
+            return erase_hook(ctx)
+        with mlx_mode():
+            parts = _parts_or_unpack(given[0])
+            if parts is None or len(parts[0]) != n + 2 or any(isinstance(d, UnpackType) for d in parts[0]):
+                return erase_hook(ctx)
+            dims, dtype = parts
+            if _dtype_fullname(dtype) != "numpy.float32":
+                return erase_hook(ctx)
+            spatial: list[int | Type] = []
+            for i in range(n):
+                kernel, stride, padding = (spec[k * n + i] for k in range(3))
+                size, error = spatial_out_dim(ctx, dims[1 + i], kernel, stride, padding, 1, axis_index=i)
+                if error is not None:
+                    ctx.api.fail(f"{name}: {error} (shape {_dims_str(dims)})", ctx.context, code=NUMTY_SHAPE)
+                    return AnyType(TypeOfAny.from_error)
+                if size is None:
+                    return erase_hook(ctx)
+                spatial.append(size)
+            made = _mlx_array(ctx, [dims[0], *spatial, dims[-1]], dtype)
+        return erase_hook(ctx) if made is None else made
+
+    return hook
+
+
 def linear_param_hook(name: str) -> Callable[[AttributeContext], Type]:
     """`layer.weight` is `(output_dims, input_dims)` float32, `layer.bias` `(output_dims,)`."""
 
@@ -601,6 +660,8 @@ class MlxRouter:
         """The hook of an MLX function: a solver's, else the stubs' type made to fit a head."""
         if fullname == _MLX_NN_LINEAR:
             return linear_init_hook
+        if fullname in _MLX_NN_POOLS:
+            return _pool_init(fullname.rpartition(".")[2], _MLX_NN_POOLS[fullname])
         if fullname in _MLX_NN_CONVS:
             return _conv_init(fullname.rpartition(".")[2], _MLX_NN_CONVS[fullname])
         if fullname == _MLX_NN_EMBEDDING:
@@ -615,6 +676,9 @@ class MlxRouter:
         """The hook of a method of an MLX array, or of a layer's call."""
         if fullname == MLX_LINEAR_FULLNAME + ".__call__":
             return linear_call_hook
+        for pool, n in _MLX_NN_POOLS.items():
+            if fullname == f"{MLX_MODULE}.{pool.rpartition('.')[2]}.__call__":
+                return pool_call_hook(pool.rpartition(".")[2], n)
         for conv, n in _MLX_NN_CONVS.items():
             if fullname == f"{MLX_MODULE}.{conv.rpartition('.')[2]}.__call__":
                 return conv_call_hook(conv.rpartition(".")[2], n)

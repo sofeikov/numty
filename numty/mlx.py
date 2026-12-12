@@ -80,6 +80,18 @@ if TYPE_CHECKING:
     class Conv2d(mlx.nn.Conv2d, Generic[_InT, _OutT, _SpecT]):
         """An `mlx.nn.Conv2d` whose type holds its channels and its kernel, stride, padding and dilation per axis."""
 
+    class MaxPool1d(mlx.nn.MaxPool1d, Generic[_SpecT]):
+        """An `mlx.nn.MaxPool1d` whose type holds its kernel, stride and padding per axis."""
+
+    class MaxPool2d(mlx.nn.MaxPool2d, Generic[_SpecT]):
+        """An `mlx.nn.MaxPool2d` whose type holds its kernel, stride and padding per axis."""
+
+    class AvgPool1d(mlx.nn.AvgPool1d, Generic[_SpecT]):
+        """An `mlx.nn.AvgPool1d` whose type holds its kernel, stride and padding per axis."""
+
+    class AvgPool2d(mlx.nn.AvgPool2d, Generic[_SpecT]):
+        """An `mlx.nn.AvgPool2d` whose type holds its kernel, stride and padding per axis."""
+
 else:
 
     class _ArrayMeta(type):
@@ -128,6 +140,10 @@ else:
     BatchNorm = _layer_carrier("BatchNorm", mlx.nn.BatchNorm)
     Conv1d = _layer_carrier("Conv1d", mlx.nn.Conv1d)
     Conv2d = _layer_carrier("Conv2d", mlx.nn.Conv2d)
+    MaxPool1d = _layer_carrier("MaxPool1d", mlx.nn.MaxPool1d)
+    MaxPool2d = _layer_carrier("MaxPool2d", mlx.nn.MaxPool2d)
+    AvgPool1d = _layer_carrier("AvgPool1d", mlx.nn.AvgPool1d)
+    AvgPool2d = _layer_carrier("AvgPool2d", mlx.nn.AvgPool2d)
 
 
 TsFam = TypeVarTuple("TsFam")
@@ -272,7 +288,8 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Array", "BatchNorm", "Bool", "C64", "Conv1d", "Conv2d", "Embedding", "F16", "F32", "F64", "Floating",
-    "GroupNorm", "I16", "I32", "I64", "I8", "Integer", "LayerNorm", "Linear", "RMSNorm", "U16", "U32", "U64", "U8",
+    "Arr", "Array", "AvgPool1d", "AvgPool2d", "BatchNorm", "Bool", "C64", "Conv1d", "Conv2d", "Embedding", "F16", "F32",
+    "F64", "Floating", "GroupNorm", "I16", "I32", "I64", "I8", "Integer", "LayerNorm", "Linear", "MaxPool1d",
+    "MaxPool2d", "RMSNorm", "U16", "U32", "U64", "U8",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq", "width",
 ]

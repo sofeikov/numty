@@ -95,6 +95,8 @@ EXPRESSIONS = [
     "lin(a)", "lin(c)", "lin(v)", "lin.weight", "lin.bias",
     "emb(i)", "emb(k)", "emb(mx.zeros((2, 4), dtype=mx.int32))", "ln(a)", "ln(c)", "rms(a)", "rms(c)",
     "conv(img)", "conv1(seq3)", "nn.Conv2d(3, 4, (3, 5), stride=(1, 2))(img)", "nn.Conv2d(3, 4, 3, dilation=2)(img)",
+    "nn.MaxPool2d(2)(img)", "nn.AvgPool2d(3, stride=2, padding=1)(img)", "nn.MaxPool1d(4)(seq3)",
+    "nn.AvgPool1d(3, 1)(seq3)", "nn.MaxPool2d((2, 4))(img)",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
