@@ -61,6 +61,16 @@ The `mlx.core` functions and array methods with a NumPy counterpart: the constru
 
 `tests/test_mlx.py` type-checks about 125 expressions with numty and evaluates each with MLX on the CPU; their shapes, dtypes and refusals agree.
 
+## Inferring annotations
+
+`python -m numty_infer` reads `import mlx.core as mx` and writes `numty.mlx` heads for functions whose arrays are MLX's: a function under `@mx.compile`, or one that calls `mx.*` and not `np.*`. Constructors default to float32 and int32, positions from `argmax` to `uint32`, and `mx.random.normal(shape)` and `uniform(low, high, shape)` give the shape asked.
+
+```python
+@mx.compile
+def forward(x: F32["n m"], w: F32["m k"], b: F32[k]) -> F32["n k"]:
+    return mx.sigmoid(x @ w + b)
+```
+
 ## What stays unknown
 
 - `mlx.nn` layers' sizes: `nn.Linear(784, 128)(x)` is an array of which nothing is known.
