@@ -22,6 +22,7 @@ from shaperules.chains import Chain, Ref, Step
 
 from ._dialects import (
     JAX_NN_SHAPE_PRESERVING,
+    MLX_SHAPE_PRESERVING,
     TORCH_BINARY_BROADCAST_FUNCS,
     TORCH_CAST_METHODS,
     TORCH_REDUCTION_NAMES,
@@ -317,6 +318,49 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
                 return ObservedArray(rank=rank, dtype=explicit_dtype or dt_jax, library="jax")
         return None
 
+    # --- MLX (`mx.*`) constructors: float32 and int32 defaults, the shape first ---
+    _mlx_random_pos = {"normal": 0, "uniform": 2, "truncated_normal": 2, "gumbel": 0, "laplace": 0}
+    if (
+        aliases.mx is not None
+        and isinstance(call.func, ast.Attribute)
+        and attr_of_dotted(call.func.value, aliases.mx) == "random"
+        and call.func.attr in _mlx_random_pos
+    ):
+        shape_node = _kwarg(call, "shape")
+        position = _mlx_random_pos[call.func.attr]
+        if shape_node is None and len(call.args) > position:
+            shape_node = call.args[position]
+        shape = _parse_constructor_shape(shape_node) if shape_node is not None else None
+        if shape is not None:
+            return ObservedArray(rank=len(shape), dtype=explicit_dtype or "F32", shape=shape, library="mlx")
+        return None
+    m_fn = attr_of_dotted(call.func, aliases.mx)
+    if m_fn is not None:
+        if m_fn in ("zeros", "ones", "full"):
+            shape_node = call.args[0] if call.args else _kwarg(call, "shape")
+            shape = _parse_constructor_shape(shape_node) if shape_node is not None else None
+            if shape is not None:
+                default_dt = "F32"
+                fill = call.args[1] if len(call.args) >= 2 else _kwarg(call, "vals")
+                if m_fn == "full" and isinstance(fill, ast.Constant):
+                    if isinstance(fill.value, bool):
+                        default_dt = "Bool"
+                    elif isinstance(fill.value, int):
+                        default_dt = "I32"
+                return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="mlx")
+        elif m_fn == "arange":
+            return ObservedArray(rank=1, dtype=explicit_dtype or "I32", library="mlx")
+        elif m_fn == "linspace":
+            return ObservedArray(rank=1, dtype=explicit_dtype or "F32", library="mlx")
+        elif m_fn in ("eye", "identity"):
+            return ObservedArray(rank=2, dtype=explicit_dtype or "F32", library="mlx")
+        elif m_fn == "array" and call.args:
+            rank, dt = _array_literal_info(call.args[0])
+            if rank is not None:
+                dt_mlx = "F32" if dt == "F64" else ("I32" if dt == "I64" else dt)
+                return ObservedArray(rank=rank, dtype=explicit_dtype or dt_mlx, library="mlx")
+        return None
+
     # --- NumPy (`np.*`) constructors ---
     np_name = aliases.np
     fn = _is_np_attr(call.func, np_name)
@@ -470,8 +514,14 @@ def collect_same_file_callsites(
                         )
                     elif m in _SHAPE_PRESERVING_METHODS or m in TORCH_SHAPE_PRESERVING_METHODS:
                         return base
-            fn_np = attr_of_dotted(expr.func, aliases.np) or attr_of_dotted(expr.func, aliases.jnp)
+            fn_np = (
+                attr_of_dotted(expr.func, aliases.np)
+                or attr_of_dotted(expr.func, aliases.jnp)
+                or attr_of_dotted(expr.func, aliases.mx)
+            )
             if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args:
+                return eval_obs(expr.args[0], env)
+            if attr_of_dotted(expr.func, aliases.mx) in MLX_SHAPE_PRESERVING and expr.args:
                 return eval_obs(expr.args[0], env)
             fn_t = attr_of_dotted(expr.func, aliases.torch) or attr_of_dotted(expr.func, aliases.torch_f)
             if fn_t in TORCH_SHAPE_PRESERVING_FUNCS and expr.args:
@@ -569,8 +619,8 @@ def is_refinable_array_annotation(ann: ast.expr | None, aliases: LibAliases) -> 
     """Whether ``ann`` is a bare/unshaped array annotation eligible for ``--refine``.
 
     Recognizes ``np.ndarray``, ``np.ndarray[Any, Any]``, ``npt.NDArray``,
-    ``npt.NDArray[np.float64]``, ``LooseArray``, ``jax.Array``, and
-    ``torch.Tensor``. Never matches an already-shaped numty head (``F64[...]``)
+    ``npt.NDArray[np.float64]``, ``LooseArray``, ``jax.Array``,
+    ``torch.Tensor`` and ``mx.array``. Never matches an already-shaped numty head (``F64[...]``)
     or fixed-rank ``ndarray[tuple[int, int], ...]``.
     Returns ``(is_refinable, optional_dtype_head)``.
     """
@@ -581,7 +631,7 @@ def is_refinable_array_annotation(ann: ast.expr | None, aliases: LibAliases) -> 
     if isinstance(ann, ast.Attribute):
         if ann.attr in _BARE_ARRAY_NAMES:
             return True, None
-        return False, None
+        return attr_of_dotted(ann, aliases.mx) == "array", None
     if isinstance(ann, ast.Subscript):
         base = ann.value
         base_name = base.attr if isinstance(base, ast.Attribute) else (base.id if isinstance(base, ast.Name) else None)
@@ -694,6 +744,7 @@ def _extract_body_cues(
             attr_of_dotted(node, aliases.np)
             or attr_of_dotted(node, aliases.jnp)
             or attr_of_dotted(node, aliases.torch)
+            or attr_of_dotted(node, aliases.mx)
         )
 
     for node in _walk_without_nested_defs(fn):
@@ -899,6 +950,7 @@ def lower_function(
     )
     is_torch = library == "torch"
     is_jax = library == "jax"
+    is_mlx = library == "mlx"
 
     # Build internal unique axis names for each array parameter:
     # `p__0`, `p__1`, ... so shaperules never collides two parameters' raw names.
@@ -1167,6 +1219,8 @@ def lower_function(
             return True
         if attr_of_dotted(func, cur_aliases.jnp) is not None:
             return True
+        if attr_of_dotted(func, cur_aliases.mx) is not None:
+            return True
         if attr_of_dotted(func, cur_aliases.torch) is not None:
             return True
         if attr_of_dotted(func, cur_aliases.torch_f) is not None:
@@ -1402,6 +1456,25 @@ def lower_function(
                     return add_step(Step(op_name, recv, other), _promote_simple_dtypes(dt, dtype_of(other)))
             return None
 
+        # 2a'. `mx.sigmoid(x)` and the other MLX functions NumPy has no counterpart for
+        if isinstance(call.func, ast.Attribute) and cur_aliases.mx is not None:
+            m_name = attr_of_dotted(call.func, cur_aliases.mx)
+            if m_name in MLX_SHAPE_PRESERVING and call.args:
+                arg = lower_expr(call.args[0])
+                return None if arg is None else add_step(Step("like", arg), dtype_of(arg))
+            if attr_of_dotted(call.func.value, cur_aliases.mx) == "random":
+                shape_node = _kwarg(call, "shape")
+                position = {"normal": 0, "uniform": 2, "truncated_normal": 2, "gumbel": 0, "laplace": 0}.get(
+                    call.func.attr
+                )
+                if shape_node is None and position is not None and len(call.args) > position:
+                    shape_node = call.args[position]
+                shape = None if shape_node is None else resolve_shape_arg([shape_node])
+                if shape is None or position is None:
+                    return None
+                dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or "F32"
+                return add_step(Step("like", shape), dt)
+
         # 2a. `jax.nn.<op>(x, ...)` & `jax.random.<dist>(key, shape, ...)`
         if isinstance(call.func, ast.Attribute) and cur_aliases.jax is not None:
             if is_dotted_attr(call.func.value, cur_aliases.jax, "nn"):
@@ -1610,6 +1683,12 @@ def lower_function(
         if fn_name is None:
             fn_name = attr_of_dotted(call.func, cur_aliases.jnp)
             is_jnp_call = fn_name is not None
+        is_mx_call = False
+        if fn_name is None:
+            fn_name = attr_of_dotted(call.func, cur_aliases.mx)
+            is_mx_call = fn_name is not None
+            if fn_name in ("max", "min"):
+                fn_name = "a" + fn_name
         if fn_name is None:
             # 3. Same-repo user function calls: inline straight-line body into the Chain!
             if (
@@ -1825,6 +1904,8 @@ def lower_function(
             shape = resolve_shape_arg([call.args[0]])
             if shape is not None:
                 default_dt = ("F64" if jax_x64_enabled() else "F32") if is_jnp_call else "F64"
+                if is_mx_call:
+                    default_dt = "F32"
                 dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or default_dt
                 return add_step(Step("like", shape), dt)
             return None
@@ -1931,8 +2012,8 @@ def lower_function(
         rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
         out_dt = "Bool" if rule_op in ("any", "all") else dt
         ref = add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd), out_dt)
-        if ax is None and not kd and not (is_jax or is_torch):
-            # Full reduction in NumPy returns a scalar, whereas JAX and PyTorch return a 0-d array/tensor.
+        if ax is None and not kd and not (is_jax or is_torch or is_mlx):
+            # Full reduction in NumPy returns a scalar, whereas JAX, PyTorch and MLX return a 0-d array.
             return None
         return ref
 
@@ -1956,12 +2037,21 @@ def lower_function(
             return None
         if is_torch:
             idx_dt = "I64"
+        elif is_mlx:
+            idx_dt = "U32"
         elif is_jax:
             idx_dt = "I64" if jax_x64_enabled() else "I32"
         else:
             idx_dt = "Intp"
-        ref = add_step(Step("arg_reduce", operand, axis=ax, keepdims=kd), idx_dt)
-        if ax is None and not kd and not (is_jax or is_torch):
+        # shaperules 0.19.0's MLX arg_reduce leaves symbolic shapes open (no paths);
+        # reduce_shape("sum") has the same output shape with U32 positions.
+        step = (
+            Step("reduce_shape", "sum", operand, axis=ax, keepdims=kd)
+            if is_mlx
+            else Step("arg_reduce", operand, axis=ax, keepdims=kd)
+        )
+        ref = add_step(step, idx_dt)
+        if ax is None and not kd and not (is_jax or is_torch or is_mlx):
             return None
         return ref
 

@@ -657,3 +657,91 @@ class ConvBlock(nn.Module):
     cb = next(f for f in res.functions if f.qualname == "ConvBlock.forward")
     assert cb.params["x"].format() == 'F32["b 3 h w"]'
     assert cb.returns is not None and cb.returns.format() == 'F32["b 16 h w"]'
+
+
+def test_mlx_compile_infers_numty_mlx_f32() -> None:
+    src = """\
+import mlx.core as mx
+
+
+@mx.compile
+def forward(x, w, b):
+    return mx.sigmoid(x @ w + b)
+
+
+def scores(x):
+    return mx.argmax(x, axis=1)
+
+
+def run():
+    out = forward(mx.zeros((8, 4)), mx.random.normal((4, 2)), mx.zeros((2,)))
+    return scores(mx.sigmoid(mx.zeros((8, 2))))
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.name == "forward")
+    assert fn.library == "mlx"
+    assert {p.head for p in fn.params.values()} == {"F32"}
+    assert fn.params["x"].dims[1] == fn.params["w"].dims[0]
+    assert fn.params["w"].dims[1] == fn.params["b"].dims[0]
+    assert fn.returns is not None and fn.returns.head == "F32"
+    assert fn.returns.dims == (fn.params["x"].dims[0], fn.params["w"].dims[1])
+    sc = next(f for f in res.functions if f.name == "scores")
+    assert sc.library == "mlx"
+    assert sc.params["x"].head == "F32"
+    assert sc.returns is not None and sc.returns.head == "U32"
+    assert "from numty.mlx import" in res.source_out
+    ast.parse(res.source_out)
+
+
+def test_mlx_dtype_and_constructor_defaults() -> None:
+    src = """\
+import mlx.core as mx
+
+
+def double(x):
+    return x * 2
+
+
+def run():
+    return double(mx.zeros((3, 5), dtype=mx.int32))
+"""
+    res = infer_source(src)
+    fn = next(f for f in res.functions if f.name == "double")
+    assert fn.library == "mlx"
+    assert fn.params["x"].head == "I32"
+    ast.parse(res.source_out)
+
+
+def test_mlx_refine_bare_array() -> None:
+    src = """\
+import mlx.core as mx
+
+
+def gram(x: mx.array):
+    n, m = x.shape
+    return x @ x.T
+"""
+    res = infer_source(src, default_dtype="F32", refine=True)
+    fn = next(f for f in res.functions if f.name == "gram")
+    assert fn.params["x"].format() == 'F32["n m"]'
+    assert fn.returns is not None and fn.returns.format() == 'F32["n n"]'
+
+
+def test_mlx_cross_file_harvest(tmp_path: Path) -> None:
+    pytest.importorskip("mlx.core")
+    (tmp_path / "lib.py").write_text(
+        "import mlx.core as mx\n\n"
+        "def proj(x, w):\n"
+        "    return x @ w\n"
+    )
+    (tmp_path / "caller.py").write_text(
+        "import mlx.core as mx\n"
+        "from lib import proj\n\n"
+        "def run():\n"
+        "    return proj(mx.zeros((8, 4)), mx.zeros((4, 2)))\n"
+    )
+    res = infer_repo([tmp_path], verify=True)
+    assert res.verified is True, f"verify failed: {[d.raw for d in res.verify_diagnostics]}"
+    lib_out = res.files[(tmp_path / "lib.py").resolve()].source_out
+    assert "from numty.mlx import F32" in lib_out
+    assert "def proj(x: F32[" in lib_out

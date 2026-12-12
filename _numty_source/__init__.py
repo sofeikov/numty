@@ -122,6 +122,20 @@ def jax_alias(tree: ast.Module) -> str | None:
     return None
 
 
+def mlx_alias(tree: ast.Module) -> str | None:
+    """The `mx` in `import mlx.core as mx` or `from mlx import core as mx`."""
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "mlx.core":
+                    return a.asname or "mlx.core"
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "mlx":
+            for a in node.names:
+                if a.name == "core":
+                    return a.asname or "core"
+    return None
+
+
 def torch_alias(tree: ast.Module) -> str | None:
     """The `torch` in `import torch [as ...]`."""
     for node in tree.body:
