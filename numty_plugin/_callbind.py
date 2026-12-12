@@ -965,6 +965,31 @@ def _parts_with_int(tp: Type) -> tuple[list[int | Type], Type] | None:
     return dims, proper.args[1]
 
 
+def _context_args(ctx: FunctionSigContext | MethodSigContext, info: object) -> list[Type] | None:
+    """The type arguments the type the call is checked against gives the class `info`, else None.
+
+    `b: Box[K] = Box()` gives `[K]`; so does `Box[K] | None`. A context
+    with no member of that class, or with two, gives None.
+    """
+    try:
+        stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+        context = get_proper_type(stack[-1]) if stack else None
+        if context is None:
+            return None
+        members = context.items if isinstance(context, UnionType) else [context]
+        found = [
+            m
+            for m in (get_proper_type(member) for member in members)
+            if isinstance(m, Instance) and m.type is info
+        ]
+        if len(found) != 1 or not found[0].args:
+            return None
+        return list(found[0].args)
+    except Exception:
+        _swallowed(ctx, "_context_args")
+        return None
+
+
 def _substitute_return_exprs(
     sig: CallableType,
     bindings: dict[str, int | Type | PolyForm],
@@ -1228,8 +1253,25 @@ def _substitute_return_exprs(
                 int_fb = None
             new_args = []
             changed_a = False
-            for arg in proper_ret.args:
+            declared_args = _context_args(ctx, proper_ret.type)
+            own_var_ids = {v.id for v in sig.variables}
+            for position, arg in enumerate(proper_ret.args):
                 ap = get_proper_type(arg)
+                if (
+                    isinstance(ap, TypeVarType)
+                    and declared_args is not None
+                    and ap.fullname not in bindings
+                    and ap.fullname not in inferred
+                    and ap.id in own_var_ids
+                    and not ap.fullname.startswith(_EXPR_PREFIX)
+                ):
+                    # `b: Box[K] = Box()`: no argument fixes the class's
+                    # name, so the declared type does, as mypy has it
+                    # without the plugin; a fresh size there would not
+                    # be the declared `K` (issue 580).
+                    new_args.append(declared_args[position])
+                    changed_a = True
+                    continue
                 if isinstance(ap, TypeVarType) and ap.fullname in bindings:
                     b = bindings[ap.fullname]
                     if isinstance(b, int):

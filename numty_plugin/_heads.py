@@ -926,6 +926,12 @@ def _note_overload_late(ctx: AnalyzeTypeContext, analyzer: TypeAnalyser, tv: Typ
     for an overload item or implementation, the word's TypeVar is added
     to the function's variables once semantic analysis is done, the
     same as the bare-TypeVar spelling of the overload (issue 324).
+
+    A formula (`F64["L+1"]`) is not made a variable of the
+    implementation. Its id is the formula's own, so the implementation's
+    `L+1` is already the item's; as a variable, mypy's check that the
+    implementation can return what an item returns gives it a fresh copy
+    that nothing solves, and refuses the item (issue 580).
     """
     try:
         api = analyzer.api
@@ -941,6 +947,8 @@ def _note_overload_late(ctx: AnalyzeTypeContext, analyzer: TypeAnalyser, tv: Typ
         if item is not None:
             expected = f"{defn.fullname}#{item}"
         elif defn.is_overload:
+            if tv.fullname.startswith("__numty_expr__."):
+                return
             expected = defn.fullname
         else:
             return
