@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -185,6 +186,6 @@ def test_runtime_heads() -> None:
     assert not isinstance(x, I32) and not isinstance(x, Integer)
     assert isinstance(mx.arange(3), I32) and isinstance(mx.arange(3), Integer)
     with pytest.raises(TypeError):
-        Array()  # ty: ignore[missing-argument]
+        cast(Any, Array)()
     with pytest.raises(TypeError):
         F32()
