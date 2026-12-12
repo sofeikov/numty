@@ -620,8 +620,8 @@ def is_refinable_array_annotation(ann: ast.expr | None, aliases: LibAliases) -> 
     """Whether ``ann`` is a bare/unshaped array annotation eligible for ``--refine``.
 
     Recognizes ``np.ndarray``, ``np.ndarray[Any, Any]``, ``npt.NDArray``,
-    ``npt.NDArray[np.float64]``, ``LooseArray``, ``jax.Array``, and
-    ``torch.Tensor``. Never matches an already-shaped numty head (``F64[...]``)
+    ``npt.NDArray[np.float64]``, ``LooseArray``, ``jax.Array``,
+    ``torch.Tensor`` and ``mx.array``. Never matches an already-shaped numty head (``F64[...]``)
     or fixed-rank ``ndarray[tuple[int, int], ...]``.
     Returns ``(is_refinable, optional_dtype_head)``.
     """
@@ -632,7 +632,8 @@ def is_refinable_array_annotation(ann: ast.expr | None, aliases: LibAliases) -> 
     if isinstance(ann, ast.Attribute):
         if ann.attr in _BARE_ARRAY_NAMES:
             return True, None
-        return False, None
+        # `mx.array`, MLX's array type.
+        return attr_of_dotted(ann, aliases.mx) == "array", None
     if isinstance(ann, ast.Subscript):
         base = ann.value
         base_name = base.attr if isinstance(base, ast.Attribute) else (base.id if isinstance(base, ast.Name) else None)

@@ -207,15 +207,35 @@ def test_known_types(tmp_path: Path) -> None:
         assert shape is not None and dtype is not None, (expr, reveals.get(start + n))
 
 
-def test_fixtures(tmp_path: Path) -> None:
-    """The examples of docs/guide/mlx.md, each error pinned."""
-    result = _mypy(tmp_path / "cache", FIXTURES / "doc_model.py")
-    errors = _by_line(result.stdout, ": error: ")
-    assert errors == {
+# Each MLX example of the README and the docs: the pages that show it, and its errors by line.
+_DOCUMENTED = {
+    "doc_model.py": (("README.md", "docs/index.md", "docs/guide/mlx.md"), {
         12: "matmul inner dimensions disagree: 128 vs 64  [numty-shape]",
         17: "MLX's matmul takes floats only: int32 and int32  [numty-shape]",
         18: "MLX takes no boolean index (shape (64, 10)): select with mx.where(mask, x, other)  [numty-axis]",
-    }, result.stdout
+    }),
+    "doc_first.py": (("docs/get-started.md",), {
+        5: "matmul inner dimensions disagree: 784 vs 10  [numty-shape]",
+    }),
+    "doc_cnn.py": (("docs/guide/layers.md",), {
+        21: "Conv2d expects last dimension 1, got 28 (shape (8, 1, 28, 28))  [numty-shape]",
+        22: "MultiHeadAttention dims 64 is not a multiple of num_heads 6  [numty-shape]",
+    }),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_DOCUMENTED))
+def test_documented_examples(tmp_path: Path, name: str) -> None:
+    """The MLX examples of the README and the docs: the code and the errors, as the pages print them."""
+    pages, expected = _DOCUMENTED[name]
+    result = _mypy(tmp_path / "cache", FIXTURES / name)
+    assert _by_line(result.stdout, ": error: ") == expected, result.stdout
+    source = (FIXTURES / name).read_text()
+    for page in pages:
+        text = (ROOT / page).read_text()
+        assert source in text, f"{page} no longer shows {name}"
+        for line, message in expected.items():
+            assert f":{line}: error: {message}" in text, (page, message)
 
 
 def test_runtime_heads() -> None:
@@ -239,14 +259,4 @@ def test_linear_layer(tmp_path: Path) -> None:
     assert errors == {
         17: "Linear expects last dimension 784, got 100 (shape (32, 100))  [numty-shape]",
         19: "Linear expects last dimension 64, got 128 (shape (8, 128))  [numty-shape]",
-    }, result.stdout
-
-
-def test_cnn_layers(tmp_path: Path) -> None:
-    """The layers guide's channels-last CNN: a channels-first input and an attention of uneven heads are reported."""
-    result = _mypy(tmp_path / "cache", FIXTURES / "doc_cnn.py")
-    errors = _by_line(result.stdout, ": error: ")
-    assert errors == {
-        21: "Conv2d expects last dimension 1, got 28 (shape (8, 1, 28, 28))  [numty-shape]",
-        22: "MultiHeadAttention dims 64 is not a multiple of num_heads 6  [numty-shape]",
     }, result.stdout

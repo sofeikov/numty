@@ -63,10 +63,10 @@ train.py:12: error: true_divide shapes disagree: broadcast shapes disagree at tr
 |---|---|---|
 | **Four libraries, one plugin** | NumPy (`numpy.ndarray`), JAX (`numty.jax.Array`, `jax.jit`, `JAX_ENABLE_X64`), PyTorch (`numty.torch.Tensor`, `nn.Module`), MLX (`numty.mlx.Array`, `mx.compile`), each checked by its own dtype/shape rules — even in the same file. | [JAX](https://sofeikov.github.io/numty/guide/jax/) · [PyTorch](https://sofeikov.github.io/numty/guide/torch/) · [MLX](https://sofeikov.github.io/numty/guide/mlx/) |
 | **Symbolic dim algebra** | jaxtyping-style heads (`F64["batch time"]`, `F32["batch 3 height width"]`) solve `time-1`, `time//2+1`, `2*time`, `*Ts` rank polymorphism, and index-bound checks statically. | [Annotations](https://sofeikov.github.io/numty/guide/annotations/) · [Symbolic](https://sofeikov.github.io/numty/guide/symbolic/) |
-| **Stateful layers & models** | `nn.Linear`, `nn.Conv1d/2d/3d`, `nn.Embedding`, `nn.LayerNorm`, `nn.BatchNorm*`, `nn.GroupNorm`, `nn.MaxPool*`/`AvgPool*`, `nn.Flatten`, `nn.Softmax`, `nn.Sequential`, `nn.Parameter`, plus `Generic[I, O]` custom layers with derived dims and scope-leak checks. | [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) |
-| **Whole-repo shape inference** | `python -m numty_infer` infers heads across unannotated NumPy/JAX/PyTorch repos (including `__init__`-bound `nn.Module` layers) with **zero LLMs**, `--stubs`, `--refine`, `--verify --rollback`, and `--show-guards`. | [Infer](https://sofeikov.github.io/numty/guide/infer/) · [Guards](https://sofeikov.github.io/numty/guide/guards/) |
+| **Stateful layers & models** | `nn.Linear`, `nn.Conv1d/2d/3d`, `nn.Embedding`, `nn.LayerNorm`, `nn.BatchNorm*`, `nn.GroupNorm`, `nn.MaxPool*`/`AvgPool*`, `nn.Flatten`, `nn.Softmax`, `nn.Sequential`, `nn.Parameter`, plus `Generic[I, O]` custom layers with derived dims and scope-leak checks. MLX's `mlx.nn` layers (channels last), including `nn.RNN`/`GRU`/`LSTM` and `nn.MultiHeadAttention`. | [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) |
+| **Whole-repo shape inference** | `python -m numty_infer` infers heads across unannotated NumPy/JAX/PyTorch/MLX repos (including `__init__`-bound `nn.Module` and `mlx.nn.Module` layers) with **zero LLMs**, `--stubs`, `--refine`, `--verify --rollback`, and `--show-guards`. | [Infer](https://sofeikov.github.io/numty/guide/infer/) · [Guards](https://sofeikov.github.io/numty/guide/guards/) |
 
-## Stateful models (PyTorch, NumPy, JAX)
+## Stateful models (PyTorch, MLX, NumPy, JAX)
 
 PyTorch's stubs type every tensor as `torch.Tensor`, every `model(x)` as `Any`, and drop constructor sizes on `nn.Linear` / `nn.Conv2d`. numty tracks stateful layers through generic carriers (`numty.torch.Linear`, `Conv2d`, `Sequential`, ...) and sees through `nn.Module.forward` — no extra boilerplate on monomorphic models:
 
@@ -100,7 +100,7 @@ model.py:21: error: Argument 1 to "forward" of "Classifier" has incompatible typ
 model.py:21: note: "forward" of "Classifier" declares parameter "images" with shape (batch, 28, 28); the argument has shape (64, 3, 28, 28) (rank 4, not 3)
 ```
 
-Change `self.out = nn.Linear(128, 10)` to `nn.Linear(64, 10)` (or chain `nn.Sequential(nn.Conv2d(3, 16, 3, padding=1), nn.BatchNorm2d(16), nn.ReLU(), nn.MaxPool2d(2), nn.Flatten(), nn.Linear(256, 10))`) and mypy catches wiring mismatches inside `forward` too. Reusable custom layers across NumPy, JAX, and PyTorch use standard `Generic[I, O]` (or PEP 695 `class Linear[I: int, O: int]`) with full derived-dim substitution (`"I+2"`) and scope-leak diagnostics — see [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) and [PyTorch](https://sofeikov.github.io/numty/guide/torch/).
+Change `self.out = nn.Linear(128, 10)` to `nn.Linear(64, 10)` (or chain `nn.Sequential(nn.Conv2d(3, 16, 3, padding=1), nn.BatchNorm2d(16), nn.ReLU(), nn.MaxPool2d(2), nn.Flatten(), nn.Linear(256, 10))`) and mypy catches wiring mismatches inside `forward` too. Reusable custom layers across NumPy, JAX, and PyTorch use standard `Generic[I, O]` (or PEP 695 `class Linear[I: int, O: int]`) with full derived-dim substitution (`"I+2"`) and scope-leak diagnostics — see [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) and [PyTorch](https://sofeikov.github.io/numty/guide/torch/). MLX's `mlx.nn` layers are checked the same way, channels last: see [Stateful layers](https://sofeikov.github.io/numty/guide/layers/#mlx-mlxnnmodule-channels-last).
 
 ## JAX (`jax.numpy` & `jax.jit`)
 
@@ -135,6 +135,37 @@ model.py:19: error: call-site shape conflict for 'classes': 784 (argument 'w', a
 model.py:20: error: true_divide shapes disagree: broadcast shapes disagree at trailing axis 0: 10 vs 32 (shapes (32, 10) vs (32,))  [numty-broadcast]
 ```
 
+## MLX (`mlx.core` & `mlx.nn`)
+
+A file that imports `mlx` is checked by MLX's rules (float32/int32 defaults, uint32 positions, floats-only `matmul`, no boolean index; see [MLX guide](https://sofeikov.github.io/numty/guide/mlx/)):
+
+```python
+import mlx.core as mx
+from numty.mlx import F32
+
+
+def predict(w1: F32["784 128"], w2: F32["128 10"], x: F32["batch 784"]) -> F32["batch 10"]:
+    return mx.softmax((x @ w1) @ w2, axis=-1)
+
+
+w1 = mx.random.normal((784, 128))
+w2 = mx.random.normal((64, 10))  # should be (128, 10)
+images = mx.zeros((64, 784))
+hidden = images @ w1 @ w2
+logits = predict(w1, mx.zeros((128, 10)), images)
+
+steps = mx.arange(64)
+labels = mx.argmax(logits, axis=1)
+counts = steps @ steps  # MLX multiplies floats only
+picked = logits[logits > 0]  # MLX has no boolean index
+```
+
+```text
+model.py:12: error: matmul inner dimensions disagree: 128 vs 64  [numty-shape]
+model.py:17: error: MLX's matmul takes floats only: int32 and int32  [numty-shape]
+model.py:18: error: MLX takes no boolean index (shape (64, 10)): select with mx.where(mask, x, other)  [numty-axis]
+```
+
 ## Symbolic dim algebra
 
 Write names once in the signature — numty derives exact formulas (`time-1`, `time//2+1`, `2*time`, `chan*height*width`) and flags provable off-by-ones before any concrete size is passed:
@@ -166,7 +197,7 @@ error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (bat
 
 ## Infer annotations for existing code
 
-`numty_infer` deterministically infers static shape annotations across unannotated NumPy, JAX, and PyTorch codebases (including `__init__`-bound `nn.Module` layers) with **zero LLMs and zero guessing**:
+`numty_infer` deterministically infers static shape annotations across unannotated NumPy, JAX, PyTorch and MLX codebases (including `__init__`-bound `nn.Module` and `mlx.nn.Module` layers) with **zero LLMs and zero guessing**:
 
 ```sh
 python -m numty_infer --default-dtype F64 model.py
@@ -202,7 +233,7 @@ See [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) and t
 
 | Check | Evidence |
 |---|---|
-| **Differential oracles** | Checked against real NumPy (42,000 expressions), JAX 32-bit & 64-bit (11,504 each), and PyTorch (7,948 generated + fixed library/layer suite) with zero disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/) |
+| **Differential oracles** | Checked against real NumPy (42,000 expressions), JAX 32-bit & 64-bit (11,504 each), PyTorch (7,948 generated + fixed library/layer suite), and MLX (a fixed suite of 231 calls, layers included) with zero disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/) |
 | **Seeded bug hunt** | Catches 17/18 realistic seeded bugs in [bench/](bench) before execution; examples above are pinned verbatim in `tests/`. |
 | **Real library code** | scikit-learn's Cholesky ridge solver checks clean and matches runtime results. [See it](https://sofeikov.github.io/numty/examples/ridge/) |
 | **Unknown is not an error** | Dynamic sizes stay silent rather than producing false positives on unannotated code. |
@@ -215,6 +246,7 @@ Requires Python 3.13+, NumPy 2.5+, and mypy 2.4 (`numty` on PyPI is unrelated, s
 pip install "numty @ git+https://github.com/sofeikov/numty" mypy          # NumPy
 pip install "numty[jax] @ git+https://github.com/sofeikov/numty" mypy     # + JAX
 pip install "numty[torch] @ git+https://github.com/sofeikov/numty" mypy   # + PyTorch
+pip install "numty[mlx] @ git+https://github.com/sofeikov/numty" mypy     # + MLX
 ```
 
 Enable the plugin in `mypy.ini` (pass `disable_error_code = numty-names` to silence different-name warnings):
@@ -227,7 +259,7 @@ allow_redefinition = True
 
 ## Documentation & notes
 
-- **Guides:** [Get started](https://sofeikov.github.io/numty/get-started/) · [Annotations](https://sofeikov.github.io/numty/guide/annotations/) · [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) · [Infer](https://sofeikov.github.io/numty/guide/infer/) · [Size guards](https://sofeikov.github.io/numty/guide/guards/) · [JAX](https://sofeikov.github.io/numty/guide/jax/) · [PyTorch](https://sofeikov.github.io/numty/guide/torch/) · [Coming from jaxtyping](https://sofeikov.github.io/numty/jaxtyping/)
+- **Guides:** [Get started](https://sofeikov.github.io/numty/get-started/) · [Annotations](https://sofeikov.github.io/numty/guide/annotations/) · [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) · [Infer](https://sofeikov.github.io/numty/guide/infer/) · [Size guards](https://sofeikov.github.io/numty/guide/guards/) · [JAX](https://sofeikov.github.io/numty/guide/jax/) · [PyTorch](https://sofeikov.github.io/numty/guide/torch/) · [MLX](https://sofeikov.github.io/numty/guide/mlx/) · [Coming from jaxtyping](https://sofeikov.github.io/numty/jaxtyping/)
 - **Reference:** [Operations](https://sofeikov.github.io/numty/reference/operations/) · [Error codes](https://sofeikov.github.io/numty/reference/error-codes/) · [Bug gallery](https://sofeikov.github.io/numty/examples/bug-gallery/) · [Limitations](https://sofeikov.github.io/numty/internals/limitations/) · [How it works](https://sofeikov.github.io/numty/internals/how-it-works/)
 - **Other checkers:** The solver is a mypy plugin; pyright and ty check rank and fixed sizes through plain `ndarray` types without the solver. Preview docs locally with `uv run --only-group docs mkdocs serve`.
 - **License:** MIT — see [LICENSE](LICENSE) and [LICENSES/](LICENSES).

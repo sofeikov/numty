@@ -779,3 +779,18 @@ def test_mlx_module_layers_verify(tmp_path: Path) -> None:
     assert repo_res.verified is True, f"verify failed: {[d.raw for d in repo_res.verify_diagnostics]}"
     out = repo_res.files[(tmp_path / "net.py").resolve()].source_out
     assert 'F32["b 784"]' in out
+
+
+def test_mlx_refine_bare_array() -> None:
+    src = """\
+import mlx.core as mx
+
+
+def gram(x: mx.array):
+    n, m = x.shape
+    return x @ x.T
+"""
+    res = infer_source(src, default_dtype="F32", refine=True)
+    fn = next(f for f in res.functions if f.name == "gram")
+    assert fn.params["x"].format() == 'F32["n m"]'
+    assert fn.returns is not None and fn.returns.format() == 'F32["n n"]'
