@@ -40,6 +40,7 @@ from ._types import (
 )
 from ._types import (
     _has_unpack, _parts_or_unpack, _rule_size, _unpack_shape,
+    _distribute_solve, _union_members,
 )
 from ._dtypes import (
     _DTYPE_BASE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
@@ -1602,11 +1603,21 @@ def squeeze_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0])
-    if parts is None:
-        return ctx.default_return_type
-    dims, dtype = parts
-    return _solve_squeeze(ctx, dims, dtype, _parse_axis_arg(_formal_pair(ctx, "axis")))
+    axis = _parse_axis_arg(_formal_pair(ctx, "axis"))
+
+    def member(tp: Type) -> Type:
+        parts = _ndarray_parts(tp)
+        if parts is None:
+            return ctx.default_return_type
+        return _solve_squeeze(ctx, parts[0], parts[1], axis)
+
+    # A union of arrays (`F64[N, N] | F64[N, 1]`) is squeezed per member,
+    # as `s.squeeze()` is (issue 581): `(N, N) | (N,)`.
+    if _union_members(pairs[0][0]) is not None:
+        dist = _distribute_solve([pairs[0][0]], member)
+        if dist is not None:
+            return dist
+    return member(pairs[0][0])
 
 
 def expand_dims_function_hook(ctx: FunctionContext) -> Type:

@@ -7,6 +7,7 @@ imports go to earlier layers only (order in tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from mypy.nodes import Expression, ListExpr, NameExpr, StarExpr, TupleExpr
@@ -215,6 +216,47 @@ def _bound_in_loop(func_node: object | None, varname: str) -> bool:
         return False
 
     return _walk(getattr(getattr(func_node, "body", None), "body", None), False)
+
+
+def _same_operand(a: object, b: object) -> bool:
+    """Whether two operand expressions read one variable (`u + u`, `self.u * self.u`)."""
+    from mypy.nodes import MemberExpr as _MemberExpr
+
+    if isinstance(a, NameExpr) and isinstance(b, NameExpr):
+        return a.node is not None and a.node is b.node
+    if isinstance(a, _MemberExpr) and isinstance(b, _MemberExpr):
+        return a.name == b.name and _same_operand(a.expr, b.expr)
+    return False
+
+
+_SKIPPED_ATTRS = frozenset({"node", "analyzed", "info", "__match_args__"})
+
+
+def _walk_nodes(root: object) -> Iterator[object]:
+    """Every expression, statement and block under `root`, `root` included.
+
+    mypy's compiled `TraverserVisitor` cannot be subclassed from a
+    plugin, so the children are read from the attributes mypyc lists
+    for each node class. A name's `node` (its symbol), a special form's
+    `analyzed` copy and a class's `info` are not children.
+    """
+    from mypy.nodes import Block as _Block
+    from mypy.nodes import Statement as _Statement
+
+    stack: list[object] = [root]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (list, tuple)):
+            stack.extend(item)
+            continue
+        if not isinstance(item, (Expression, _Statement, _Block)):
+            continue
+        yield item
+        for attr in getattr(type(item), "__mypyc_attrs__", ()):
+            if attr not in _SKIPPED_ATTRS:
+                value = getattr(item, attr, None)
+                if isinstance(value, (list, tuple, Expression, _Statement, _Block)):
+                    stack.append(value)
 
 
 def _single_rvalue(func_node: object | None, varname: str) -> Expression | None:

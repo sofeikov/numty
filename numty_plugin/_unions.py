@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from mypy.nodes import ComparisonExpr, Expression, MemberExpr, NameExpr, OpExpr
+from mypy.nodes import ComparisonExpr, Expression, OpExpr
 from mypy.plugin import FunctionContext, MethodContext, MethodSigContext
 from mypy.subtypes import is_same_type
 from mypy.types import AnyType, Type, get_proper_type
 
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _quiet_type, _swallowed
+from ._bindings import _same_operand
 from ._types import _has_unpack, _parts_or_unpack, _scalar_union_members, _union_members, _union_results
 from ._reshape import _movable_parts
 from ._matmul import _contraction_parts, _matmul_result
@@ -158,15 +159,6 @@ def _union_fail(ctx: FunctionContext | MethodContext, message: str, name: str) -
         # The message of the true-division hook: one line, not two.
         message = f"true_divide shapes disagree: {message}"
     ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST)
-
-
-def _same_operand(a: Expression, b: Expression) -> bool:
-    """Whether two operand expressions read one variable (`u + u`, `self.u * self.u`)."""
-    if isinstance(a, NameExpr) and isinstance(b, NameExpr):
-        return a.node is not None and a.node is b.node
-    if isinstance(a, MemberExpr) and isinstance(b, MemberExpr):
-        return a.name == b.name and _same_operand(a.expr, b.expr)
-    return False
 
 
 def _paired_member(ctx: MethodContext) -> Type | None:

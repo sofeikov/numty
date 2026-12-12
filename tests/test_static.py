@@ -5335,7 +5335,8 @@ def test_inverse_real_ffts_have_2_m_minus_1_points() -> None:
         16: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
         17: f'"{_ND}[tuple[2*N-2, K], {f32}]"',
         18: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
-        19: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        # A runtime `n` is an `int` axis (issue 581).
+        19: f'"{_ND}[tuple[N, int], {_F64}]"',
         20: f'"{_ND}[tuple[N, 2*(K//2)], {_F64}]"',
         21: f'"{_ND}[tuple[N, 2*K-2], {_F64}]"',
         22: f'"{_ND}[tuple[2*N-2, K], {f32}]"',
@@ -5478,8 +5479,12 @@ def test_ffts_that_resize_unreadably_lose_the_stubs_shape() -> None:
     result = run_mypy(FIXTURES / "fft_unread_size.py")
     lost = f'"{_ND}[tuple[Any, ...], numpy.dtype[numpy.complex128]]"'
     kept = f'"{_ND}[tuple[N, K], numpy.dtype[numpy.complex128]]"'
+    # A runtime `n` of a 1-D transform is an `int` axis (issue 581).
+    int_axis = f'"{_ND}[tuple[N, int], numpy.dtype[numpy.complex128]]"'
     assert reveals_by_line(result) == {
-        **{line: lost for line in range(14, 25)},
+        14: int_axis,
+        15: int_axis,
+        **{line: lost for line in range(16, 25)},
         **{line: kept for line in (28, 29, 30)},
     }, result.stdout
     assert _errors_by_line(result) == {}, result.stdout
@@ -12691,3 +12696,113 @@ def test_model_demo_numpy() -> None:
     )
     assert result.stdout.count(": error:") == 1, result.stdout
 
+
+
+# Issue 581: a scalar member of a union was `Any` in `np.dot` and
+# `np.atleast_1d/2d`, `np.squeeze` of a union was `ndarray[Any, Any]`, and
+# a one-letter dtype code (`"d"`) dropped the shape and the dtype.
+def test_union_scalar_member_lifts_ok() -> None:
+    result = run_mypy(FIXTURES / "union_scalar_member_lifts.py")
+    assert result.returncode == 0, result.stdout
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    any_dt = "numpy.dtype[Any]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[Literal[5], Literal[1]], {_F64}] | {_ND}[tuple[Literal[5], Literal[2]], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[5], Literal[1]], {_F64}] | {_ND}[tuple[Literal[5], Literal[2]], {_F64}]"',
+        20: f'"{_ND}[tuple[Literal[1], Literal[1]], {any_dt}]"',
+        21: f'"{_ND}[tuple[Literal[1]], {any_dt}]"',
+        22: f'"{_ND}[tuple[Literal[1], Literal[3]], {_F64}] | {_ND}[tuple[Literal[1], Literal[1]], {any_dt}]"',
+        23: f'"{_ND}[tuple[Literal[3]], {_F64}] | {_ND}[tuple[Literal[1]], {any_dt}]"',
+        24: f'"{_ND}[tuple[Literal[1], Literal[1], Literal[1]], {f32}]"',
+        28: f'"{_ND}[tuple[N, N], {_F64}] | {_ND}[tuple[N], {_F64}]"',
+        33: f'"{_ND}[tuple[L+1, L+1], {_F64}]"',
+        34: f'"{_ND}[tuple[L, L], {f32}]"',
+        35: f'"{_ND}[tuple[L], numpy.dtype[numpy.complex128]]"',
+    }, result.stdout
+
+
+def test_union_scalar_member_lifts_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_union_scalar_member_lifts.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [13, 20, 24], result.stdout
+    assert "[return-value]" in errors[13][0] and "Literal[5], Literal[2]" in errors[13][0], errors
+    assert "[arg-type]" in errors[20][0] and "tuple[N, N]" in errors[20][0], errors
+    assert "[return-value]" in errors[24][0] and "Literal[1], Literal[1]" in errors[24][0], errors
+
+
+# Issue 581: `np.zeros(list(y.shape))` lost the rank, fft with a runtime
+# `n` was `ndarray[Any, Any]`, and a runtime `axis` skipped the rank check
+# of a join.
+def test_runtime_axis_and_sizes_ok() -> None:
+    result = run_mypy(FIXTURES / "runtime_axis_and_sizes.py")
+    assert result.returncode == 0, result.stdout
+    c128 = "numpy.dtype[numpy.complex128]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[C, M], {_F64}]"',
+        19: f'"{_ND}[tuple[C, int], {_F64}]"',
+        22: f'"{_ND}[tuple[int, int], {_F64}]"',
+        # `.append` may grow it: the stubs' answer.
+        25: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        29: f'"{_ND}[tuple[B, int], {c128}]"',
+        30: f'"{_ND}[tuple[B, M], {c128}]"',
+        31: f'"{_ND}[tuple[2*N], {c128}]"',
+        32: f'"{_ND}[tuple[int], {c128}]"',
+        33: f'"{_ND}[tuple[M//2+1], {c128}]"',
+        34: f'"{_ND}[tuple[int, N], {c128}]"',
+        35: f'"{_ND}[tuple[M], {_F64}]"',
+    }, result.stdout
+
+
+def test_runtime_axis_and_sizes_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_runtime_axis_and_sizes.py")
+    assert _messages_by_line(result) == {
+        15: ["concatenate ranks differ: (N,), (C, M)  [numty-shape]"],
+        16: ["concatenate ranks differ: (N,), (C, M)  [numty-shape]"],
+        17: ["stack ranks differ: (N,), (C, M)  [numty-shape]"],
+        24: ["concatenate ranks differ: (N,), (C, ?)  [numty-shape]"],
+    }, result.stdout
+
+
+# Issue 581: `x + x` re-minted a slice count, an `int` axis of an argument
+# erased the callee's formula return, lists bound to a name or built by
+# `append` in a `range` loop had no length, `[...] + [...]` was `Any` in
+# `column_stack`, and two arguments sharing one `*Shape` were not compared.
+def test_kept_sizes_and_lengths_ok() -> None:
+    result = run_mypy(FIXTURES / "kept_sizes_and_lengths.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        20: f'"{_ND}[tuple[?m], {_F64}]"',
+        21: f'"{_ND}[tuple[-?m+N], {_F64}]"',
+        23: f'"{_ND}[tuple[?m, 2*K], {_F64}]"',
+        31: f'"{_ND}[tuple[N-2, int], {_F64}]"',
+        32: f'"{_ND}[tuple[-M+N, int], {_F64}]"',
+        38: f'"{_ND}[tuple[P, K, K], {_F64}]"',
+        39: f'"{_ND}[tuple[P, K, K], {_F64}]"',
+        # A `continue` may skip the `append`: the count is unknown.
+        55: f'"{_ND}[tuple[?U@55, K, K], {_F64}]"',
+        59: f'"{_ND}[tuple[N, Literal[3]], {_F64}]"',
+        60: f'"{_ND}[tuple[N, Literal[5]], {_F64}]"',
+        65: f'"{_ND}[tuple[S, ?U@65], {_F64}]"',
+    }, result.stdout
+
+
+def test_kept_sizes_and_lengths_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_kept_sizes_and_lengths.py")
+    assert _messages_by_line(result) == {
+        21: [
+            "call-site shape conflict for '*Ts': (C, M) (argument 'x') vs (N,) (argument 'y'): "
+            "runs of different lengths  [numty-callsite]"
+        ],
+        22: [
+            "call-site binding of '*Ts' (argument 'x', axis 1, and argument 'y', axis 1): "
+            "M and N are different names  [numty-names]"
+        ],
+        23: [
+            "call-site shape conflict for '*Ts': C-1 (argument 'x', axis 0) vs C (argument 'y', axis 0)  "
+            "[numty-callsite]"
+        ],
+        28: [
+            "vstack: the items have mixed ranks ((N,), (N, K, K)) that do not vstack; "
+            "annotate the items or ignore  [numty-bail]"
+        ],
+    }, result.stdout
