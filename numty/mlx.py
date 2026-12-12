@@ -90,6 +90,18 @@ if TYPE_CHECKING:
     class AvgPool3d(mlx.nn.AvgPool3d, Generic[_SpecT]):
         """An `mlx.nn.AvgPool3d` whose type holds its kernel, stride and padding per axis."""
 
+    class RNN(mlx.nn.RNN, Generic[_InT, _OutT]):
+        """An `mlx.nn.RNN` whose type holds `(input_size, hidden_size)`."""
+
+    class GRU(mlx.nn.GRU, Generic[_InT, _OutT]):
+        """An `mlx.nn.GRU` whose type holds `(input_size, hidden_size)`."""
+
+    class LSTM(mlx.nn.LSTM, Generic[_InT, _OutT]):
+        """An `mlx.nn.LSTM` whose type holds `(input_size, hidden_size)`."""
+
+    class MultiHeadAttention(mlx.nn.MultiHeadAttention, Generic[_OutT]):
+        """An `mlx.nn.MultiHeadAttention` whose type holds `dims`, the last axis of its inputs and its answer."""
+
     class Sequential(mlx.nn.Sequential, Generic[Unpack[_LayersTs]]):
         """An `mlx.nn.Sequential` whose type holds its layers' types, in order."""
 
@@ -157,6 +169,10 @@ else:
     MaxPool3d = _layer_carrier("MaxPool3d", mlx.nn.MaxPool3d)
     AvgPool3d = _layer_carrier("AvgPool3d", mlx.nn.AvgPool3d)
     Sequential = _layer_carrier("Sequential", mlx.nn.Sequential)
+    RNN = _layer_carrier("RNN", mlx.nn.RNN)
+    GRU = _layer_carrier("GRU", mlx.nn.GRU)
+    LSTM = _layer_carrier("LSTM", mlx.nn.LSTM)
+    MultiHeadAttention = _layer_carrier("MultiHeadAttention", mlx.nn.MultiHeadAttention)
     MaxPool1d = _layer_carrier("MaxPool1d", mlx.nn.MaxPool1d)
     MaxPool2d = _layer_carrier("MaxPool2d", mlx.nn.MaxPool2d)
     AvgPool1d = _layer_carrier("AvgPool1d", mlx.nn.AvgPool1d)
@@ -306,7 +322,8 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 __all__ = [
     "Arr", "Array", "AvgPool1d", "AvgPool2d", "AvgPool3d", "BatchNorm", "Bool", "C64", "Conv1d", "Conv2d", "Conv3d",
-    "Embedding", "F16", "F32", "F64", "Floating", "GroupNorm", "I16", "I32", "I64", "I8", "Integer", "LayerNorm",
-    "Linear", "MaxPool1d", "MaxPool2d", "MaxPool3d", "RMSNorm", "Sequential", "U16", "U32", "U64", "U8",
+    "Embedding", "F16", "F32", "F64", "Floating", "GRU", "GroupNorm", "I16", "I32", "I64", "I8", "Integer", "LSTM",
+    "LayerNorm", "Linear", "MaxPool1d", "MaxPool2d", "MaxPool3d", "MultiHeadAttention", "RMSNorm", "RNN", "Sequential",
+    "U16", "U32", "U64", "U8",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq", "width",
 ]

@@ -102,12 +102,16 @@ EXPRESSIONS = [
     "nn.Dropout3d(0.5)(mx.zeros((2, 4, 4, 4, 3)))",
     "nn.Sequential(nn.Conv2d(3, 8, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2))(img)",
     "nn.Sequential(nn.Linear(3, 6), nn.GELU(), nn.Linear(6, 2))(a)", "nn.Sequential()(a)",
+    "nn.RNN(3, 6)(c)", "nn.GRU(3, 6)(a)", "nn.LSTM(3, 6)(c)[0]", "nn.LSTM(3, 6)(c)[1]",
+    "nn.MultiHeadAttention(3, 1)(c, c, c)",
+    "nn.MultiHeadAttention(4, 2)(mx.zeros((2, 5, 4)), mx.zeros((2, 7, 4)), mx.zeros((2, 7, 4)))",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
 "a + mx.ones((5,))", "c @ a", "lin(b)", "ln(b)",
     "conv(mx.zeros((2, 28, 28, 4)))", "conv(c)", "nn.Sequential(nn.Linear(3, 6), nn.Linear(5, 2))(a)",
-    "bn(b)", "gn(mx.zeros((2, 4, 5)))",
+    "bn(b)", "nn.RNN(4, 6)(c)",
+    "nn.MultiHeadAttention(4, 2)(c, c, c)", "nn.MultiHeadAttention(6, 4)", "gn(mx.zeros((2, 4, 5)))",
 ]
 
 _NBIT = r"numpy\._typing\._nbit_base\._(\d+)Bit"

@@ -42,7 +42,7 @@ from ._jax import (
 from ._torch_layers import _axis_of, _carrier_args, _check_axis_dim, _dim_to_type, _dim_type_arg, _named_arg
 from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, mlx_mode
 from ._reshape import _construct_dtype, _dtype_fullname, _is_none_type
-from ._types import _dims_str, _parts_or_unpack
+from ._types import _dim_value, _dims_str, _parts_or_unpack
 
 MLX_MODULE = "numty.mlx"
 MLX = Flavor(MLX_MODULE, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, mlx_mode)
@@ -613,6 +613,11 @@ def layer_call_hook(fullname: str) -> Callable[[MethodContext], Type] | None:
         return linear_call_hook
     if fullname == MLX_MODULE + ".Sequential.__call__":
         return sequential_call_hook
+    if fullname == MLX_MODULE + ".MultiHeadAttention.__call__":
+        return attention_call_hook
+    for name in _MLX_NN_RECURRENT.values():
+        if fullname == f"{MLX_MODULE}.{name}.__call__":
+            return recurrent_call_hook(name)
     for pool, n in _MLX_NN_POOLS.items():
         if fullname == f"{MLX_MODULE}.{pool.rpartition('.')[2]}.__call__":
             return pool_call_hook(pool.rpartition(".")[2], n)
@@ -633,6 +638,85 @@ def layer_call_hook(fullname: str) -> Callable[[MethodContext], Type] | None:
 
 
 _MLX_NN_SEQUENTIAL = "mlx.nn.layers.containers.Sequential"
+_MLX_NN_RECURRENT = {f"mlx.nn.layers.recurrent.{name}": name for name in ("RNN", "GRU", "LSTM")}
+_MLX_NN_ATTENTION = "mlx.nn.layers.transformer.MultiHeadAttention"
+# MultiHeadAttention's optional sizes: a layer that names one is not read.
+_ATTENTION_OPTIONAL = ("query_input_dims", "key_input_dims", "value_input_dims", "value_dims", "value_output_dims")
+
+
+def _float32_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
+    """An MLX array's axes and dtype, where it is float32 and no axis is a run."""
+    parts = _parts_or_unpack(tp)
+    if parts is None or not parts[0] or any(isinstance(d, UnpackType) for d in parts[0]):
+        return None
+    return (list(parts[0]), parts[1]) if _dtype_fullname(parts[1]) == "numpy.float32" else None
+
+
+def recurrent_call_hook(name: str) -> Callable[[MethodContext], Type]:
+    """`rnn(x)` of `(..., length, input_size)` float32: `(..., length, hidden_size)`; LSTM's is a pair of them."""
+
+    def hook(ctx: MethodContext) -> Type:
+        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, 2)
+        given = _named_arg(ctx, "x", 0)
+        if args is None or given is None:
+            return erase_hook(ctx)
+        with mlx_mode():
+            parts = _float32_parts(given[0])
+            if parts is None:
+                return erase_hook(ctx)
+            dims, dtype = parts
+            if not _check_axis_dim(ctx, dims[-1], args[0], layer=name, axis_desc="last dimension", dims=dims):
+                return AnyType(TypeOfAny.from_error)
+            made = _mlx_array(ctx, [*dims[:-1], _axis_of(args[1])], dtype)
+        if made is None:
+            return erase_hook(ctx)
+        if name != "LSTM":
+            return made
+        return TupleType([made, made], fallback=ctx.api.named_generic_type("builtins.tuple", [made]))
+
+    return hook
+
+
+def attention_init_hook(ctx: FunctionContext) -> Type:
+    """`nn.MultiHeadAttention(dims, num_heads)`: `numty.mlx.MultiHeadAttention[dims]`.
+
+    `dims` not a multiple of `num_heads` is reported, as MLX raises.
+    """
+    if any(_named_arg(ctx, label) is not None for label in _ATTENTION_OPTIONAL):
+        return ctx.default_return_type
+    dims_tp, ok = _dim_type_arg(ctx, _named_arg(ctx, "dims", 0), layer="MultiHeadAttention", label="dims", index=0)
+    heads = _named_arg(ctx, "num_heads", 1)
+    dims = _dim_value(dims_tp)
+    count = None if heads is None else _literal_ints(heads[0], 1, None)
+    if isinstance(dims, int) and count is not None and count[0] > 0 and dims % count[0]:
+        ctx.api.fail(
+            f"MultiHeadAttention dims {dims} is not a multiple of num_heads {count[0]}", ctx.context, code=NUMTY_SHAPE
+        )
+        return AnyType(TypeOfAny.from_error)
+    made = _mlx_layer(ctx.api, "MultiHeadAttention", [dims_tp]) if ok else None
+    return ctx.default_return_type if made is None else made
+
+
+def attention_call_hook(ctx: MethodContext) -> Type:
+    """`attention(queries, keys, values)`: each last axis must be `dims`; the answer is shaped as `queries`."""
+    args = _carrier_args(ctx.type, MLX_MODULE + ".MultiHeadAttention", 1)
+    if args is None:
+        return erase_hook(ctx)
+    found = []
+    with mlx_mode():
+        for index, label in enumerate(("queries", "keys", "values")):
+            given = _named_arg(ctx, label, index)
+            parts = None if given is None else _float32_parts(given[0])
+            if parts is None:
+                return erase_hook(ctx)
+            if not _check_axis_dim(
+                ctx, parts[0][-1], args[0], layer="MultiHeadAttention", axis_desc=f"last dimension of {label}",
+                dims=parts[0],
+            ):
+                return AnyType(TypeOfAny.from_error)
+            found.append(parts)
+        made = _mlx_array(ctx, found[0][0], found[0][1])
+    return erase_hook(ctx) if made is None else made
 
 
 def sequential_init_hook(ctx: FunctionContext) -> Type:
@@ -733,6 +817,10 @@ class MlxRouter:
             return linear_init_hook
         if fullname == _MLX_NN_SEQUENTIAL:
             return sequential_init_hook
+        if fullname in _MLX_NN_RECURRENT:
+            return _sizes_init(_MLX_NN_RECURRENT[fullname], ("input_size", "hidden_size"))
+        if fullname == _MLX_NN_ATTENTION:
+            return attention_init_hook
         if fullname in _MLX_NN_POOLS:
             return _pool_init(fullname.rpartition(".")[2], _MLX_NN_POOLS[fullname])
         if fullname in _MLX_NN_CONVS:
