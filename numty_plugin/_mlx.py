@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom
+from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom, StrExpr
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
     AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, get_proper_type,
@@ -34,14 +34,13 @@ from shaperules import Refused
 from ._broadcast import _ufunc_types
 from ._errors import NUMTY_SHAPE
 from ._jax import (
-    JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, Flavor, activation_hook, flavored_hook, random_hook, unknown_array, widened,
+    JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, MLX, activation_hook, flavored_hook, random_hook, unknown_array, widened,
 )
+from ._jax import MLX_MODULE as MLX_MODULE
 from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, mlx_mode
 from ._reshape import _construct_dtype, _dtype_fullname
 from ._types import _parts_or_unpack
 
-MLX_MODULE = "numty.mlx"
-MLX = Flavor(MLX_MODULE, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, mlx_mode)
 MLX_CORE = "mlx.core."
 MLX_RANDOM = "mlx.core.random."
 # Attributes are named after the class that declares them, methods after
@@ -104,6 +103,13 @@ MLX_SAMPLERS = frozenset({"normal", "uniform", "truncated_normal", "gumbel", "la
 # no dtype is named: MLX makes float32 and int32 there.
 _CONSTRUCTORS = frozenset({"zeros", "ones", "full", "eye", "identity", "arange", "linspace", "array", "asarray", "tri"})
 _NARROW = {"numpy.float64": "numpy.float32", "numpy.int64": "numpy.int32", "numpy.complex128": "numpy.complex64"}
+# MLX downcasts foreign (NumPy) float64/complex128 arrays to 32-bit, while keeping int64.
+_NARROW_FOREIGN = {"numpy.float64": "numpy.float32", "numpy.complex128": "numpy.complex64"}
+# MLX formal argument names that differ from NumPy's.
+_ARG_RENAMES: dict[str, dict[str, str]] = {
+    "full": {"vals": "fill_value"},
+    "repeat": {"array": "a"},
+}
 
 # Methods of `mlx.core.array` solved by the `numpy.ndarray` method of the same name.
 MLX_METHODS = frozenset({
@@ -147,11 +153,40 @@ def erase_hook(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
     return widened(ctx.api, default, erase=True, flavor=MLX)
 
 
+def _strip_stream(ctx: Any) -> Any:
+    """Drop MLX's `stream=` formal so NumPy hooks see only the array and shape arguments."""
+    if not isinstance(ctx, (FunctionContext, MethodContext)) or "stream" not in ctx.callee_arg_names:
+        return ctx
+    names = ctx.callee_arg_names
+    keep = [i for i, name in enumerate(names) if name != "stream"]
+    return ctx._replace(
+        arg_types=[ctx.arg_types[i] for i in keep],
+        arg_kinds=[ctx.arg_kinds[i] for i in keep],
+        arg_names=[ctx.arg_names[i] for i in keep],
+        args=[ctx.args[i] for i in keep],
+        callee_arg_names=[names[i] for i in keep],
+    )
+
+
 def mlx_hook(hook: Callable[..., Type] | None, bail: Callable[..., Type] = widen_hook) -> Callable[..., Type]:
     """A NumPy hook, answering for MLX: run in MLX mode, its answer made MLX's."""
     if hook is None:
         return bail
-    return flavored_hook(hook, MLX, guard=None, bail=bail)
+
+    def stripped(ctx: Any) -> Type:
+        return hook(_strip_stream(ctx))
+
+    return flavored_hook(stripped, MLX, guard=None, bail=bail)
+
+
+def _rename_args(hook: Callable[..., Type], renames: dict[str, str]) -> Callable[..., Type]:
+    """Map MLX's formal argument names to NumPy's before running a NumPy hook."""
+
+    def solved(ctx: FunctionContext) -> Type:
+        names = [renames.get(name, name) if name is not None else None for name in ctx.callee_arg_names]
+        return hook(ctx._replace(callee_arg_names=names))
+
+    return solved
 
 
 def _names_dtype(ctx: FunctionContext | MethodContext) -> bool:
@@ -162,32 +197,35 @@ def _names_dtype(ctx: FunctionContext | MethodContext) -> bool:
     return False
 
 
-def _has_array(ctx: FunctionContext | MethodContext) -> bool:
-    """Whether an argument is an array, whose dtype MLX keeps."""
+def _array_source(ctx: FunctionContext | MethodContext) -> str | None:
+    """`'mlx'` when an argument is an MLX array, `'foreign'` for another array (e.g. NumPy), else None."""
+    foreign = False
     for types in ctx.arg_types:
         for tp in types:
-            if _parts_or_unpack(tp) is not None:
-                return True
             proper = get_proper_type(tp)
-            if isinstance(proper, Instance) and proper.type.has_base(MLX_BASE_FULLNAME):
-                return True
-    return False
+            if isinstance(proper, Instance) and (
+                proper.type.fullname == MLX_ARRAY_FULLNAME or proper.type.has_base(MLX_BASE_FULLNAME)
+            ):
+                return "mlx"
+            if _parts_or_unpack(tp) is not None:
+                foreign = True
+    return "foreign" if foreign else None
 
 
-def _narrowed(ctx: Any, tp: Type) -> Type:
-    """`tp` with NumPy's 64-bit defaults made MLX's 32-bit ones."""
+def _narrowed(ctx: Any, tp: Type, table: dict[str, str] = _NARROW) -> Type:
+    """`tp` with 64-bit types replaced by MLX's 32-bit defaults per `table`."""
     if isinstance(tp, TypeAliasType) and tp.is_recursive:
         return tp
     proper = get_proper_type(tp)
     if isinstance(proper, Instance):
         if proper.type.fullname in (MLX_ARRAY_FULLNAME, NDARRAY_FULLNAME) and len(proper.args) == 2:
             name = _dtype_fullname(proper.args[1])
-            made = _NARROW.get(name) if name is not None else None
+            made = table.get(name) if name is not None else None
             dtype = None if made is None else _construct_dtype(ctx, made)
             return tp if dtype is None else proper.copy_modified(args=[proper.args[0], dtype])
         return tp
     if isinstance(proper, (TupleType, UnionType)):
-        items = [_narrowed(ctx, item) for item in proper.items]
+        items = [_narrowed(ctx, item, table) for item in proper.items]
         if isinstance(proper, TupleType):
             return proper.copy_modified(items=items)
         return UnionType.make_union(items, proper.line, proper.column)
@@ -199,9 +237,12 @@ def constructor_hook(hook: Callable[..., Type]) -> Callable[..., Type]:
 
     def solved(ctx: FunctionContext) -> Type:
         result = hook(ctx)
-        if result is ctx.default_return_type or _names_dtype(ctx) or _has_array(ctx):
+        if result is ctx.default_return_type or _names_dtype(ctx):
             return result
-        return _narrowed(ctx, result)
+        source = _array_source(ctx)
+        if source == "mlx":
+            return result
+        return _narrowed(ctx, result, _NARROW_FOREIGN if source == "foreign" else _NARROW)
 
     return solved
 
@@ -225,6 +266,43 @@ def _flatten_hook(numpy: Callable[..., Type] | None) -> Callable[..., Type]:
         return solved(ctx)
 
     return hook
+
+
+def _scalar_dtype_name(tp: Type) -> str | None:
+    """MLX's default dtype for a Python scalar `tp` (bool, int, float, complex), else None."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, LiteralType):
+        proper = proper.fallback
+    if not isinstance(proper, Instance):
+        return None
+    return {
+        "builtins.bool": "numpy.bool",
+        "builtins.int": "numpy.int32",
+        "builtins.float": "numpy.float32",
+        "builtins.complex": "numpy.complex64",
+    }.get(proper.type.fullname)
+
+
+def _full_hook(numpy: Callable[..., Type]) -> Callable[..., Type]:
+    """`mx.full(shape, vals)`: map `vals` -> `fill_value` and supply MLX's scalar dtype when stubs omit it."""
+    renamed = _rename_args(numpy, _ARG_RENAMES["full"])
+
+    def solved(ctx: FunctionContext) -> Type:
+        result = renamed(ctx)
+        proper = get_proper_type(result)
+        if _names_dtype(ctx) or not isinstance(proper, Instance) or len(proper.args) != 2:
+            return result
+        if _dtype_fullname(proper.args[1]) is not None:
+            return result
+        vals = next(
+            (types[0] for name, types in zip(ctx.callee_arg_names, ctx.arg_types) if name == "vals" and types),
+            None,
+        )
+        made = None if vals is None else _scalar_dtype_name(vals)
+        dtype = None if made is None else _construct_dtype(ctx, made)
+        return result if dtype is None else proper.copy_modified(args=[proper.args[0], dtype])
+
+    return solved
 
 
 def _arange_hook(numpy: Callable[..., Type]) -> Callable[..., Type]:
@@ -294,6 +372,54 @@ def _product_guard(op: str, hook: Callable[..., Type]) -> Callable[..., Type]:
     return solved
 
 
+def _einsum_contracts(subscripts: str) -> bool:
+    """Whether an einsum subscript contracts an index across multiple operands."""
+    lhs, sep, rhs = subscripts.replace(" ", "").partition("->")
+    inputs = lhs.split(",")
+    if len(inputs) < 2:
+        return False
+    seen_in: dict[str, int] = {}
+    for term in inputs:
+        for ch in {c for c in term if c.isalpha()}:
+            seen_in[ch] = seen_in.get(ch, 0) + 1
+    if sep:
+        out = {c for c in rhs if c.isalpha()}
+    else:
+        total: dict[str, int] = {}
+        for term in inputs:
+            for c in term:
+                if c.isalpha():
+                    total[c] = total.get(c, 0) + 1
+        out = {c for c, count in total.items() if count == 1}
+    return any(count >= 2 and ch not in out for ch, count in seen_in.items())
+
+
+def _einsum_guard(hook: Callable[..., Type]) -> Callable[..., Type]:
+    """MLX implements multi-operand einsum contractions with matmul, which takes floats/complex only."""
+
+    def solved(ctx: FunctionContext) -> Type:
+        sub_expr = ctx.args[0][0] if ctx.args and ctx.args[0] else None
+        operands = ctx.arg_types[1] if len(ctx.arg_types) >= 2 else []
+        if not isinstance(sub_expr, StrExpr) or len(operands) < 2 or not _einsum_contracts(sub_expr.value):
+            return hook(ctx)
+        names: list[str] = []
+        with mlx_mode():
+            for tp in operands:
+                parts = _parts_or_unpack(tp)
+                name = None if parts is None else _dtype_fullname(parts[1])
+                if name is None or not name.startswith("numpy."):
+                    return hook(ctx)
+                names.append(name[len("numpy."):])
+        if all(not name.startswith(("float", "complex")) for name in names):
+            ctx.api.fail(
+                f"MLX's einsum takes floats only when contracting: {', '.join(names)}", ctx.context, code=NUMTY_SHAPE
+            )
+            return AnyType(TypeOfAny.from_error)
+        return hook(ctx)
+
+    return solved
+
+
 class MlxRouter:
     """Which solver answers each MLX name.
 
@@ -344,7 +470,13 @@ class MlxRouter:
             return None
         if short == "arange":
             hook = _arange_hook(hook)
+        elif short == "full":
+            hook = _full_hook(hook)
+        elif short in _ARG_RENAMES:
+            hook = _rename_args(hook, _ARG_RENAMES[short])
         solved = mlx_hook(constructor_hook(hook) if short in _CONSTRUCTORS else hook)
+        if short == "einsum":
+            return _einsum_guard(solved)
         return _product_guard(_PRODUCTS[short], solved) if short in _PRODUCTS else solved
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
@@ -400,13 +532,3 @@ def mlx_annotation_hook(ctx: Any) -> Type:
         return plain
     made = unknown_array(semanal, MLX)
     return plain if made is None else made
-
-
-def mentions_mlx(tp: Type) -> bool:
-    """Whether a type is an MLX array, or a union holding one."""
-    proper = get_proper_type(tp)
-    if isinstance(proper, Instance):
-        return proper.type.fullname == MLX_ARRAY_FULLNAME or proper.type.has_base(MLX_BASE_FULLNAME)
-    if isinstance(proper, UnionType):
-        return any(mentions_mlx(item) for item in proper.items)
-    return False
