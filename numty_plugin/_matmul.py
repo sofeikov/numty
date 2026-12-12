@@ -622,15 +622,17 @@ def _solve_union_contraction(
     if members_a is None and members_b is None:
         return None
     # Two unions pair every member with every member, as `@` does: two
-    # parameters vary apart. A scalar member's pairs stay open (Any), so
-    # `dot(B, u)` with `B: F64[X, U] | float` and `u: F64[U, 1] | float`
-    # is `(X, 1) | Any`.
+    # parameters vary apart. For dot a scalar member multiplies (issue
+    # 581): `dot(B, u)` with `B: F64[5, 2]` and `u: F64[2, 1] | float` is
+    # `(5, 1) | (5, 2)`, so filterpy's `x + dot(B, u)` with the default
+    # `u=0` is checked against `x`. For matmul, which refuses a scalar,
+    # that member's pairs stay open (Any).
     message = _union_contraction_verdict(left, right, op)
     if message is not None:
         ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
     results = [
-        _member_solve(solve, a, b)
+        _member_solve(solve, a, b, op)
         for a in members_a or [left]
         for b in members_b or [right]
         if _contraction_clash(a, b, op) is None
@@ -638,29 +640,15 @@ def _solve_union_contraction(
     return _union_results(results) if results else ctx.default_return_type
 
 
-def _member_solve(solve: Callable[[Type, Type], Type], a: Type, b: Type) -> Type:
-    """One pair of members of a union contraction; a scalar member's product stays open."""
-    if _scalar_key(a) is not None or _scalar_key(b) is not None:
+def _member_solve(solve: Callable[[Type, Type], Type], a: Type, b: Type, op: str) -> Type:
+    """One pair of members of a union contraction.
+
+    For dot a scalar member multiplies, as a scalar operand does; for
+    matmul, which refuses a scalar, its product stays open.
+    """
+    if op != "dot" and (_scalar_key(a) is not None or _scalar_key(b) is not None):
         return AnyType(TypeOfAny.special_form)
     return solve(a, b)
-
-
-def _scalar_member_trial(ctx: FunctionContext | MethodContext) -> bool:
-    """Whether a scalar operand is mypy's trial of one member of a union operand.
-
-    mypy solves `np.dot(B, u)` with `u: F64[N, 1] | float` once per
-    member, and the scalar member gives `B`'s own shape: a union
-    member the code never meant as a shape (issue 352).
-    """
-    call = ctx.context
-    if not isinstance(call, CallExpr):
-        return False
-    exprs = list(call.args) + ([call.callee.expr] if isinstance(call.callee, MemberExpr) else [])
-    try:
-        return any(_contraction_members(_quiet_type(ctx, e)) is not None for e in exprs)
-    except Exception:
-        _swallowed(ctx, "_scalar_member_trial")
-        return False
 
 
 def _solve_dot(ctx: FunctionContext | MethodContext, left: Type, right: Type) -> Type:
@@ -675,11 +663,9 @@ def _solve_dot(ctx: FunctionContext | MethodContext, left: Type, right: Type) ->
             # A `*Ts` operand: shaperules' dot takes it as a run of axes.
             return _product_solution(ctx, "dot", runs[0], runs[1])
         if _scalar_key(left) is not None or _scalar_key(right) is not None:
-            if _scalar_member_trial(ctx):
-                # The scalar member of `F64[N, 1] | float` (`u=0`): its
-                # product is left open, the array member is checked.
-                return AnyType(TypeOfAny.special_form)
-            # A Python or numpy scalar operand: dot is multiplication (issue 352).
+            # A Python or numpy scalar operand: dot is multiplication (issue
+            # 352), also mypy's trial of the scalar member of a union
+            # operand (`u: F64[N, 1] | float`, issue 581).
             return _solve_broadcast(ctx, left, right)
         return ctx.default_return_type
     dims_a, dims_b = parts_a[0], parts_b[0]

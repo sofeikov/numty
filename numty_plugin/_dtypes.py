@@ -38,6 +38,13 @@ _DTYPE_CODES = {
     "u1": "numpy.uint8", "u2": "numpy.uint16", "u4": "numpy.uint32", "u8": "numpy.uint64",
     "f2": "numpy.float16", "f4": "numpy.float32", "f8": "numpy.float64",
     "c8": "numpy.complex64", "c16": "numpy.complex128",
+    # One-letter codes of the C types (issue 581: statsmodels'
+    # `np.zeros((n, n), "d")`). Only those of one width on every platform:
+    # not `l`/`L` (C long, 32 bits on Windows), `g`/`G` (long double).
+    "b": "numpy.int8", "B": "numpy.uint8", "h": "numpy.int16", "H": "numpy.uint16",
+    "i": "numpy.int32", "I": "numpy.uint32", "q": "numpy.int64", "Q": "numpy.uint64",
+    "e": "numpy.float16", "f": "numpy.float32", "d": "numpy.float64",
+    "F": "numpy.complex64", "D": "numpy.complex128",
 }
 _DTYPE_STRINGS = {
     **{name.removeprefix("numpy."): name for name in _DTYPE_INFO},

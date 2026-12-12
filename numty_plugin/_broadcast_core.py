@@ -35,6 +35,7 @@ def _never_equal_pair(sizes: tuple[object, ...]) -> bool:
 
 from ._forms import _forms_provably_ne
 from ._guards import _one_there, _sizes_at_one
+from ._bindings import _same_operand
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import _NO_LOOP, _promote_strong, _promote_weak, _result_type, _ufunc_dtype
 from ._types import (
@@ -199,6 +200,8 @@ def _doubtful_axis(
     one = _side_at_one(ctx, x, y)
     if one is not None:
         return one
+    if _one_value(ctx, x, y):
+        return x
     shown = listing if listing is not None else f"{_dims_str(a)} vs {_dims_str(b)}"
     where = f"broadcast at trailing axis {k} (shapes {shown})"
     _report_names(ctx, x, y, where)
@@ -208,6 +211,22 @@ def _doubtful_axis(
         return kept
     clash = _named_sizes_differ(x, y) or _clash_dim(x) or _clash_dim(y)
     return _fresh_unknown(ctx, "clash" if clash else "bcast", k)
+
+
+def _one_value(ctx: FunctionContext | MethodContext, x: int | Type, y: int | Type) -> bool:
+    """Whether a broadcast pair is one size because both operands are one value (issue 581).
+
+    An unknown never proves equal to itself (issue #63: one site can
+    stand for several sizes), but `x + x` reads one array twice: the
+    same unknown, or the same formula over one (`(N-?m,)`), is one size
+    there.
+    """
+    # A size (a name, an unknown or a formula): an `Any` or `int` axis is
+    # no size, and stays a fresh unknown as before.
+    if not (isinstance(x, TypeVarType) and isinstance(y, TypeVarType) and x.fullname == y.fullname):
+        return False
+    exprs = _operand_exprs(ctx)
+    return exprs is not None and _same_operand(exprs[0], exprs[1])
 
 
 def _side_at_one(ctx: FunctionContext | MethodContext | None, x: int | Type, y: int | Type) -> int | Type | None:

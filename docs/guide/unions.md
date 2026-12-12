@@ -59,7 +59,7 @@ threshold = 0.5 if y.min() >= 0 else 0  # float | int
 y > threshold  # (N,) bool
 ```
 
-Each array member is checked as a plain array would be: `weights=` of the wrong length errors although the `None` member would not. `None` distributes where it has a meaning (`np.average(weights=...)` and the arguments of a user function); in arithmetic and comparisons a scalar member is an operand like any other number. A union with a scalar distributes when it is the only union among the operands. So does one with an `Any` member (`F64[5, 1] | Any`, from `np.dot(B, u)` with an untyped `u`), on either side of an operator: the array member is checked, and the `Any` member stays `Any` in the result.
+Each array member is checked as a plain array would be: `weights=` of the wrong length errors although the `None` member would not. `None` distributes where it has a meaning (`np.average(weights=...)` and the arguments of a user function); in arithmetic and comparisons a scalar member is an operand like any other number. So it is in `np.dot`, where it multiplies (`np.dot(B, u)` with `u: F64[N, 1] | float` is `(X, 1) | (X, N)`), and in `np.atleast_1d/2d/3d`, where it is a `(1,)` or `(1, 1)` array ([#581](https://github.com/sofeikov/numty/issues/581)). A union with a scalar distributes when it is the only union among the operands. So does one with an `Any` member (`F64[5, 1] | Any`, from `np.dot(B, u)` with an untyped `u`), on either side of an operator: the array member is checked, and the `Any` member stays `Any` in the result.
 
 ## Calls of your functions
 
