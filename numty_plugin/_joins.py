@@ -23,7 +23,7 @@ from ._dtypes import _WEAK_DEFAULT
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _quiet_type, _swallowed
 from shaperules.forms import PolyForm
 
-from ._rules import Known, Refused, _sr
+from ._rules import Known, Refused, Unknown, _sr
 from ._repairs import _item_exprs, _message_count, _repair_note
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._types import (
@@ -563,8 +563,10 @@ def _join_run(
     The rule answers when the joined axis is outside `*Ts`: among the
     sizes after it for a negative axis, before it for a non-negative
     one. Items that hold `*Ts` beside different numbers of other axes
-    differ in rank at every length of it (shaperules 0.8.1). Anything
-    else is the stubs' answer.
+    differ in rank at every length of it (shaperules 0.8.1). Where an
+    operand has no axes, or the axis is out of range while `*Ts` is
+    short, that answer is `Unknown` and the likely reading is still the
+    ranks (shaperules#250). Anything else is the stubs' answer.
     """
     from numty_plugin import _materialize_dim
     if not isinstance(axis, int) or isinstance(axis, bool):
@@ -585,6 +587,15 @@ def _join_run(
                 code=NUMTY_SHAPE,
             )
         return ctx.default_return_type
+    if (
+        isinstance(answer, Unknown)
+        and isinstance(answer.likely, Refused)
+        and answer.likely.refusal.axis is None
+        and answer.likely.refusal.kind in ("join-rank", "stack-mismatch")
+    ):
+        # The ranks differ at every length of *Ts. An operand with no axes, or an axis still out of
+        # range, is raised first, so the answer is Unknown; the likely reading is that rank refusal.
+        return _ranks_differ(ctx, op, [dims for dims, _ in items])
     if not isinstance(answer, Known):
         return ctx.default_return_type
     out: list[int | Type] = []
