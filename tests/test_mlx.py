@@ -48,6 +48,9 @@ m = a > 0
 i = mx.arange(6)
 z = mx.zeros(())
 lin = nn.Linear(3, 5)
+emb = nn.Embedding(10, 8)
+ln = nn.LayerNorm(3)
+rms = nn.RMSNorm(3)
 """
 
 EXPRESSIONS = [
@@ -83,9 +86,10 @@ EXPRESSIONS = [
     # mlx.nn: activations keep the shape, a Linear layer replaces the last axis.
     "nn.relu(a)", "nn.gelu(c)", "nn.softmax(a)", "nn.silu(h)", "nn.ReLU()(a)", "nn.GELU()(c)", "nn.Softmax()(a)",
     "lin(a)", "lin(c)", "lin(v)", "lin.weight", "lin.bias",
+    "emb(i)", "emb(k)", "emb(mx.zeros((2, 4), dtype=mx.int32))", "ln(a)", "ln(c)", "rms(a)", "rms(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
-"a + mx.ones((5,))", "c @ a", "lin(b)",
+"a + mx.ones((5,))", "c @ a", "lin(b)", "ln(b)",
 ]
 
 _NBIT = r"numpy\._typing\._nbit_base\._(\d+)Bit"

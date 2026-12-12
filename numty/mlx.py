@@ -58,6 +58,15 @@ if TYPE_CHECKING:
         `layer(x)` is checked against the last axis of `x`.
         """
 
+    class Embedding(mlx.nn.Embedding, Generic[_InT, _OutT]):
+        """An `mlx.nn.Embedding` whose type holds `(num_embeddings, dims)`."""
+
+    class LayerNorm(mlx.nn.LayerNorm, Generic[_OutT]):
+        """An `mlx.nn.LayerNorm` whose type holds `dims`, the size of the last axis it normalizes."""
+
+    class RMSNorm(mlx.nn.RMSNorm, Generic[_OutT]):
+        """An `mlx.nn.RMSNorm` whose type holds `dims`, the size of the last axis it normalizes."""
+
 else:
 
     class _ArrayMeta(type):
@@ -78,23 +87,30 @@ else:
         def __class_getitem__(cls, params: Any) -> Any:
             return cls
 
-    class _LinearMeta(type):
-        """Runtime `Linear`: every `mlx.nn.Linear` is one, whatever its sizes."""
+    def _layer_carrier(name: str, layer: type[Any]) -> type[Any]:
+        """Runtime `numty.mlx.<name>`: every `mlx.nn.<name>` is one, whatever its sizes."""
 
-        def __instancecheck__(cls, obj: object) -> bool:
-            return isinstance(obj, mlx.nn.Linear)
+        class _LayerMeta(type):
+            def __instancecheck__(cls, obj: object) -> bool:
+                return isinstance(obj, layer)
 
-        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-            raise TypeError(
-                "numty.mlx.Linear is a type for annotations, not a constructor; "
-                "build the layer with mlx.nn.Linear(...)"
-            )
+            def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+                raise TypeError(
+                    f"numty.mlx.{name} is a type for annotations, not a constructor; "
+                    f"build the layer with mlx.nn.{name}(...)"
+                )
 
-    class Linear(metaclass=_LinearMeta):
-        """An `mlx.nn.Linear` whose type holds its sizes (see the stub above)."""
+        class _Carrier(metaclass=_LayerMeta):
+            def __class_getitem__(cls, params: Any) -> Any:
+                return cls
 
-        def __class_getitem__(cls, params: Any) -> Any:
-            return cls
+        _Carrier.__name__ = _Carrier.__qualname__ = name
+        return _Carrier
+
+    Linear = _layer_carrier("Linear", mlx.nn.Linear)
+    Embedding = _layer_carrier("Embedding", mlx.nn.Embedding)
+    LayerNorm = _layer_carrier("LayerNorm", mlx.nn.LayerNorm)
+    RMSNorm = _layer_carrier("RMSNorm", mlx.nn.RMSNorm)
 
 
 TsFam = TypeVarTuple("TsFam")
@@ -239,8 +255,8 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Array", "Bool", "Linear", "C64", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer",
-    "U8", "U16", "U32", "U64",
+    "Arr", "Array", "Bool", "C64", "Embedding", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer",
+    "LayerNorm", "Linear", "RMSNorm", "U8", "U16", "U32", "U64",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
     "width",
 ]

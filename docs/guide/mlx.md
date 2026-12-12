@@ -63,7 +63,7 @@ The `mlx.core` functions and array methods with a NumPy counterpart: the constru
 
 ## What stays unknown
 
-- `mlx.nn` layers other than `nn.Linear` and the activations. `nn.Linear(784, 128)` is `numty.mlx.Linear[784, 128]`: a call checks the last axis of its input and gives the output size, and `weight` is `(128, 784)`, `bias` `(128,)`. `nn.relu(x)`, `nn.ReLU()(x)` and the other activations keep a float array's shape and dtype.
+- `mlx.nn` layers other than `nn.Linear`, `nn.Embedding`, `nn.LayerNorm`, `nn.RMSNorm` and the activations. `nn.Embedding(n, d)(x)` of integer positions is `x`'s shape and `d`, float32; `nn.LayerNorm(d)` and `nn.RMSNorm(d)` check that a float32 array's last axis is `d` and keep its shape. `nn.Linear(784, 128)` is `numty.mlx.Linear[784, 128]`: a call checks the last axis of its input and gives the output size, and `weight` is `(128, 784)`, `bias` `(128,)`. `nn.relu(x)`, `nn.ReLU()(x)` and the other activations keep a float array's shape and dtype.
 - `mx.linalg`, `mx.fft`, `mx.fast`, the quantized products, `mx.vmap` and `mx.grad`.
 - `x.flatten(start_axis, end_axis)`, `mx.arange(stop, step)`, `mx.split`, `mx.topk`, `mx.searchsorted`.
 - `argmax` and `argmin` of an empty array, which MLX refuses, are not reported.

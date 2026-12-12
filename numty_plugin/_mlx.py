@@ -357,6 +357,74 @@ def linear_call_hook(ctx: MethodContext) -> Type:
     return erase_hook(ctx) if made is None else made
 
 
+_MLX_NN_EMBEDDING = "mlx.nn.layers.embedding.Embedding"
+# The norms whose one size is the last axis they normalize, by their class.
+_MLX_NN_NORMS = {
+    "mlx.nn.layers.normalization.LayerNorm": "LayerNorm",
+    "mlx.nn.layers.normalization.RMSNorm": "RMSNorm",
+}
+
+
+def _sizes_init(name: str, labels: tuple[str, ...]) -> Callable[[FunctionContext], Type]:
+    """`nn.<name>(size, ...)`: `numty.mlx.<name>[size, ...]`, its sizes read from the arguments `labels`."""
+
+    def hook(ctx: FunctionContext) -> Type:
+        sizes = []
+        for index, label in enumerate(labels):
+            tp, ok = _dim_type_arg(ctx, _named_arg(ctx, label, index), layer=name, label=label, index=index)
+            if not ok:
+                return ctx.default_return_type
+            sizes.append(tp)
+        made = _mlx_layer(ctx.api, name, sizes)
+        return ctx.default_return_type if made is None else made
+
+    return hook
+
+
+def _mlx_array(ctx: Any, dims: list[int | Type], dtype: Type) -> Type | None:
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+    return _carrier(ctx.api, TupleType([_dim_to_type(ctx, d) for d in dims], fallback=fallback), dtype, MLX)
+
+
+def embedding_call_hook(ctx: MethodContext) -> Type:
+    """`embed(x)` of integer positions: `x`'s shape and `dims`, float32."""
+    args = _carrier_args(ctx.type, MLX_MODULE + ".Embedding", 2)
+    given = _named_arg(ctx, "x", 0)
+    dtype = _construct_dtype(ctx, "numpy.float32")
+    if args is None or given is None or dtype is None:
+        return erase_hook(ctx)
+    with mlx_mode():
+        parts = _parts_or_unpack(given[0])
+        kind = None if parts is None else _dtype_fullname(parts[1])
+        if parts is None or kind is None or not kind.startswith(("numpy.int", "numpy.uint")):
+            return erase_hook(ctx)
+        made = _mlx_array(ctx, [*parts[0], _axis_of(args[1])], dtype)
+    return erase_hook(ctx) if made is None else made
+
+
+def norm_call_hook(name: str) -> Callable[[MethodContext], Type]:
+    """`norm(x)` of a float32 array: its last axis must be the norm's size, and the shape is kept."""
+
+    def hook(ctx: MethodContext) -> Type:
+        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, 1)
+        given = _named_arg(ctx, "x", 0)
+        if args is None or given is None:
+            return erase_hook(ctx)
+        with mlx_mode():
+            parts = _parts_or_unpack(given[0])
+            if parts is None or not parts[0] or isinstance(parts[0][-1], UnpackType):
+                return erase_hook(ctx)
+            dims, dtype = parts
+            if not _check_axis_dim(ctx, dims[-1], args[0], layer=name, axis_desc="last dimension", dims=dims):
+                return AnyType(TypeOfAny.from_error)
+            if _dtype_fullname(dtype) != "numpy.float32":
+                return erase_hook(ctx)
+            made = _mlx_array(ctx, list(dims), dtype)
+        return erase_hook(ctx) if made is None else made
+
+    return hook
+
+
 def linear_param_hook(name: str) -> Callable[[AttributeContext], Type]:
     """`layer.weight` is `(output_dims, input_dims)` float32, `layer.bias` `(output_dims,)`."""
 
@@ -431,6 +499,10 @@ class MlxRouter:
         """The hook of an MLX function: a solver's, else the stubs' type made to fit a head."""
         if fullname == _MLX_NN_LINEAR:
             return linear_init_hook
+        if fullname == _MLX_NN_EMBEDDING:
+            return _sizes_init("Embedding", ("num_embeddings", "dims"))
+        if fullname in _MLX_NN_NORMS:
+            return _sizes_init(_MLX_NN_NORMS[fullname], ("dims",))
         if fullname.startswith(_MLX_ACTIVATIONS) and fullname[len(_MLX_ACTIVATIONS):] in MLX_NN_FUNCTIONS:
             return mlx_hook(activation_hook)
         return self._solver(fullname) or widen_hook
@@ -439,6 +511,11 @@ class MlxRouter:
         """The hook of a method of an MLX array, or of a layer's call."""
         if fullname == MLX_LINEAR_FULLNAME + ".__call__":
             return linear_call_hook
+        if fullname == MLX_MODULE + ".Embedding.__call__":
+            return embedding_call_hook
+        for norm in _MLX_NN_NORMS.values():
+            if fullname == f"{MLX_MODULE}.{norm}.__call__":
+                return norm_call_hook(norm)
         if fullname.startswith(_MLX_ACTIVATIONS) and fullname.endswith(".__call__"):
             layer = fullname[len(_MLX_ACTIVATIONS):-len(".__call__")]
             return mlx_hook(activation_hook) if layer in MLX_NN_ACTIVATIONS else None
