@@ -24,7 +24,9 @@ from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_add_const, _dim_add2, _dim_div,
     _fold_int, _ndarray_parts, _parts_or_unpack, _has_unpack, _ndarray_type, _shape_from_arg,
     _fold_dim_expr, _rule_back, _rule_size,
+    _distribute_solve, _scalar_union_members, _union_members,
 )
+from ._bindings import _value_of_rebound_name, _value_of_rebound_target
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_kind_size, _fold_flag, _formal_pair, _is_none_type,
     _normalize_axis, _parse_axis_arg,
@@ -42,7 +44,7 @@ from ._reshape import (
 from ._reshape import (
     _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only,
 )
-from ._builders import _scalar_spec
+from ._builders import _default_dtype, _scalar_spec
 from ._linalg import (
     _string_value,
 )
@@ -1727,10 +1729,19 @@ def sliding_window_view_function_hook(ctx: FunctionContext) -> Type:
 
 
 def _atleast_lift(ctx: FunctionContext, tp: Type, rank: int) -> Type:
-    """One array lifted to at least `rank` dimensions, as `np.atleast_<rank>d` does."""
+    """One array lifted to at least `rank` dimensions, as `np.atleast_<rank>d` does.
+
+    A Python or NumPy scalar is `rank` ones (issue 581): `atleast_2d(c)`
+    of `c: float` is `(1, 1)`, in the numpy scalar's dtype, else in the
+    stubs' (a value typed `float` may hold an int, issue 360).
+    """
     parts = _ndarray_parts(tp)
     if parts is None:
-        return ctx.default_return_type
+        spec = _scalar_spec(tp)
+        if spec is None:
+            return ctx.default_return_type
+        dtype = _construct_dtype(ctx, spec[1]) if spec[0] == "strong" else None
+        return _ndarray_type(ctx, [1] * rank, dtype if dtype is not None else _default_dtype(ctx))
     dims, dtype = parts
     if len(dims) >= rank:
         return _ndarray_type(ctx, list(dims), dtype)
@@ -1752,6 +1763,13 @@ def _atleast_lift(ctx: FunctionContext, tp: Type, rank: int) -> Type:
 def atleast_function_hook(ctx: FunctionContext, rank: int) -> Type:
     """np.atleast_1d/2d/3d of one array operand.
 
+    A union with a scalar member is lifted per member (issue 581):
+    `atleast_2d` of `F64[3] | float` is `(1, 3) | (1, 1)`. As the value
+    of a name bound elsewhere too (a parameter lifted in place, `z =
+    np.atleast_2d(z)`) or of an attribute set again, it keeps the stubs'
+    answer: the declared union refuses the lifted members, and mypy
+    types a local from its first binding.
+
     A union of arrays keeps the stubs' answer (issue 354). A test on
     `.ndim` narrows a union now, but code that lifts one (`num =
     np.atleast_2d(b)` with `b: F64[N] | F64[R, N]`) relies on tests
@@ -1764,7 +1782,16 @@ def atleast_function_hook(ctx: FunctionContext, rank: int) -> Type:
     if len(pairs) != 1:
         # Multi-arg form returns a tuple the stubs own.
         return ctx.default_return_type
-    return _atleast_lift(ctx, pairs[0][0], rank)
+    tp = pairs[0][0]
+    if _union_members(tp) is not None:
+        return ctx.default_return_type
+    if _scalar_union_members(tp) is not None:
+        if _value_of_rebound_name(ctx, ctx.context) or _value_of_rebound_target(ctx, ctx.context):
+            return ctx.default_return_type
+        dist = _distribute_solve([tp], lambda member: _atleast_lift(ctx, member, rank))
+        if dist is not None:
+            return dist
+    return _atleast_lift(ctx, tp, rank)
 
 
 def _fft_seq_entry(expr: Expression, tp: Type | None) -> int | None | str:

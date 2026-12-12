@@ -12691,3 +12691,35 @@ def test_model_demo_numpy() -> None:
     )
     assert result.stdout.count(": error:") == 1, result.stdout
 
+
+
+# Issue 581: a scalar member of a union was `Any` in `np.dot` and
+# `np.atleast_1d/2d`, `np.squeeze` of a union was `ndarray[Any, Any]`, and
+# a one-letter dtype code (`"d"`) dropped the shape and the dtype.
+def test_union_scalar_member_lifts_ok() -> None:
+    result = run_mypy(FIXTURES / "union_scalar_member_lifts.py")
+    assert result.returncode == 0, result.stdout
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]"
+    any_dt = "numpy.dtype[Any]"
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[Literal[5], Literal[1]], {_F64}] | {_ND}[tuple[Literal[5], Literal[2]], {_F64}]"',
+        16: f'"{_ND}[tuple[Literal[5], Literal[1]], {_F64}] | {_ND}[tuple[Literal[5], Literal[2]], {_F64}]"',
+        20: f'"{_ND}[tuple[Literal[1], Literal[1]], {any_dt}]"',
+        21: f'"{_ND}[tuple[Literal[1]], {any_dt}]"',
+        22: f'"{_ND}[tuple[Literal[1], Literal[3]], {_F64}] | {_ND}[tuple[Literal[1], Literal[1]], {any_dt}]"',
+        23: f'"{_ND}[tuple[Literal[3]], {_F64}] | {_ND}[tuple[Literal[1]], {any_dt}]"',
+        24: f'"{_ND}[tuple[Literal[1], Literal[1], Literal[1]], {f32}]"',
+        28: f'"{_ND}[tuple[N, N], {_F64}] | {_ND}[tuple[N], {_F64}]"',
+        33: f'"{_ND}[tuple[L+1, L+1], {_F64}]"',
+        34: f'"{_ND}[tuple[L, L], {f32}]"',
+        35: f'"{_ND}[tuple[L], numpy.dtype[numpy.complex128]]"',
+    }, result.stdout
+
+
+def test_union_scalar_member_lifts_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_union_scalar_member_lifts.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [13, 20, 24], result.stdout
+    assert "[return-value]" in errors[13][0] and "Literal[5], Literal[2]" in errors[13][0], errors
+    assert "[arg-type]" in errors[20][0] and "tuple[N, N]" in errors[20][0], errors
+    assert "[return-value]" in errors[24][0] and "Literal[1], Literal[1]" in errors[24][0], errors
