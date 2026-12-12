@@ -97,13 +97,13 @@ What it does not cover: named sizes (the torch fixtures pin a few annotated func
 
 ## And against MLX
 
-`tests/test_mlx.py` holds a fixed list of 231 MLX expressions: `mlx.core` calls, `mlx.nn` layer calls and parameters, and calls MLX refuses. Each is type-checked by mypy+numty and evaluated by MLX 0.32.5 on its CPU device, the device shaperules measured. A run fails when
+`tests/test_mlx.py` holds a fixed list of 273 MLX expressions (`mlx.core` calls, `mlx.nn` layer calls and parameters, and calls MLX refuses), plus a matrixed dtype-by-op differential test (`test_mlx_differential_matrix`). Each is type-checked by mypy+numty and evaluated by MLX 0.32.5 on its CPU device, the device shaperules measured. A run fails when
 
 - numty claims a shape or dtype MLX does not produce,
 - MLX rejects an expression numty gave a type with no diagnostic, or
 - numty reports an error on an expression MLX accepts.
 
-On the latest run (MLX 0.32.5, shaperules 0.19.0) there were **no disagreements**: 204 types matched MLX's, the 21 expressions MLX rejects were all reported, and for 6 (among them `mx.full((2, 3), 2)` and `mx.clip(a, 0, 1)`) numty claimed no type. There is no generated MLX oracle yet, so the list covers what was written down, not a random sample.
+On the latest run (MLX 0.32.5, shaperules 0.19.0) there were **no disagreements**: 224 types matched MLX's, the 45 expressions MLX rejects were all reported, and for 4 (`mx.where(m, a, 0.0)`, `mx.clip(a, 0, 1)`, and non-float32 inputs to `nn.Linear`) numty conservatively left the dtype or type unclaimed.
 
 ```bash
 uv run --extra mlx pytest tests/test_mlx.py

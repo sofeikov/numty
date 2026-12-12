@@ -40,6 +40,9 @@ _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], c
 _InT = TypeVar("_InT", bound=int, default=Any)
 _OutT = TypeVar("_OutT", bound=int, default=Any)
 _SpecT = TypeVar("_SpecT", default=Any)
+_BiasT = TypeVar("_BiasT", bound=bool, default=Any)
+_AffineT = TypeVar("_AffineT", bound=bool, default=Any)
+_TrackT = TypeVar("_TrackT", bound=bool, default=Any)
 _LayersTs = TypeVarTuple("_LayersTs")
 
 if TYPE_CHECKING:
@@ -52,37 +55,37 @@ if TYPE_CHECKING:
         of `mlx.core` calls; write a head (`F32[2, 3]`) in annotations.
         """
 
-    class Linear(mlx.nn.Linear, Generic[_InT, _OutT]):
-        """An `mlx.nn.Linear` whose type holds its input and output sizes.
+    class Linear(mlx.nn.Linear, Generic[_InT, _OutT, _BiasT]):
+        """An `mlx.nn.Linear` whose type holds its input/output sizes and bias flag.
 
-        `Linear[Literal[784], Literal[128]]` is an `nn.Linear(784, 128)`
+        `Linear[Literal[784], Literal[128], Literal[True]]` is an `nn.Linear(784, 128)`
         layer. The plugin gives this type to `nn.Linear(...)` calls, so
-        `layer(x)` is checked against the last axis of `x`.
+        `layer(x)`, `layer.weight`, and `layer.bias` check statically.
         """
 
     class Embedding(mlx.nn.Embedding, Generic[_InT, _OutT]):
         """An `mlx.nn.Embedding` whose type holds `(num_embeddings, dims)`."""
 
-    class LayerNorm(mlx.nn.LayerNorm, Generic[_OutT]):
-        """An `mlx.nn.LayerNorm` whose type holds `dims`, the size of the last axis it normalizes."""
+    class LayerNorm(mlx.nn.LayerNorm, Generic[_OutT, _AffineT, _BiasT]):
+        """An `mlx.nn.LayerNorm` whose type holds `(dims, affine, bias)`."""
 
     class RMSNorm(mlx.nn.RMSNorm, Generic[_OutT]):
         """An `mlx.nn.RMSNorm` whose type holds `dims`, the size of the last axis it normalizes."""
 
-    class GroupNorm(mlx.nn.GroupNorm, Generic[_InT, _OutT]):
-        """An `mlx.nn.GroupNorm` whose type holds `(num_groups, dims)`; `dims` is the last axis."""
+    class GroupNorm(mlx.nn.GroupNorm, Generic[_InT, _OutT, _AffineT]):
+        """An `mlx.nn.GroupNorm` whose type holds `(num_groups, dims, affine)`; `dims` is the last axis."""
 
-    class BatchNorm(mlx.nn.BatchNorm, Generic[_OutT]):
-        """An `mlx.nn.BatchNorm` whose type holds `num_features`, the size of the last axis."""
+    class BatchNorm(mlx.nn.BatchNorm, Generic[_OutT, _AffineT, _TrackT]):
+        """An `mlx.nn.BatchNorm` whose type holds `(num_features, affine, track_running_stats)`."""
 
-    class Conv1d(mlx.nn.Conv1d, Generic[_InT, _OutT, _SpecT]):
-        """An `mlx.nn.Conv1d` whose type holds its channels and `(kernel, stride, padding, dilation)`."""
+    class Conv1d(mlx.nn.Conv1d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+        """An `mlx.nn.Conv1d` whose type holds its channels, spatial spec, and bias flag."""
 
-    class Conv2d(mlx.nn.Conv2d, Generic[_InT, _OutT, _SpecT]):
-        """An `mlx.nn.Conv2d` whose type holds its channels and its kernel, stride, padding and dilation per axis."""
+    class Conv2d(mlx.nn.Conv2d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+        """An `mlx.nn.Conv2d` whose type holds its channels, spatial spec, and bias flag."""
 
-    class Conv3d(mlx.nn.Conv3d, Generic[_InT, _OutT, _SpecT]):
-        """An `mlx.nn.Conv3d` whose type holds its channels and its kernel, stride, padding and dilation per axis."""
+    class Conv3d(mlx.nn.Conv3d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+        """An `mlx.nn.Conv3d` whose type holds its channels, spatial spec, and bias flag."""
 
     class MaxPool3d(mlx.nn.MaxPool3d, Generic[_SpecT]):
         """An `mlx.nn.MaxPool3d` whose type holds its kernel, stride and padding per axis."""
@@ -90,14 +93,14 @@ if TYPE_CHECKING:
     class AvgPool3d(mlx.nn.AvgPool3d, Generic[_SpecT]):
         """An `mlx.nn.AvgPool3d` whose type holds its kernel, stride and padding per axis."""
 
-    class RNN(mlx.nn.RNN, Generic[_InT, _OutT]):
-        """An `mlx.nn.RNN` whose type holds `(input_size, hidden_size)`."""
+    class RNN(mlx.nn.RNN, Generic[_InT, _OutT, _BiasT]):
+        """An `mlx.nn.RNN` whose type holds `(input_size, hidden_size, bias)`."""
 
-    class GRU(mlx.nn.GRU, Generic[_InT, _OutT]):
-        """An `mlx.nn.GRU` whose type holds `(input_size, hidden_size)`."""
+    class GRU(mlx.nn.GRU, Generic[_InT, _OutT, _BiasT]):
+        """An `mlx.nn.GRU` whose type holds `(input_size, hidden_size, bias)`."""
 
-    class LSTM(mlx.nn.LSTM, Generic[_InT, _OutT]):
-        """An `mlx.nn.LSTM` whose type holds `(input_size, hidden_size)`."""
+    class LSTM(mlx.nn.LSTM, Generic[_InT, _OutT, _BiasT]):
+        """An `mlx.nn.LSTM` whose type holds `(input_size, hidden_size, bias)`."""
 
     class MultiHeadAttention(mlx.nn.MultiHeadAttention, Generic[_OutT]):
         """An `mlx.nn.MultiHeadAttention` whose type holds `dims`, the last axis of its inputs and its answer."""

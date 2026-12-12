@@ -120,8 +120,9 @@ from ._torch import (
 )
 from ._torch_layers import TORCH_CARRIER_PREFIX, TorchLayerRouter
 from ._mlx import (
-    MLX_ARRAY_NAMES, MLX_CARRIER_METHOD, MLX_HEAD_DTYPES, MLX_MODULE, MlxRouter, imports_mlx, mlx_annotation_hook,
+    MLX_ARRAY_NAMES, MLX_HEAD_DTYPES, MLX_MODULE, imports_mlx, mlx_annotation_hook,
 )
+from ._mlx_layers import MLX_CARRIER_PREFIX, MlxLayerRouter
 
 
 
@@ -962,9 +963,9 @@ class NumtyPlugin(Plugin):
         return JaxRouter(**self._solvers)
 
     @cached_property
-    def _mlx(self) -> MlxRouter:
-        """The MLX names, routed to the hooks below (_mlx)."""
-        return MlxRouter(**self._solvers)
+    def _mlx(self) -> MlxLayerRouter:
+        """The MLX names, routed to the hooks below (_mlx, _mlx_layers)."""
+        return MlxLayerRouter(**self._solvers)
 
     @cached_property
     def _torch(self) -> TorchLayerRouter:
@@ -986,7 +987,7 @@ class NumtyPlugin(Plugin):
             return self._jax.attribute(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.attribute(fullname)
-        if fullname.startswith(("mlx.", MLX_CARRIER_METHOD)):
+        if fullname.startswith(("mlx.", MLX_CARRIER_PREFIX)):
             return self._mlx.attribute(fullname)
         hook = self._solved_attribute_hook(fullname)
         return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
@@ -1005,7 +1006,7 @@ class NumtyPlugin(Plugin):
             return self._jax.method(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.method(fullname)
-        if fullname.startswith(("mlx.", "numty.mlx.")):
+        if fullname.startswith(("mlx.", MLX_CARRIER_PREFIX)):
             return self._mlx.method(fullname)
         if LIB.torch_files and fullname.endswith(".__call__"):
             called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module

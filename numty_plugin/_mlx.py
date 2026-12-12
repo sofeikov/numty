@@ -9,33 +9,21 @@ the element types are MLX's, and `numty.mlx.Array` reads as an array.
 A few names differ: `mx.max` is NumPy's `amax`, `mx.radians` its
 `deg2rad`, `mx.abs` its `absolute`. MLX's default float is float32 and
 its default int is int32, where NumPy's solvers answer float64 and int64
-for a constructor given no dtype: `as_mlx` makes those MLX's.
+for a constructor given no dtype: `constructor_hook` makes those MLX's.
 
-Only the names listed here are solved. Every other `mlx.core` function
-keeps the type of MLX's stubs, `mlx.core.array`, which says nothing and
-so reports nothing.
+`mlx.nn` stateful layer carriers live in `_mlx_layers.py` (just as
+`torch.nn` carriers live in `_torch_layers.py`).
 
 Top-level imports go to earlier layers only (order in
 tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any, cast
 
-from mypy.nodes import (
-    ARG_POS,
-    Import,
-    ImportAll,
-    ImportBase,
-    ImportFrom,
-    IntExpr,
-    ListExpr,
-    StrExpr,
-    TupleExpr,
-    TypeInfo,
-    UnaryExpr,
-)
+from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom, IntExpr, ListExpr, StrExpr, TupleExpr, UnaryExpr
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
     AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, UnpackType,
@@ -46,17 +34,17 @@ from shaperules import Refused
 
 from ._broadcast import _ufunc_types
 from ._errors import NUMTY_SHAPE
-from ._spatial import spatial_out_dim
 from ._jax import (
     JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, MLX, _carrier, activation_hook, flavored_hook, random_hook, unknown_array,
     widened,
 )
 from ._jax import MLX_MODULE as MLX_MODULE
-from ._torch_layers import _axis_of, _carrier_args, _check_axis_dim, _dim_to_type, _dim_type_arg, _named_arg
 from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, mlx_mode
 from ._reshape import _construct_dtype, _dtype_fullname, _is_none_type
+from ._torch_layers import _dim_to_type, _named_arg
 from ._types import _dim_value, _dims_str, _parts_or_unpack
 
+MLX_CARRIER_PREFIX = MLX_MODULE + "."
 MLX_CORE = "mlx.core."
 MLX_RANDOM = "mlx.core.random."
 # Attributes are named after the class that declares them, methods after
@@ -205,6 +193,34 @@ def _rename_args(hook: Callable[..., Type], renames: dict[str, str]) -> Callable
     return solved
 
 
+def _mlx_array(ctx: Any, dims: list[int | Type], dtype: Type) -> Type | None:
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+    return _carrier(ctx.api, TupleType([_dim_to_type(ctx, d) for d in dims], fallback=fallback), dtype, MLX)
+
+
+def _literal_ints(tp: Type | None, n: int, default: int | None) -> list[int] | None:
+    """An int or a tuple of `n` ints written as literals, as `n` ints; the default where not given."""
+    if tp is None:
+        return None if default is None else [default] * n
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance) and proper.last_known_value is not None:
+        proper = proper.last_known_value
+    if isinstance(proper, LiteralType) and isinstance(proper.value, int) and not isinstance(proper.value, bool):
+        return [proper.value] * n
+    if isinstance(proper, TupleType) and len(proper.items) == n:
+        found = [_literal_ints(item, 1, None) for item in proper.items]
+        return None if any(f is None for f in found) else [f[0] for f in found if f is not None]
+    return None
+
+
+def _dtype_named(ctx: Any, fullname: str) -> Type | None:
+    return _construct_dtype(cast("FunctionContext", ctx), fullname)
+
+
+def _solved(ctx: Any, made: Type | None) -> Type:
+    return erase_hook(ctx) if made is None else made
+
+
 def _names_dtype(ctx: FunctionContext | MethodContext) -> bool:
     """Whether the call names a dtype other than None."""
     for name, types in zip(ctx.callee_arg_names, ctx.arg_types):
@@ -332,14 +348,27 @@ def _arange_hook(numpy: Callable[..., Type]) -> Callable[..., Type]:
     def solved(ctx: FunctionContext) -> Type:
         names = list(ctx.callee_arg_names)
         if names and names[0] == "stop":
-            if "step" in names and ctx.arg_types[names.index("step")]:
-                stop, step = _int_arg(ctx, "stop", 0, _UNREAD), _int_arg(ctx, "step", names.index("step"), _UNREAD)
-                dtype = None if _names_dtype(ctx) else _dtype_named(ctx, "numpy.int32")
-                if not isinstance(stop, int) or not isinstance(step, int) or step == 0 or dtype is None:
-                    return ctx.default_return_type
-                with mlx_mode():
-                    made = _mlx_array(ctx, [len(range(0, stop, step))], dtype)
-                return ctx.default_return_type if made is None else made
+            step_idx = names.index("step") if "step" in names else -1
+            if step_idx >= 0 and ctx.arg_types[step_idx]:
+                if _is_none_type(ctx.arg_types[step_idx][0]):
+                    ctx = ctx._replace(
+                        arg_types=[[] if i == step_idx else g for i, g in enumerate(ctx.arg_types)],
+                        arg_kinds=[[] if i == step_idx else g for i, g in enumerate(ctx.arg_kinds)],
+                        arg_names=[[] if i == step_idx else g for i, g in enumerate(ctx.arg_names)],
+                        args=[[] if i == step_idx else g for i, g in enumerate(ctx.args)],
+                    )
+                else:
+                    stop = _int_arg(ctx, "stop", 0, _UNREAD)
+                    step = _int_arg(ctx, "step", step_idx, _UNREAD)
+                    if isinstance(step, int) and step == 0:
+                        ctx.api.fail("mx.arange step must be nonzero", ctx.context, code=NUMTY_SHAPE)
+                        return AnyType(TypeOfAny.from_error)
+                    dtype = None if _names_dtype(ctx) else _dtype_named(ctx, "numpy.int32")
+                    if not isinstance(stop, int) or not isinstance(step, int) or dtype is None:
+                        return ctx.default_return_type
+                    with mlx_mode():
+                        made = _mlx_array(ctx, [len(range(0, stop, step))], dtype)
+                    return ctx.default_return_type if made is None else made
             ctx = ctx._replace(callee_arg_names=[None, *names[1:]])
         result = numpy(ctx)
         proper = get_proper_type(result)
@@ -353,6 +382,8 @@ def _arange_hook(numpy: Callable[..., Type]) -> Callable[..., Type]:
         for types in ctx.arg_types:
             for tp in types:
                 bound = get_proper_type(tp)
+                if isinstance(bound, NoneType):
+                    continue
                 if isinstance(bound, LiteralType):
                     bound = bound.fallback
                 kinds.add(bound.type.fullname if isinstance(bound, Instance) else None)
@@ -386,10 +417,9 @@ def _product_guard(op: str, hook: Callable[..., Type]) -> Callable[..., Type]:
                     return hook(ctx)
                 names.append(name[len("numpy."):])
             answer = LIB.facade().product_dtype(op, *names) if len(names) == 2 else None
-        if answer is not None:
-            if isinstance(answer, Refused):
-                ctx.api.fail(f"MLX's {op} takes floats only: {names[0]} and {names[1]}", ctx.context, code=NUMTY_SHAPE)
-                return AnyType(TypeOfAny.from_error)
+        if answer is not None and isinstance(answer, Refused):
+            ctx.api.fail(f"MLX's {op} takes floats only: {names[0]} and {names[1]}", ctx.context, code=NUMTY_SHAPE)
+            return AnyType(TypeOfAny.from_error)
         return hook(ctx)
 
     return solved
@@ -443,549 +473,6 @@ def _einsum_guard(hook: Callable[..., Type]) -> Callable[..., Type]:
     return solved
 
 
-# ---------------------------------------------------------------------------
-# mlx.nn layers
-# ---------------------------------------------------------------------------
-
-MLX_LINEAR_FULLNAME = MLX_MODULE + ".Linear"
-_MLX_NN_LINEAR = "mlx.nn.layers.linear.Linear"
-_MLX_ACTIVATIONS = "mlx.nn.layers.activations."
-# `nn.relu(x)` and the rest: a float array comes back with its shape and dtype.
-MLX_NN_FUNCTIONS = frozenset({
-    "sigmoid", "relu", "relu2", "relu6", "leaky_relu", "log_softmax", "elu", "softmax", "softplus", "softsign",
-    "softshrink", "celu", "silu", "log_sigmoid", "gelu", "gelu_approx", "gelu_fast_approx", "selu", "mish",
-    "hardswish", "hard_tanh", "hard_shrink", "tanh",
-})
-# The layers `nn.ReLU()` and the rest, whose call is the function's.
-MLX_NN_ACTIVATIONS = frozenset({
-    "Sigmoid", "ReLU", "ReLU2", "ReLU6", "LeakyReLU", "LogSoftmax", "ELU", "Softmax", "Softplus", "Softsign",
-    "Softshrink", "CELU", "SiLU", "LogSigmoid", "GELU", "SELU", "Mish", "Hardswish", "HardTanh", "HardShrink", "Tanh",
-})
-
-
-def _mlx_layer(api: Any, name: str, args: list[Type]) -> Instance | None:
-    """`numty.mlx.<name>[*args]`, or None when `numty.mlx` is not in the build."""
-    modules = getattr(api, "modules", None)
-    module = modules.get(MLX_MODULE) if modules is not None else None
-    sym = module.names.get(name) if module is not None else None
-    info = sym.node if sym is not None else None
-    return Instance(info, args) if isinstance(info, TypeInfo) else None
-
-
-def linear_init_hook(ctx: FunctionContext) -> Type:
-    """`nn.Linear(input_dims, output_dims)`: `numty.mlx.Linear[input_dims, output_dims]`."""
-    in_tp, ok_in = _dim_type_arg(ctx, _named_arg(ctx, "input_dims", 0), layer="Linear", label="input_dims", index=0)
-    out_tp, ok_out = _dim_type_arg(
-        ctx, _named_arg(ctx, "output_dims", 1), layer="Linear", label="output_dims", index=1
-    )
-    made = _mlx_layer(ctx.api, "Linear", [in_tp, out_tp]) if ok_in and ok_out else None
-    return ctx.default_return_type if made is None else made
-
-
-def linear_call_hook(ctx: MethodContext) -> Type:
-    """`layer(x)`: the last axis of `x` must be the layer's input size, and becomes its output size."""
-    args = _carrier_args(ctx.type, MLX_LINEAR_FULLNAME, 2)
-    given = _named_arg(ctx, "x", 0)
-    if args is None or given is None:
-        return erase_hook(ctx)
-    in_tp, out_tp = args
-    with mlx_mode():
-        parts = _parts_or_unpack(given[0])
-        if parts is None or not parts[0] or isinstance(parts[0][-1], UnpackType):
-            return erase_hook(ctx)
-        dims, dtype = parts
-        if not _check_axis_dim(ctx, dims[-1], in_tp, layer="Linear", axis_desc="last dimension", dims=dims):
-            return AnyType(TypeOfAny.from_error)
-        items = [_dim_to_type(ctx, dim) for dim in [*dims[:-1], _axis_of(out_tp)]]
-        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
-        shape = TupleType(items, fallback=fallback)
-        made = _carrier(ctx.api, shape, dtype, MLX)
-    return erase_hook(ctx) if made is None else made
-
-
-_MLX_NN_EMBEDDING = "mlx.nn.layers.embedding.Embedding"
-# The norms whose one size is the last axis they normalize, by their class.
-_MLX_NN_NORMS = {
-    "mlx.nn.layers.normalization.LayerNorm": "LayerNorm",
-    "mlx.nn.layers.normalization.RMSNorm": "RMSNorm",
-    "mlx.nn.layers.normalization.GroupNorm": "GroupNorm",
-    "mlx.nn.layers.normalization.BatchNorm": "BatchNorm",
-}
-# Each norm's constructor arguments that are sizes. The last is the size of the last axis.
-_NORM_SIZES = {
-    "LayerNorm": ("dims",), "RMSNorm": ("dims",), "GroupNorm": ("num_groups", "dims"), "BatchNorm": ("num_features",),
-}
-# Layers whose call keeps a float array's shape and dtype, as the activations do.
-_MLX_SAME_SHAPE_CALLS = frozenset({
-    "mlx.nn.layers.dropout.Dropout.__call__",
-    "mlx.nn.layers.dropout.Dropout2d.__call__",
-    "mlx.nn.layers.dropout.Dropout3d.__call__",
-})
-
-
-def _sizes_init(name: str, labels: tuple[str, ...]) -> Callable[[FunctionContext], Type]:
-    """`nn.<name>(size, ...)`: `numty.mlx.<name>[size, ...]`, its sizes read from the arguments `labels`."""
-
-    def hook(ctx: FunctionContext) -> Type:
-        sizes = []
-        for index, label in enumerate(labels):
-            tp, ok = _dim_type_arg(ctx, _named_arg(ctx, label, index), layer=name, label=label, index=index)
-            if not ok:
-                return ctx.default_return_type
-            sizes.append(tp)
-        made = _mlx_layer(ctx.api, name, sizes)
-        return ctx.default_return_type if made is None else made
-
-    return hook
-
-
-def _mlx_array(ctx: Any, dims: list[int | Type], dtype: Type) -> Type | None:
-    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
-    return _carrier(ctx.api, TupleType([_dim_to_type(ctx, d) for d in dims], fallback=fallback), dtype, MLX)
-
-
-def embedding_call_hook(ctx: MethodContext) -> Type:
-    """`embed(x)` of integer positions: `x`'s shape and `dims`, float32."""
-    args = _carrier_args(ctx.type, MLX_MODULE + ".Embedding", 2)
-    given = _named_arg(ctx, "x", 0)
-    dtype = _construct_dtype(ctx, "numpy.float32")
-    if args is None or given is None or dtype is None:
-        return erase_hook(ctx)
-    with mlx_mode():
-        parts = _parts_or_unpack(given[0])
-        kind = None if parts is None else _dtype_fullname(parts[1])
-        if parts is None or kind is None or not kind.startswith(("numpy.int", "numpy.uint")):
-            return erase_hook(ctx)
-        made = _mlx_array(ctx, [*parts[0], _axis_of(args[1])], dtype)
-    return erase_hook(ctx) if made is None else made
-
-
-def norm_call_hook(name: str) -> Callable[[MethodContext], Type]:
-    """`norm(x)` of a float32 array: its last axis must be the norm's size, and the shape is kept."""
-
-    def hook(ctx: MethodContext) -> Type:
-        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, len(_NORM_SIZES[name]))
-        given = _named_arg(ctx, "x", 0)
-        if args is None or given is None:
-            return erase_hook(ctx)
-        with mlx_mode():
-            parts = _parts_or_unpack(given[0])
-            if parts is None or not parts[0] or isinstance(parts[0][-1], UnpackType):
-                return erase_hook(ctx)
-            dims, dtype = parts
-            if not _check_axis_dim(ctx, dims[-1], args[-1], layer=name, axis_desc="last dimension", dims=dims):
-                return AnyType(TypeOfAny.from_error)
-            if _dtype_fullname(dtype) != "numpy.float32":
-                return erase_hook(ctx)
-            made = _mlx_array(ctx, list(dims), dtype)
-        return erase_hook(ctx) if made is None else made
-
-    return hook
-
-
-_MLX_NN_CONVS = {f"mlx.nn.layers.convolution.Conv{n}d": n for n in (1, 2, 3)}
-_CONV_OPTIONS = (("kernel_size", 2, None), ("stride", 3, 1), ("padding", 4, 0), ("dilation", 5, 1))
-_CONV_GROUPS = ("groups", 6, 1)
-
-
-def _literal_ints(tp: Type | None, n: int, default: int | None) -> list[int] | None:
-    """An int or a tuple of `n` ints written as literals, as `n` ints; the default where not given."""
-    if tp is None:
-        return None if default is None else [default] * n
-    proper = get_proper_type(tp)
-    if isinstance(proper, Instance) and proper.last_known_value is not None:
-        proper = proper.last_known_value
-    if isinstance(proper, LiteralType) and isinstance(proper.value, int) and not isinstance(proper.value, bool):
-        return [proper.value] * n
-    if isinstance(proper, TupleType) and len(proper.items) == n:
-        found = [_literal_ints(item, 1, None) for item in proper.items]
-        return None if any(f is None for f in found) else [f[0] for f in found if f is not None]
-    return None
-
-
-def _conv_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
-    """`nn.Conv2d(in, out, kernel_size, stride, padding, dilation)`: `numty.mlx.Conv2d[in, out, spec]`.
-
-    The spec is a tuple of literal ints: the kernel, the stride, the padding
-    and the dilation of each axis, then the groups. A size or option not written as a
-    literal leaves the layer unread.
-    """
-
-    def hook(ctx: FunctionContext) -> Type:
-        in_tp, ok_in = _dim_type_arg(ctx, _named_arg(ctx, "in_channels", 0), layer=name, label="in_channels", index=0)
-        out_tp, ok_out = _dim_type_arg(
-            ctx, _named_arg(ctx, "out_channels", 1), layer=name, label="out_channels", index=1
-        )
-        spec: list[int] = []
-        for label, position, default in _CONV_OPTIONS:
-            given = _named_arg(ctx, label, position)
-            values = _literal_ints(None if given is None else given[0], n, default)
-            if values is None:
-                return ctx.default_return_type
-            spec += values
-        label, position, default = _CONV_GROUPS
-        given = _named_arg(ctx, label, position)
-        groups = _literal_ints(None if given is None else given[0], 1, default)
-        if groups is None:
-            return ctx.default_return_type
-        spec += groups
-        if not ok_in or not ok_out:
-            return ctx.default_return_type
-        int_type = ctx.api.named_generic_type("builtins.int", [])
-        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
-        spec_tp = TupleType([LiteralType(v, fallback=int_type) for v in spec], fallback=fallback)
-        made = _mlx_layer(ctx.api, name, [in_tp, out_tp, spec_tp])
-        return ctx.default_return_type if made is None else made
-
-    return hook
-
-
-def conv_call_hook(name: str, n: int) -> Callable[[MethodContext], Type]:
-    """`conv(x)` of `(batch, *spatial, in_channels)` float32: `(batch, *spatial', out_channels)`."""
-
-    def hook(ctx: MethodContext) -> Type:
-        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, 3)
-        given = _named_arg(ctx, "x", 0)
-        spec_tp = None if args is None else get_proper_type(args[2])
-        if args is None or given is None or not isinstance(spec_tp, TupleType):
-            return erase_hook(ctx)
-        spec = _literal_ints(spec_tp, 4 * n + 1, None)
-        with mlx_mode():
-            parts = _parts_or_unpack(given[0])
-            if spec is None or parts is None or any(isinstance(d, UnpackType) for d in parts[0]):
-                return erase_hook(ctx)
-            dims, dtype = parts
-            if len(dims) != n + 2:
-                ctx.api.fail(
-                    f"{name} takes an array of {n + 2} axes, (batch, {'spatial, ' * n}channels); "
-                    f"got shape {_dims_str(dims)}",
-                    ctx.context, code=NUMTY_SHAPE,
-                )
-                return AnyType(TypeOfAny.from_error)
-            if not _check_axis_dim(ctx, dims[-1], args[0], layer=name, axis_desc="last dimension", dims=dims):
-                return AnyType(TypeOfAny.from_error)
-            if _dtype_fullname(dtype) != "numpy.float32":
-                return erase_hook(ctx)
-            spatial: list[int | Type] = []
-            for i in range(n):
-                kernel, stride, padding, dilation = (spec[k * n + i] for k in range(4))
-                size, error = spatial_out_dim(ctx, dims[1 + i], kernel, stride, padding, dilation, axis_index=i)
-                if error is not None:
-                    ctx.api.fail(f"{name}: {error} (shape {_dims_str(dims)})", ctx.context, code=NUMTY_SHAPE)
-                    return AnyType(TypeOfAny.from_error)
-                if size is None:
-                    return erase_hook(ctx)
-                spatial.append(size)
-            made = _mlx_array(ctx, [dims[0], *spatial, _axis_of(args[1])], dtype)
-        return erase_hook(ctx) if made is None else made
-
-    return hook
-
-
-_MLX_NN_POOLS = {f"mlx.nn.layers.pooling.{kind}Pool{n}d": n for kind in ("Max", "Avg") for n in (1, 2, 3)}
-
-
-def _pool_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
-    """`nn.MaxPool2d(kernel_size, stride, padding)`: `numty.mlx.MaxPool2d[spec]`; no stride is the kernel's."""
-
-    def hook(ctx: FunctionContext) -> Type:
-        kernel_arg = _named_arg(ctx, "kernel_size", 0)
-        kernel = _literal_ints(None if kernel_arg is None else kernel_arg[0], n, None)
-        stride_arg = _named_arg(ctx, "stride", 1)
-        if stride_arg is None or _is_none_type(stride_arg[0]):
-            stride = kernel
-        else:
-            stride = _literal_ints(stride_arg[0], n, None)
-        padding_arg = _named_arg(ctx, "padding", 2)
-        padding = _literal_ints(None if padding_arg is None else padding_arg[0], n, 0)
-        if kernel is None or stride is None or padding is None:
-            return ctx.default_return_type
-        int_type = ctx.api.named_generic_type("builtins.int", [])
-        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
-        spec = TupleType([LiteralType(v, fallback=int_type) for v in [*kernel, *stride, *padding]], fallback=fallback)
-        made = _mlx_layer(ctx.api, name, [spec])
-        return ctx.default_return_type if made is None else made
-
-    return hook
-
-
-def pool_call_hook(name: str, n: int) -> Callable[[MethodContext], Type]:
-    """`pool(x)` of `(batch, *spatial, channels)` float32: each spatial size pooled, the channels kept."""
-
-    def hook(ctx: MethodContext) -> Type:
-        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, 1)
-        given = _named_arg(ctx, "x", 0)
-        spec = None if args is None else _literal_ints(args[0], 3 * n, None)
-        if spec is None or given is None:
-            return erase_hook(ctx)
-        with mlx_mode():
-            parts = _parts_or_unpack(given[0])
-            if parts is None or len(parts[0]) != n + 2 or any(isinstance(d, UnpackType) for d in parts[0]):
-                return erase_hook(ctx)
-            dims, dtype = parts
-            if _dtype_fullname(dtype) != "numpy.float32":
-                return erase_hook(ctx)
-            spatial: list[int | Type] = []
-            for i in range(n):
-                kernel, stride, padding = (spec[k * n + i] for k in range(3))
-                size, error = spatial_out_dim(ctx, dims[1 + i], kernel, stride, padding, 1, axis_index=i)
-                if error is not None:
-                    ctx.api.fail(f"{name}: {error} (shape {_dims_str(dims)})", ctx.context, code=NUMTY_SHAPE)
-                    return AnyType(TypeOfAny.from_error)
-                if size is None:
-                    return erase_hook(ctx)
-                spatial.append(size)
-            made = _mlx_array(ctx, [dims[0], *spatial, dims[-1]], dtype)
-        return erase_hook(ctx) if made is None else made
-
-    return hook
-
-
-_Dims = list[int | Type]
-_ParamShape = Callable[[list[int | Type], list[int]], "_Dims | None"]
-
-
-def _conv_weight(n: int) -> _ParamShape:
-    """A conv's weight: `(out_channels, *kernel, in_channels // groups)`, MLX's channels-last layout."""
-
-    def dims(sizes: list[int | Type], spec: list[int]) -> _Dims | None:
-        in_size, out_size, groups = sizes[0], sizes[1], spec[-1]
-        if groups == 1:
-            return [out_size, *spec[:n], in_size]
-        if isinstance(in_size, int) and groups > 0 and in_size % groups == 0:
-            return [out_size, *spec[:n], in_size // groups]
-        return None
-
-    return dims
-
-
-def _stacked(gates: int, second: int | None) -> _ParamShape:
-    """A recurrent weight `(gates * hidden_size, sizes[second])`, or the bias `(gates * hidden_size,)`."""
-
-    def dims(sizes: list[int | Type], _: list[int]) -> _Dims | None:
-        hidden = sizes[1]
-        if gates == 1:
-            rows: int | Type = hidden
-        elif isinstance(hidden, int):
-            rows = gates * hidden
-        else:
-            return None
-        return [rows] if second is None else [rows, sizes[second]]
-
-    return dims
-
-
-def _axes(*picks: int) -> _ParamShape:
-    """A parameter whose axes are the layer's sizes at `picks`, in that order."""
-
-    def dims(sizes: list[int | Type], _: list[int]) -> _Dims | None:
-        return [sizes[k] for k in picks]
-
-    return dims
-
-
-_LAST = _axes(-1)
-# Each layer's parameters: the carrier, the number of its sizes, and each parameter's axes from the
-# sizes and the literal spec (a conv's kernel, ..., groups). Shapes are MLX's own.
-_MLX_PARAMS: dict[str, tuple[str, int, dict[str, _ParamShape]]] = {
-    _MLX_NN_LINEAR: ("Linear", 2, {"weight": _axes(1, 0), "bias": _axes(1)}),
-    "mlx.nn.layers.embedding.Embedding": ("Embedding", 2, {"weight": _axes(0, 1)}),
-    **{
-        f"mlx.nn.layers.convolution.Conv{n}d": (f"Conv{n}d", 2, {"weight": _conv_weight(n), "bias": _axes(1)})
-        for n in (1, 2, 3)
-    },
-    "mlx.nn.layers.normalization.LayerNorm": ("LayerNorm", 1, {"weight": _LAST, "bias": _LAST}),
-    "mlx.nn.layers.normalization.RMSNorm": ("RMSNorm", 1, {"weight": _LAST}),
-    "mlx.nn.layers.normalization.GroupNorm": ("GroupNorm", 2, {"weight": _LAST, "bias": _LAST}),
-    "mlx.nn.layers.normalization.BatchNorm": (
-        "BatchNorm", 1, {"weight": _LAST, "bias": _LAST, "running_mean": _LAST, "running_var": _LAST}
-    ),
-    "mlx.nn.layers.recurrent.RNN": ("RNN", 2, {"Wxh": _stacked(1, 0), "Whh": _stacked(1, 1), "bias": _LAST}),
-    "mlx.nn.layers.recurrent.GRU": (
-        "GRU", 2, {"Wx": _stacked(3, 0), "Wh": _stacked(3, 1), "b": _stacked(3, None), "bhn": _LAST}
-    ),
-    "mlx.nn.layers.recurrent.LSTM": (
-        "LSTM", 2, {"Wx": _stacked(4, 0), "Wh": _stacked(4, 1), "bias": _stacked(4, None)}
-    ),
-}
-
-
-def layer_param_hook(declaring: str, param: str) -> Callable[[AttributeContext], Type]:
-    """`layer.weight` and the other parameters of a layer numty reads: float32 arrays shaped as MLX makes them."""
-    carrier, count, params = _MLX_PARAMS[declaring]
-    shape_of = params[param]
-    has_spec = carrier.startswith("Conv")
-
-    def hook(ctx: AttributeContext) -> Type:
-        args = _carrier_args(ctx.type, f"{MLX_MODULE}.{carrier}", count + has_spec)
-        # Only the context's `api` is read, which an attribute's context has too.
-        dtype = _construct_dtype(cast("FunctionContext", ctx), "numpy.float32")
-        if args is None or dtype is None:
-            return widen_hook(ctx)
-        spec_tp = get_proper_type(args[count]) if has_spec else None
-        spec: list[int] | None = []
-        if isinstance(spec_tp, TupleType):
-            spec = _literal_ints(spec_tp, len(spec_tp.items), None)
-        elif has_spec:
-            spec = None
-        dims = None if spec is None else shape_of([_axis_of(arg) for arg in args[:count]], spec)
-        made = None if dims is None else _mlx_array(ctx, dims, dtype)
-        return widen_hook(ctx) if made is None else made
-
-    return hook
-
-
-def layer_call_hook(fullname: str) -> Callable[[MethodContext], Type] | None:
-    """The hook of `layer(x)` for an `mlx.nn` layer numty reads, by the call's name; else None."""
-    if fullname == MLX_LINEAR_FULLNAME + ".__call__":
-        return linear_call_hook
-    if fullname == MLX_MODULE + ".Sequential.__call__":
-        return sequential_call_hook
-    if fullname == MLX_MODULE + ".MultiHeadAttention.__call__":
-        return attention_call_hook
-    for name in _MLX_NN_RECURRENT.values():
-        if fullname == f"{MLX_MODULE}.{name}.__call__":
-            return recurrent_call_hook(name)
-    for pool, n in _MLX_NN_POOLS.items():
-        if fullname == f"{MLX_MODULE}.{pool.rpartition('.')[2]}.__call__":
-            return pool_call_hook(pool.rpartition(".")[2], n)
-    for conv, n in _MLX_NN_CONVS.items():
-        if fullname == f"{MLX_MODULE}.{conv.rpartition('.')[2]}.__call__":
-            return conv_call_hook(conv.rpartition(".")[2], n)
-    if fullname == MLX_MODULE + ".Embedding.__call__":
-        return embedding_call_hook
-    for norm in _MLX_NN_NORMS.values():
-        if fullname == f"{MLX_MODULE}.{norm}.__call__":
-            return norm_call_hook(norm)
-    if fullname in _MLX_SAME_SHAPE_CALLS:
-        return mlx_hook(activation_hook)
-    if fullname.startswith(_MLX_ACTIVATIONS) and fullname.endswith(".__call__"):
-        layer = fullname[len(_MLX_ACTIVATIONS):-len(".__call__")]
-        return mlx_hook(activation_hook) if layer in MLX_NN_ACTIVATIONS else None
-    return None
-
-
-_MLX_NN_SEQUENTIAL = "mlx.nn.layers.containers.Sequential"
-_MLX_NN_RECURRENT = {f"mlx.nn.layers.recurrent.{name}": name for name in ("RNN", "GRU", "LSTM")}
-_MLX_NN_ATTENTION = "mlx.nn.layers.transformer.MultiHeadAttention"
-# MultiHeadAttention's optional sizes: a layer that names one is not read.
-_ATTENTION_OPTIONAL = ("query_input_dims", "key_input_dims", "value_input_dims", "value_dims", "value_output_dims")
-
-
-def _float32_parts(tp: Type) -> tuple[list[int | Type], Type] | None:
-    """An MLX array's axes and dtype, where it is float32 and no axis is a run."""
-    parts = _parts_or_unpack(tp)
-    if parts is None or not parts[0] or any(isinstance(d, UnpackType) for d in parts[0]):
-        return None
-    return (list(parts[0]), parts[1]) if _dtype_fullname(parts[1]) == "numpy.float32" else None
-
-
-def recurrent_call_hook(name: str) -> Callable[[MethodContext], Type]:
-    """`rnn(x)` of `(..., length, input_size)` float32: `(..., length, hidden_size)`; LSTM's is a pair of them."""
-
-    def hook(ctx: MethodContext) -> Type:
-        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, 2)
-        given = _named_arg(ctx, "x", 0)
-        if args is None or given is None:
-            return erase_hook(ctx)
-        with mlx_mode():
-            parts = _float32_parts(given[0])
-            if parts is None:
-                return erase_hook(ctx)
-            dims, dtype = parts
-            if not _check_axis_dim(ctx, dims[-1], args[0], layer=name, axis_desc="last dimension", dims=dims):
-                return AnyType(TypeOfAny.from_error)
-            made = _mlx_array(ctx, [*dims[:-1], _axis_of(args[1])], dtype)
-        if made is None:
-            return erase_hook(ctx)
-        if name != "LSTM":
-            return made
-        return TupleType([made, made], fallback=ctx.api.named_generic_type("builtins.tuple", [made]))
-
-    return hook
-
-
-def attention_init_hook(ctx: FunctionContext) -> Type:
-    """`nn.MultiHeadAttention(dims, num_heads)`: `numty.mlx.MultiHeadAttention[dims]`.
-
-    `dims` not a multiple of `num_heads` is reported, as MLX raises.
-    """
-    if any(_named_arg(ctx, label) is not None for label in _ATTENTION_OPTIONAL):
-        return ctx.default_return_type
-    dims_tp, ok = _dim_type_arg(ctx, _named_arg(ctx, "dims", 0), layer="MultiHeadAttention", label="dims", index=0)
-    heads = _named_arg(ctx, "num_heads", 1)
-    dims = _dim_value(dims_tp)
-    count = None if heads is None else _literal_ints(heads[0], 1, None)
-    if isinstance(dims, int) and count is not None and count[0] > 0 and dims % count[0]:
-        ctx.api.fail(
-            f"MultiHeadAttention dims {dims} is not a multiple of num_heads {count[0]}", ctx.context, code=NUMTY_SHAPE
-        )
-        return AnyType(TypeOfAny.from_error)
-    made = _mlx_layer(ctx.api, "MultiHeadAttention", [dims_tp]) if ok else None
-    return ctx.default_return_type if made is None else made
-
-
-def attention_call_hook(ctx: MethodContext) -> Type:
-    """`attention(queries, keys, values)`: each last axis must be `dims`; the answer is shaped as `queries`."""
-    args = _carrier_args(ctx.type, MLX_MODULE + ".MultiHeadAttention", 1)
-    if args is None:
-        return erase_hook(ctx)
-    found = []
-    with mlx_mode():
-        for index, label in enumerate(("queries", "keys", "values")):
-            given = _named_arg(ctx, label, index)
-            parts = None if given is None else _float32_parts(given[0])
-            if parts is None:
-                return erase_hook(ctx)
-            if not _check_axis_dim(
-                ctx, parts[0][-1], args[0], layer="MultiHeadAttention", axis_desc=f"last dimension of {label}",
-                dims=parts[0],
-            ):
-                return AnyType(TypeOfAny.from_error)
-            found.append(parts)
-        made = _mlx_array(ctx, found[0][0], found[0][1])
-    return erase_hook(ctx) if made is None else made
-
-
-def sequential_init_hook(ctx: FunctionContext) -> Type:
-    """`nn.Sequential(l1, l2, ...)`: `numty.mlx.Sequential[L1, L2, ...]`, the layers' own types in order."""
-    layers = [get_proper_type(tp) for group in ctx.arg_types for tp in group]
-    if any(not isinstance(layer, Instance) for layer in layers):
-        return ctx.default_return_type
-    made = _mlx_layer(ctx.api, "Sequential", list(layers))
-    return ctx.default_return_type if made is None else made
-
-
-def sequential_call_hook(ctx: MethodContext) -> Type:
-    """`seq(x)`: each layer's call in turn, the answer of one the argument of the next.
-
-    A layer numty does not read, or an answer it cannot give, leaves the
-    result unknown; a layer that refuses its input is reported.
-    """
-    receiver = get_proper_type(ctx.type)
-    given = _named_arg(ctx, "x", 0)
-    if not isinstance(receiver, Instance) or receiver.type.fullname != MLX_MODULE + ".Sequential" or given is None:
-        return erase_hook(ctx)
-    current = given[0]
-    for layer in receiver.args:
-        proper = get_proper_type(layer)
-        if isinstance(proper, UnpackType):
-            return erase_hook(ctx)
-        hook = layer_call_hook(proper.type.fullname + ".__call__") if isinstance(proper, Instance) else None
-        if hook is None:
-            return erase_hook(ctx)
-        unknown = AnyType(TypeOfAny.special_form)
-        step = ctx._replace(
-            type=proper, arg_types=[[current]], arg_kinds=[[ARG_POS]], arg_names=[[None]], args=[[]],
-            callee_arg_names=["x"], default_return_type=unknown,
-        )
-        current = hook(step)
-        result = get_proper_type(current)
-        if isinstance(result, AnyType):
-            return current if result.type_of_any == TypeOfAny.from_error else erase_hook(ctx)
-    return current
-
-
 # --- Calls NumPy's solvers answer differently or not at all, solved here by MLX's rules. ---
 
 _UNREAD = object()
@@ -1021,17 +508,16 @@ def _axis(axis: Any, rank: int) -> int | None:
     return axis % rank
 
 
-def _dtype_named(ctx: Any, fullname: str) -> Type | None:
-    return _construct_dtype(cast("FunctionContext", ctx), fullname)
-
-
-def _solved(ctx: Any, made: Type | None) -> Type:
-    return erase_hook(ctx) if made is None else made
-
-
 def searchsorted_hook(ctx: FunctionContext) -> Type:
-    """`mx.searchsorted(sorted, values)`: positions shaped as `values`, uint32."""
+    """`mx.searchsorted(sorted, values)`: positions shaped as `values`, uint32; `sorted` must be 1-D."""
     with mlx_mode():
+        sorted_seq = _operand(ctx, 0)
+        if sorted_seq is not None and len(sorted_seq[0]) != 1:
+            ctx.api.fail(
+                f"mx.searchsorted sorted sequence must be 1-D, got shape {_dims_str(sorted_seq[0])}",
+                ctx.context, code=NUMTY_SHAPE,
+            )
+            return AnyType(TypeOfAny.from_error)
         values = _operand(ctx, 1)
         dtype = _dtype_named(ctx, "numpy.uint32")
         if values is None or dtype is None:
@@ -1057,9 +543,7 @@ def flatten_hook(ctx: Any) -> Type:
         if len(merged) == 1:
             size: int | Type = merged[0]
         elif all(isinstance(d, int) for d in merged):
-            size = 1
-            for d in merged:
-                size *= cast(int, d)
+            size = math.prod(cast("list[int]", merged))
         else:
             return erase_hook(ctx)
         return _solved(ctx, _mlx_array(ctx, [*dims[:start], size, *dims[end + 1:]], dtype))
@@ -1074,14 +558,29 @@ def topk_hook(ctx: FunctionContext) -> Type:
         if parts is None or not isinstance(k, int):
             return erase_hook(ctx)
         dims, dtype = parts
+        if k < 0:
+            ctx.api.fail(f"mx.topk k must be non-negative, got {k}", ctx.context, code=NUMTY_SHAPE)
+            return AnyType(TypeOfAny.from_error)
         if given_axis is not None and _is_none_type(given_axis[0]):
+            if all(isinstance(d, int) for d in dims):
+                total = math.prod(cast("list[int]", dims))
+                if k > total:
+                    ctx.api.fail(
+                        f"mx.topk k={k} exceeds array size {total} (shape {_dims_str(dims)})",
+                        ctx.context, code=NUMTY_SHAPE,
+                    )
+                    return AnyType(TypeOfAny.from_error)
             return _solved(ctx, _mlx_array(ctx, [k], dtype))
         axis = _axis(_int_arg(ctx, "axis", 2, -1), len(dims))
         if axis is None:
             return erase_hook(ctx)
         size = _dim_value(_dim_to_type(ctx, dims[axis])) if not isinstance(dims[axis], int) else dims[axis]
-        if isinstance(size, int) and not 0 <= k <= size:
-            return erase_hook(ctx)
+        if isinstance(size, int) and k > size:
+            ctx.api.fail(
+                f"mx.topk k={k} exceeds axis {axis} size {size} (shape {_dims_str(dims)})",
+                ctx.context, code=NUMTY_SHAPE,
+            )
+            return AnyType(TypeOfAny.from_error)
         return _solved(ctx, _mlx_array(ctx, [*dims[:axis], k, *dims[axis + 1:]], dtype))
 
 
@@ -1144,18 +643,32 @@ def _float_parts(ctx: Any) -> tuple[list[int | Type], Type] | None:
 
 
 def linalg_hook(name: str) -> Callable[[FunctionContext], Type]:
-    """`mx.linalg.inv`, `cholesky` (shape kept) and `pinv` (last two axes swapped), of a float array.
+    """`mx.linalg.inv`, `cholesky` (shape kept) and `pinv` (last two axes swapped), of float32/float64.
 
-    `inv` and `cholesky` take square matrices: other last two axes are
-    reported, as MLX raises.
+    MLX restricts these decompositions to float32/float64 and requires square matrices for `inv` and `cholesky`.
     """
 
     def hook(ctx: FunctionContext) -> Type:
         with mlx_mode():
-            parts = _float_parts(ctx)
-            if parts is None or len(parts[0]) < 2:
+            parts = _operand(ctx)
+            if parts is None:
                 return erase_hook(ctx)
             dims, dtype = parts
+            dt_name = _dtype_fullname(dtype)
+            if dt_name is None:
+                return erase_hook(ctx)
+            if dt_name not in ("numpy.float32", "numpy.float64"):
+                ctx.api.fail(
+                    f"mx.linalg.{name} takes float32 or float64, got {dt_name.removeprefix('numpy.')}",
+                    ctx.context, code=NUMTY_SHAPE,
+                )
+                return AnyType(TypeOfAny.from_error)
+            if len(dims) < 2:
+                ctx.api.fail(
+                    f"mx.linalg.{name} takes matrices of at least 2 axes, got shape {_dims_str(dims)}",
+                    ctx.context, code=NUMTY_SHAPE,
+                )
+                return AnyType(TypeOfAny.from_error)
             rows, cols = dims[-2], dims[-1]
             if name == "pinv":
                 return _solved(ctx, _mlx_array(ctx, [*dims[:-2], cols, rows], dtype))
@@ -1180,10 +693,7 @@ def norm_hook(ctx: FunctionContext) -> Type:
 
 
 def fft_hook(name: str) -> Callable[[FunctionContext], Type]:
-    """`mx.fft.fft`/`ifft` (complex64, shape kept), `rfft` (last axis `n // 2 + 1`), `irfft` (`2 * (n - 1)`, float32).
-
-    The length `n` and the axis are read where given as literals.
-    """
+    """`mx.fft.fft`/`ifft` (complex64), `rfft` (axis `n // 2 + 1`), `irfft` (`n` if given else `2 * (axis - 1)`)."""
 
     def hook(ctx: FunctionContext) -> Type:
         with mlx_mode():
@@ -1198,11 +708,33 @@ def fft_hook(name: str) -> Callable[[FunctionContext], Type]:
             n = _int_arg(ctx, "n", 1, None)
             if axis is None or n is _UNREAD:
                 return erase_hook(ctx)
-            size = dims[axis] if n is None else n
-            if name in ("rfft", "irfft"):
-                if not isinstance(size, int):
+            if name == "rfft":
+                base = dims[axis] if n is None else n
+                if not isinstance(base, int):
                     return erase_hook(ctx)
-                size = size // 2 + 1 if name == "rfft" else 2 * (size - 1)
+                if base <= 0:
+                    ctx.api.fail(f"mx.fft.rfft input size must be positive, got {base}", ctx.context, code=NUMTY_SHAPE)
+                    return AnyType(TypeOfAny.from_error)
+                size: int | Type = base // 2 + 1
+            elif name == "irfft":
+                if n is not None:
+                    size = n
+                else:
+                    if not isinstance(dims[axis], int):
+                        return erase_hook(ctx)
+                    size = 2 * (cast(int, dims[axis]) - 1)
+                if isinstance(size, int) and size <= 0:
+                    ctx.api.fail(
+                        f"mx.fft.irfft output size must be positive, got {size}", ctx.context, code=NUMTY_SHAPE
+                    )
+                    return AnyType(TypeOfAny.from_error)
+            else:
+                size = dims[axis] if n is None else n
+                if isinstance(size, int) and size <= 0:
+                    ctx.api.fail(
+                        f"mx.fft.{name} output size must be positive, got {size}", ctx.context, code=NUMTY_SHAPE
+                    )
+                    return AnyType(TypeOfAny.from_error)
             dtype = _dtype_named(ctx, "numpy.float32" if name == "irfft" else "numpy.complex64")
             if dtype is None:
                 return erase_hook(ctx)
@@ -1222,7 +754,7 @@ _MLX_OWN_FUNCTIONS: dict[str, Callable[[FunctionContext], Type]] = {
 
 
 class MlxRouter:
-    """Which solver answers each MLX name.
+    """Which solver answers each `mlx.core` name.
 
     _hooks owns dispatch, and its lookups come in here as arguments:
     this layer is below it. The arguments are JaxRouter's.
@@ -1281,40 +813,15 @@ class MlxRouter:
         return _product_guard(_PRODUCTS[short], solved) if short in _PRODUCTS else solved
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
-        """The hook of an MLX function: a solver's, else the stubs' type made to fit a head."""
-        if fullname == _MLX_NN_LINEAR:
-            return linear_init_hook
-        if fullname == _MLX_NN_SEQUENTIAL:
-            return sequential_init_hook
-        if fullname in _MLX_NN_RECURRENT:
-            return _sizes_init(_MLX_NN_RECURRENT[fullname], ("input_size", "hidden_size"))
-        if fullname == _MLX_NN_ATTENTION:
-            return attention_init_hook
-        if fullname in _MLX_NN_POOLS:
-            return _pool_init(fullname.rpartition(".")[2], _MLX_NN_POOLS[fullname])
-        if fullname in _MLX_NN_CONVS:
-            return _conv_init(fullname.rpartition(".")[2], _MLX_NN_CONVS[fullname])
-        if fullname == _MLX_NN_EMBEDDING:
-            return _sizes_init("Embedding", ("num_embeddings", "dims"))
-        if fullname in _MLX_NN_NORMS:
-            return _sizes_init(_MLX_NN_NORMS[fullname], _NORM_SIZES[_MLX_NN_NORMS[fullname]])
-        if fullname.startswith(_MLX_ACTIVATIONS) and fullname[len(_MLX_ACTIVATIONS):] in MLX_NN_FUNCTIONS:
-            return mlx_hook(activation_hook)
+        """The hook of an `mlx.core` function: a solver's, else the stubs' type made to fit a head."""
         if fullname in _MLX_OWN_FUNCTIONS:
             return _MLX_OWN_FUNCTIONS[fullname]
         if fullname == MLX_CORE + "split":
-            return split_hook(self._solver(fullname))
+            return split_hook(self._numpy("split"))
         return self._solver(fullname) or widen_hook
 
     def method(self, fullname: str) -> Callable[..., Type] | None:
-        """The hook of a method of an MLX array, or of a layer's call."""
-        layer = layer_call_hook(fullname)
-        if layer is not None:
-            return layer
-        if fullname.startswith(_MLX_ACTIVATIONS) and fullname.endswith(".__call__"):
-            return None
-        if fullname.startswith(MLX_MODULE + ".") and not fullname.startswith(MLX_CARRIER_METHOD):
-            return None
+        """The hook of a method of an MLX array."""
         for prefix in (MLX_CARRIER_METHOD, MLX_METHOD):
             if fullname.startswith(prefix):
                 short = fullname[len(prefix):]
@@ -1332,10 +839,7 @@ class MlxRouter:
         return erase_hook
 
     def attribute(self, fullname: str) -> Callable[..., Type] | None:
-        """The hook of an attribute `mlx.core.array` or a layer declares."""
-        declaring, _, param = fullname.rpartition(".")
-        if declaring in _MLX_PARAMS and param in _MLX_PARAMS[declaring][2]:
-            return layer_param_hook(declaring, param)
+        """The hook of an attribute `mlx.core.array` declares."""
         if not fullname.startswith(MLX_METHOD):
             return widen_hook
         twin = MLX_ATTRIBUTES.get(fullname[len(MLX_METHOD):])

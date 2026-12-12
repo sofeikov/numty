@@ -184,7 +184,11 @@ def detect_function_library(
     if is_nn_module_method:
         # A module class subclasses `mlx.nn.Module` where the file imports MLX and not PyTorch.
         mlx = aliases.mx is not None or aliases.mlx_nn is not None
-        return "mlx" if mlx and aliases.torch is None and aliases.torch_f is None else "torch"
+        has_torch = aliases.torch is not None or aliases.torch_f is not None
+        if mlx and not has_torch:
+            return "mlx"
+        if not mlx:
+            return "torch"
     for dec in fn.decorator_list:
         if aliases.jax is not None and is_dotted_attr(dec, aliases.jax, "jit"):
             return "jax"
@@ -205,7 +209,7 @@ def detect_function_library(
                 votes.add("jax")
             elif attr_of_dotted(node, aliases.torch) is not None or attr_of_dotted(node, aliases.torch_f) is not None:
                 votes.add("torch")
-            elif attr_of_dotted(node, aliases.mx) is not None:
+            elif attr_of_dotted(node, aliases.mx) is not None or attr_of_dotted(node, aliases.mlx_nn) is not None:
                 votes.add("mlx")
             elif attr_of_dotted(node, aliases.np) is not None:
                 votes.add("numpy")
@@ -218,6 +222,12 @@ def detect_function_library(
 
     if len(votes) == 1:
         return next(iter(votes))
+    if is_nn_module_method:
+        if "mlx" in votes and "torch" not in votes:
+            return "mlx"
+        if fn.name == "__call__" and "torch" not in votes:
+            return "mlx"
+        return "torch"
     if "torch" in votes and "numpy" not in votes:
         return "torch"
     if "jax" in votes and "numpy" not in votes:
