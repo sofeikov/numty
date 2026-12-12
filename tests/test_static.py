@@ -12691,3 +12691,43 @@ def test_model_demo_numpy() -> None:
     )
     assert result.stdout.count(": error:") == 1, result.stdout
 
+
+
+def test_issue580_correct_code_is_clean() -> None:
+    # Issue 580: a size that cancels back to a bare name (`len(x) + 1`
+    # less one, `np.zeros(k + 1)[1:]`) is the function's own name even
+    # when another function names the same TypeVar; a forwarded tuple
+    # with a union item takes its free name; an array of no rank with a
+    # ranked one keeps the promoted dtype (the stubs' answer differed per
+    # overload trial and mypy erased it to `ndarray[Any, Any]`); an
+    # overload implementation may return a formula; `len(z) == 1` and a
+    # local bound to `N` in both arms fix `N` at 1; `b: Box[K] = Box()`
+    # takes `K` from the declared type.
+    result = run_mypy(FIXTURES / "issue580_ok.py")
+    assert result.returncode == 0, result.stdout
+    c128 = f'"{_ND}[tuple[Any, ...], numpy.dtype[numpy.complex128]]"'
+    assert reveals_by_line(result) == {44: c128, 45: c128}, result.stdout
+
+
+def test_issue580_mistakes_are_still_reported() -> None:
+    # Issue 580: each fix leaves the mistake next to it reported: a size
+    # that does not cancel, a forwarded signature name where a free one is
+    # declared, a complex value returned as float64 (claimed float64,
+    # and so silent, before), a body that returns the wrong formula, a
+    # local bound to two sizes or rebound by `+=`, the length of another
+    # array, the `!=` branch, a class of another name.
+    result = run_mypy(FIXTURES / "bad_issue580.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [21, 25, 33, 37, 47, 56, 64, 70, 76, 87], result.stdout
+    codes = {87: "[assignment]", **dict.fromkeys((56, 64, 70, 76), "[numty-names]")}
+    for line, messages in errors.items():
+        code = codes.get(line, "[return-value]")
+        assert all(code in message for message in messages), result.stdout
+    # An implementation returning another formula than an item's is
+    # mypy's own overload error, on the default misc code (so this
+    # fixture is not one of the `bad_*` ones).
+    assert_single_error(
+        run_mypy(FIXTURES / "issue580_overload_formula_mismatch.py"),
+        "cannot produce return type of signature 2",
+        line=14,
+    )

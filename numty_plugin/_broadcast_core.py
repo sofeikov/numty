@@ -737,6 +737,19 @@ def _broadcast_types(
     # (issue 411): the rule takes them all.
     a = _broadcast_operand(left)
     b = _broadcast_operand(right)
+    if (a is None) != (b is None):
+        # An array of no known rank (`ndarray[tuple[Any, ...], ...]`,
+        # `ndarray[Any, Any]`) with an array of a known one: no rank, and
+        # the dtype the operands promote to, the same in every overload
+        # trial. The stubs' answer differs from one trial to the next,
+        # and mypy then erases it to `ndarray[Any, Any]`, which a later
+        # operation reads as the other operand's dtype (issue 580).
+        dtype_a = _no_rank_dtype(left) if a is None else a[1]
+        dtype_b = _no_rank_dtype(right) if b is None else b[1]
+        if dtype_a is not None and dtype_b is not None and not _no_loop(op, dtype_a, dtype_b):
+            dtype = _broadcast_dtype(ctx, op, left, right, dtype_a, dtype_b)
+            if dtype is not None:
+                return _any_rank_type(ctx, dtype)
     if a is None or b is None:
         if a is not None:
             return _solve_broadcast_scalar(ctx, a[0], a[1], right)
@@ -763,6 +776,32 @@ def _broadcast_types(
         # `*Ts` met at other axes: no rank, the dtype kept (issue 411).
         return _any_rank_type(ctx, dtype)
     return _ndarray_type(ctx, dims, dtype)
+
+
+def _no_loop(op: str | None, dta: Type, dtb: Type) -> bool:
+    """Whether numpy's table has no loop of the ufunc `op` for two arrays of these dtypes."""
+    na, nb = _dtype_fullname(dta), _dtype_fullname(dtb)
+    if op is None or na is None or nb is None:
+        return False
+    return _ufunc_dtype(op, [("strong", na), ("strong", nb)]) == _NO_LOOP
+
+
+def _no_rank_dtype(tp: Type) -> Type | None:
+    """The dtype of an array whose shape gives no rank (`tuple[Any, ...]`, `Any`), else None."""
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
+        return None
+    shape = get_proper_type(proper.args[0])
+    if isinstance(shape, AnyType):
+        return proper.args[1]
+    if (
+        isinstance(shape, Instance)
+        and shape.type.fullname == "builtins.tuple"
+        and len(shape.args) == 1
+        and isinstance(get_proper_type(shape.args[0]), AnyType)
+    ):
+        return proper.args[1]
+    return None
 
 
 def _broadcast_operand(tp: Type) -> tuple[list[int | Type], Type] | None:
