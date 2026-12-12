@@ -23,10 +23,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom
+from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom, TypeInfo
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
-    AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, get_proper_type,
+    AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, UnpackType,
+    get_proper_type,
 )
 
 from shaperules import Refused
@@ -34,8 +35,10 @@ from shaperules import Refused
 from ._broadcast import _ufunc_types
 from ._errors import NUMTY_SHAPE
 from ._jax import (
-    JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, Flavor, activation_hook, flavored_hook, random_hook, unknown_array, widened,
+    JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, Flavor, _carrier, activation_hook, flavored_hook, random_hook, unknown_array,
+    widened,
 )
+from ._torch_layers import _axis_of, _carrier_args, _check_axis_dim, _dim_to_type, _dim_type_arg, _named_arg
 from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, mlx_mode
 from ._reshape import _construct_dtype, _dtype_fullname
 from ._types import _parts_or_unpack
@@ -294,6 +297,54 @@ def _product_guard(op: str, hook: Callable[..., Type]) -> Callable[..., Type]:
     return solved
 
 
+# ---------------------------------------------------------------------------
+# mlx.nn layers: a skeleton, `nn.Linear` only.
+# ---------------------------------------------------------------------------
+
+MLX_LINEAR_FULLNAME = MLX_MODULE + ".Linear"
+_MLX_NN_LINEAR = "mlx.nn.layers.linear.Linear"
+
+
+def _mlx_layer(api: Any, name: str, args: list[Type]) -> Instance | None:
+    """`numty.mlx.<name>[*args]`, or None when `numty.mlx` is not in the build."""
+    modules = getattr(api, "modules", None)
+    module = modules.get(MLX_MODULE) if modules is not None else None
+    sym = module.names.get(name) if module is not None else None
+    info = sym.node if sym is not None else None
+    return Instance(info, args) if isinstance(info, TypeInfo) else None
+
+
+def linear_init_hook(ctx: FunctionContext) -> Type:
+    """`nn.Linear(input_dims, output_dims)`: `numty.mlx.Linear[input_dims, output_dims]`."""
+    in_tp, ok_in = _dim_type_arg(ctx, _named_arg(ctx, "input_dims", 0), layer="Linear", label="input_dims", index=0)
+    out_tp, ok_out = _dim_type_arg(
+        ctx, _named_arg(ctx, "output_dims", 1), layer="Linear", label="output_dims", index=1
+    )
+    made = _mlx_layer(ctx.api, "Linear", [in_tp, out_tp]) if ok_in and ok_out else None
+    return ctx.default_return_type if made is None else made
+
+
+def linear_call_hook(ctx: MethodContext) -> Type:
+    """`layer(x)`: the last axis of `x` must be the layer's input size, and becomes its output size."""
+    args = _carrier_args(ctx.type, MLX_LINEAR_FULLNAME, 2)
+    given = _named_arg(ctx, "x", 0)
+    if args is None or given is None:
+        return erase_hook(ctx)
+    in_tp, out_tp = args
+    with mlx_mode():
+        parts = _parts_or_unpack(given[0])
+        if parts is None or not parts[0] or isinstance(parts[0][-1], UnpackType):
+            return erase_hook(ctx)
+        dims, dtype = parts
+        if not _check_axis_dim(ctx, dims[-1], in_tp, layer="Linear", axis_desc="last dimension", dims=dims):
+            return AnyType(TypeOfAny.from_error)
+        items = [_dim_to_type(ctx, dim) for dim in [*dims[:-1], _axis_of(out_tp)]]
+        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+        shape = TupleType(items, fallback=fallback)
+        made = _carrier(ctx.api, shape, dtype, MLX)
+    return erase_hook(ctx) if made is None else made
+
+
 class MlxRouter:
     """Which solver answers each MLX name.
 
@@ -349,10 +400,16 @@ class MlxRouter:
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
         """The hook of an MLX function: a solver's, else the stubs' type made to fit a head."""
+        if fullname == _MLX_NN_LINEAR:
+            return linear_init_hook
         return self._solver(fullname) or widen_hook
 
     def method(self, fullname: str) -> Callable[..., Type] | None:
-        """The hook of a method of an MLX array."""
+        """The hook of a method of an MLX array, or of a layer's call."""
+        if fullname == MLX_LINEAR_FULLNAME + ".__call__":
+            return linear_call_hook
+        if fullname.startswith(MLX_MODULE + ".") and not fullname.startswith(MLX_CARRIER_METHOD):
+            return None
         for prefix in (MLX_CARRIER_METHOD, MLX_METHOD):
             if fullname.startswith(prefix):
                 short = fullname[len(prefix):]

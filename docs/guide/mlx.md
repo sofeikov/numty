@@ -63,7 +63,7 @@ The `mlx.core` functions and array methods with a NumPy counterpart: the constru
 
 ## What stays unknown
 
-- `mlx.nn` layers' sizes: `nn.Linear(784, 128)(x)` is an array of which nothing is known.
+- `mlx.nn` layers other than `nn.Linear`, whose sizes are carried (`numty.mlx.Linear[784, 128]`): a call checks the last axis of its input and gives the output size.
 - `mx.linalg`, `mx.fft`, `mx.fast`, the quantized products, `mx.vmap` and `mx.grad`.
 - `x.flatten(start_axis, end_axis)`, `mx.arange(stop, step)`, `mx.split`, `mx.topk`, `mx.searchsorted`.
 - `argmax` and `argmin` of an empty array, which MLX refuses, are not reported.

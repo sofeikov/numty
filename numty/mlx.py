@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, TypeVarTuple, Unpack
 
 import mlx.core as mx
+import mlx.nn
 import numpy as np
 
 # The ready-made dim names and reveal_guard are numty's own: `F32[batch, features]`.
@@ -36,6 +37,8 @@ from numty import (  # noqa: F401
 
 _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
 _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
+_InT = TypeVar("_InT", bound=int, default=Any)
+_OutT = TypeVar("_OutT", bound=int, default=Any)
 
 if TYPE_CHECKING:
 
@@ -45,6 +48,14 @@ if TYPE_CHECKING:
         `Array[tuple[Literal[2], Literal[3]], np.dtype[np.float32]]` is a
         2 by 3 float32 array. The plugin gives this type to the results
         of `mlx.core` calls; write a head (`F32[2, 3]`) in annotations.
+        """
+
+    class Linear(mlx.nn.Linear, Generic[_InT, _OutT]):
+        """An `mlx.nn.Linear` whose type holds its input and output sizes.
+
+        `Linear[Literal[784], Literal[128]]` is an `nn.Linear(784, 128)`
+        layer. The plugin gives this type to `nn.Linear(...)` calls, so
+        `layer(x)` is checked against the last axis of `x`.
         """
 
 else:
@@ -63,6 +74,24 @@ else:
 
     class Array(metaclass=_ArrayMeta):
         """An `mlx.core.array` whose type holds its shape and dtype (see the stub above)."""
+
+        def __class_getitem__(cls, params: Any) -> Any:
+            return cls
+
+    class _LinearMeta(type):
+        """Runtime `Linear`: every `mlx.nn.Linear` is one, whatever its sizes."""
+
+        def __instancecheck__(cls, obj: object) -> bool:
+            return isinstance(obj, mlx.nn.Linear)
+
+        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+            raise TypeError(
+                "numty.mlx.Linear is a type for annotations, not a constructor; "
+                "build the layer with mlx.nn.Linear(...)"
+            )
+
+    class Linear(metaclass=_LinearMeta):
+        """An `mlx.nn.Linear` whose type holds its sizes (see the stub above)."""
 
         def __class_getitem__(cls, params: Any) -> Any:
             return cls
@@ -210,7 +239,7 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Array", "Bool", "C64", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer",
+    "Arr", "Array", "Bool", "Linear", "C64", "F16", "F32", "F64", "Floating", "I8", "I16", "I32", "I64", "Integer",
     "U8", "U16", "U32", "U64",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
     "width",

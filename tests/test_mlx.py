@@ -189,3 +189,13 @@ def test_runtime_heads() -> None:
         cast(Any, Array)()
     with pytest.raises(TypeError):
         F32()
+
+
+def test_linear_layer(tmp_path: Path) -> None:
+    """`nn.Linear(784, 128)` carries its sizes: a call checks the last axis and gives the output size."""
+    result = _mypy(tmp_path / "cache", FIXTURES / "doc_layers.py")
+    errors = _by_line(result.stdout, ": error: ")
+    assert errors == {
+        17: "Linear expects last dimension 784, got 100 (shape (32, 100))  [numty-shape]",
+        19: "Linear expects last dimension 64, got 128 (shape (8, 128))  [numty-shape]",
+    }, result.stdout

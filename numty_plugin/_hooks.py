@@ -1005,7 +1005,7 @@ class NumtyPlugin(Plugin):
             return self._jax.method(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.method(fullname)
-        if fullname.startswith(("mlx.", MLX_CARRIER_METHOD)):
+        if fullname.startswith(("mlx.", "numty.mlx.")):
             return self._mlx.method(fullname)
         if LIB.torch_files and fullname.endswith(".__call__"):
             called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module
