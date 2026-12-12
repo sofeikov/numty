@@ -34,6 +34,7 @@ from shaperules import Refused
 
 from ._broadcast import _ufunc_types
 from ._errors import NUMTY_SHAPE
+from ._spatial import spatial_out_dim
 from ._jax import (
     JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, Flavor, _carrier, activation_hook, flavored_hook, random_hook, unknown_array,
     widened,
@@ -41,7 +42,7 @@ from ._jax import (
 from ._torch_layers import _axis_of, _carrier_args, _check_axis_dim, _dim_to_type, _dim_type_arg, _named_arg
 from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, mlx_mode
 from ._reshape import _construct_dtype, _dtype_fullname
-from ._types import _parts_or_unpack
+from ._types import _dims_str, _parts_or_unpack
 
 MLX_MODULE = "numty.mlx"
 MLX = Flavor(MLX_MODULE, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, mlx_mode)
@@ -433,6 +434,98 @@ def norm_call_hook(name: str) -> Callable[[MethodContext], Type]:
     return hook
 
 
+_MLX_NN_CONVS = {"mlx.nn.layers.convolution.Conv1d": 1, "mlx.nn.layers.convolution.Conv2d": 2}
+_CONV_OPTIONS = (("kernel_size", 2, None), ("stride", 3, 1), ("padding", 4, 0), ("dilation", 5, 1))
+
+
+def _literal_ints(tp: Type | None, n: int, default: int | None) -> list[int] | None:
+    """An int or a tuple of `n` ints written as literals, as `n` ints; the default where not given."""
+    if tp is None:
+        return None if default is None else [default] * n
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance) and proper.last_known_value is not None:
+        proper = proper.last_known_value
+    if isinstance(proper, LiteralType) and isinstance(proper.value, int) and not isinstance(proper.value, bool):
+        return [proper.value] * n
+    if isinstance(proper, TupleType) and len(proper.items) == n:
+        found = [_literal_ints(item, 1, None) for item in proper.items]
+        return None if any(f is None for f in found) else [f[0] for f in found if f is not None]
+    return None
+
+
+def _conv_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
+    """`nn.Conv2d(in, out, kernel_size, stride, padding, dilation)`: `numty.mlx.Conv2d[in, out, spec]`.
+
+    The spec is a tuple of literal ints: the kernel, the stride, the padding
+    and the dilation of each axis. A size or option not written as a
+    literal leaves the layer unread.
+    """
+
+    def hook(ctx: FunctionContext) -> Type:
+        in_tp, ok_in = _dim_type_arg(ctx, _named_arg(ctx, "in_channels", 0), layer=name, label="in_channels", index=0)
+        out_tp, ok_out = _dim_type_arg(
+            ctx, _named_arg(ctx, "out_channels", 1), layer=name, label="out_channels", index=1
+        )
+        spec: list[int] = []
+        for label, position, default in _CONV_OPTIONS:
+            given = _named_arg(ctx, label, position)
+            values = _literal_ints(None if given is None else given[0], n, default)
+            if values is None:
+                return ctx.default_return_type
+            spec += values
+        if not ok_in or not ok_out:
+            return ctx.default_return_type
+        int_type = ctx.api.named_generic_type("builtins.int", [])
+        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+        spec_tp = TupleType([LiteralType(v, fallback=int_type) for v in spec], fallback=fallback)
+        made = _mlx_layer(ctx.api, name, [in_tp, out_tp, spec_tp])
+        return ctx.default_return_type if made is None else made
+
+    return hook
+
+
+def conv_call_hook(name: str, n: int) -> Callable[[MethodContext], Type]:
+    """`conv(x)` of `(batch, *spatial, in_channels)` float32: `(batch, *spatial', out_channels)`."""
+
+    def hook(ctx: MethodContext) -> Type:
+        args = _carrier_args(ctx.type, MLX_MODULE + "." + name, 3)
+        given = _named_arg(ctx, "x", 0)
+        spec_tp = None if args is None else get_proper_type(args[2])
+        if args is None or given is None or not isinstance(spec_tp, TupleType):
+            return erase_hook(ctx)
+        spec = _literal_ints(spec_tp, 4 * n, None)
+        with mlx_mode():
+            parts = _parts_or_unpack(given[0])
+            if spec is None or parts is None or any(isinstance(d, UnpackType) for d in parts[0]):
+                return erase_hook(ctx)
+            dims, dtype = parts
+            if len(dims) != n + 2:
+                ctx.api.fail(
+                    f"{name} takes an array of {n + 2} axes, (batch, {'spatial, ' * n}channels); "
+                    f"got shape {_dims_str(dims)}",
+                    ctx.context, code=NUMTY_SHAPE,
+                )
+                return AnyType(TypeOfAny.from_error)
+            if not _check_axis_dim(ctx, dims[-1], args[0], layer=name, axis_desc="last dimension", dims=dims):
+                return AnyType(TypeOfAny.from_error)
+            if _dtype_fullname(dtype) != "numpy.float32":
+                return erase_hook(ctx)
+            spatial: list[int | Type] = []
+            for i in range(n):
+                kernel, stride, padding, dilation = (spec[k * n + i] for k in range(4))
+                size, error = spatial_out_dim(ctx, dims[1 + i], kernel, stride, padding, dilation, axis_index=i)
+                if error is not None:
+                    ctx.api.fail(f"{name}: {error} (shape {_dims_str(dims)})", ctx.context, code=NUMTY_SHAPE)
+                    return AnyType(TypeOfAny.from_error)
+                if size is None:
+                    return erase_hook(ctx)
+                spatial.append(size)
+            made = _mlx_array(ctx, [dims[0], *spatial, _axis_of(args[1])], dtype)
+        return erase_hook(ctx) if made is None else made
+
+    return hook
+
+
 def linear_param_hook(name: str) -> Callable[[AttributeContext], Type]:
     """`layer.weight` is `(output_dims, input_dims)` float32, `layer.bias` `(output_dims,)`."""
 
@@ -508,6 +601,8 @@ class MlxRouter:
         """The hook of an MLX function: a solver's, else the stubs' type made to fit a head."""
         if fullname == _MLX_NN_LINEAR:
             return linear_init_hook
+        if fullname in _MLX_NN_CONVS:
+            return _conv_init(fullname.rpartition(".")[2], _MLX_NN_CONVS[fullname])
         if fullname == _MLX_NN_EMBEDDING:
             return _sizes_init("Embedding", ("num_embeddings", "dims"))
         if fullname in _MLX_NN_NORMS:
@@ -520,6 +615,9 @@ class MlxRouter:
         """The hook of a method of an MLX array, or of a layer's call."""
         if fullname == MLX_LINEAR_FULLNAME + ".__call__":
             return linear_call_hook
+        for conv, n in _MLX_NN_CONVS.items():
+            if fullname == f"{MLX_MODULE}.{conv.rpartition('.')[2]}.__call__":
+                return conv_call_hook(conv.rpartition(".")[2], n)
         if fullname == MLX_MODULE + ".Embedding.__call__":
             return embedding_call_hook
         for norm in _MLX_NN_NORMS.values():

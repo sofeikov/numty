@@ -54,6 +54,10 @@ rms = nn.RMSNorm(3)
 gn = nn.GroupNorm(3, 3)
 bn = nn.BatchNorm(3)
 drop = nn.Dropout(0.5)
+conv = nn.Conv2d(3, 16, 3, padding=1)
+conv1 = nn.Conv1d(3, 8, 5, stride=2)
+img = mx.zeros((2, 28, 28, 3))
+seq3 = mx.zeros((2, 50, 3))
 """
 
 EXPRESSIONS = [
@@ -90,10 +94,12 @@ EXPRESSIONS = [
     "nn.relu(a)", "nn.gelu(c)", "nn.softmax(a)", "nn.silu(h)", "nn.ReLU()(a)", "nn.GELU()(c)", "nn.Softmax()(a)",
     "lin(a)", "lin(c)", "lin(v)", "lin.weight", "lin.bias",
     "emb(i)", "emb(k)", "emb(mx.zeros((2, 4), dtype=mx.int32))", "ln(a)", "ln(c)", "rms(a)", "rms(c)",
+    "conv(img)", "conv1(seq3)", "nn.Conv2d(3, 4, (3, 5), stride=(1, 2))(img)", "nn.Conv2d(3, 4, 3, dilation=2)(img)",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
-"a + mx.ones((5,))", "c @ a", "lin(b)", "ln(b)", "bn(b)", "gn(mx.zeros((2, 4, 5)))",
+"a + mx.ones((5,))", "c @ a", "lin(b)", "ln(b)",
+    "conv(mx.zeros((2, 28, 28, 4)))", "conv(c)", "bn(b)", "gn(mx.zeros((2, 4, 5)))",
 ]
 
 _NBIT = r"numpy\._typing\._nbit_base\._(\d+)Bit"

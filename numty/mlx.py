@@ -39,6 +39,7 @@ _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...
 _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
 _InT = TypeVar("_InT", bound=int, default=Any)
 _OutT = TypeVar("_OutT", bound=int, default=Any)
+_SpecT = TypeVar("_SpecT", default=Any)
 
 if TYPE_CHECKING:
 
@@ -72,6 +73,12 @@ if TYPE_CHECKING:
 
     class BatchNorm(mlx.nn.BatchNorm, Generic[_OutT]):
         """An `mlx.nn.BatchNorm` whose type holds `num_features`, the size of the last axis."""
+
+    class Conv1d(mlx.nn.Conv1d, Generic[_InT, _OutT, _SpecT]):
+        """An `mlx.nn.Conv1d` whose type holds its channels and `(kernel, stride, padding, dilation)`."""
+
+    class Conv2d(mlx.nn.Conv2d, Generic[_InT, _OutT, _SpecT]):
+        """An `mlx.nn.Conv2d` whose type holds its channels and its kernel, stride, padding and dilation per axis."""
 
 else:
 
@@ -119,6 +126,8 @@ else:
     RMSNorm = _layer_carrier("RMSNorm", mlx.nn.RMSNorm)
     GroupNorm = _layer_carrier("GroupNorm", mlx.nn.GroupNorm)
     BatchNorm = _layer_carrier("BatchNorm", mlx.nn.BatchNorm)
+    Conv1d = _layer_carrier("Conv1d", mlx.nn.Conv1d)
+    Conv2d = _layer_carrier("Conv2d", mlx.nn.Conv2d)
 
 
 TsFam = TypeVarTuple("TsFam")
@@ -263,8 +272,7 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Array", "BatchNorm", "Bool", "C64", "Embedding", "F16", "F32", "F64", "Floating", "GroupNorm", "I8",
-    "I16", "I32", "I64", "Integer", "LayerNorm", "Linear", "RMSNorm", "U8", "U16", "U32", "U64",
-    "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq",
-    "width",
+    "Arr", "Array", "BatchNorm", "Bool", "C64", "Conv1d", "Conv2d", "Embedding", "F16", "F32", "F64", "Floating",
+    "GroupNorm", "I16", "I32", "I64", "I8", "Integer", "LayerNorm", "Linear", "RMSNorm", "U16", "U32", "U64", "U8",
+    "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq", "width",
 ]
