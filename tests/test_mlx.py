@@ -109,12 +109,18 @@ EXPRESSIONS = [
     "emb.weight", "ln.weight", "ln.bias", "rms.weight", "gn.weight", "bn.bias", "bn.running_var",
     "nn.RNN(3, 6).Wxh", "nn.RNN(3, 6).Whh", "nn.RNN(3, 6).bias", "nn.GRU(3, 6).Wx", "nn.GRU(3, 6).b",
     "nn.GRU(3, 6).bhn", "nn.LSTM(3, 6).Wh", "nn.LSTM(3, 6).bias",
+    "mx.searchsorted(i, k)", "mx.searchsorted(v, a)", "c.flatten(0, 1)", "c.flatten(1)", "mx.flatten(c, 1)",
+    "mx.flatten(c, -2, -1)", "mx.arange(10, step=3)", "mx.arange(9, step=3)", "mx.split(c, [2], axis=1)[0]",
+    "mx.split(a, [1, 2, 3])[1]", "mx.topk(a, 2)", "mx.topk(c, 1, axis=1)", "mx.topk(a, 3, axis=None)",
+    "mx.linalg.norm(a)", "mx.linalg.norm(c)", "mx.linalg.inv(mx.eye(3))", "mx.linalg.pinv(a)", "mx.linalg.pinv(c)",
+    "mx.linalg.cholesky(mx.eye(4))", "mx.fft.fft(a)", "mx.fft.ifft(c, axis=1)", "mx.fft.rfft(a)",
+    "mx.fft.rfft(c, n=8)", "mx.fft.irfft(mx.fft.rfft(a))", "mx.fft.fft(a, n=6, axis=0)",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
 "a + mx.ones((5,))", "c @ a", "lin(b)", "ln(b)",
     "conv(mx.zeros((2, 28, 28, 4)))", "conv(c)", "nn.Sequential(nn.Linear(3, 6), nn.Linear(5, 2))(a)",
-    "bn(b)", "nn.RNN(4, 6)(c)",
+    "bn(b)", "mx.linalg.inv(a)", "mx.linalg.cholesky(c)", "nn.RNN(4, 6)(c)",
     "nn.MultiHeadAttention(4, 2)(c, c, c)", "nn.MultiHeadAttention(6, 4)", "gn(mx.zeros((2, 4, 5)))",
 ]
 

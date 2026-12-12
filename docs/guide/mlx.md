@@ -78,7 +78,7 @@ def forward(x: F32["n m"], w: F32["m k"], b: F32[k]) -> F32["n k"]:
 ## What stays unknown
 
 - `mlx.nn` layers other than those the [layers guide](layers.md#mlx-mlxnnmodule-channels-last) lists: `nn.Transformer` and its encoder and decoder layers, `nn.Upsample`, `nn.QuantizedLinear`, `nn.ConvTranspose*`, and a `Sequential` holding one of them. A conv or pool whose kernel, stride or padding is not a literal is not read.
-- `mx.linalg`, `mx.fft`, `mx.fast`, the quantized products, `mx.vmap` and `mx.grad`.
-- `x.flatten(start_axis, end_axis)`, `mx.arange(stop, step)`, `mx.split`, `mx.topk`, `mx.searchsorted`.
+- `mx.linalg` other than `inv`, `cholesky`, `pinv` and `norm(a)` with no `ord` or `axis`; `mx.fft` other than `fft`, `ifft`, `rfft` and `irfft`; `mx.fast`, the quantized products, `mx.vmap` and `mx.grad`.
+- `mx.split(a, [i, j])` whose pieces differ in shape, and `mx.flatten` across a symbolic axis.
 - `argmax` and `argmin` of an empty array, which MLX refuses, are not reported.
 - Devices and streams: the rules answer for the CPU, so a `float64` array, which MLX refuses on the GPU, is not reported.

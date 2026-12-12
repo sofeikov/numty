@@ -23,7 +23,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
-from mypy.nodes import ARG_POS, Import, ImportAll, ImportBase, ImportFrom, TypeInfo
+from mypy.nodes import (
+    ARG_POS,
+    Import,
+    ImportAll,
+    ImportBase,
+    ImportFrom,
+    IntExpr,
+    ListExpr,
+    TupleExpr,
+    TypeInfo,
+    UnaryExpr,
+)
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
     AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, UnpackType,
@@ -220,12 +231,12 @@ def _method_ufunc_hook(ufunc: str) -> Callable[..., Type]:
 
 
 def _flatten_hook(numpy: Callable[..., Type] | None) -> Callable[..., Type]:
-    """`x.flatten()`: NumPy's; with `start_axis` or `end_axis`, not solved."""
+    """`x.flatten()`: NumPy's; with `start_axis` or `end_axis`, MLX's own (`flatten_hook`)."""
     solved = mlx_hook(numpy, bail=erase_hook)
 
     def hook(ctx: MethodContext) -> Type:
         if any(types for types in ctx.arg_types):
-            return erase_hook(ctx)
+            return flatten_hook(ctx)
         return solved(ctx)
 
     return hook
@@ -235,14 +246,21 @@ def _arange_hook(numpy: Callable[..., Type]) -> Callable[..., Type]:
     """`mx.arange(stop)`: MLX's overload of one bound names it `stop`, where NumPy's leaves it unnamed.
 
     NumPy's solver reads a named `stop` as the second bound, so the lone
-    bound is passed to it unnamed. `mx.arange(stop, step)` is not solved.
+    bound is passed to it unnamed. `mx.arange(stop, step=k)` of ints is
+    `ceil(stop / k)` int32s.
     """
 
     def solved(ctx: FunctionContext) -> Type:
         names = list(ctx.callee_arg_names)
         if names and names[0] == "stop":
             if "step" in names and ctx.arg_types[names.index("step")]:
-                return ctx.default_return_type
+                stop, step = _int_arg(ctx, "stop", 0, _UNREAD), _int_arg(ctx, "step", names.index("step"), _UNREAD)
+                dtype = None if _names_dtype(ctx) else _dtype_named(ctx, "numpy.int32")
+                if not isinstance(stop, int) or not isinstance(step, int) or step == 0 or dtype is None:
+                    return ctx.default_return_type
+                with mlx_mode():
+                    made = _mlx_array(ctx, [len(range(0, stop, step))], dtype)
+                return ctx.default_return_type if made is None else made
             ctx = ctx._replace(callee_arg_names=[None, *names[1:]])
         result = numpy(ctx)
         proper = get_proper_type(result)
@@ -841,6 +859,241 @@ def sequential_call_hook(ctx: MethodContext) -> Type:
     return current
 
 
+# --- Calls NumPy's solvers answer differently or not at all, solved here by MLX's rules. ---
+
+_UNREAD = object()
+
+
+def _int_arg(ctx: Any, label: str, index: int, default: Any) -> Any:
+    """A literal int argument; `default` when not given, `_UNREAD` when not a literal."""
+    given = _named_arg(ctx, label, index)
+    if given is None or _is_none_type(given[0]):
+        return default
+    found = _literal_ints(given[0], 1, None)
+    return _UNREAD if found is None else found[0]
+
+
+def _operand(ctx: Any, index: int = 0) -> tuple[list[int | Type], Type] | None:
+    """The axes and dtype of the array a call reads: a method's receiver, else its argument at `index`."""
+    if isinstance(ctx, MethodContext):
+        tp: Type | None = ctx.type
+    else:
+        given = None if index >= len(ctx.arg_types) or not ctx.arg_types[index] else ctx.arg_types[index][0]
+        tp = given
+    if tp is None:
+        return None
+    parts = _parts_or_unpack(tp)
+    if parts is None or any(isinstance(d, UnpackType) for d in parts[0]):
+        return None
+    return list(parts[0]), parts[1]
+
+
+def _axis(axis: Any, rank: int) -> int | None:
+    if not isinstance(axis, int) or not -rank <= axis < rank:
+        return None
+    return axis % rank
+
+
+def _dtype_named(ctx: Any, fullname: str) -> Type | None:
+    return _construct_dtype(cast("FunctionContext", ctx), fullname)
+
+
+def _solved(ctx: Any, made: Type | None) -> Type:
+    return erase_hook(ctx) if made is None else made
+
+
+def searchsorted_hook(ctx: FunctionContext) -> Type:
+    """`mx.searchsorted(sorted, values)`: positions shaped as `values`, uint32."""
+    with mlx_mode():
+        values = _operand(ctx, 1)
+        dtype = _dtype_named(ctx, "numpy.uint32")
+        if values is None or dtype is None:
+            return erase_hook(ctx)
+        return _solved(ctx, _mlx_array(ctx, values[0], dtype))
+
+
+def flatten_hook(ctx: Any) -> Type:
+    """`mx.flatten(a, start_axis, end_axis)` and `a.flatten(...)`: the axes from start to end, inclusive, as one."""
+    shift = 0 if isinstance(ctx, MethodContext) else 1
+    with mlx_mode():
+        parts = _operand(ctx)
+        if parts is None:
+            return erase_hook(ctx)
+        dims, dtype = parts
+        if not dims:
+            return _solved(ctx, _mlx_array(ctx, [1], dtype))
+        start = _axis(_int_arg(ctx, "start_axis", shift, 0), len(dims))
+        end = _axis(_int_arg(ctx, "end_axis", shift + 1, -1), len(dims))
+        if start is None or end is None or start > end:
+            return erase_hook(ctx)
+        merged = dims[start:end + 1]
+        if len(merged) == 1:
+            size: int | Type = merged[0]
+        elif all(isinstance(d, int) for d in merged):
+            size = 1
+            for d in merged:
+                size *= cast(int, d)
+        else:
+            return erase_hook(ctx)
+        return _solved(ctx, _mlx_array(ctx, [*dims[:start], size, *dims[end + 1:]], dtype))
+
+
+def topk_hook(ctx: FunctionContext) -> Type:
+    """`mx.topk(a, k, axis=-1)`: the axis is `k` long; `axis=None` flattens first."""
+    with mlx_mode():
+        parts = _operand(ctx)
+        k = _int_arg(ctx, "k", 1, _UNREAD)
+        given_axis = _named_arg(ctx, "axis", 2)
+        if parts is None or not isinstance(k, int):
+            return erase_hook(ctx)
+        dims, dtype = parts
+        if given_axis is not None and _is_none_type(given_axis[0]):
+            return _solved(ctx, _mlx_array(ctx, [k], dtype))
+        axis = _axis(_int_arg(ctx, "axis", 2, -1), len(dims))
+        if axis is None:
+            return erase_hook(ctx)
+        size = _dim_value(_dim_to_type(ctx, dims[axis])) if not isinstance(dims[axis], int) else dims[axis]
+        if isinstance(size, int) and not 0 <= k <= size:
+            return erase_hook(ctx)
+        return _solved(ctx, _mlx_array(ctx, [*dims[:axis], k, *dims[axis + 1:]], dtype))
+
+
+def _int_list(expr: Any) -> list[int] | None:
+    """The ints of a list or tuple written as literals, as `[1, 3]`."""
+    if not isinstance(expr, (ListExpr, TupleExpr)):
+        return None
+    found = []
+    for item in expr.items:
+        if isinstance(item, IntExpr):
+            found.append(item.value)
+        elif isinstance(item, UnaryExpr) and item.op == "-" and isinstance(item.expr, IntExpr):
+            found.append(-item.expr.value)
+        else:
+            return None
+    return found
+
+
+def split_hook(numpy: Callable[..., Type] | None) -> Callable[[FunctionContext], Type]:
+    """`mx.split(a, [1, 3], axis)`: a list of the pieces between the indices, where they are all one shape.
+
+    A count of pieces is NumPy's. Pieces of different shapes leave the list unknown.
+    """
+    solved = mlx_hook(numpy, bail=erase_hook)
+
+    def hook(ctx: FunctionContext) -> Type:
+        given = _named_arg(ctx, "indices_or_sections", 1)
+        indices = None if given is None else _int_list(given[1])
+        if indices is None:
+            return solved(ctx)
+        with mlx_mode():
+            parts = _operand(ctx)
+            if parts is None:
+                return erase_hook(ctx)
+            dims, dtype = parts
+            axis = _axis(_int_arg(ctx, "axis", 2, 0), len(dims))
+            if axis is None or not isinstance(dims[axis], int):
+                return erase_hook(ctx)
+            length = cast(int, dims[axis])
+            pieces = []
+            bounds = [0, *indices, length]
+            for lo, hi in zip(bounds, bounds[1:], strict=False):
+                size = len(range(length)[slice(lo, hi)])
+                made = _mlx_array(ctx, [*dims[:axis], size, *dims[axis + 1:]], dtype)
+                if made is None:
+                    return erase_hook(ctx)
+                pieces.append(made)
+            if len({str(piece) for piece in pieces}) != 1:
+                return erase_hook(ctx)
+            return ctx.api.named_generic_type("builtins.list", [pieces[0]])
+
+    return hook
+
+
+def _float_parts(ctx: Any) -> tuple[list[int | Type], Type] | None:
+    parts = _operand(ctx)
+    if parts is None or _dtype_fullname(parts[1]) not in ("numpy.float32", "numpy.float16", "numpy.float64"):
+        return None
+    return parts
+
+
+def linalg_hook(name: str) -> Callable[[FunctionContext], Type]:
+    """`mx.linalg.inv`, `cholesky` (shape kept) and `pinv` (last two axes swapped), of a float array.
+
+    `inv` and `cholesky` take square matrices: other last two axes are
+    reported, as MLX raises.
+    """
+
+    def hook(ctx: FunctionContext) -> Type:
+        with mlx_mode():
+            parts = _float_parts(ctx)
+            if parts is None or len(parts[0]) < 2:
+                return erase_hook(ctx)
+            dims, dtype = parts
+            rows, cols = dims[-2], dims[-1]
+            if name == "pinv":
+                return _solved(ctx, _mlx_array(ctx, [*dims[:-2], cols, rows], dtype))
+            if isinstance(rows, int) and isinstance(cols, int) and rows != cols:
+                ctx.api.fail(
+                    f"mx.linalg.{name} takes square matrices: got shape {_dims_str(dims)}", ctx.context,
+                    code=NUMTY_SHAPE,
+                )
+                return AnyType(TypeOfAny.from_error)
+            return _solved(ctx, _mlx_array(ctx, dims, dtype))
+
+    return hook
+
+
+def norm_hook(ctx: FunctionContext) -> Type:
+    """`mx.linalg.norm(a)` with no `ord`, `axis` or `keepdims`: a 0-d array of `a`'s float dtype."""
+    if any(_named_arg(ctx, label, index) is not None for index, label in ((1, "ord"), (2, "axis"), (3, "keepdims"))):
+        return erase_hook(ctx)
+    with mlx_mode():
+        parts = _float_parts(ctx)
+        return erase_hook(ctx) if parts is None else _solved(ctx, _mlx_array(ctx, [], parts[1]))
+
+
+def fft_hook(name: str) -> Callable[[FunctionContext], Type]:
+    """`mx.fft.fft`/`ifft` (complex64, shape kept), `rfft` (last axis `n // 2 + 1`), `irfft` (`2 * (n - 1)`, float32).
+
+    The length `n` and the axis are read where given as literals.
+    """
+
+    def hook(ctx: FunctionContext) -> Type:
+        with mlx_mode():
+            parts = _operand(ctx)
+            if parts is None or not parts[0]:
+                return erase_hook(ctx)
+            dims, kind = parts
+            source = _dtype_fullname(kind) or ""
+            if name == "rfft" and not source.startswith(("numpy.float", "numpy.int", "numpy.uint", "numpy.bool")):
+                return erase_hook(ctx)
+            axis = _axis(_int_arg(ctx, "axis", 2, -1), len(dims))
+            n = _int_arg(ctx, "n", 1, None)
+            if axis is None or n is _UNREAD:
+                return erase_hook(ctx)
+            size = dims[axis] if n is None else n
+            if name in ("rfft", "irfft"):
+                if not isinstance(size, int):
+                    return erase_hook(ctx)
+                size = size // 2 + 1 if name == "rfft" else 2 * (size - 1)
+            dtype = _dtype_named(ctx, "numpy.float32" if name == "irfft" else "numpy.complex64")
+            if dtype is None:
+                return erase_hook(ctx)
+            return _solved(ctx, _mlx_array(ctx, [*dims[:axis], size, *dims[axis + 1:]], dtype))
+
+    return hook
+
+
+_MLX_OWN_FUNCTIONS: dict[str, Callable[[FunctionContext], Type]] = {
+    "mlx.core.searchsorted": searchsorted_hook,
+    "mlx.core.flatten": flatten_hook,
+    "mlx.core.topk": topk_hook,
+    "mlx.core.linalg.norm": norm_hook,
+    **{f"mlx.core.linalg.{name}": linalg_hook(name) for name in ("inv", "cholesky", "pinv")},
+    **{f"mlx.core.fft.{name}": fft_hook(name) for name in ("fft", "ifft", "rfft", "irfft")},
+}
+
+
 class MlxRouter:
     """Which solver answers each MLX name.
 
@@ -914,6 +1167,10 @@ class MlxRouter:
             return _sizes_init(_MLX_NN_NORMS[fullname], _NORM_SIZES[_MLX_NN_NORMS[fullname]])
         if fullname.startswith(_MLX_ACTIVATIONS) and fullname[len(_MLX_ACTIVATIONS):] in MLX_NN_FUNCTIONS:
             return mlx_hook(activation_hook)
+        if fullname in _MLX_OWN_FUNCTIONS:
+            return _MLX_OWN_FUNCTIONS[fullname]
+        if fullname == MLX_CORE + "split":
+            return split_hook(self._solver(fullname))
         return self._solver(fullname) or widen_hook
 
     def method(self, fullname: str) -> Callable[..., Type] | None:
