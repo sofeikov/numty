@@ -105,6 +105,10 @@ EXPRESSIONS = [
     "nn.RNN(3, 6)(c)", "nn.GRU(3, 6)(a)", "nn.LSTM(3, 6)(c)[0]", "nn.LSTM(3, 6)(c)[1]",
     "nn.MultiHeadAttention(3, 1)(c, c, c)",
     "nn.MultiHeadAttention(4, 2)(mx.zeros((2, 5, 4)), mx.zeros((2, 7, 4)), mx.zeros((2, 7, 4)))",
+    "conv.weight", "conv.bias", "conv1.weight", "nn.Conv2d(4, 8, 3, groups=2).weight", "nn.Conv3d(3, 4, 2).weight",
+    "emb.weight", "ln.weight", "ln.bias", "rms.weight", "gn.weight", "bn.bias", "bn.running_var",
+    "nn.RNN(3, 6).Wxh", "nn.RNN(3, 6).Whh", "nn.RNN(3, 6).bias", "nn.GRU(3, 6).Wx", "nn.GRU(3, 6).b",
+    "nn.GRU(3, 6).bhn", "nn.LSTM(3, 6).Wh", "nn.LSTM(3, 6).bias",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",

@@ -440,6 +440,7 @@ def norm_call_hook(name: str) -> Callable[[MethodContext], Type]:
 
 _MLX_NN_CONVS = {f"mlx.nn.layers.convolution.Conv{n}d": n for n in (1, 2, 3)}
 _CONV_OPTIONS = (("kernel_size", 2, None), ("stride", 3, 1), ("padding", 4, 0), ("dilation", 5, 1))
+_CONV_GROUPS = ("groups", 6, 1)
 
 
 def _literal_ints(tp: Type | None, n: int, default: int | None) -> list[int] | None:
@@ -461,7 +462,7 @@ def _conv_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
     """`nn.Conv2d(in, out, kernel_size, stride, padding, dilation)`: `numty.mlx.Conv2d[in, out, spec]`.
 
     The spec is a tuple of literal ints: the kernel, the stride, the padding
-    and the dilation of each axis. A size or option not written as a
+    and the dilation of each axis, then the groups. A size or option not written as a
     literal leaves the layer unread.
     """
 
@@ -477,6 +478,12 @@ def _conv_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
             if values is None:
                 return ctx.default_return_type
             spec += values
+        label, position, default = _CONV_GROUPS
+        given = _named_arg(ctx, label, position)
+        groups = _literal_ints(None if given is None else given[0], 1, default)
+        if groups is None:
+            return ctx.default_return_type
+        spec += groups
         if not ok_in or not ok_out:
             return ctx.default_return_type
         int_type = ctx.api.named_generic_type("builtins.int", [])
@@ -497,7 +504,7 @@ def conv_call_hook(name: str, n: int) -> Callable[[MethodContext], Type]:
         spec_tp = None if args is None else get_proper_type(args[2])
         if args is None or given is None or not isinstance(spec_tp, TupleType):
             return erase_hook(ctx)
-        spec = _literal_ints(spec_tp, 4 * n, None)
+        spec = _literal_ints(spec_tp, 4 * n + 1, None)
         with mlx_mode():
             parts = _parts_or_unpack(given[0])
             if spec is None or parts is None or any(isinstance(d, UnpackType) for d in parts[0]):
@@ -589,19 +596,95 @@ def pool_call_hook(name: str, n: int) -> Callable[[MethodContext], Type]:
     return hook
 
 
-def linear_param_hook(name: str) -> Callable[[AttributeContext], Type]:
-    """`layer.weight` is `(output_dims, input_dims)` float32, `layer.bias` `(output_dims,)`."""
+_Dims = list[int | Type]
+_ParamShape = Callable[[list[int | Type], list[int]], "_Dims | None"]
+
+
+def _conv_weight(n: int) -> _ParamShape:
+    """A conv's weight: `(out_channels, *kernel, in_channels // groups)`, MLX's channels-last layout."""
+
+    def dims(sizes: list[int | Type], spec: list[int]) -> _Dims | None:
+        in_size, out_size, groups = sizes[0], sizes[1], spec[-1]
+        if groups == 1:
+            return [out_size, *spec[:n], in_size]
+        if isinstance(in_size, int) and groups > 0 and in_size % groups == 0:
+            return [out_size, *spec[:n], in_size // groups]
+        return None
+
+    return dims
+
+
+def _stacked(gates: int, second: int | None) -> _ParamShape:
+    """A recurrent weight `(gates * hidden_size, sizes[second])`, or the bias `(gates * hidden_size,)`."""
+
+    def dims(sizes: list[int | Type], _: list[int]) -> _Dims | None:
+        hidden = sizes[1]
+        if gates == 1:
+            rows: int | Type = hidden
+        elif isinstance(hidden, int):
+            rows = gates * hidden
+        else:
+            return None
+        return [rows] if second is None else [rows, sizes[second]]
+
+    return dims
+
+
+def _axes(*picks: int) -> _ParamShape:
+    """A parameter whose axes are the layer's sizes at `picks`, in that order."""
+
+    def dims(sizes: list[int | Type], _: list[int]) -> _Dims | None:
+        return [sizes[k] for k in picks]
+
+    return dims
+
+
+_LAST = _axes(-1)
+# Each layer's parameters: the carrier, the number of its sizes, and each parameter's axes from the
+# sizes and the literal spec (a conv's kernel, ..., groups). Shapes are MLX's own.
+_MLX_PARAMS: dict[str, tuple[str, int, dict[str, _ParamShape]]] = {
+    _MLX_NN_LINEAR: ("Linear", 2, {"weight": _axes(1, 0), "bias": _axes(1)}),
+    "mlx.nn.layers.embedding.Embedding": ("Embedding", 2, {"weight": _axes(0, 1)}),
+    **{
+        f"mlx.nn.layers.convolution.Conv{n}d": (f"Conv{n}d", 2, {"weight": _conv_weight(n), "bias": _axes(1)})
+        for n in (1, 2, 3)
+    },
+    "mlx.nn.layers.normalization.LayerNorm": ("LayerNorm", 1, {"weight": _LAST, "bias": _LAST}),
+    "mlx.nn.layers.normalization.RMSNorm": ("RMSNorm", 1, {"weight": _LAST}),
+    "mlx.nn.layers.normalization.GroupNorm": ("GroupNorm", 2, {"weight": _LAST, "bias": _LAST}),
+    "mlx.nn.layers.normalization.BatchNorm": (
+        "BatchNorm", 1, {"weight": _LAST, "bias": _LAST, "running_mean": _LAST, "running_var": _LAST}
+    ),
+    "mlx.nn.layers.recurrent.RNN": ("RNN", 2, {"Wxh": _stacked(1, 0), "Whh": _stacked(1, 1), "bias": _LAST}),
+    "mlx.nn.layers.recurrent.GRU": (
+        "GRU", 2, {"Wx": _stacked(3, 0), "Wh": _stacked(3, 1), "b": _stacked(3, None), "bhn": _LAST}
+    ),
+    "mlx.nn.layers.recurrent.LSTM": (
+        "LSTM", 2, {"Wx": _stacked(4, 0), "Wh": _stacked(4, 1), "bias": _stacked(4, None)}
+    ),
+}
+
+
+def layer_param_hook(declaring: str, param: str) -> Callable[[AttributeContext], Type]:
+    """`layer.weight` and the other parameters of a layer numty reads: float32 arrays shaped as MLX makes them."""
+    carrier, count, params = _MLX_PARAMS[declaring]
+    shape_of = params[param]
+    has_spec = carrier.startswith("Conv")
 
     def hook(ctx: AttributeContext) -> Type:
-        args = _carrier_args(ctx.type, MLX_LINEAR_FULLNAME, 2)
+        args = _carrier_args(ctx.type, f"{MLX_MODULE}.{carrier}", count + has_spec)
         # Only the context's `api` is read, which an attribute's context has too.
         dtype = _construct_dtype(cast("FunctionContext", ctx), "numpy.float32")
         if args is None or dtype is None:
             return widen_hook(ctx)
-        in_tp, out_tp = args
-        dims = [_axis_of(out_tp), _axis_of(in_tp)] if name == "weight" else [_axis_of(out_tp)]
-        fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
-        made = _carrier(ctx.api, TupleType([_dim_to_type(ctx, d) for d in dims], fallback=fallback), dtype, MLX)
+        spec_tp = get_proper_type(args[count]) if has_spec else None
+        spec: list[int] | None = []
+        if isinstance(spec_tp, TupleType):
+            spec = _literal_ints(spec_tp, len(spec_tp.items), None)
+        elif has_spec:
+            spec = None
+        dims = None if spec is None else shape_of([_axis_of(arg) for arg in args[:count]], spec)
+        made = None if dims is None else _mlx_array(ctx, dims, dtype)
         return widen_hook(ctx) if made is None else made
 
     return hook
@@ -860,8 +943,9 @@ class MlxRouter:
 
     def attribute(self, fullname: str) -> Callable[..., Type] | None:
         """The hook of an attribute `mlx.core.array` or a layer declares."""
-        if fullname in (_MLX_NN_LINEAR + ".weight", _MLX_NN_LINEAR + ".bias"):
-            return linear_param_hook(fullname.rpartition(".")[2])
+        declaring, _, param = fullname.rpartition(".")
+        if declaring in _MLX_PARAMS and param in _MLX_PARAMS[declaring][2]:
+            return layer_param_hook(declaring, param)
         if not fullname.startswith(MLX_METHOD):
             return widen_hook
         twin = MLX_ATTRIBUTES.get(fullname[len(MLX_METHOD):])
