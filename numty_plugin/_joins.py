@@ -612,6 +612,15 @@ def _concatenate_items(
     axis = _concat_axis(ctx, pairs)
     if isinstance(axis, int) and not isinstance(axis, bool):
         return _join_along(ctx, "concatenate", items, dtype, axis)
+    if (
+        axis is None
+        and _surely_an_int_axis(ctx, pairs)
+        and not any(_has_unpack(dims) for dims, _ in items)
+        and len({len(dims) for dims, _ in items}) != 1
+    ):
+        # A runtime axis (`axis=k`, `k: int`): the ranks must agree
+        # whatever it is (issue 581, scipy's `csd` zero-pad).
+        return _ranks_differ(ctx, "concatenate", [dims for dims, _ in items])
     if axis == "none" and not any(_has_unpack(dims) for dims, _ in items):
         # Flattened size is the sum of each input's size (0-d counts as
         # 1, the empty product); symbolic sizes add/multiply exactly
@@ -627,6 +636,24 @@ def _concatenate_items(
             )
         return _ndarray_type(ctx, [total], dtype)
     return ctx.default_return_type
+
+
+def _surely_an_int_axis(ctx: FunctionContext, pairs: list[tuple[Type, Expression | None]]) -> bool:
+    """Whether the `axis` of a join is an `int` that cannot be None (issue 581).
+
+    `axis=None` flattens, so an `int | None` axis may join any ranks.
+    """
+    pair = _formal_pair(ctx, "axis")
+    if pair is None and len(pairs) > 1:
+        pair = pairs[1]
+    if pair is None:
+        return False
+    proper = get_proper_type(pair[0])
+    if isinstance(proper, LiteralType):
+        proper = proper.fallback
+    if isinstance(proper, TypeVarType):
+        proper = get_proper_type(proper.upper_bound)
+    return isinstance(proper, Instance) and proper.type.fullname == "builtins.int"
 
 
 def _join_along(
@@ -691,6 +718,9 @@ def _stack_new_axis(
     if any(_has_unpack(dims) for dims, _ in items):
         return _join_run(ctx, "stack", _concat_axis(ctx, pairs), items, dtype)
     axis = _concat_axis(ctx, pairs)
+    if axis is None and _surely_an_int_axis(ctx, pairs) and len({len(dims) for dims, _ in items}) != 1:
+        # A runtime axis: the items must have one shape whatever it is.
+        return _ranks_differ(ctx, "stack", [dims for dims, _ in items])
     if axis is None or axis == "none":
         return ctx.default_return_type
     if not isinstance(axis, int):

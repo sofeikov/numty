@@ -12723,3 +12723,36 @@ def test_union_scalar_member_lifts_catch() -> None:
     assert "[return-value]" in errors[13][0] and "Literal[5], Literal[2]" in errors[13][0], errors
     assert "[arg-type]" in errors[20][0] and "tuple[N, N]" in errors[20][0], errors
     assert "[return-value]" in errors[24][0] and "Literal[1], Literal[1]" in errors[24][0], errors
+
+
+# Issue 581: `np.zeros(list(y.shape))` lost the rank, fft with a runtime
+# `n` was `ndarray[Any, Any]`, and a runtime `axis` skipped the rank check
+# of a join.
+def test_runtime_axis_and_sizes_ok() -> None:
+    result = run_mypy(FIXTURES / "runtime_axis_and_sizes.py")
+    assert result.returncode == 0, result.stdout
+    c128 = "numpy.dtype[numpy.complex128]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[C, M], {_F64}]"',
+        19: f'"{_ND}[tuple[C, int], {_F64}]"',
+        22: f'"{_ND}[tuple[int, int], {_F64}]"',
+        # `.append` may grow it: the stubs' answer.
+        25: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        29: f'"{_ND}[tuple[B, int], {c128}]"',
+        30: f'"{_ND}[tuple[B, M], {c128}]"',
+        31: f'"{_ND}[tuple[2*N], {c128}]"',
+        32: f'"{_ND}[tuple[int], {c128}]"',
+        33: f'"{_ND}[tuple[M//2+1], {c128}]"',
+        34: f'"{_ND}[tuple[int, N], {c128}]"',
+        35: f'"{_ND}[tuple[M], {_F64}]"',
+    }, result.stdout
+
+
+def test_runtime_axis_and_sizes_catch() -> None:
+    result = run_mypy(FIXTURES / "bad_runtime_axis_and_sizes.py")
+    assert _messages_by_line(result) == {
+        15: ["concatenate ranks differ: (N,), (C, M)  [numty-shape]"],
+        16: ["concatenate ranks differ: (N,), (C, M)  [numty-shape]"],
+        17: ["stack ranks differ: (N,), (C, M)  [numty-shape]"],
+        24: ["concatenate ranks differ: (N,), (C, ?)  [numty-shape]"],
+    }, result.stdout

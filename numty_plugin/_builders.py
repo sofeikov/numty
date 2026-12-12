@@ -12,12 +12,12 @@ from typing import cast
 
 from mypy.nodes import (
     CallExpr, ComplexExpr, Expression, FloatExpr, GeneratorExpr, IntExpr, ListComprehension, ListExpr, MemberExpr,
-    NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr,
+    ARG_POS, NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
     AnyType, CallableType, Instance, LiteralType, Overloaded, TupleType, Type, TypeOfAny, TypeVarType, UnionType,
-    get_proper_type,
+    UnpackType, get_proper_type,
 )
 
 from ._library import LIB, MLX_DTYPE_NAMES, TORCH_DTYPE_NAMES
@@ -42,7 +42,7 @@ from ._types import (
     INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
 from ._returns import _return_any_for_dynamic
-from ._bindings import _is_conditional_branch
+from ._bindings import _enclosing_func, _is_conditional_branch, _single_rvalue, _walk_nodes
 from ._reshape import (
     _check_axis, _fail_axis,
     _all_positionals, _construct_datetime_dtype, _dims_str, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
@@ -112,6 +112,9 @@ def _builder_shape(
     dims = _shape_from_arg(tp, expr)
     if dims is not None:
         return list(dims)
+    listed = _list_of_shape(ctx, expr)
+    if listed is not None:
+        return listed
     if expr is not None and not isinstance(expr, (TupleExpr, ListExpr, StarExpr)):
         if isinstance(expr, (OpExpr, NameExpr)) and _fold_int(expr) is None:
             try:
@@ -188,6 +191,113 @@ def _builder_shape(
     # single-dim honest.) Tuple plain-int vs TypeVar inline trust is a
     # mypy overload artefact; single-dim already checks both paths.
     return out
+
+
+def _list_call_arg(expr: Expression | None) -> Expression | None:
+    """`t` of `list(t)`, else None."""
+    if (
+        isinstance(expr, CallExpr)
+        and isinstance(expr.callee, NameExpr)
+        and expr.callee.fullname == "builtins.list"
+        and len(expr.args) == 1
+        and expr.arg_kinds == [ARG_POS]
+    ):
+        return expr.args[0]
+    return None
+
+
+def _list_of_shape(ctx: FunctionContext | MethodContext, expr: Expression | None) -> list[int | Type] | None:
+    """The sizes of `list(x.shape)` given as a shape, else None (issue 581).
+
+    The padding idiom of scipy.signal copies a shape, changes one axis
+    and builds an array of it (`pad_shape = list(x.shape)`, `pad_shape[-1]
+    = n`, `np.zeros(pad_shape)`): the list has the length of the tuple.
+    Through a local bound once, whose only uses are items (read or
+    written at a literal or runtime index) and arguments: a written
+    position is an `int`, as the write may come first, and a runtime
+    index makes every position one. Any other use (`.append`, `del`,
+    `+=`, an alias) may change the length: None.
+    """
+    arg = _list_call_arg(expr)
+    if arg is not None:
+        return _tuple_sizes(ctx, arg)
+    if not isinstance(expr, NameExpr) or not isinstance(expr.node, Var):
+        return None
+    try:
+        use_line = getattr(expr, "line", 0) or getattr(ctx.context, "line", 0) or 0
+        func_node = _enclosing_func(ctx, use_line)[1]
+        if func_node is None:
+            return None
+        arg = _list_call_arg(_single_rvalue(func_node, expr.name))
+        if arg is None:
+            return None
+        sizes = _tuple_sizes(ctx, arg)
+        written = _written_items(func_node, expr.node)
+        if sizes is None or written is None:
+            return None
+        plain = ctx.api.named_generic_type(INT_FULLNAME, [])
+        rank = len(sizes)
+        for index in written:
+            if index is None:
+                return [plain] * rank if rank else None
+            if not -rank <= index < rank:
+                return None
+            sizes[index % rank] = plain
+        return sizes
+    except Exception:
+        _swallowed(ctx, "_list_of_shape")
+        return None
+
+
+def _tuple_sizes(ctx: FunctionContext | MethodContext, arg: Expression) -> list[int | Type] | None:
+    """The sizes of a shape tuple expression (`x.shape`) of fixed length, else None."""
+    with ctx.api.msg.filter_errors():
+        tp = ctx.api.get_expression_type(arg)
+    proper = get_proper_type(tp)
+    if not isinstance(proper, TupleType):
+        return None
+    sizes: list[int | Type] = []
+    for item in proper.items:
+        if isinstance(item, UnpackType):
+            return None
+        dim = _dim_value(item)
+        if dim is None:
+            plain = get_proper_type(item)
+            if not (isinstance(plain, Instance) and plain.type.fullname == INT_FULLNAME):
+                return None
+            dim = plain.copy_modified(last_known_value=None)
+        sizes.append(dim)
+    return sizes
+
+
+def _written_items(func_node: object, var: Var) -> list[int | None] | None:
+    """The indexes written in a list local (None for a runtime one), else None for a use that may resize it."""
+    from mypy.nodes import AssignmentStmt as _AssignmentStmt
+    from mypy.nodes import IndexExpr as _IndexExpr
+    from mypy.nodes import SliceExpr as _SliceExpr
+
+    def ours(node: object) -> bool:
+        return isinstance(node, NameExpr) and node.node is var
+
+    seen = fine = 0
+    written: list[int | None] = []
+    for node in _walk_nodes(getattr(func_node, "body", None)):
+        if ours(node):
+            seen += 1
+        elif isinstance(node, _AssignmentStmt):
+            for lv in node.lvalues:
+                if ours(lv):
+                    # The one binding (`_single_rvalue` checked it).
+                    fine += 1
+                elif isinstance(lv, _IndexExpr) and ours(lv.base):
+                    if isinstance(lv.index, _SliceExpr):
+                        return None
+                    written.append(_fold_int(lv.index))
+        elif isinstance(node, _IndexExpr) and ours(node.base):
+            fine += 1
+        elif isinstance(node, CallExpr):
+            fine += sum(1 for arg in node.args if ours(arg))
+    return written if seen == fine else None
 
 
 def _has_literal_dim(arr: Instance) -> bool:
