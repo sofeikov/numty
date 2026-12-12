@@ -29,6 +29,7 @@ from ._exprs import _short_var
 from ._forms import _is_unknown_fullname
 from ._library import (
     JAX_ARRAY_FULLNAME,
+    MLX_ARRAY_FULLNAME,
     NDARRAY_FULLNAME,
     TORCH_TENSOR_FULLNAME,
     both_arrays_mode,
@@ -107,6 +108,8 @@ def _extract_mypy_param_shapes(func: FuncDef) -> tuple[dict[str, Shape], str | N
             lib = "jax"
         elif fullname == TORCH_TENSOR_FULLNAME:
             lib = "torch"
+        elif fullname == MLX_ARRAY_FULLNAME:
+            lib = "mlx"
         else:
             continue
         with both_arrays_mode():

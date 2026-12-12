@@ -38,8 +38,8 @@ from ._broadcast import _ufunc_types
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._export import export_jitted_call
 from ._library import (
-    JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME,
-    both_arrays_mode, jax_mode, jax_x64, numpy_mode, torch_mode,
+    JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME,
+    TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode, jax_mode, jax_x64, mlx_mode, numpy_mode, torch_mode,
 )
 from ._reshape import _construct_dtype, _dtype_fullname, _dtype_kind_size, _formal_pair, _is_numpy_scalar
 from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _parts_or_unpack
@@ -47,6 +47,7 @@ from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _parts_or_unpack
 JAX_NUMPY = "jax.numpy."
 JAX_MODULE = "numty.jax"
 TORCH_MODULE = "numty.torch"
+MLX_MODULE = "numty.mlx"
 
 
 class Flavor(NamedTuple):
@@ -67,6 +68,7 @@ class Flavor(NamedTuple):
 
 JAX = Flavor(JAX_MODULE, JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, jax_mode)
 TORCH = Flavor(TORCH_MODULE, TORCH_TENSOR_FULLNAME, TORCH_BASE_FULLNAME, torch_mode)
+MLX = Flavor(MLX_MODULE, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, mlx_mode)
 # Attributes are named after the class that declares them, methods after
 # the class of the receiver.
 JAX_METHOD = JAX_BASE_FULLNAME + "."
@@ -716,6 +718,10 @@ def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[.
         hook, TORCH, guard=None,
         bail=lambda ctx: widened(ctx.api, ctx.default_return_type, erase=True, flavor=TORCH),
     )
+    as_mlx_hook = flavored_hook(
+        hook, MLX, guard=None,
+        bail=lambda ctx: widened(ctx.api, ctx.default_return_type, erase=True, flavor=MLX),
+    )
 
     def solved(ctx: FunctionContext) -> Type:
         if LIB.loaded:
@@ -724,6 +730,8 @@ def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[.
                 return as_jax_hook(ctx)
             if any(_mentions_carrier(tp, TORCH) for tp in types):
                 return as_torch_hook(ctx)
+            if any(_mentions_carrier(tp, MLX) for tp in types):
+                return as_mlx_hook(ctx)
         return ctx.default_return_type if numpy is None else numpy(ctx)
 
     return solved

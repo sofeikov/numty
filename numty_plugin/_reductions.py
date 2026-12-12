@@ -936,12 +936,15 @@ def _solve_same_or_flat(
     op: str = "sort",
 ) -> Type:
     """sort/partition (same shape) and argsort/argpartition (integer out)."""
-    if int_out and not dims and not LIB.torch:
+    if int_out and not dims and not (LIB.torch or LIB.mlx):
         # argsort/argpartition treat a 0-d array as one element and
         # return (1,); sort and partition reject it (axis out of range).
         dims = [1]
     if axis == "absent":
         # The default axis is -1, which never changes the shape.
+        if not dims and LIB.mlx:
+            _validate_axes(ctx, op, [-1], dims, unique=False)
+            return ctx.default_return_type
         _record_argsort_positions(ctx, dims, len(dims) - 1, dims, int_out)
         return _ndarray_type(ctx, dims, _positions_dtype(ctx) if int_out else dtype)
     if not isinstance(axis, list):
@@ -1378,7 +1381,7 @@ def _cumsum_solve(
     elif axis in ("absent", "none"):
         out_dims = list(dims)
     elif isinstance(axis, list) and len(axis) == 1 and isinstance(axis[0], int):
-        if _check_axis(ctx, f"{op} axis", axis[0], dims, zero_d=True) is None:
+        if _check_axis(ctx, f"{op} axis", axis[0], dims, zero_d=not LIB.mlx) is None:
             return ctx.default_return_type
         # A 0-d input with axis 0/-1 accumulates to one element (issue #62).
         out_dims = [1] if not dims and not LIB.torch else list(dims)
