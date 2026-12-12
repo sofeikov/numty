@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
-from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom, TypeInfo
+from mypy.nodes import ARG_POS, Import, ImportAll, ImportBase, ImportFrom, TypeInfo
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
     AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, UnpackType,
@@ -371,7 +371,11 @@ _NORM_SIZES = {
     "LayerNorm": ("dims",), "RMSNorm": ("dims",), "GroupNorm": ("num_groups", "dims"), "BatchNorm": ("num_features",),
 }
 # Layers whose call keeps a float array's shape and dtype, as the activations do.
-_MLX_SAME_SHAPE_CALLS = frozenset({"mlx.nn.layers.dropout.Dropout.__call__"})
+_MLX_SAME_SHAPE_CALLS = frozenset({
+    "mlx.nn.layers.dropout.Dropout.__call__",
+    "mlx.nn.layers.dropout.Dropout2d.__call__",
+    "mlx.nn.layers.dropout.Dropout3d.__call__",
+})
 
 
 def _sizes_init(name: str, labels: tuple[str, ...]) -> Callable[[FunctionContext], Type]:
@@ -434,7 +438,7 @@ def norm_call_hook(name: str) -> Callable[[MethodContext], Type]:
     return hook
 
 
-_MLX_NN_CONVS = {"mlx.nn.layers.convolution.Conv1d": 1, "mlx.nn.layers.convolution.Conv2d": 2}
+_MLX_NN_CONVS = {f"mlx.nn.layers.convolution.Conv{n}d": n for n in (1, 2, 3)}
 _CONV_OPTIONS = (("kernel_size", 2, None), ("stride", 3, 1), ("padding", 4, 0), ("dilation", 5, 1))
 
 
@@ -526,7 +530,7 @@ def conv_call_hook(name: str, n: int) -> Callable[[MethodContext], Type]:
     return hook
 
 
-_MLX_NN_POOLS = {f"mlx.nn.layers.pooling.{kind}Pool{n}d": n for kind in ("Max", "Avg") for n in (1, 2)}
+_MLX_NN_POOLS = {f"mlx.nn.layers.pooling.{kind}Pool{n}d": n for kind in ("Max", "Avg") for n in (1, 2, 3)}
 
 
 def _pool_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
@@ -603,6 +607,73 @@ def linear_param_hook(name: str) -> Callable[[AttributeContext], Type]:
     return hook
 
 
+def layer_call_hook(fullname: str) -> Callable[[MethodContext], Type] | None:
+    """The hook of `layer(x)` for an `mlx.nn` layer numty reads, by the call's name; else None."""
+    if fullname == MLX_LINEAR_FULLNAME + ".__call__":
+        return linear_call_hook
+    if fullname == MLX_MODULE + ".Sequential.__call__":
+        return sequential_call_hook
+    for pool, n in _MLX_NN_POOLS.items():
+        if fullname == f"{MLX_MODULE}.{pool.rpartition('.')[2]}.__call__":
+            return pool_call_hook(pool.rpartition(".")[2], n)
+    for conv, n in _MLX_NN_CONVS.items():
+        if fullname == f"{MLX_MODULE}.{conv.rpartition('.')[2]}.__call__":
+            return conv_call_hook(conv.rpartition(".")[2], n)
+    if fullname == MLX_MODULE + ".Embedding.__call__":
+        return embedding_call_hook
+    for norm in _MLX_NN_NORMS.values():
+        if fullname == f"{MLX_MODULE}.{norm}.__call__":
+            return norm_call_hook(norm)
+    if fullname in _MLX_SAME_SHAPE_CALLS:
+        return mlx_hook(activation_hook)
+    if fullname.startswith(_MLX_ACTIVATIONS) and fullname.endswith(".__call__"):
+        layer = fullname[len(_MLX_ACTIVATIONS):-len(".__call__")]
+        return mlx_hook(activation_hook) if layer in MLX_NN_ACTIVATIONS else None
+    return None
+
+
+_MLX_NN_SEQUENTIAL = "mlx.nn.layers.containers.Sequential"
+
+
+def sequential_init_hook(ctx: FunctionContext) -> Type:
+    """`nn.Sequential(l1, l2, ...)`: `numty.mlx.Sequential[L1, L2, ...]`, the layers' own types in order."""
+    layers = [get_proper_type(tp) for group in ctx.arg_types for tp in group]
+    if any(not isinstance(layer, Instance) for layer in layers):
+        return ctx.default_return_type
+    made = _mlx_layer(ctx.api, "Sequential", list(layers))
+    return ctx.default_return_type if made is None else made
+
+
+def sequential_call_hook(ctx: MethodContext) -> Type:
+    """`seq(x)`: each layer's call in turn, the answer of one the argument of the next.
+
+    A layer numty does not read, or an answer it cannot give, leaves the
+    result unknown; a layer that refuses its input is reported.
+    """
+    receiver = get_proper_type(ctx.type)
+    given = _named_arg(ctx, "x", 0)
+    if not isinstance(receiver, Instance) or receiver.type.fullname != MLX_MODULE + ".Sequential" or given is None:
+        return erase_hook(ctx)
+    current = given[0]
+    for layer in receiver.args:
+        proper = get_proper_type(layer)
+        if isinstance(proper, UnpackType):
+            return erase_hook(ctx)
+        hook = layer_call_hook(proper.type.fullname + ".__call__") if isinstance(proper, Instance) else None
+        if hook is None:
+            return erase_hook(ctx)
+        unknown = AnyType(TypeOfAny.special_form)
+        step = ctx._replace(
+            type=proper, arg_types=[[current]], arg_kinds=[[ARG_POS]], arg_names=[[None]], args=[[]],
+            callee_arg_names=["x"], default_return_type=unknown,
+        )
+        current = hook(step)
+        result = get_proper_type(current)
+        if isinstance(result, AnyType):
+            return current if result.type_of_any == TypeOfAny.from_error else erase_hook(ctx)
+    return current
+
+
 class MlxRouter:
     """Which solver answers each MLX name.
 
@@ -660,6 +731,8 @@ class MlxRouter:
         """The hook of an MLX function: a solver's, else the stubs' type made to fit a head."""
         if fullname == _MLX_NN_LINEAR:
             return linear_init_hook
+        if fullname == _MLX_NN_SEQUENTIAL:
+            return sequential_init_hook
         if fullname in _MLX_NN_POOLS:
             return _pool_init(fullname.rpartition(".")[2], _MLX_NN_POOLS[fullname])
         if fullname in _MLX_NN_CONVS:
@@ -674,24 +747,11 @@ class MlxRouter:
 
     def method(self, fullname: str) -> Callable[..., Type] | None:
         """The hook of a method of an MLX array, or of a layer's call."""
-        if fullname == MLX_LINEAR_FULLNAME + ".__call__":
-            return linear_call_hook
-        for pool, n in _MLX_NN_POOLS.items():
-            if fullname == f"{MLX_MODULE}.{pool.rpartition('.')[2]}.__call__":
-                return pool_call_hook(pool.rpartition(".")[2], n)
-        for conv, n in _MLX_NN_CONVS.items():
-            if fullname == f"{MLX_MODULE}.{conv.rpartition('.')[2]}.__call__":
-                return conv_call_hook(conv.rpartition(".")[2], n)
-        if fullname == MLX_MODULE + ".Embedding.__call__":
-            return embedding_call_hook
-        for norm in _MLX_NN_NORMS.values():
-            if fullname == f"{MLX_MODULE}.{norm}.__call__":
-                return norm_call_hook(norm)
-        if fullname in _MLX_SAME_SHAPE_CALLS:
-            return mlx_hook(activation_hook)
+        layer = layer_call_hook(fullname)
+        if layer is not None:
+            return layer
         if fullname.startswith(_MLX_ACTIVATIONS) and fullname.endswith(".__call__"):
-            layer = fullname[len(_MLX_ACTIVATIONS):-len(".__call__")]
-            return mlx_hook(activation_hook) if layer in MLX_NN_ACTIVATIONS else None
+            return None
         if fullname.startswith(MLX_MODULE + ".") and not fullname.startswith(MLX_CARRIER_METHOD):
             return None
         for prefix in (MLX_CARRIER_METHOD, MLX_METHOD):

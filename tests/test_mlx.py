@@ -97,11 +97,17 @@ EXPRESSIONS = [
     "conv(img)", "conv1(seq3)", "nn.Conv2d(3, 4, (3, 5), stride=(1, 2))(img)", "nn.Conv2d(3, 4, 3, dilation=2)(img)",
     "nn.MaxPool2d(2)(img)", "nn.AvgPool2d(3, stride=2, padding=1)(img)", "nn.MaxPool1d(4)(seq3)",
     "nn.AvgPool1d(3, 1)(seq3)", "nn.MaxPool2d((2, 4))(img)",
+    "nn.Conv3d(3, 4, 3)(mx.zeros((2, 8, 8, 8, 3)))", "nn.MaxPool3d(2)(mx.zeros((2, 8, 8, 8, 3)))",
+    "nn.AvgPool3d(2, 1)(mx.zeros((1, 4, 6, 8, 2)))", "nn.Dropout2d(0.5)(img)",
+    "nn.Dropout3d(0.5)(mx.zeros((2, 4, 4, 4, 3)))",
+    "nn.Sequential(nn.Conv2d(3, 8, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2))(img)",
+    "nn.Sequential(nn.Linear(3, 6), nn.GELU(), nn.Linear(6, 2))(a)", "nn.Sequential()(a)",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
 "a + mx.ones((5,))", "c @ a", "lin(b)", "ln(b)",
-    "conv(mx.zeros((2, 28, 28, 4)))", "conv(c)", "bn(b)", "gn(mx.zeros((2, 4, 5)))",
+    "conv(mx.zeros((2, 28, 28, 4)))", "conv(c)", "nn.Sequential(nn.Linear(3, 6), nn.Linear(5, 2))(a)",
+    "bn(b)", "gn(mx.zeros((2, 4, 5)))",
 ]
 
 _NBIT = r"numpy\._typing\._nbit_base\._(\d+)Bit"

@@ -40,6 +40,7 @@ _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], c
 _InT = TypeVar("_InT", bound=int, default=Any)
 _OutT = TypeVar("_OutT", bound=int, default=Any)
 _SpecT = TypeVar("_SpecT", default=Any)
+_LayersTs = TypeVarTuple("_LayersTs")
 
 if TYPE_CHECKING:
 
@@ -79,6 +80,18 @@ if TYPE_CHECKING:
 
     class Conv2d(mlx.nn.Conv2d, Generic[_InT, _OutT, _SpecT]):
         """An `mlx.nn.Conv2d` whose type holds its channels and its kernel, stride, padding and dilation per axis."""
+
+    class Conv3d(mlx.nn.Conv3d, Generic[_InT, _OutT, _SpecT]):
+        """An `mlx.nn.Conv3d` whose type holds its channels and its kernel, stride, padding and dilation per axis."""
+
+    class MaxPool3d(mlx.nn.MaxPool3d, Generic[_SpecT]):
+        """An `mlx.nn.MaxPool3d` whose type holds its kernel, stride and padding per axis."""
+
+    class AvgPool3d(mlx.nn.AvgPool3d, Generic[_SpecT]):
+        """An `mlx.nn.AvgPool3d` whose type holds its kernel, stride and padding per axis."""
+
+    class Sequential(mlx.nn.Sequential, Generic[Unpack[_LayersTs]]):
+        """An `mlx.nn.Sequential` whose type holds its layers' types, in order."""
 
     class MaxPool1d(mlx.nn.MaxPool1d, Generic[_SpecT]):
         """An `mlx.nn.MaxPool1d` whose type holds its kernel, stride and padding per axis."""
@@ -140,6 +153,10 @@ else:
     BatchNorm = _layer_carrier("BatchNorm", mlx.nn.BatchNorm)
     Conv1d = _layer_carrier("Conv1d", mlx.nn.Conv1d)
     Conv2d = _layer_carrier("Conv2d", mlx.nn.Conv2d)
+    Conv3d = _layer_carrier("Conv3d", mlx.nn.Conv3d)
+    MaxPool3d = _layer_carrier("MaxPool3d", mlx.nn.MaxPool3d)
+    AvgPool3d = _layer_carrier("AvgPool3d", mlx.nn.AvgPool3d)
+    Sequential = _layer_carrier("Sequential", mlx.nn.Sequential)
     MaxPool1d = _layer_carrier("MaxPool1d", mlx.nn.MaxPool1d)
     MaxPool2d = _layer_carrier("MaxPool2d", mlx.nn.MaxPool2d)
     AvgPool1d = _layer_carrier("AvgPool1d", mlx.nn.AvgPool1d)
@@ -288,8 +305,8 @@ class Integer(_StringDims, Generic[Unpack[TsFam]]):
 
 
 __all__ = [
-    "Arr", "Array", "AvgPool1d", "AvgPool2d", "BatchNorm", "Bool", "C64", "Conv1d", "Conv2d", "Embedding", "F16", "F32",
-    "F64", "Floating", "GroupNorm", "I16", "I32", "I64", "I8", "Integer", "LayerNorm", "Linear", "MaxPool1d",
-    "MaxPool2d", "RMSNorm", "U16", "U32", "U64", "U8",
+    "Arr", "Array", "AvgPool1d", "AvgPool2d", "AvgPool3d", "BatchNorm", "Bool", "C64", "Conv1d", "Conv2d", "Conv3d",
+    "Embedding", "F16", "F32", "F64", "Floating", "GroupNorm", "I16", "I32", "I64", "I8", "Integer", "LayerNorm",
+    "Linear", "MaxPool1d", "MaxPool2d", "MaxPool3d", "RMSNorm", "Sequential", "U16", "U32", "U64", "U8",
     "batch", "channel", "classes", "depth", "features", "head", "height", "hid", "hidden", "inp", "out", "seq", "width",
 ]
