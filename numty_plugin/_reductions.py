@@ -883,8 +883,8 @@ def _record_argsort_positions(
 
 
 def _positions_dtype(ctx: FunctionContext | MethodContext) -> Type:
-    """The dtype of positions: the one numpy's stubs name, the library's default int under JAX or torch."""
-    made = _construct_dtype(ctx, "numpy.int64") if LIB.other else None
+    """The dtype of positions: the one numpy's stubs name, int64 under JAX or torch, uint32 under MLX."""
+    made = _construct_dtype(ctx, "numpy.uint32" if LIB.mlx else "numpy.int64") if LIB.other else None
     return _default_dtype(ctx) if made is None else made
 
 

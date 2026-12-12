@@ -1220,6 +1220,8 @@ def _index_refusal(
             f"size of axis is {_mask_side(have)} but size of corresponding boolean axis is {_mask_side(mask)} "
             f"(shape {shape})"
         )
+    elif kind == "index-boolean":
+        message = f"MLX takes no boolean index (shape {shape}): select with mx.where(mask, x, other)"
     elif kind == "slice-step-zero":
         message = "slice step is zero"
     elif kind == "index-negative-step":

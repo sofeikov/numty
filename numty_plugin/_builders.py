@@ -20,7 +20,7 @@ from mypy.types import (
     get_proper_type,
 )
 
-from ._library import LIB, TORCH_DTYPE_NAMES
+from ._library import LIB, MLX_DTYPE_NAMES, TORCH_DTYPE_NAMES
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _report_unsolved, _swallowed, _trial_failed
 from ._state import STATE
@@ -799,6 +799,10 @@ def _jax_dtype_name(expr: Expression | None) -> str | None:
         # `torch.float32` is an object of the one class `torch.dtype`.
         module, _, short = fullname.rpartition(".")
         return TORCH_DTYPE_NAMES.get(short) if module in ("torch", "torch._C") else None
+    if fullname and LIB.mlx:
+        # `mx.float32` is an object of the one class `mlx.core.Dtype`.
+        module, _, short = fullname.rpartition(".")
+        return MLX_DTYPE_NAMES.get(short) if module == "mlx.core" else None
     if not fullname or not fullname.startswith(_JAX_NUMPY):
         return None
     name = "numpy." + fullname[len(_JAX_NUMPY):]
