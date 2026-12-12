@@ -2,7 +2,9 @@
 (issue 333): the length of a list comprehension, and the item shape of a
 sequence whose items are typed as a union of arrays. Also an array read
 as a sequence: `len()`, `.size`, and its rows through `list()`, `iter()`,
-`enumerate()` and `zip()` (issues 359, 361). Kept out of _builders.py,
+`enumerate()` and `zip()` (issues 359, 361). Also the length of a list local
+(a comprehension, appends in a loop) and `list(x.shape)` as a shape
+(issue 581). Kept out of _builders.py,
 _broadcast.py, _hooks.py and _indexing.py, which are near the 2000-line
 limit.
 Top-level imports go to earlier layers only (order in tests/test_layout.py,
@@ -13,7 +15,7 @@ from __future__ import annotations
 import ast
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Expression, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr, StarExpr,
+    ARG_POS, CallExpr, Expression, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr, StarExpr, Statement, Var,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
@@ -22,13 +24,14 @@ from mypy.types import (
 from shaperules import forms as _sf
 
 from ._library import is_array_class as _is_array_class
-from ._bindings import _value_of_rebound_name
+from ._bindings import _enclosing_func, _single_rvalue, _value_of_rebound_name, _walk_nodes
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._unknowns import _OWN_SIZE_MARK, _module_ast
 from ._types import (
     _builder_fold_dim_expr, _dim_eq, _enum_member_count, _kept_name, _linear_product,
     _named_size, _ndarray_parts, _ndarray_type, _union_members,
+    INT_FULLNAME, _dim_add2, _dim_value, _fold_int,
 )
 from ._reshape import _all_positionals, _known_rank_parts, _promote_all
 
@@ -392,3 +395,225 @@ def ndim_attribute_hook(ctx: AttributeContext) -> Type:
     except Exception:
         _swallowed(ctx, "ndim_attribute_hook")
         return ctx.default_attr_type
+
+
+def _list_call_arg(expr: Expression | None) -> Expression | None:
+    """`t` of `list(t)`, else None."""
+    if (
+        isinstance(expr, CallExpr)
+        and isinstance(expr.callee, NameExpr)
+        and expr.callee.fullname == "builtins.list"
+        and len(expr.args) == 1
+        and expr.arg_kinds == [ARG_POS]
+    ):
+        return expr.args[0]
+    return None
+
+
+def _list_of_shape(ctx: FunctionContext | MethodContext, expr: Expression | None) -> list[int | Type] | None:
+    """The sizes of `list(x.shape)` given as a shape, else None (issue 581).
+
+    The padding idiom of scipy.signal copies a shape, changes one axis
+    and builds an array of it (`pad_shape = list(x.shape)`, `pad_shape[-1]
+    = n`, `np.zeros(pad_shape)`): the list has the length of the tuple.
+    Through a local bound once, whose only uses are items (read or
+    written at a literal or runtime index) and arguments: a written
+    position is an `int`, as the write may come first, and a runtime
+    index makes every position one. Any other use (`.append`, `del`,
+    `+=`, an alias) may change the length: None.
+    """
+    arg = _list_call_arg(expr)
+    if arg is not None:
+        return _tuple_sizes(ctx, arg)
+    if not isinstance(expr, NameExpr) or not isinstance(expr.node, Var):
+        return None
+    try:
+        use_line = getattr(expr, "line", 0) or getattr(ctx.context, "line", 0) or 0
+        func_node = _enclosing_func(ctx, use_line)[1]
+        if func_node is None:
+            return None
+        arg = _list_call_arg(_single_rvalue(func_node, expr.name))
+        if arg is None:
+            return None
+        sizes = _tuple_sizes(ctx, arg)
+        written = _written_items(func_node, expr.node)
+        if sizes is None or written is None:
+            return None
+        plain = ctx.api.named_generic_type(INT_FULLNAME, [])
+        rank = len(sizes)
+        for index in written:
+            if index is None:
+                return [plain] * rank if rank else None
+            if not -rank <= index < rank:
+                return None
+            sizes[index % rank] = plain
+        return sizes
+    except Exception:
+        _swallowed(ctx, "_list_of_shape")
+        return None
+
+
+def _tuple_sizes(ctx: FunctionContext | MethodContext, arg: Expression) -> list[int | Type] | None:
+    """The sizes of a shape tuple expression (`x.shape`) of fixed length, else None."""
+    with ctx.api.msg.filter_errors():
+        tp = ctx.api.get_expression_type(arg)
+    proper = get_proper_type(tp)
+    if not isinstance(proper, TupleType):
+        return None
+    sizes: list[int | Type] = []
+    for item in proper.items:
+        if isinstance(item, UnpackType):
+            return None
+        dim = _dim_value(item)
+        if dim is None:
+            plain = get_proper_type(item)
+            if not (isinstance(plain, Instance) and plain.type.fullname == INT_FULLNAME):
+                return None
+            dim = plain.copy_modified(last_known_value=None)
+        sizes.append(dim)
+    return sizes
+
+
+def _written_items(func_node: object, var: Var) -> list[int | None] | None:
+    """The indexes written in a list local (None for a runtime one), else None for a use that may resize it."""
+    uses = _list_uses(func_node, var)
+    return None if uses is None or uses[1] else uses[0]
+
+
+def _list_uses(func_node: object, var: Var) -> tuple[list[int | None], list[Statement]] | None:
+    """How a list local is used: the indexes written (None for a runtime one) and the `v.append(...)` statements.
+
+    None for any other use that may change its length or let other code
+    change it (another method, `del`, `+=`, a slice write, an alias).
+    Reading an item, iterating over it and passing it to a call keep it.
+    """
+    from mypy.nodes import AssignmentStmt as _AssignmentStmt
+    from mypy.nodes import ExpressionStmt as _ExpressionStmt
+    from mypy.nodes import ForStmt as _ForStmt
+    from mypy.nodes import GeneratorExpr as _GeneratorExpr
+    from mypy.nodes import IndexExpr as _IndexExpr
+    from mypy.nodes import SliceExpr as _SliceExpr
+
+    def ours(node: object) -> bool:
+        return isinstance(node, NameExpr) and node.node is var
+
+    seen = fine = 0
+    written: list[int | None] = []
+    appends: list[Statement] = []
+    for node in _walk_nodes(getattr(func_node, "body", None)):
+        if ours(node):
+            seen += 1
+        elif isinstance(node, _AssignmentStmt):
+            for lv in node.lvalues:
+                if ours(lv):
+                    # The one binding (`_single_rvalue` checked it).
+                    fine += 1
+                elif isinstance(lv, _IndexExpr) and ours(lv.base):
+                    if isinstance(lv.index, _SliceExpr):
+                        return None
+                    written.append(_fold_int(lv.index))
+        elif isinstance(node, _IndexExpr) and ours(node.base):
+            fine += 1
+        elif isinstance(node, CallExpr):
+            fine += sum(1 for arg in node.args if ours(arg))
+        elif isinstance(node, _ForStmt) and ours(node.expr):
+            fine += 1
+        elif isinstance(node, _GeneratorExpr):
+            fine += sum(1 for seq in node.sequences if ours(seq))
+        elif (
+            isinstance(node, _ExpressionStmt)
+            and isinstance(node.expr, CallExpr)
+            and isinstance(node.expr.callee, MemberExpr)
+            and node.expr.callee.name == "append"
+            and ours(node.expr.callee.expr)
+            and len(node.expr.args) == 1
+        ):
+            fine += 1
+            appends.append(node)
+    return (written, appends) if seen == fine else None
+
+
+def _known_length(length: int | Type | None) -> int | Type | None:
+    """A length worth more than a fresh unknown: a literal or a size over names (see _comprehension_length)."""
+    if isinstance(length, int):
+        return length if length >= 0 else None
+    return length if length is not None and _named_size(length) else None
+
+
+def _list_length(ctx: FunctionContext | MethodContext, expr: Expression | None) -> int | Type | None:
+    """The number of items of a list given to a join or to `np.array`, else None.
+
+    An unfiltered comprehension (`_comprehension_length`), also through a
+    local bound once to it whose uses keep its length (issue 581:
+    `blocks = [c[i] * 2.0 for i in range(p)]`, then `np.stack(blocks)`).
+    And a local bound to `[]` whose one `append` runs once per pass of a
+    `for` loop: the loop is in the function's own body after the
+    binding, the `append` is a statement of the loop's body, the body
+    has no `break` or `continue`, and the list is read after the loop
+    (statsmodels' `for lag in range(nlags + 1): result.append(...)`).
+    """
+    direct = _comprehension_length(ctx, expr)
+    sides = _list_sum_sides(expr)
+    if sides is not None:
+        lengths = [_list_length(ctx, side) for side in sides]
+        if lengths[0] is None or lengths[1] is None:
+            return None
+        if isinstance(lengths[0], int) and isinstance(lengths[1], int):
+            return lengths[0] + lengths[1]
+        return _known_length(_dim_add2(ctx, "list", 0, lengths[0], lengths[1]))
+    if direct is not None or not isinstance(expr, NameExpr) or not isinstance(expr.node, Var):
+        return direct
+    try:
+        use_line = getattr(expr, "line", 0) or getattr(ctx.context, "line", 0) or 0
+        func_node = _enclosing_func(ctx, use_line)[1]
+        rvalue = _single_rvalue(func_node, expr.name) if func_node is not None else None
+        uses = _list_uses(func_node, expr.node) if rvalue is not None else None
+        if uses is None or uses[0] and not isinstance(rvalue, ListComprehension):
+            return None
+        if isinstance(rvalue, ListComprehension):
+            return _comprehension_length(ctx, rvalue) if not uses[1] else None
+        if not isinstance(rvalue, ListExpr) or rvalue.items or len(uses[1]) != 1:
+            return None
+        return _appended_length(ctx, func_node, rvalue, uses[1][0], use_line)
+    except Exception:
+        _swallowed(ctx, "_list_length")
+        return None
+
+
+def _appended_length(
+    ctx: FunctionContext | MethodContext, func_node: object, empty: Expression, append: Statement, use_line: int
+) -> int | Type | None:
+    """The passes of the `for` loop whose body holds `append`, see `_list_length`, else None."""
+    from mypy.nodes import AssignmentStmt as _AssignmentStmt
+    from mypy.nodes import BreakStmt as _BreakStmt
+    from mypy.nodes import ContinueStmt as _ContinueStmt
+    from mypy.nodes import ForStmt as _ForStmt
+
+    body = getattr(getattr(func_node, "body", None), "body", None) or []
+    bound = next(
+        (k for k, stmt in enumerate(body) if isinstance(stmt, _AssignmentStmt) and stmt.rvalue is empty), None
+    )
+    if bound is None:
+        return None
+    for stmt in body[bound + 1 :]:
+        if not isinstance(stmt, _ForStmt) or append not in stmt.body.body:
+            continue
+        if stmt.is_async or (stmt.end_line or stmt.line) >= use_line:
+            return None
+        if any(isinstance(node, (_BreakStmt, _ContinueStmt)) for node in _walk_nodes(stmt.body)):
+            return None
+        return _known_length(_sequence_length(ctx, stmt.expr))
+    return None
+
+
+def _list_sum_sides(expr: Expression | None) -> tuple[Expression, Expression] | None:
+    """The two sides of `a + b` where each is a list comprehension, a name or an attribute, else None."""
+    if not isinstance(expr, OpExpr) or expr.op != "+":
+        return None
+    sides = (expr.left, expr.right)
+    ok = (ListComprehension, NameExpr, MemberExpr, OpExpr)
+    if not all(isinstance(side, ok) for side in sides):
+        return None
+    if any(isinstance(side, OpExpr) and _list_sum_sides(side) is None for side in sides):
+        return None
+    return sides

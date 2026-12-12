@@ -218,6 +218,17 @@ def _bound_in_loop(func_node: object | None, varname: str) -> bool:
     return _walk(getattr(getattr(func_node, "body", None), "body", None), False)
 
 
+def _same_operand(a: object, b: object) -> bool:
+    """Whether two operand expressions read one variable (`u + u`, `self.u * self.u`)."""
+    from mypy.nodes import MemberExpr as _MemberExpr
+
+    if isinstance(a, NameExpr) and isinstance(b, NameExpr):
+        return a.node is not None and a.node is b.node
+    if isinstance(a, _MemberExpr) and isinstance(b, _MemberExpr):
+        return a.name == b.name and _same_operand(a.expr, b.expr)
+    return False
+
+
 _SKIPPED_ATTRS = frozenset({"node", "analyzed", "info", "__match_args__"})
 
 

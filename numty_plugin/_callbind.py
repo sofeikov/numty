@@ -773,7 +773,9 @@ def _callsite_expr_bindings(
         except Exception:
             _swallowed(ctx, "_callsite_expr_bindings")
             continue
-        parts = _parts_or_unpack(actual_tp)
+        # An `int` axis next to names (`F64[N, int]`) still binds the
+        # names: `N` of `drop(a, m) -> F64["N-M", K]` (issue 581).
+        parts = _parts_or_unpack(actual_tp) or _parts_with_int(actual_tp)
         if parts is None:
             continue
         adims, _ = parts

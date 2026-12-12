@@ -22,13 +22,12 @@ from ._types import (
     _fold_int, _has_unpack, _ndarray_parts, _ndarray_type,
     _parts_or_unpack, _scalar_union_members,
 )
-from ._sequences import _comprehension_length
 from ._reshape import (
     _all_positionals, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts, _promote_all,
     _scalar_key, _weak_name,
 )
 from ._builders import (
-    _default_dtype, _element_expr_type, _explicit_dtype, _fold_single, _is_dynamic_sequence,
+    _default_dtype, _element_expr_type, _explicit_dtype, _fold_single, _is_dynamic_sequence, _list_length,
     _named_dtype, _scalar_ret_name, _stub_shape_named_dtype,
 )
 
@@ -556,7 +555,7 @@ def _asarray_dynamic(
         return _asarray_stub(ctx, named)
     if item is None:
         return _asarray_stub(ctx, named)
-    lead = _comprehension_length(ctx, expr)
+    lead = _list_length(ctx, expr)
     lead = _fresh_unknown(ctx, "asarray", 0) if lead is None else lead
     # An item of an `int` size has a known rank too (issue 360).
     part = _ndarray_parts(item) or _known_rank_parts(item)

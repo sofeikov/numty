@@ -12,12 +12,13 @@ from typing import cast
 
 from mypy.nodes import (
     CallExpr, ComplexExpr, Expression, FloatExpr, GeneratorExpr, IntExpr, ListComprehension, ListExpr, MemberExpr,
-    ARG_POS, NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
+    NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
+from mypy.subtypes import is_same_type
 from mypy.types import (
     AnyType, CallableType, Instance, LiteralType, Overloaded, TupleType, Type, TypeOfAny, TypeVarType, UnionType,
-    UnpackType, get_proper_type,
+    get_proper_type,
 )
 
 from ._library import LIB, MLX_DTYPE_NAMES, TORCH_DTYPE_NAMES
@@ -42,7 +43,8 @@ from ._types import (
     INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
 from ._returns import _return_any_for_dynamic
-from ._bindings import _enclosing_func, _is_conditional_branch, _single_rvalue, _walk_nodes
+from ._bindings import _is_conditional_branch, _same_operand
+from ._repairs import _item_exprs
 from ._reshape import (
     _check_axis, _fail_axis,
     _all_positionals, _construct_datetime_dtype, _dims_str, _dtype_fullname, _fold_flag, _formal_pair, _is_none_type,
@@ -51,7 +53,9 @@ from ._reshape import (
 from ._types import (
     _enum_member_count,
 )
-from ._sequences import _comprehension_length, _union_item_parts
+from ._sequences import (
+    _list_length, _list_of_shape, _list_sum_sides, _union_item_parts,
+)
 from ._reshape import (
     _construct_dtype, _is_mixed_shape, _is_numpy_scalar, _is_plain_int, _literal_positions, _ndarrays_in,
     _scalar_of_dtype, _widen_literal_dims,
@@ -191,113 +195,6 @@ def _builder_shape(
     # single-dim honest.) Tuple plain-int vs TypeVar inline trust is a
     # mypy overload artefact; single-dim already checks both paths.
     return out
-
-
-def _list_call_arg(expr: Expression | None) -> Expression | None:
-    """`t` of `list(t)`, else None."""
-    if (
-        isinstance(expr, CallExpr)
-        and isinstance(expr.callee, NameExpr)
-        and expr.callee.fullname == "builtins.list"
-        and len(expr.args) == 1
-        and expr.arg_kinds == [ARG_POS]
-    ):
-        return expr.args[0]
-    return None
-
-
-def _list_of_shape(ctx: FunctionContext | MethodContext, expr: Expression | None) -> list[int | Type] | None:
-    """The sizes of `list(x.shape)` given as a shape, else None (issue 581).
-
-    The padding idiom of scipy.signal copies a shape, changes one axis
-    and builds an array of it (`pad_shape = list(x.shape)`, `pad_shape[-1]
-    = n`, `np.zeros(pad_shape)`): the list has the length of the tuple.
-    Through a local bound once, whose only uses are items (read or
-    written at a literal or runtime index) and arguments: a written
-    position is an `int`, as the write may come first, and a runtime
-    index makes every position one. Any other use (`.append`, `del`,
-    `+=`, an alias) may change the length: None.
-    """
-    arg = _list_call_arg(expr)
-    if arg is not None:
-        return _tuple_sizes(ctx, arg)
-    if not isinstance(expr, NameExpr) or not isinstance(expr.node, Var):
-        return None
-    try:
-        use_line = getattr(expr, "line", 0) or getattr(ctx.context, "line", 0) or 0
-        func_node = _enclosing_func(ctx, use_line)[1]
-        if func_node is None:
-            return None
-        arg = _list_call_arg(_single_rvalue(func_node, expr.name))
-        if arg is None:
-            return None
-        sizes = _tuple_sizes(ctx, arg)
-        written = _written_items(func_node, expr.node)
-        if sizes is None or written is None:
-            return None
-        plain = ctx.api.named_generic_type(INT_FULLNAME, [])
-        rank = len(sizes)
-        for index in written:
-            if index is None:
-                return [plain] * rank if rank else None
-            if not -rank <= index < rank:
-                return None
-            sizes[index % rank] = plain
-        return sizes
-    except Exception:
-        _swallowed(ctx, "_list_of_shape")
-        return None
-
-
-def _tuple_sizes(ctx: FunctionContext | MethodContext, arg: Expression) -> list[int | Type] | None:
-    """The sizes of a shape tuple expression (`x.shape`) of fixed length, else None."""
-    with ctx.api.msg.filter_errors():
-        tp = ctx.api.get_expression_type(arg)
-    proper = get_proper_type(tp)
-    if not isinstance(proper, TupleType):
-        return None
-    sizes: list[int | Type] = []
-    for item in proper.items:
-        if isinstance(item, UnpackType):
-            return None
-        dim = _dim_value(item)
-        if dim is None:
-            plain = get_proper_type(item)
-            if not (isinstance(plain, Instance) and plain.type.fullname == INT_FULLNAME):
-                return None
-            dim = plain.copy_modified(last_known_value=None)
-        sizes.append(dim)
-    return sizes
-
-
-def _written_items(func_node: object, var: Var) -> list[int | None] | None:
-    """The indexes written in a list local (None for a runtime one), else None for a use that may resize it."""
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import IndexExpr as _IndexExpr
-    from mypy.nodes import SliceExpr as _SliceExpr
-
-    def ours(node: object) -> bool:
-        return isinstance(node, NameExpr) and node.node is var
-
-    seen = fine = 0
-    written: list[int | None] = []
-    for node in _walk_nodes(getattr(func_node, "body", None)):
-        if ours(node):
-            seen += 1
-        elif isinstance(node, _AssignmentStmt):
-            for lv in node.lvalues:
-                if ours(lv):
-                    # The one binding (`_single_rvalue` checked it).
-                    fine += 1
-                elif isinstance(lv, _IndexExpr) and ours(lv.base):
-                    if isinstance(lv.index, _SliceExpr):
-                        return None
-                    written.append(_fold_int(lv.index))
-        elif isinstance(node, _IndexExpr) and ours(node.base):
-            fine += 1
-        elif isinstance(node, CallExpr):
-            fine += sum(1 for arg in node.args if ours(arg))
-    return written if seen == fine else None
 
 
 def _has_literal_dim(arr: Instance) -> bool:
@@ -1494,6 +1391,9 @@ def _is_dynamic_sequence(tp: Type, expr: Expression | None) -> bool:
     """
     if isinstance(expr, (GeneratorExpr, ListComprehension)):
         return True
+    if _list_sum_sides(expr) is not None:
+        # `[...] + [...]` of two lists built at runtime (issue 581).
+        return True
     if not isinstance(expr, (NameExpr, MemberExpr)):
         return False
     proper = get_proper_type(tp)
@@ -1574,11 +1474,31 @@ def _dynamic_sequence_element(
     # An `int` size in the items is a shape too (issue 316): the rank is
     # known, and that axis stays `int` in the result.
     # Items typed as a union of arrays of one rank (issue 333) join too.
+    item = _dynamic_item_type(ctx, tp, expr)
+    if item is None:
+        return None
+    return _ndarray_parts(item) or _known_rank_parts(item) or _union_item_parts(ctx, item)
+
+
+def _dynamic_item_type(ctx: FunctionContext, tp: Type, expr: Expression | None) -> Type | None:
+    """The item type of a list built at runtime (see `_dynamic_sequence_element`), else None.
+
+    For `a + b` (issue 581) the items of both sides, joined into a union
+    when they differ.
+    """
     if isinstance(expr, ListComprehension):
-        item = _element_expr_type(ctx, expr.generator.left_expr)
-        if item is None:
-            return None
-        return _ndarray_parts(item) or _known_rank_parts(item) or _union_item_parts(ctx, item)
+        return _element_expr_type(ctx, expr.generator.left_expr)
+    sides = _list_sum_sides(expr)
+    if sides is not None:
+        items = []
+        for side in sides:
+            with ctx.api.msg.filter_errors():
+                side_tp = ctx.api.get_expression_type(side)
+            item = _dynamic_item_type(ctx, side_tp, side)
+            if item is None:
+                return None
+            items.append(item)
+        return items[0] if is_same_type(items[0], items[1]) else UnionType.make_union(items)
     proper = get_proper_type(tp)
     if not (
         isinstance(proper, Instance)
@@ -1586,8 +1506,7 @@ def _dynamic_sequence_element(
         and proper.args
     ):
         return None
-    item = proper.args[0]
-    return _ndarray_parts(item) or _known_rank_parts(item) or _union_item_parts(ctx, item)
+    return proper.args[0]
 
 
 def _concatenate_array(
@@ -1673,6 +1592,41 @@ def _join_dtype(ctx: FunctionContext, items: list[tuple[list[int | Type], Type]]
     )
 
 
+def _promoted_members(
+    ctx: FunctionContext, tp: Type, expr: Expression | None, kind: str
+) -> tuple[tuple[list[int | Type], Type] | None, list[str] | None]:
+    """The items of a stacking helper typed as a union of arrays of mixed ranks (issue 581).
+
+    `column_stack` makes a 1-D item a column, so `list[F64[S] | F64[S, K]]`
+    holds `(S, 1)` and `(S, K)` items: one rank, read as
+    `_union_item_parts` reads one. Returns ((dims, dtype), None) when the
+    promoted members have one rank, (None, the members' shapes) when they
+    do not, and (None, None) when a member has no known shape.
+    """
+    item = _dynamic_item_type(ctx, tp, expr)
+    members = _union_members(item) if item is not None else None
+    parts = [_ndarray_parts(m) or _known_rank_parts(m) for m in members or []]
+    if not parts or any(p is None for p in parts):
+        return None, None
+    known = [p for p in parts if p is not None]
+    promoted = [(_stack_promote(list(dims), kind), dtype) for dims, dtype in known]
+    if len({len(dims) for dims, _ in promoted}) != 1:
+        return None, [_dims_str(list(dims)) for dims, _ in known]
+    dtype = _promote_all(ctx, [d for _, d in promoted])
+    if dtype is None:
+        return None, None
+    int_type = ctx.api.named_generic_type(INT_FULLNAME, [])
+    dims = list(promoted[0][0])
+    for other, _ in promoted[1:]:
+        for i, d in enumerate(other):
+            if not _dim_eq(dims[i], d):
+                kept = _kept_name(dims[i], d)
+                dims[i] = int_type if kept is None else kept
+    # The promotion is done: the caller's own `_stack_promote` leaves a
+    # rank-2 item of column_stack as it is.
+    return (dims, dtype), None
+
+
 def _stack_promote(dims: list[int | Type], kind: str) -> list[int | Type]:
     """atleast-style promotion each stacking helper applies per item."""
     if kind in ("vstack", "column_stack"):
@@ -1727,8 +1681,20 @@ def _concat_merge(
     proven = {
         i for i, part in enumerate(settled or ()) if i != norm and not isinstance(part, Doubt)
     }
+    # One variable in every place (`column_stack((x, x))`) is one array:
+    # each axis is one size there, an unknown too (issue 581).
+    exprs = _item_exprs(ctx)
+    one_value = (
+        exprs is not None
+        and len(exprs) == len(items)
+        and all(_same_operand(exprs[0], e) for e in exprs[1:])
+    )
     for dims, _ in items[1:]:
         for i, d in enumerate(dims):
+            sofar = out[i]
+            if i != norm and one_value and isinstance(d, TypeVarType) and isinstance(sofar, TypeVarType):
+                if sofar.fullname == d.fullname:
+                    continue
             if i != norm and i not in proven and not _dim_eq(out[i], d):
                 # Issue #227: a plain-int (dynamic) axis never proves
                 # equal, but the rank is known. Mint ?U instead of
@@ -1811,10 +1777,16 @@ def _stack_solve(
             return ctx.default_return_type
         if _is_dynamic_sequence(pairs[0][0], pairs[0][1]):
             elem = _dynamic_sequence_element(ctx, pairs[0][0], pairs[0][1])
+            ranks = None
             if elem is None:
+                elem, ranks = _promoted_members(ctx, pairs[0][0], pairs[0][1], kind)
+            if elem is None:
+                said = (
+                    f"the items have mixed ranks ({', '.join(ranks)}) that do not {kind}"
+                    if ranks else "the items have no known shape"
+                )
                 ctx.api.fail(
-                    f"{kind}: the items have no known shape; "
-                    "annotate the items or ignore",
+                    f"{kind}: {said}; annotate the items or ignore",
                     ctx.context,
                     code=NUMTY_BAIL,
                 )
@@ -1830,7 +1802,10 @@ def _stack_solve(
             out = list(promoted)
             if norm >= len(out):
                 return ctx.default_return_type
-            out[norm] = _fresh_unknown(ctx, kind, norm)
+            # Items of one size along the join (1-D columns of
+            # `column_stack`, issue 581) give it the number of items.
+            length = _list_length(ctx, pairs[0][1]) if ranks is None and promoted[norm] == 1 else None
+            out[norm] = _fresh_unknown(ctx, kind, norm) if length is None else length
             return _ndarray_type(ctx, out, dtype)
         return ctx.default_return_type
     return _stack_items(ctx, items, kind, axis)
@@ -1953,7 +1928,7 @@ def _stack_dynamic(
         return ctx.default_return_type
     out = list(dims_e)
     # An unfiltered comprehension over a known size has that many items (issue 333).
-    length = _comprehension_length(ctx, pairs[0][1])
+    length = _list_length(ctx, pairs[0][1])
     out.insert(norm, _fresh_unknown(ctx, "stack", norm) if length is None else length)
     return _ndarray_type(ctx, out, dtype)
 

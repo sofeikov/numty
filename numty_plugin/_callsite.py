@@ -5,6 +5,7 @@ to earlier layers only (order in tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, cast
 
 from mypy.argmap import map_actuals_to_formals
@@ -18,8 +19,8 @@ from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext, Meth
 from mypy.subtypes import is_same_type
 from mypy.typeops import make_simplified_union
 from mypy.types import (
-    AnyType, CallableType, Instance, Overloaded, TupleType, Type, TypeOfAny, TypeType, TypeVarType, UnionType,
-    UnpackType, get_proper_type,
+    AnyType, CallableType, Instance, Overloaded, TupleType, Type, TypeOfAny, TypeType, TypeVarTupleType, TypeVarType,
+    UnionType, UnpackType, get_proper_type,
 )
 
 from ._library import is_array_class as _is_array_class
@@ -31,7 +32,7 @@ from shaperules.forms import PolyForm
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
 from ._indexing import _recorded_for_operand
 from ._types import (
-    INT_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _fixed_shape, _has_unpack,
+    INT_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _dims_str, _fixed_shape, _has_unpack,
     _info_mentions_array, _mentions_ndarray, _names_enabled, _ndarray_parts, _parts_or_unpack,
     _report_mask_names, _report_names, _shape_note_str,
 )
@@ -250,9 +251,90 @@ def _report_call_site_names(
                 if isinstance(adim, int):
                     continue
                 check(tvar, name, axes[dim], adim)
+        _report_run_bindings(sig, ctx, own, overrides)
         _report_formula_bindings(sig, ctx, overrides)
     except Exception:
         _swallowed(ctx, "_report_call_site_names")
+
+
+def _run_of(formal: Type, adims: list[int | Type]) -> tuple[TypeVarTupleType, int, list[int | Type]] | None:
+    """The `*Ts` of a formal, where its run starts, and the sizes an actual of fixed rank gives it, else None."""
+    parts = _parts_or_unpack(_strip_optional(formal))
+    if parts is None or _has_unpack(adims):
+        return None
+    fdims = parts[0]
+    found = [k for k, d in enumerate(fdims) if not isinstance(d, int) and isinstance(get_proper_type(d), UnpackType)]
+    if len(found) != 1:
+        return None
+    k = found[0]
+    item = fdims[k]
+    unpack = get_proper_type(item) if not isinstance(item, int) else None
+    if not isinstance(unpack, UnpackType):
+        return None
+    tvt = get_proper_type(unpack.type)
+    after = len(fdims) - k - 1
+    if not isinstance(tvt, TypeVarTupleType) or len(adims) < k + after:
+        return None
+    return tvt, k, list(adims[k : len(adims) - after])
+
+
+def _report_run_bindings(
+    sig: CallableType,
+    ctx: FunctionSigContext | MethodSigContext,
+    own: AbstractSet[object],
+    overrides: ActualOverrides | None,
+) -> None:
+    """Two arguments that give one `*Ts` of the callee different runs (issue 581).
+
+    `same(x: F64[*Ts], y: F64[*Ts])` with a `(C, M)` and an `(N,)` array:
+    no `Ts` is both, and mypy joins the two. Runs of different lengths
+    are a conflict; of one length, they are compared size by size, as
+    a name bound twice is.
+    """
+    first: dict[object, tuple[str, int, list[int | Type]]] = {}
+    for i, (formal, kind) in enumerate(zip(sig.arg_types, sig.arg_kinds)):
+        if kind not in (ARG_POS, ARG_OPT, ARG_NAMED, ARG_NAMED_OPT) or len(ctx.args[i]) != 1:
+            continue
+        actual = _parts_or_unpack(_actual_type(ctx, ctx.args[i][0], overrides))
+        found = _run_of(formal, list(actual[0])) if actual is not None else None
+        if found is None or found[0].id not in own:
+            continue
+        tvt, start, run = found
+        name = _formal_name(sig, i)
+        seen = first.setdefault(tvt.fullname, (name, start, run))
+        if seen[2] is run:
+            continue
+        shown = f"*{tvt.name}"
+        if len(seen[2]) != len(run):
+            ctx.api.fail(
+                f"call-site shape conflict for '{shown}': "
+                f"{_dims_str(seen[2])} ({_arg_phrase(seen[0])}) vs {_dims_str(run)} ({_arg_phrase(name)}): "
+                "runs of different lengths",
+                ctx.context,
+                code=NUMTY_CALLSITE,
+            )
+            continue
+        for j, (x, y) in enumerate(zip(seen[2], run)):
+            if isinstance(x, int) and isinstance(y, int):
+                # Literal sizes are issue #53's element-wise check.
+                continue
+            if x is y or _is_plain_int(x) or _is_plain_int(y):
+                continue
+            if _dims_provably_ne(x, y):
+                ctx.api.fail(
+                    f"call-site shape conflict for '{shown}': "
+                    f"{_dim_str(x)} ({_arg_phrase(seen[0])}, {_where(seen[1] + j)}) vs "
+                    f"{_dim_str(y)} ({_arg_phrase(name)}, {_where(start + j)})",
+                    ctx.context,
+                    code=NUMTY_CALLSITE,
+                )
+                break
+            where = (
+                f"call-site binding of '{shown}' ({_arg_phrase(seen[0])}, {_where(seen[1] + j)}, "
+                f"and {_arg_phrase(name)}, {_where(start + j)})"
+            )
+            _report_names(ctx, x, y, where)
+            _report_mask_names(ctx, x, y, where)
 
 
 def _sized_positions(formal: Type, actual: Type) -> list[tuple[int, TypeVarType, int | Type]]:
