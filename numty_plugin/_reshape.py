@@ -1415,6 +1415,16 @@ def _parse_shape_like(pair: tuple[Type, Expression | None] | None) -> list[int] 
     return _int_shape_from_arg(pair[0], pair[1])
 
 
+def _one_axis(pair: tuple[Type, Expression | None] | None, axes: list[int]) -> bool:
+    """Whether an axes argument is one int, not a sequence of them."""
+    if pair is None or len(axes) != 1:
+        return False
+    proper = get_proper_type(pair[0])
+    if isinstance(proper, LiteralType):
+        proper = proper.fallback
+    return isinstance(proper, Instance) and proper.type.fullname == "builtins.int"
+
+
 def moveaxis_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -1435,8 +1445,15 @@ def moveaxis_function_hook(ctx: FunctionContext) -> Type:
     if src_list is None or dst_list is None:
         return ctx.default_return_type
     shape, held = _carry(dims)
-    out = _rule_dims(_sr.moveaxis(shape, tuple(src_list), tuple(dst_list)), held)
+    # One axis written as an int goes to the rule as one: MLX takes no sequence.
+    src: int | tuple[int, ...] = src_list[0] if _one_axis(src_pair, src_list) else tuple(src_list)
+    dst: int | tuple[int, ...] = dst_list[0] if _one_axis(dst_pair, dst_list) else tuple(dst_list)
+    out = _rule_dims(_sr.moveaxis(shape, src, dst), held)
     if isinstance(out, Refusal):
+        if out.kind == "moveaxis-one-axis":
+            ctx.api.fail("MLX's moveaxis moves one axis: pass an int as source and destination", ctx.context,
+                         code=NUMTY_AXIS)
+            return ctx.default_return_type
         if out.kind == "axis-out-of-range":
             # Report the argument the axis came from: the rule reads the
             # sources first.
