@@ -71,3 +71,8 @@ jobs:
         # JAX is installed too, for the fixture that holds the three
         # libraries in one file.
         run: uv run --extra torch --with jax pytest tests/test_torch.py -rs
+      - name: Run the MLX tests
+        # The same for MLX: tests/test_mlx.py skips without it. On Linux
+        # the `mlx` extra installs MLX's CPU build, the device shaperules
+        # measured MLX on.
+        run: uv run --extra mlx pytest tests/test_mlx.py -rs

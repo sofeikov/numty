@@ -88,7 +88,7 @@ MLX_FUNCTIONS = frozenset({
     # Elementwise functions that are not ufuncs.
     "where", "clip", "round", "real", "imag", "isclose", "nan_to_num", "isneginf", "isposinf",
     # Indexing and searching.
-    "take", "take_along_axis", "diag", "diagonal", "tril", "triu", "searchsorted",
+    "take", "take_along_axis", "diag", "diagonal", "tril", "triu",
 })
 # `mlx.core` functions named otherwise than NumPy's function of the same meaning.
 MLX_RENAMES = {"max": "amax", "min": "amin"}

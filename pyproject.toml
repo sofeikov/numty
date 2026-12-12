@@ -1,7 +1,7 @@
 [project]
 name = "numty"
 version = "0.1.0"
-description = "Static shape checking for NumPy, JAX and PyTorch"
+description = "Static shape checking for NumPy, JAX, PyTorch and MLX"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "LICENSES/*"]
