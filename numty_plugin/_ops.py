@@ -105,10 +105,11 @@ def _same_shape_hook(
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
+    exact = _ndarray_parts(pairs[0][0])
+    parts = exact or _known_rank_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
-    dims, _ = parts
+    dims, dtype = parts
     if len(dims) < rank_min:
         ctx.api.fail(
             f"{op} requires at least {rank_min} dimensions, got {len(dims)} "
@@ -133,7 +134,7 @@ def _same_shape_hook(
         return ctx.default_return_type
     if axis is not None and not isinstance(axis, (list, str)):
         return ctx.default_return_type
-    return pairs[0][0]
+    return pairs[0][0] if exact is not None else _ndarray_type(ctx, dims, dtype)
 
 
 def flip_function_hook(ctx: FunctionContext) -> Type:

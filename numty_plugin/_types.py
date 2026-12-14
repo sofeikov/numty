@@ -42,6 +42,7 @@ from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
 from ._library import is_array_class as _is_array_class
 from ._guards import _equal_there, _sizes_at_one
+from ._state import STATE
 from ._unknowns import _is_single_site
 
 INT_FULLNAME = "builtins.int"
@@ -563,18 +564,23 @@ def _dim_add2(
     a: int | Type,
     b: int | Type,
 ) -> int | Type:
-    """a + b: its form, plain `int` when adding a known size and an `int`, else a fresh unknown."""
+    """a + b: its form, else a fresh unknown (tagged dynamic when combining known and `int`)."""
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     if isinstance(a, int) and isinstance(b, int):
         return a + b
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None:
-        if _is_plain_int_dim(a) and (_is_plain_int_dim(b) or (fb is not None and not _form_has_unknown(fb))):
-            return a
-        if _is_plain_int_dim(b) and fa is not None and not _form_has_unknown(fa):
-            return b
-        return _fresh_unknown(ctx, op, index)
+        u = _fresh_unknown(ctx, op, index)
+        if (
+            isinstance(u, TypeVarType)
+            and (
+                (_is_plain_int_dim(a) and (_is_plain_int_dim(b) or (fb is not None and not _form_has_unknown(fb))))
+                or (_is_plain_int_dim(b) and fa is not None and not _form_has_unknown(fa))
+            )
+        ):
+            STATE.dynamic_unknowns.add(u.fullname)
+        return u
     return _materialize_dim(ctx, op, index, _sf.add(fa, fb))
 
 
@@ -1315,12 +1321,14 @@ def _ndarray_type(
     items: list[Type] = [
         LiteralType(v, fallback=int_instance) if isinstance(v, int) else v for v in dims
     ]
-    # A shape without `Any` takes mypy's own `tuple[int, ...]` fallback:
-    # with `tuple[Any, ...]` the stubs' overloads see `Any` and ops the
-    # plugin leaves to them (`np.flip`, `np.cumsum`, `.T`, astype, ...)
-    # collapse to `ndarray[Any, Any]`.
-    has_any = any(isinstance(get_proper_type(i), AnyType) for i in items)
-    element: Type = AnyType(TypeOfAny.explicit) if has_any else int_instance
+    # A plain `int` dim (a builder's dynamic axis, see _builder_shape)
+    # takes mypy's own tuple[int] fallback: with tuple[Any] the stubs'
+    # overloads see Any and ops the plugin leaves to them (np.flip, .T,
+    # astype, ...) collapse to ndarray[Any, Any].
+    plain_int = any(
+        isinstance(i, Instance) and i.type.fullname == INT_FULLNAME for i in items
+    )
+    element: Type = int_instance if plain_int else AnyType(TypeOfAny.explicit)
     tuple_fallback = checker.named_generic_type(TUPLE_FULLNAME, [element])
     return checker.named_generic_type(NDARRAY_FULLNAME, [TupleType(items, tuple_fallback), dtype])
 

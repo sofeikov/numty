@@ -13068,7 +13068,7 @@ def test_issues_590_591_ok() -> None:
         82: f'"{f64.format("int")}"',
         86: f'"{f64.format("P+1")}"',
         87: f'"{f64.format("int")}"',
-        93: f'"{f64.format("N, int")}"',
+        93: f'"{f64.format("N, ?U@93")}"',
         94: f'"{f64.format("N, ?U@94")}"',
         96: f'"{f64.format("N, Literal[3]")}"',
         107: f'"{f64.format("S, ?U@107")}"',

@@ -340,15 +340,20 @@ def _fam_build(ctx: AnalyzeTypeContext, head: str, dims: list[int | Type], eleme
             items.append(UnpackType(tvt.copy_modified(upper_bound=int_tuple)))
         else:
             items.append(d)
-    # Issue #225 & #591: a shape without `Any` takes mypy's own `tuple[int, ...]`
-    # fallback. With `tuple[Any, ...]`, instantiating a size TypeVar to `int`
-    # or passing to stubs-handled ops (`np.flip`, `np.cumsum`, `.T`, ...)
-    # makes overloads see `Any` and collapse to `ndarray[Any, Any]`.
-    has_any = any(isinstance(get_proper_type(d), AnyType) for d in items)
+    # Issue #225: a plain-int dim (F64[int]) takes mypy's own tuple[int]
+    # fallback, like _ndarray_type does. With tuple[Any] the stubs'
+    # overloads see Any and ops the plugin leaves to them collapse to
+    # ndarray[Any, Any].
+    plain_int = any(
+        isinstance(d, Instance)
+        and d.type.fullname == "builtins.int"
+        and not d.args
+        for d in items
+    )
     shape = TupleType(
         items,
         int_tuple
-        if not has_any
+        if plain_int
         else cast(TypeAnalyser, ctx.api).named_type(
             "builtins.tuple", [AnyType(TypeOfAny.explicit)], line, column
         ),
