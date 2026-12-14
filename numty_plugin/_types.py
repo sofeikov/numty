@@ -42,6 +42,7 @@ from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
 from ._library import is_array_class as _is_array_class
 from ._guards import _equal_there, _sizes_at_one
+from ._state import STATE
 from ._unknowns import _is_single_site
 
 INT_FULLNAME = "builtins.int"
@@ -549,6 +550,13 @@ def _dim_add_const(
     return _materialize_dim(ctx, op, index, _sf.add(fa, _sf.const(b)), prefer=a)
 
 
+def _is_plain_int_dim(d: int | Type) -> bool:
+    if isinstance(d, int):
+        return False
+    proper = get_proper_type(d)
+    return isinstance(proper, Instance) and proper.type.fullname == INT_FULLNAME and proper.last_known_value is None
+
+
 def _dim_add2(
     ctx: FunctionContext | MethodContext,
     op: str,
@@ -556,14 +564,23 @@ def _dim_add2(
     a: int | Type,
     b: int | Type,
 ) -> int | Type:
-    """a + b: its form, else a fresh unknown."""
+    """a + b: its form, else a fresh unknown (tagged dynamic when combining known and `int`)."""
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     if isinstance(a, int) and isinstance(b, int):
         return a + b
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None:
-        return _fresh_unknown(ctx, op, index)
+        u = _fresh_unknown(ctx, op, index)
+        if (
+            isinstance(u, TypeVarType)
+            and (
+                (_is_plain_int_dim(a) and (_is_plain_int_dim(b) or (fb is not None and not _form_has_unknown(fb))))
+                or (_is_plain_int_dim(b) and fa is not None and not _form_has_unknown(fa))
+            )
+        ):
+            STATE.dynamic_unknowns.add(u.fullname)
+        return u
     return _materialize_dim(ctx, op, index, _sf.add(fa, fb))
 
 

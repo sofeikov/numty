@@ -52,6 +52,9 @@ class NumtyState:
     # Site unknowns minted outside a loop, a comprehension or a lambda
     # (issue 352): one evaluation, so one size on every use.
     single_site_unknowns: set[str] = field(default_factory=set)
+    # Unknowns minted when adding a plain `int` to a known or `int` dim
+    # (#590): stay `?U@line` in expressions, treated like `int` at return.
+    dynamic_unknowns: set[str] = field(default_factory=set)
     recheck_depth: int = 0
     # Instance-mirrored sets (per-Plugin lifetime; STATE fields alias the
     # owning plugin's objects - see NumtyPlugin.__init__).

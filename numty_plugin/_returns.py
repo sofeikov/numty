@@ -13,7 +13,7 @@ from __future__ import annotations
 import ast
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from mypy.errorcodes import ErrorCode
 
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
@@ -63,6 +63,7 @@ from shaperules.forms import PolyForm
 from ._bindings import _is_conditional_branch, _single_rvalue_of
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname, _linear_coeffs, _scaled_name
 from ._guards import _one_there, _sizes_at_one
+from ._state import STATE
 from ._types import _OWN_NAME_OF, INT_FULLNAME, _dim_str, _fold_int, _names_enabled, _ndarray_parts
 from ._unknowns import _AST_REPEATED, _module_ast
 
@@ -80,6 +81,8 @@ def _is_dynamic_return_dim(d: object) -> bool:
         return False
     if isinstance(d, Instance):
         return d.type.fullname == INT_FULLNAME and d.last_known_value is None
+    if isinstance(d, TypeVarType):
+        return d.fullname in STATE.dynamic_unknowns
     return False
 
 
@@ -564,6 +567,50 @@ def _array_shapes(tp: Type | None, rank: int) -> list[list[Type]]:
     return out
 
 
+def _return_positions_with_len(
+    node: ast.AST, match: Callable[[ast.AST], bool]
+) -> list[tuple[int | None, int | None]]:
+    """`(pos, tuple_len)` where `node` matches: `(None, None)` for the value itself, else `(idx, len)`."""
+    if isinstance(node, ast.IfExp):
+        return _return_positions_with_len(node.body, match) + _return_positions_with_len(node.orelse, match)
+    if isinstance(node, ast.NamedExpr):
+        return _return_positions_with_len(node.value, match)
+    if match(node):
+        return [(None, None)]
+    if isinstance(node, ast.Tuple) and not any(isinstance(e, ast.Starred) for e in node.elts):
+        return [(i, len(node.elts)) for i, elt in enumerate(node.elts) if match(elt)]
+    return []
+
+
+def _returned_tuple_len(node: ast.AST, inner_match: Callable[[ast.AST], bool], inner_len: int) -> int | None:
+    """Tuple length of `node` when it is `inner` or `inner + (a, ...)`."""
+    if isinstance(node, ast.NamedExpr):
+        return _returned_tuple_len(node.value, inner_match, inner_len)
+    if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Add)
+        and isinstance(node.right, ast.Tuple)
+        and not any(isinstance(e, ast.Starred) for e in node.right.elts)
+    ):
+        left_len = _returned_tuple_len(node.left, inner_match, inner_len)
+        return None if left_len is None else left_len + len(node.right.elts)
+    if inner_match(node):
+        return inner_len
+    return None
+
+
+def _whole_return_lens(node: ast.AST, inner_match: Callable[[ast.AST], bool], inner_len: int) -> list[int]:
+    """Tuple lengths across branches of `node` that return `inner` or `inner + (...)`."""
+    if isinstance(node, ast.IfExp):
+        return _whole_return_lens(node.body, inner_match, inner_len) + _whole_return_lens(
+            node.orelse, inner_match, inner_len
+        )
+    if isinstance(node, ast.NamedExpr):
+        return _whole_return_lens(node.value, inner_match, inner_len)
+    tlen = _returned_tuple_len(node, inner_match, inner_len)
+    return [tlen] if tlen is not None else []
+
+
 def _return_positions(node: ast.AST, match: Callable[[ast.AST], bool]) -> list[int | None]:
     """Where the returned value `node` holds what `match` accepts: None for the value itself, else the tuple index."""
     if isinstance(node, ast.IfExp):
@@ -647,7 +694,7 @@ def _bound_names(
     return []
 
 
-def _shapes_at(declared: Type, p: int | None, rank: int) -> list[list[Type]]:
+def _shapes_at(declared: Type, p: int | None, rank: int, tuple_len: int | None = None) -> list[list[Type]]:
     """Array shapes of the given rank declared at a position of a return.
 
     The position is None for the value itself, else the tuple index. A
@@ -662,8 +709,59 @@ def _shapes_at(declared: Type, p: int | None, rank: int) -> list[list[Type]]:
     for member in members:
         tup = get_proper_type(member)
         if isinstance(tup, TupleType) and p < len(tup.items):
+            if tuple_len is not None and len(tup.items) != tuple_len:
+                continue
             out.extend(shape for shape in _array_shapes(tup.items[p], rank) if shape not in out)
     return out
+
+
+def _fits_without_rename(have: Type, want: Type) -> bool:
+    """Whether `have` fits `want` without renaming a free/body size (strict against born unknowns)."""
+    if have == want or isinstance(have, AnyType) or _is_dynamic_return_dim(have):
+        return True
+    if _literal_value(want) is not None:
+        return _literal_value(have) == _literal_value(want)
+    return not isinstance(want, TypeVarType)
+
+
+def _pick_declared_shape(
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    candidates: list[list[Type]],
+    items: Sequence[Type],
+    free: dict[str, TypeVarType],
+    free_formula: frozenset[str],
+    in_return: bool,
+) -> list[Type] | None:
+    """Choose the one declared shape from `candidates` that `items` can take a free/body name into."""
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        return None
+    matching: list[list[Type]] = []
+    for cand in candidates:
+        if len(cand) != len(items):
+            continue
+        renamed = False
+        ok = True
+        for have, want in zip(items, cand):
+            can_rename = False
+            if isinstance(want, TypeVarType):
+                if want.fullname.startswith(_EXPR_PREFIX):
+                    can_rename = in_return and _formula_base(want, have, free_formula) is not None
+                elif want.fullname in free:
+                    can_rename = want.id == free[want.fullname].id and (
+                        _is_born_dim(have) or (in_return and _is_literal_dim(have))
+                    )
+                elif _is_body_name(ctx, want):
+                    can_rename = _is_born_dim(have) or (in_return and _is_literal_dim(have))
+            if can_rename:
+                renamed = True
+            elif not _fits_without_rename(have, want):
+                ok = False
+                break
+        if ok and renamed:
+            matching.append(cand)
+    return matching[0] if len(matching) == 1 else None
 
 
 # Sizes already given to a free name in one `return`, by position:
@@ -970,65 +1068,110 @@ def _name_born_array(
         # (declared shape, and the positions it is declared at: the
         # return, its tuple index, and the binding for a local)
         declared: list[Type] | None = None
-        uses: list[tuple[ast.Return, int, tuple[int, ...]]] = []
+        uses: list[tuple[ast.Return, int, tuple[int, ...], int | None]] = []
         for ret, _ in returns:
             if ret.value is not None:
-                uses.extend((ret, -1 if p is None else p, ()) for p in _return_positions(ret.value, match))
+                uses.extend(
+                    (ret, -1 if p is None else p, (), tlen)
+                    for p, tlen in _return_positions_with_len(ret.value, match)
+                )
                 if item is not None:
-                    # `return pick(x)`: the whole tuple is returned, so
-                    # its item `item` is at that index of the return
-                    # (issue 357).
+                    # `return pick(x)` or `return pick(x) + (dt,)`: the whole tuple is returned, so
+                    # its item `item` is at that index of the return (issues 357, 590).
                     # A subscript of the call starts where the call does.
+                    def _whole_call(n: ast.AST) -> bool:
+                        return whole(n) and not (isinstance(n, ast.Subscript) and whole(n.value))
+
                     uses.extend(
-                        (ret, item, ())
-                        for p in _return_positions(
-                            ret.value, lambda n: whole(n) and not (isinstance(n, ast.Subscript) and whole(n.value))
-                        )
-                        if p is None
+                        (ret, item, (), tlen)
+                        for tlen in _whole_return_lens(ret.value, _whole_call, length)
                     )
         stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
         context = stack[-1] if stack else None
         shapes = _array_shapes(context, len(items))
+        picked_ctx = _pick_declared_shape(ctx, shapes, items, free, free_formula, bool(uses))
         if uses:
-            if len(shapes) == 1:
-                declared = shapes[0]
-            elif item is not None and want_ret is not None:
-                # `return np.nonzero(m)[0]`: the call is checked with no
-                # context, so the declared type is read from the return.
-                for ret, p, _ in uses:
-                    found = _shapes_at(want_ret, None if p < 0 else p, len(items))
-                    if len(found) != 1 or (declared is not None and declared != found[0]):
+            if picked_ctx is not None:
+                declared = picked_ctx
+            elif want_ret is not None:
+                # `return np.nonzero(m)[0]` / union returns / union items:
+                # read the declared shape from the return type.
+                for ret, p, _, tlen in uses:
+                    found = _shapes_at(want_ret, None if p < 0 else p, len(items), tuple_len=tlen)
+                    picked = _pick_declared_shape(ctx, found, items, free, free_formula, True)
+                    if picked is None or (declared is not None and declared != picked):
                         return tp
-                    declared = found[0]
+                    declared = picked
         else:
             bound: list[tuple[str, tuple]] = []
+            whole_bound: list[tuple[str, tuple]] = []
             for assign, fstack in assigns:
                 bound.extend((name, fstack) for name in _bound_names(assign, match, whole, item, length))
+                if (
+                    item is not None
+                    and len(assign.targets) == 1
+                    and isinstance(assign.targets[0], ast.Name)
+                    and _value_matches(assign.value, whole)
+                    and fstack
+                ):
+                    wname = assign.targets[0].id
+                    if wname not in _annotated_names(fstack[-1]):
+                        whole_bound.append((wname, fstack))
             # A plain local is checked under the type its first binding
             # gave it: that is no declaration, so only a local the
             # function annotates takes a name from its context.
             plain = [(name, fstack) for name, fstack in bound if fstack and name not in _annotated_names(fstack[-1])]
-            if not plain:
-                if len(shapes) == 1:
-                    declared = shapes[0]
+            if not plain and not whole_bound:
+                if picked_ctx is not None:
+                    declared = picked_ctx
                 elif item is not None and bound:
                     # `Uhat, s, Vt = np.linalg.svd(B)` into annotated
                     # locals: mypy checks a tuple target with no context,
                     # so the declared type is read off the target.
                     found = _array_shapes(_target_declared(ctx, item), len(items))
-                    if len(found) == 1:
-                        declared = found[0]
+                    declared = _pick_declared_shape(ctx, found, items, free, free_formula, False)
             elif want_ret is not None:
                 site = (line, col, -1 if item is None else item)
                 for name, fstack in plain:
                     for ret, rstack in returns:
                         if rstack != fstack or ret.value is None:
                             continue
-                        for p in _return_positions(ret.value, lambda n: isinstance(n, ast.Name) and n.id == name):
-                            found = _shapes_at(want_ret, p, len(items))
-                            if len(found) == 1 and (declared is None or declared == found[0]):
-                                declared = found[0]
-                                uses.append((ret, -1 if p is None else p, site))
+                        for p, tlen in _return_positions_with_len(
+                            ret.value, lambda n, _name=name: isinstance(n, ast.Name) and n.id == _name
+                        ):
+                            found = _shapes_at(want_ret, p, len(items), tuple_len=tlen)
+                            picked = _pick_declared_shape(ctx, found, items, free, free_formula, True)
+                            if picked is not None and (declared is None or declared == picked):
+                                declared = picked
+                                uses.append((ret, -1 if p is None else p, site, tlen))
+                for name, fstack in whole_bound:
+                    assert item is not None
+                    for ret, rstack in returns:
+                        if rstack != fstack or ret.value is None:
+                            continue
+
+                        def _sub_match(n: ast.AST, _name: str = name) -> bool:
+                            return (
+                                isinstance(n, ast.Subscript)
+                                and isinstance(n.value, ast.Name)
+                                and n.value.id == _name
+                                and _const_index(n.slice, length) == item
+                            )
+
+                        for p, tlen in _return_positions_with_len(ret.value, _sub_match):
+                            found = _shapes_at(want_ret, p, len(items), tuple_len=tlen)
+                            picked = _pick_declared_shape(ctx, found, items, free, free_formula, True)
+                            if picked is not None and (declared is None or declared == picked):
+                                declared = picked
+                                uses.append((ret, -1 if p is None else p, site, tlen))
+                        for tlen in _whole_return_lens(
+                            ret.value, lambda n, _name=name: isinstance(n, ast.Name) and n.id == _name, length
+                        ):
+                            found = _shapes_at(want_ret, item, len(items), tuple_len=tlen)
+                            picked = _pick_declared_shape(ctx, found, items, free, free_formula, True)
+                            if picked is not None and (declared is None or declared == picked):
+                                declared = picked
+                                uses.append((ret, item, site, tlen))
         if declared is None:
             return tp
         new_items: list[Type] = list(shape.items)
@@ -1067,7 +1210,7 @@ def _name_born_array(
                 name, size = base
             if all(
                 _fits_first((path, ret.lineno, ret.col_offset, name), (p, axis, *site), size)
-                for ret, p, site in uses
+                for ret, p, site, _ in uses
             ):
                 new_items[axis] = want
                 if isinstance(have, TypeVarType) and _is_unknown_fullname(have.fullname):

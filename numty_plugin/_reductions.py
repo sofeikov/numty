@@ -24,7 +24,7 @@ from ._rules import (
 )
 
 from ._types import (
-    _int_value, _dim_eq, _dim_add_const, _dim_add2, _mul_dims, _fold_int, _ndarray_parts,
+    _int_value, _dim_eq, _dim_add_const, _dim_add2, _dim_mul_const, _mul_dims, _fold_int, _ndarray_parts,
     _parts_or_unpack, _has_unpack, _distribute_solve, _ndarray_type, _int_shape_from_arg,
     _dims_provably_ne, _optional_members, _report_names, _union_results,
 )
@@ -32,11 +32,11 @@ from ._reshape import (
     _check_axis, _fail_axis_refusal, _validate_axes,
     REDUCTION_DTYPES, _all_positionals, _all_positionals_expanded, _construct_datetime_dtype,
     _datetime_kind, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
-    _is_none_type, _known_rank_parts, _normalize_axis, _parse_axis_arg,
+    _is_none_type, _is_plain_int, _known_rank_parts, _normalize_axis, _parse_axis_arg,
     _promote_all, _promote_dtypes, _scalar_key, _weak_name,
 )
 from ._builders import (
-    _apply_out_dtype, _default_dtype, _loose_dtype_name, _named_dtype,
+    _apply_out_dtype, _builder_shape, _default_dtype, _fold_single, _loose_dtype_name, _named_dtype,
     _scalar_spec, _sequence_parts,
 )
 from ._heads import _record_index_on
@@ -1365,7 +1365,7 @@ def _cumsum_solve(
     np.cumsum without axis on I64[N] is (N,)). Unknown-containing dims
     stay with the stubs. A dtype= numty can read is the result's dtype.
     """
-    parts = _parts_or_unpack(array)
+    parts = _parts_or_unpack(array) or _known_rank_parts(array)
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
@@ -1531,6 +1531,25 @@ def _opaque_dim(d: int | Type) -> bool:
     )
 
 
+def _diff_order(
+    ctx: FunctionContext, pair: tuple[Type, Expression | None]
+) -> int | Type | None:
+    """Order `n` of `np.diff`: literal int, named/formula size, plain `int`, else None."""
+    value = _int_value(pair[0])
+    if value is not None:
+        return value
+    folded = _fold_single(pair)
+    if folded is not None:
+        return folded
+    tp, expr = pair
+    if isinstance(expr, (TupleExpr, ListExpr, StarExpr)):
+        return None
+    dims = _builder_shape(ctx, tp, expr, ctx.default_return_type, shaped_stub=False)
+    if dims is None or len(dims) != 1:
+        return None
+    return dims[0]
+
+
 def diff_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -1560,10 +1579,10 @@ def diff_function_hook(ctx: FunctionContext) -> Type:
     else:
         return ctx.default_return_type
     n_pair = _formal_pair(ctx, "n")
-    n = 1 if n_pair is None else _int_value(n_pair[0])
+    n: int | Type | None = 1 if n_pair is None else _diff_order(ctx, n_pair)
     if n is None:
         return ctx.default_return_type
-    if n < 0:
+    if isinstance(n, int) and n < 0:
         ctx.api.fail(f"np.diff order n={n} must be non-negative", ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
     edges = [_diff_edge(ctx, name, len(dims), ax) for name in ("prepend", "append")]
@@ -1579,36 +1598,32 @@ def diff_function_hook(ctx: FunctionContext) -> Type:
         for count, _ in extras:
             size = _dim_add2(ctx, "diff", ax, size, count)
         dims = [*dims[:ax], size, *dims[ax + 1:]]
+    out_dtype: Type | None = dtype
     if _datetime_kind(dtype) == "M":
         # Datetime diffs change dtype (datetime64 -> timedelta64, issue
         # #144): same shape logic, timedelta result.
         out_dtype = _construct_datetime_dtype(ctx, "m")
         if out_dtype is None:
             return ctx.default_return_type
-        size = dims[ax]
-        out = list(dims)
+    size = dims[ax]
+    out = list(dims)
+    if isinstance(n, int):
         if isinstance(size, int):
             out[ax] = max(0, size - n)
         elif not _opaque_dim(size):
+            # Symbolic dims spell the subtraction (N-1, N-2, ?U-1): never
+            # reuse the input dim, or diff would claim the length is
+            # unchanged and real broadcast errors would pass (issue #32).
             out[ax] = _dim_add_const(ctx, "diff", ax, size, -n)
-        return _ndarray_type(ctx, out, out_dtype)
-    size = dims[ax]
-    out = list(dims)
-    if isinstance(size, int):
-        out[ax] = max(0, size - n)
-    elif _opaque_dim(size):
-        # A dynamic (`int`) or unknown (`Any`) size stays one: the
-        # literal sizes beside it keep their axes (issue #187).
-        pass
-    else:
-        # Symbolic dims spell the subtraction (N-1, N-2, ?U-1): never
-        # reuse the input dim, or diff would claim the length is unchanged
-        # and real broadcast errors would pass (issue #32).
-        out[ax] = _dim_add_const(ctx, "diff", ax, size, -n)
-    # Diff preserves dtype exactly, so solve from the input: the result
-    # is identical for every overload candidate, which keeps mypy's
-    # overload resolution from discarding it as ambiguous.
-    return _ndarray_type(ctx, out, dtype)
+    elif _is_plain_int(n):
+        # Runtime int order: axis becomes dynamic `int`, keeping rank,
+        # sibling axes, and dtype (issue #591).
+        out[ax] = n
+    elif not _opaque_dim(size):
+        out[ax] = _dim_add2(ctx, "diff", ax, size, _dim_mul_const(ctx, "diff", ax, n, -1))
+    # Diff preserves dtype (or maps datetime64 -> timedelta64) from the
+    # input: identical across overload candidates so mypy does not discard it.
+    return _ndarray_type(ctx, out, out_dtype)
 
 
 def _promoted_result_type(

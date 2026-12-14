@@ -18,23 +18,94 @@ from mypy.nodes import (
     ARG_POS, CallExpr, Expression, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr, StarExpr, Statement,
     TupleExpr, Var,
 )
-from mypy.plugin import AttributeContext, FunctionContext, MethodContext
+from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import (
-    CallableType, Instance, LiteralType, TupleType, Type, TypeVarType, UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnionType, UnpackType,
+    get_proper_type,
 )
 from shaperules import forms as _sf
 
-from ._library import is_array_class as _is_array_class
+from ._library import LIB, is_array_class as _is_array_class
 from ._bindings import _enclosing_func, _single_rvalue, _value_of_rebound_name, _walk_nodes
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._unknowns import _OWN_SIZE_MARK, _module_ast
 from ._types import (
     _builder_fold_dim_expr, _dim_eq, _enum_member_count, _is_extreme_call, _kept_name, _linear_product,
-    _named_size, _ndarray_parts, _ndarray_type, _union_members,
-    INT_FULLNAME, _dim_add2, _dim_value, _fold_int,
+    _named_size, _ndarray_parts, _ndarray_type, _union_members, _union_results,
+    DTYPE_FULLNAME, INT_FULLNAME, _dim_add2, _dim_value, _fold_int,
 )
-from ._reshape import _all_positionals, _known_rank_parts, _promote_all
+from ._reshape import (
+    _all_positionals, _dtype_fullname, _known_rank_parts, _promote_all, _scalar_of_dtype,
+)
+
+
+_JOIN_FAMILY_RANK = {
+    "numpy.bool": 0,
+    "numpy.integer": 1,
+    "numpy.floating": 2,
+    "numpy.complexfloating": 3,
+}
+
+
+def _promote_join_dtypes(ctx: FunctionContext | MethodContext, dtypes: list[Type]) -> Type:
+    """Promote join item dtypes including family heads (`Integer`, `Floating`), falling back to `dtype[Any]`."""
+    exact = _promote_all(ctx, dtypes)
+    if exact is not None:
+        return exact
+    any_dt = (
+        AnyType(TypeOfAny.explicit)
+        if LIB.other
+        else ctx.api.named_generic_type(DTYPE_FULLNAME, [AnyType(TypeOfAny.explicit)])
+    )
+    entries: list[tuple[int, str | None, Type, bool]] = []
+    for dt in dtypes:
+        proper = get_proper_type(dt)
+        if not (isinstance(proper, Instance) and proper.type.fullname == DTYPE_FULLNAME and proper.args):
+            return any_dt
+        elem = get_proper_type(proper.args[0])
+        if isinstance(elem, TypeVarType):
+            elem = get_proper_type(elem.upper_bound)
+        if not isinstance(elem, Instance):
+            return any_dt
+        rank = next((_JOIN_FAMILY_RANK[b.fullname] for b in elem.type.mro if b.fullname in _JOIN_FAMILY_RANK), None)
+        if rank is None:
+            return any_dt
+        name = _dtype_fullname(dt)
+        is_any_float = (
+            elem.type.fullname == "numpy.floating"
+            and bool(elem.args)
+            and isinstance(get_proper_type(elem.args[0]), AnyType)
+        )
+        entries.append((rank, name, dt, is_any_float))
+    if not entries:
+        return any_dt
+    top_rank = max(r for r, _, _, _ in entries)
+    tops = [(name, dt, is_af) for r, name, dt, is_af in entries if r == top_rank]
+    if top_rank == 2:
+        if all(name == "numpy.float64" for name, _, _ in tops):
+            return tops[0][1]
+        if all(name in ("numpy.float16", "numpy.float32", "numpy.float64") or is_af for name, _, is_af in tops):
+            for _, dt, is_af in tops:
+                if is_af:
+                    return dt
+            return ctx.api.named_generic_type(
+                DTYPE_FULLNAME,
+                [ctx.api.named_generic_type("numpy.floating", [AnyType(TypeOfAny.explicit)])],
+            )
+        return any_dt
+    if top_rank == 3:
+        narrow_floats = all(
+            name in ("numpy.float16", "numpy.float32", "numpy.float64")
+            for r, name, _, _ in entries
+            if r == 2
+        )
+        if narrow_floats and all(name == "numpy.complex128" for name, _, _ in tops):
+            return tops[0][1]
+        return any_dt
+    if len(tops) == 1 and all(r == 0 for r, _, _, _ in entries if r < top_rank):
+        return tops[0][1]
+    return any_dt
 
 
 def _union_item_parts(
@@ -46,8 +117,7 @@ def _union_item_parts(
     rank, different sizes. An axis where the members differ keeps a
     name one of them has against an unknown (`_kept_name`), else is a
     plain `int` (on the joined axis the join makes it unknown anyway).
-    None when a member has no known rank, the ranks differ, or the
-    dtypes do not promote.
+    None when a member has no known rank or the ranks differ.
     """
     members = _union_members(item)
     if members is None:
@@ -56,9 +126,7 @@ def _union_item_parts(
     known = [p for p in parts if p is not None]
     if len(known) != len(parts) or len({len(dims) for dims, _ in known}) != 1:
         return None
-    dtype = _promote_all(ctx, [d for _, d in known])
-    if dtype is None:
-        return None
+    dtype = _promote_join_dtypes(ctx, [d for _, d in known])
     int_type = ctx.api.named_generic_type("builtins.int", [])
     dims = list(known[0][0])
     for other, _ in known[1:]:
@@ -237,7 +305,23 @@ def size_attribute_hook(ctx: AttributeContext) -> Type:
 
 
 def _row_type(ctx: FunctionContext | MethodContext, tp: Type) -> Type | None:
-    """The type of one item of an array of rank 2 or more, else None."""
+    """The type of one item of an array (or union of arrays) of rank 2 or more, else None."""
+    members = _union_members(tp)
+    if members is not None:
+        rows: list[Type] = []
+        for member in members:
+            parts = _ndarray_parts(member) or _known_rank_parts(member)
+            if parts is None or not parts[0]:
+                return None
+            dims, dtype = parts
+            if len(dims) >= 2:
+                rows.append(_ndarray_type(ctx, list(dims[1:]), dtype))
+            else:
+                scalar = _scalar_of_dtype(dtype)
+                if scalar is None:
+                    return None
+                rows.append(scalar)
+        return _union_results(rows)
     parts = _ndarray_parts(tp) or _known_rank_parts(tp)
     if parts is None or len(parts[0]) < 2:
         return None
@@ -260,18 +344,19 @@ def rows_function_hook(ctx: FunctionContext) -> Type:
         actuals = [
             (kind, tp) for kinds, tps in zip(ctx.arg_kinds, ctx.arg_types) for kind, tp in zip(kinds, tps)
         ]
-        if not actuals or any(kind != ARG_POS for kind, _ in actuals):
+        if not actuals or actuals[0][0] != ARG_POS:
             return default
+        pos_actuals = [tp for kind, tp in actuals if kind == ARG_POS]
         item = get_proper_type(proper.args[0])
         if proper.type.fullname == "builtins.zip":
-            if not isinstance(item, TupleType) or len(item.items) != len(actuals):
+            if not isinstance(item, TupleType) or len(item.items) != len(pos_actuals):
                 return default
-            rows = [_row_type(ctx, tp) for _, tp in actuals]
+            rows = [_row_type(ctx, tp) for tp in pos_actuals]
             if all(row is None for row in rows):
                 return default
             items = [old if row is None else row for old, row in zip(item.items, rows)]
             return proper.copy_modified(args=[item.copy_modified(items=items)])
-        row = _row_type(ctx, actuals[0][1])
+        row = _row_type(ctx, pos_actuals[0])
         if row is None:
             return default
         return proper.copy_modified(args=[row])
@@ -578,6 +663,27 @@ def _store_targets(node: object) -> list[tuple[Expression, bool | None]]:
     return found
 
 
+def _local_list_expr(
+    ctx: FunctionContext | MethodContext | FunctionSigContext, expr: Expression | None
+) -> ListExpr | None:
+    """The `ListExpr` of an unannotated local bound once and never resized, else None (issue #590)."""
+    if not isinstance(expr, NameExpr) or not isinstance(expr.node, Var) or not expr.node.is_inferred:
+        return None
+    try:
+        use_line = getattr(expr, "line", 0) or getattr(ctx.context, "line", 0) or 0
+        func_node = _enclosing_func(ctx, use_line)[1]
+        rvalue = _single_rvalue(func_node, expr.name) if func_node is not None else None
+        if not isinstance(rvalue, ListExpr) or not rvalue.items or any(isinstance(i, StarExpr) for i in rvalue.items):
+            return None
+        uses = _list_uses(func_node, expr.node)
+        if uses is None or uses[0] or uses[1]:
+            return None
+        return rvalue
+    except Exception:
+        _swallowed(ctx, "_local_list_expr")
+        return None
+
+
 def _known_length(length: int | Type | None) -> int | Type | None:
     """A length worth more than a fresh unknown: a literal or a size over names (see _comprehension_length)."""
     if isinstance(length, int):
@@ -598,6 +704,10 @@ def _list_length(ctx: FunctionContext | MethodContext, expr: Expression | None) 
     (statsmodels' `for lag in range(nlags + 1): result.append(...)`).
     """
     direct = _comprehension_length(ctx, expr)
+    if direct is None:
+        list_arg = _list_call_arg(expr)
+        if list_arg is not None:
+            direct = _known_length(_sequence_length(ctx, list_arg))
     sides = _list_sum_sides(expr)
     if sides is not None:
         lengths = [_list_length(ctx, side) for side in sides]
@@ -613,10 +723,13 @@ def _list_length(ctx: FunctionContext | MethodContext, expr: Expression | None) 
         func_node = _enclosing_func(ctx, use_line)[1]
         rvalue = _single_rvalue(func_node, expr.name) if func_node is not None else None
         uses = _list_uses(func_node, expr.node) if rvalue is not None else None
-        if uses is None or uses[0] and not isinstance(rvalue, ListComprehension):
+        list_arg = _list_call_arg(rvalue) if rvalue is not None else None
+        if uses is None or (uses[0] and not isinstance(rvalue, ListComprehension) and list_arg is None):
             return None
         if isinstance(rvalue, ListComprehension):
             return _comprehension_length(ctx, rvalue) if not uses[1] else None
+        if list_arg is not None:
+            return _known_length(_sequence_length(ctx, list_arg)) if not uses[1] else None
         if not isinstance(rvalue, ListExpr) or rvalue.items or len(uses[1]) != 1:
             return None
         return _appended_length(ctx, func_node, rvalue, uses[1][0], use_line)

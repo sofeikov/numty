@@ -12,8 +12,8 @@ from mypy.expandtype import expand_type
 from mypy.nodes import Decorator, NameExpr, OverloadedFuncDef
 from mypy.plugin import AttributeContext, MethodSigContext
 from mypy.types import (
-    CallableType, Instance, LiteralType, TupleType, Type, TypeVarId, TypeVarType, UnionType, UnpackType,
-    get_proper_type,
+    AnyType, CallableType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarId, TypeVarType, UnionType,
+    UnpackType, get_proper_type,
 )
 from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
@@ -76,6 +76,15 @@ def _subst_expr_dim(
         actual = mapping.get(name)
         if actual is None:
             continue  # leave method-scoped or unrelated vars intact
+        proper_actual = get_proper_type(actual)
+        if isinstance(proper_actual, AnyType):
+            return AnyType(TypeOfAny.explicit)
+        if (
+            isinstance(proper_actual, Instance)
+            and proper_actual.type.fullname == INT_FULLNAME
+            and proper_actual.last_known_value is None
+        ):
+            return proper_actual
         value = _dim_value(actual)
         if isinstance(value, int):
             values[name] = value
@@ -127,7 +136,19 @@ def _subst_attr_type(
             if sub is None:
                 return None
             items.append(sub)
-        return proper.copy_modified(items=items)
+        if items == list(proper.items):
+            return proper
+        has_any = any(isinstance(get_proper_type(i), AnyType) for i in items)
+        has_int = any(
+            isinstance(pi := get_proper_type(i), Instance)
+            and pi.type.fullname == INT_FULLNAME
+            and pi.last_known_value is None
+            for i in items
+        )
+        fb = proper.partial_fallback
+        if has_int and not has_any and isinstance(fb, Instance) and fb.type.fullname == "builtins.tuple":
+            fb = ctx.api.named_generic_type("builtins.tuple", [ctx.api.named_generic_type(INT_FULLNAME, [])])
+        return proper.copy_modified(items=items, fallback=fb)
     if isinstance(proper, Instance):
         args: list[Type] = []
         for arg in proper.args:
@@ -155,6 +176,8 @@ def _subst_attr_type(
 def _class_arg_mapping(tp: Type) -> dict[str, Type] | None:
     """Map class TypeVar fullnames -> actual type args of an `Instance` receiver."""
     base = get_proper_type(tp)
+    if isinstance(base, TupleType):
+        base = get_proper_type(base.partial_fallback)
     if not isinstance(base, Instance):
         return None
     try:

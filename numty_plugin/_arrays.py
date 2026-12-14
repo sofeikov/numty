@@ -26,6 +26,7 @@ from ._reshape import (
     _all_positionals, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts, _promote_all,
     _scalar_key, _weak_name,
 )
+from ._sequences import _list_call_arg
 from ._builders import (
     _default_dtype, _element_expr_type, _explicit_dtype, _fold_single, _is_dynamic_sequence, _list_length,
     _named_dtype, _scalar_ret_name, _stub_shape_named_dtype,
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
 # Runtime-only (bodies check isinstance / read arg kinds).
 from mypy.nodes import (
     ComplexExpr, Expression, FloatExpr, IndexExpr, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr,
-    TupleExpr, UnaryExpr,
+    SliceExpr, TupleExpr, UnaryExpr,
 )
 from mypy.types import (
     AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, UnionType,
@@ -593,6 +594,16 @@ def _is_dynamic_seq_type(tp: Type) -> bool:
     )
 
 
+def _scalar_row_dtype(ctx: FunctionContext, item: Type) -> Type:
+    """Dtype for a table row `tuple[T1, ..., Tk]`: strong scalar promotion when exact, else stub default."""
+    proper = get_proper_type(item)
+    if isinstance(proper, TupleType):
+        specs = [_scalar_item(sub, None) for sub in proper.items]
+        if specs and all(spec is not None for spec in specs):
+            return _scalar_items_dtype(ctx, [spec for spec in specs if spec is not None])
+    return _default_dtype(ctx)
+
+
 def _asarray_dynamic(
     ctx: FunctionContext, tp: Type, expr: Expression | None, named: Type | None, *, from_union: bool = False
 ) -> Type:
@@ -610,8 +621,15 @@ def _asarray_dynamic(
 
     if isinstance(expr, ListComprehension):
         item = _element_expr_type(ctx, expr.generator.left_expr)
-    elif (from_union and _is_dynamic_seq_type(tp)) or _is_dynamic_sequence(tp, expr) or (
-        isinstance(expr, (NameExpr, MemberExpr)) and _is_dynamic_seq_type(tp)
+    elif expr is not None and _list_call_arg(expr) is not None and _is_dynamic_seq_type(tp):
+        rechecked = get_proper_type(ctx.api.get_expression_type(expr))
+        proper = rechecked if isinstance(rechecked, Instance) and rechecked.args else get_proper_type(tp)
+        item = proper.args[0] if isinstance(proper, Instance) and proper.args else None
+    elif (
+        (from_union and _is_dynamic_seq_type(tp))
+        or _is_dynamic_sequence(tp, expr)
+        or (isinstance(expr, (NameExpr, MemberExpr)) and _is_dynamic_seq_type(tp))
+        or (isinstance(expr, IndexExpr) and isinstance(expr.index, SliceExpr) and _is_dynamic_seq_type(tp))
     ):
         proper = get_proper_type(tp)
         item = proper.args[0] if isinstance(proper, Instance) and proper.args else None
@@ -631,12 +649,12 @@ def _asarray_dynamic(
     width = _scalar_row_width(item)
     if width is not None:
         # A table built row by row: `list[tuple[float, float, float]]`
-        # is (?U, 3) (issue #300). The dtype is the one the call names;
-        # a `float` item may hold an int, so nothing else is claimed.
+        # is (?U, 3) (issue #300). Strong scalar tuples (e.g. `list(zip(a, b))`)
+        # keep their promoted numpy dtype; loose `float` keeps the stub's.
         dims = _apply_ndmin(ctx, [lead, width])
         if dims is None:
             return _asarray_stub(ctx, named)
-        return _ndarray_type(ctx, dims, named if named is not None else _default_dtype(ctx))
+        return _ndarray_type(ctx, dims, named if named is not None else _scalar_row_dtype(ctx, item))
     key = _scalar_key(item)
     if key is None:
         return _asarray_stub(ctx, named)
