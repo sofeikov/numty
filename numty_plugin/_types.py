@@ -549,6 +549,13 @@ def _dim_add_const(
     return _materialize_dim(ctx, op, index, _sf.add(fa, _sf.const(b)), prefer=a)
 
 
+def _is_plain_int_dim(d: int | Type) -> bool:
+    if isinstance(d, int):
+        return False
+    proper = get_proper_type(d)
+    return isinstance(proper, Instance) and proper.type.fullname == INT_FULLNAME and proper.last_known_value is None
+
+
 def _dim_add2(
     ctx: FunctionContext | MethodContext,
     op: str,
@@ -556,13 +563,17 @@ def _dim_add2(
     a: int | Type,
     b: int | Type,
 ) -> int | Type:
-    """a + b: its form, else a fresh unknown."""
+    """a + b: its form, plain `int` when adding a known size and an `int`, else a fresh unknown."""
     from numty_plugin import _resolve_dim, _materialize_dim, _fresh_unknown
     if isinstance(a, int) and isinstance(b, int):
         return a + b
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None:
+        if _is_plain_int_dim(a) and (_is_plain_int_dim(b) or (fb is not None and not _form_has_unknown(fb))):
+            return a
+        if _is_plain_int_dim(b) and fa is not None and not _form_has_unknown(fa):
+            return b
         return _fresh_unknown(ctx, op, index)
     return _materialize_dim(ctx, op, index, _sf.add(fa, fb))
 
@@ -1304,14 +1315,12 @@ def _ndarray_type(
     items: list[Type] = [
         LiteralType(v, fallback=int_instance) if isinstance(v, int) else v for v in dims
     ]
-    # A plain `int` dim (a builder's dynamic axis, see _builder_shape)
-    # takes mypy's own tuple[int] fallback: with tuple[Any] the stubs'
-    # overloads see Any and ops the plugin leaves to them (np.flip, .T,
-    # astype, ...) collapse to ndarray[Any, Any].
-    plain_int = any(
-        isinstance(i, Instance) and i.type.fullname == INT_FULLNAME for i in items
-    )
-    element: Type = int_instance if plain_int else AnyType(TypeOfAny.explicit)
+    # A shape without `Any` takes mypy's own `tuple[int, ...]` fallback:
+    # with `tuple[Any, ...]` the stubs' overloads see `Any` and ops the
+    # plugin leaves to them (`np.flip`, `np.cumsum`, `.T`, astype, ...)
+    # collapse to `ndarray[Any, Any]`.
+    has_any = any(isinstance(get_proper_type(i), AnyType) for i in items)
+    element: Type = AnyType(TypeOfAny.explicit) if has_any else int_instance
     tuple_fallback = checker.named_generic_type(TUPLE_FULLNAME, [element])
     return checker.named_generic_type(NDARRAY_FULLNAME, [TupleType(items, tuple_fallback), dtype])
 

@@ -17,7 +17,7 @@ from ._dtypes import (
 )
 from ._types import (
     TUPLE_FULLNAME, _check_dim_eq, _dim_add2, _dim_eq, _dim_str, _dims_provably_ne, _extreme_dim, _has_unpack,
-    _int_value, _distribute_solve, _ndarray_parts, _ndarray_type, _report_mask_names, _report_names, _union_members,
+    _int_value, _distribute_solve, _ndarray_parts, _ndarray_type, _report_mask_names, _report_names,
 )
 from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair,
@@ -165,12 +165,9 @@ def _linalg_solve(ctx: FunctionContext) -> Type:
     if len(pairs) < 2:
         return ctx.default_return_type
     a, b = pairs[0][0], pairs[1][0]
-    # A union right side (`F64[N, 1] | F64[N, P]`) is solved per member
-    # against one `a` (issue 414).
-    if _union_members(a) is None:
-        dist = _distribute_solve([b], lambda member: _linalg_solve_types(ctx, a, member))
-        if dist is not None:
-            return dist
+    dist = _distribute_solve([a, b], lambda ma, mb: _linalg_solve_types(ctx, ma, mb))
+    if dist is not None:
+        return dist
     return _linalg_solve_types(ctx, a, b)
 
 
@@ -304,37 +301,54 @@ def _mentions_unknown(d: int | Type) -> bool:
     return not isinstance(d, int) and _form_has_unknown(_resolve_dim(d))
 
 
-def _linalg_same_shape(ctx: FunctionContext, op: str) -> Type:
-    """inv/cholesky: square in, same shape out, ints become float64."""
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
-    if part is None:
-        return ctx.default_return_type
-    dims, dtype = part
+def _linalg_square_size(
+    ctx: FunctionContext, op: str, dims: list[int | Type], label: str = "N"
+) -> int | Type | None:
+    """Square check for `(..., size, size)` linalg ops, accepting plain `int` axes."""
     if len(dims) < 2:
         ctx.api.fail(
-            f"linalg.{op} requires a square (..., N, N) array, got shape "
+            f"linalg.{op} requires a square (..., {label}, {label}) array, got shape "
             f"{_dims_str(dims)}",
             ctx.context,
             code=NUMTY_SHAPE,
         )
-        return ctx.default_return_type
-    if not _check_dim_eq(
+        return None
+    loose = _is_plain_int(dims[-1]) or _is_plain_int(dims[-2])
+    if not loose and not _check_dim_eq(
         ctx,
         dims[-1],
         dims[-2],
-        f"linalg.{op} requires a square (..., N, N) array, got shape "
+        f"linalg.{op} requires a square (..., {label}, {label}) array, got shape "
         f"{_dims_str(dims)}",
     ):
+        return None
+    return dims[-2] if _is_plain_int(dims[-1]) else dims[-1]
+
+
+def _linalg_same_shape_one(ctx: FunctionContext, op: str, array: Type) -> Type:
+    """inv/cholesky: square in, same shape out, ints become float64."""
+    part = _int_axis_parts(array)
+    if part is None:
+        return ctx.default_return_type
+    dims, dtype = part
+    size = _linalg_square_size(ctx, op, dims, "N")
+    if size is None:
         return ctx.default_return_type
     if _reject_float16_linalg(ctx, dtype, op):
         return ctx.default_return_type
     out_dtype = _same_kind_out(ctx, dtype)
     if out_dtype is None:
         return ctx.default_return_type
-    return _ndarray_type(ctx, dims, out_dtype)
+    return _ndarray_type(ctx, [*dims[:-2], size, size], out_dtype)
+
+
+def _linalg_same_shape(ctx: FunctionContext, op: str) -> Type:
+    """inv/cholesky: square in, same shape out, ints become float64."""
+    pairs = _all_positionals(ctx)
+    if not pairs:
+        return ctx.default_return_type
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_same_shape_one(ctx, op, member))
+    return dist if dist is not None else _linalg_same_shape_one(ctx, op, pairs[0][0])
 
 
 def _same_kind_out(ctx: FunctionContext | MethodContext, dtype: Type) -> Type | None:
@@ -384,17 +398,11 @@ def _linalg_solve_dtype(
     return _construct_dtype(ctx, name)
 
 
-def _linalg_pinv(ctx: FunctionContext) -> Type:
-    """linalg.pinv: (..., M, N) -> (..., N, M), ints become float64 (issue #58)."""
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+def _linalg_pinv_one(ctx: FunctionContext, array: Type) -> Type:
+    part = _int_axis_parts(array)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if _has_unpack(dims):
-        return ctx.default_return_type
     if len(dims) < 2:
         ctx.api.fail(
             f"linalg.pinv requires at least 2 dimensions, got shape {_dims_str(dims)}",
@@ -408,30 +416,22 @@ def _linalg_pinv(ctx: FunctionContext) -> Type:
     return _ndarray_type(ctx, [*dims[:-2], dims[-1], dims[-2]], out_dtype)
 
 
-def _linalg_eig(ctx: FunctionContext, op: str) -> Type:
-    """eig/eigh: (values, vectors); eigvalsh: the values alone; eigvals: checked only."""
+def _linalg_pinv(ctx: FunctionContext) -> Type:
+    """linalg.pinv: (..., M, N) -> (..., N, M), ints become float64 (issue #58)."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_pinv_one(ctx, member))
+    return dist if dist is not None else _linalg_pinv_one(ctx, pairs[0][0])
+
+
+def _linalg_eig_one(ctx: FunctionContext, op: str, array: Type) -> Type:
+    part = _int_axis_parts(array)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if len(dims) < 2:
-        ctx.api.fail(
-            f"linalg.{op} requires a square (..., M, M) array, got shape "
-            f"{_dims_str(dims)}",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    if not _check_dim_eq(
-        ctx,
-        dims[-1],
-        dims[-2],
-        f"linalg.{op} requires a square (..., M, M) array, got shape "
-        f"{_dims_str(dims)}",
-    ):
+    size = _linalg_square_size(ctx, op, dims, "M")
+    if size is None:
         return ctx.default_return_type
     ks = _dtype_kind_size(dtype)
     if ks is None:
@@ -444,7 +444,6 @@ def _linalg_eig(ctx: FunctionContext, op: str) -> Type:
     if values_dtype is None or vectors_dtype is None:
         return ctx.default_return_type
     batch = dims[:-2]
-    size = dims[-1]
     if op == "eigvals":
         # Checked like eig, typed by the stubs: numpy returns float64
         # when every eigenvalue is real, complex otherwise, and code
@@ -463,6 +462,15 @@ def _linalg_eig(ctx: FunctionContext, op: str) -> Type:
     )
 
 
+def _linalg_eig(ctx: FunctionContext, op: str) -> Type:
+    """eig/eigh: (values, vectors); eigvalsh: the values alone; eigvals: checked only."""
+    pairs = _all_positionals(ctx)
+    if not pairs:
+        return ctx.default_return_type
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_eig_one(ctx, op, member))
+    return dist if dist is not None else _linalg_eig_one(ctx, op, pairs[0][0])
+
+
 def _linalg_flag(ctx: FunctionContext, name: str, default: bool) -> bool | None:
     """Value of an optional bool kwarg (default when absent), else None."""
     pair = _formal_pair(ctx, name)
@@ -471,18 +479,11 @@ def _linalg_flag(ctx: FunctionContext, name: str, default: bool) -> bool | None:
     return _fold_flag(pair)
 
 
-def _linalg_svd(ctx: FunctionContext, op: str = "svd") -> Type:
-    """linalg.svd, and linalg.svdvals, which is svd(a, compute_uv=False).
-
-    An input of rank below 2 is an error for both.
-    """
+def _linalg_svd_one(ctx: FunctionContext, op: str, array: Type) -> Type:
     from numty_plugin import _fresh_unknown
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
     # A plain `int` dim is a size like any other here: (int, M) from
     # Q.T @ X in randomized_svd (issue 330).
-    part = _ndarray_parts(pairs[0][0]) or _mixed_parts(pairs[0][0], partner=True)
+    part = _ndarray_parts(array) or _mixed_parts(array, partner=True)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
@@ -547,12 +548,21 @@ def _linalg_svd(ctx: FunctionContext, op: str = "svd") -> Type:
     )
 
 
-def _linalg_lstsq(ctx: FunctionContext) -> Type:
+def _linalg_svd(ctx: FunctionContext, op: str = "svd") -> Type:
+    """linalg.svd, and linalg.svdvals, which is svd(a, compute_uv=False).
+
+    An input of rank below 2 is an error for both.
+    """
     pairs = _all_positionals(ctx)
-    if len(pairs) < 2:
+    if not pairs:
         return ctx.default_return_type
-    part_a = _ndarray_parts(pairs[0][0])
-    part_b = _ndarray_parts(pairs[1][0])
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_svd_one(ctx, op, member))
+    return dist if dist is not None else _linalg_svd_one(ctx, op, pairs[0][0])
+
+
+def _linalg_lstsq_one(ctx: FunctionContext, a: Type, b: Type) -> Type:
+    part_a = _int_axis_parts(a)
+    part_b = _int_axis_parts(b)
     if part_a is None or part_b is None:
         return ctx.default_return_type
     dims_a, dtype_a = part_a
@@ -588,6 +598,15 @@ def _linalg_lstsq(ctx: FunctionContext) -> Type:
     # so the remaining items stay Any.
     rest = [AnyType(TypeOfAny.explicit)] * 3
     return _linalg_tuple(ctx, [_ndarray_type(ctx, core, dtype), *rest])
+
+
+def _linalg_lstsq(ctx: FunctionContext) -> Type:
+    pairs = _all_positionals(ctx)
+    if len(pairs) < 2:
+        return ctx.default_return_type
+    a, b = pairs[0][0], pairs[1][0]
+    dist = _distribute_solve([a, b], lambda ma, mb: _linalg_lstsq_one(ctx, ma, mb))
+    return dist if dist is not None else _linalg_lstsq_one(ctx, a, b)
 
 
 def _norm_ord_fits(ctx: FunctionContext, dims: list[int | Type], reduced: int) -> bool:
@@ -758,18 +777,8 @@ def _linalg_cross_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
         return ctx.default_signature
 
 
-def _linalg_norm(ctx: FunctionContext, op: str = "norm") -> Type:
-    """linalg.norm, matrix_norm (over the last two axes) and vector_norm.
-
-    vector_norm takes any ord over any axes (axis=None flattens every
-    rank). matrix_norm of rank below 2 and an axis out of range are
-    errors; a string ord to vector_norm keeps the stubs' answer, which
-    mypy reports as `[call-overload]`.
-    """
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
+def _linalg_norm_one(ctx: FunctionContext, op: str, array: Type) -> Type:
+    part = _ndarray_parts(array) or _known_rank_parts(array)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
@@ -827,6 +836,21 @@ def _linalg_norm(ctx: FunctionContext, op: str = "norm") -> Type:
     return _ndarray_type(ctx, out_dims, out_dtype)
 
 
+def _linalg_norm(ctx: FunctionContext, op: str = "norm") -> Type:
+    """linalg.norm, matrix_norm (over the last two axes) and vector_norm.
+
+    vector_norm takes any ord over any axes (axis=None flattens every
+    rank). matrix_norm of rank below 2 and an axis out of range are
+    errors; a string ord to vector_norm keeps the stubs' answer, which
+    mypy reports as `[call-overload]`.
+    """
+    pairs = _all_positionals(ctx)
+    if not pairs:
+        return ctx.default_return_type
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_norm_one(ctx, op, member))
+    return dist if dist is not None else _linalg_norm_one(ctx, op, pairs[0][0])
+
+
 def linalg_function_hook(ctx: FunctionContext, op: str) -> Type:
     """The np.linalg functions, their reports made past mypy's overload trial.
 
@@ -870,32 +894,12 @@ def _linalg_dispatch(ctx: FunctionContext, op: str) -> Type:
     return ctx.default_return_type
 
 
-def _linalg_det(ctx: FunctionContext) -> Type:
-    """linalg.det: square (..., N, N) in, scalar/batch out."""
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
+def _linalg_det_one(ctx: FunctionContext, array: Type) -> Type:
+    part = _int_axis_parts(array)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if _has_unpack(dims):
-        return ctx.default_return_type
-    if len(dims) < 2:
-        ctx.api.fail(
-            f"linalg.det requires a square (..., N, N) array, got shape "
-            f"{_dims_str(dims)}",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    if not _check_dim_eq(
-        ctx,
-        dims[-1],
-        dims[-2],
-        f"linalg.det requires a square (..., N, N) array, got shape "
-        f"{_dims_str(dims)}",
-    ):
+    if _linalg_square_size(ctx, "det", dims, "N") is None:
         return ctx.default_return_type
     if _reject_float16_linalg(ctx, dtype, "det"):
         return ctx.default_return_type
@@ -914,32 +918,21 @@ def _linalg_det(ctx: FunctionContext) -> Type:
     return _maybe_scalar(ctx, dims[:-2], out_dtype)
 
 
-def _linalg_slogdet(ctx: FunctionContext) -> Type:
-    """linalg.slogdet: square in, (sign, logabsdet) tuple out."""
+def _linalg_det(ctx: FunctionContext) -> Type:
+    """linalg.det: square (..., N, N) in, scalar/batch out."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_det_one(ctx, member))
+    return dist if dist is not None else _linalg_det_one(ctx, pairs[0][0])
+
+
+def _linalg_slogdet_one(ctx: FunctionContext, array: Type) -> Type:
+    part = _int_axis_parts(array)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if _has_unpack(dims):
-        return ctx.default_return_type
-    if len(dims) < 2:
-        ctx.api.fail(
-            f"linalg.slogdet requires a square (..., N, N) array, got shape "
-            f"{_dims_str(dims)}",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    if not _check_dim_eq(
-        ctx,
-        dims[-1],
-        dims[-2],
-        f"linalg.slogdet requires a square (..., N, N) array, got shape "
-        f"{_dims_str(dims)}",
-    ):
+    if _linalg_square_size(ctx, "slogdet", dims, "N") is None:
         return ctx.default_return_type
     if _reject_float16_linalg(ctx, dtype, "slogdet"):
         return ctx.default_return_type
@@ -970,14 +963,19 @@ def _linalg_slogdet(ctx: FunctionContext) -> Type:
     return _linalg_named(ctx, [sign, logabs])
 
 
-def _linalg_qr(ctx: FunctionContext) -> Type:
-    """linalg.qr: rank>=2 in, (Q, R) tuple (or R / raw tuple) out."""
+def _linalg_slogdet(ctx: FunctionContext) -> Type:
+    """linalg.slogdet: square in, (sign, logabsdet) tuple out."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_slogdet_one(ctx, member))
+    return dist if dist is not None else _linalg_slogdet_one(ctx, pairs[0][0])
+
+
+def _linalg_qr_one(ctx: FunctionContext, array: Type) -> Type:
     # A plain `int` dim is a size like any other here: (int, M) from
     # Q.T @ X in randomized_svd (issue 330).
-    part = _ndarray_parts(pairs[0][0]) or _mixed_parts(pairs[0][0], partner=True)
+    part = _ndarray_parts(array) or _mixed_parts(array, partner=True)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
@@ -1039,37 +1037,28 @@ def _linalg_qr(ctx: FunctionContext) -> Type:
     )
 
 
-def _linalg_matrix_power(ctx: FunctionContext) -> Type:
-    """linalg.matrix_power: square (..., N, N) in, same shape out."""
+def _linalg_qr(ctx: FunctionContext) -> Type:
+    """linalg.qr: rank>=2 in, (Q, R) tuple (or R / raw tuple) out."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_qr_one(ctx, member))
+    return dist if dist is not None else _linalg_qr_one(ctx, pairs[0][0])
+
+
+def _linalg_matrix_power_one(ctx: FunctionContext, array: Type) -> Type:
+    part = _int_axis_parts(array)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if _has_unpack(dims):
+    size = _linalg_square_size(ctx, "matrix_power", dims, "N")
+    if size is None:
         return ctx.default_return_type
-    if len(dims) < 2:
-        ctx.api.fail(
-            f"linalg.matrix_power requires a square (..., N, N) array, got shape "
-            f"{_dims_str(dims)}",
-            ctx.context,
-            code=NUMTY_SHAPE,
-        )
-        return ctx.default_return_type
-    if not _check_dim_eq(
-        ctx,
-        dims[-1],
-        dims[-2],
-        f"linalg.matrix_power requires a square (..., N, N) array, got shape "
-        f"{_dims_str(dims)}",
-    ):
-        return ctx.default_return_type
+    out_dims = [*dims[:-2], size, size]
     ks = _dtype_kind_size(dtype)
     if ks is None:
         # A float or complex of unknown width keeps its dtype (issue 362).
-        return _ndarray_type(ctx, dims, dtype) if _is_inexact_dtype(dtype) else ctx.default_return_type
+        return _ndarray_type(ctx, out_dims, dtype) if _is_inexact_dtype(dtype) else ctx.default_return_type
     kind, _size = ks
     out_dtype: Type | None = dtype
     if kind in ("i", "u", "b"):
@@ -1083,20 +1072,23 @@ def _linalg_matrix_power(ctx: FunctionContext) -> Type:
             out_dtype = _construct_dtype(ctx, "numpy.float64")
     if out_dtype is None:
         return ctx.default_return_type
-    return _ndarray_type(ctx, dims, out_dtype)
+    return _ndarray_type(ctx, out_dims, out_dtype)
 
 
-def _linalg_cond(ctx: FunctionContext) -> Type:
-    """linalg.cond: rank>=2 in, scalar/batch real out (not square)."""
+def _linalg_matrix_power(ctx: FunctionContext) -> Type:
+    """linalg.matrix_power: square (..., N, N) in, same shape out."""
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    part = _ndarray_parts(pairs[0][0])
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_matrix_power_one(ctx, member))
+    return dist if dist is not None else _linalg_matrix_power_one(ctx, pairs[0][0])
+
+
+def _linalg_cond_one(ctx: FunctionContext, array: Type) -> Type:
+    part = _int_axis_parts(array)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
-    if _has_unpack(dims):
-        return ctx.default_return_type
     if len(dims) < 2:
         ctx.api.fail(
             f"linalg.cond requires at least 2 dimensions, got shape {_dims_str(dims)}",
@@ -1118,15 +1110,17 @@ def _linalg_cond(ctx: FunctionContext) -> Type:
     return _maybe_scalar(ctx, dims[:-2], out_dtype)
 
 
-def _linalg_matrix_rank(ctx: FunctionContext) -> Type:
-    """linalg.matrix_rank: one int64 (numpy's intp) rank per matrix of a stack.
-
-    A single matrix gives a scalar. Below rank 2 numpy answers a Python
-    0 or 1, and float16 (which linalg refuses) and other dtypes keep the
-    stubs' answer, without a report.
-    """
+def _linalg_cond(ctx: FunctionContext) -> Type:
+    """linalg.cond: rank>=2 in, scalar/batch real out (not square)."""
     pairs = _all_positionals(ctx)
-    part = _ndarray_parts(pairs[0][0]) if pairs else None
+    if not pairs:
+        return ctx.default_return_type
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_cond_one(ctx, member))
+    return dist if dist is not None else _linalg_cond_one(ctx, pairs[0][0])
+
+
+def _linalg_matrix_rank_one(ctx: FunctionContext, array: Type) -> Type:
+    part = _int_axis_parts(array)
     if part is None:
         return ctx.default_return_type
     dims, dtype = part
@@ -1139,13 +1133,23 @@ def _linalg_matrix_rank(ctx: FunctionContext) -> Type:
     return _maybe_scalar(ctx, dims[:-2], out)
 
 
-def _linalg_tensorsolve(ctx: FunctionContext) -> Type:
-    """linalg.tensorsolve: prod(a[b.ndim:]) == prod(a[:b.ndim]), shape Q out."""
+def _linalg_matrix_rank(ctx: FunctionContext) -> Type:
+    """linalg.matrix_rank: one int64 (numpy's intp) rank per matrix of a stack.
+
+    A single matrix gives a scalar. Below rank 2 numpy answers a Python
+    0 or 1, and float16 (which linalg refuses) and other dtypes keep the
+    stubs' answer, without a report.
+    """
     pairs = _all_positionals(ctx)
-    if len(pairs) < 2:
+    if not pairs:
         return ctx.default_return_type
-    part_a = _ndarray_parts(pairs[0][0])
-    part_b = _ndarray_parts(pairs[1][0])
+    dist = _distribute_solve([pairs[0][0]], lambda member: _linalg_matrix_rank_one(ctx, member))
+    return dist if dist is not None else _linalg_matrix_rank_one(ctx, pairs[0][0])
+
+
+def _linalg_tensorsolve_one(ctx: FunctionContext, a: Type, b: Type) -> Type:
+    part_a = _ndarray_parts(a)
+    part_b = _ndarray_parts(b)
     if part_a is None or part_b is None:
         return ctx.default_return_type
     dims_a, dtype_a = part_a
@@ -1201,6 +1205,16 @@ def _linalg_tensorsolve(ctx: FunctionContext) -> Type:
     return _ndarray_type(ctx, oldshape, dtype)
 
 
+def _linalg_tensorsolve(ctx: FunctionContext) -> Type:
+    """linalg.tensorsolve: prod(a[b.ndim:]) == prod(a[:b.ndim]), shape Q out."""
+    pairs = _all_positionals(ctx)
+    if len(pairs) < 2:
+        return ctx.default_return_type
+    a, b = pairs[0][0], pairs[1][0]
+    dist = _distribute_solve([a, b], lambda ma, mb: _linalg_tensorsolve_one(ctx, ma, mb))
+    return dist if dist is not None else _linalg_tensorsolve_one(ctx, a, b)
+
+
 def _cross_int_value(
     ctx: FunctionContext, name: str, default: int
 ) -> int | None:
@@ -1212,14 +1226,10 @@ def _cross_int_value(
     return value
 
 
-def cross_function_hook(ctx: FunctionContext) -> Type:
-    """np.cross: broadcast (arrays of) 3-vectors, 3-vector size checked."""
+def _cross_one(ctx: FunctionContext, a: Type, b: Type) -> Type:
     from numty_plugin import _broadcast_result
-    pairs = _all_positionals(ctx)
-    if len(pairs) < 2:
-        return ctx.default_return_type
-    part_a = _ndarray_parts(pairs[0][0])
-    part_b = _ndarray_parts(pairs[1][0])
+    part_a = _ndarray_parts(a)
+    part_b = _ndarray_parts(b)
     if part_a is None or part_b is None:
         return ctx.default_return_type
     dims_a, dtype_a = part_a
@@ -1309,14 +1319,20 @@ def cross_function_hook(ctx: FunctionContext) -> Type:
     return _ndarray_type(ctx, out, dtype)
 
 
-def linalg_cross_function_hook(ctx: FunctionContext) -> Type:
-    """np.linalg.cross: single-axis variant of np.cross."""
-    from numty_plugin import _broadcast_result
+def cross_function_hook(ctx: FunctionContext) -> Type:
+    """np.cross: broadcast (arrays of) 3-vectors, 3-vector size checked."""
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    part_a = _ndarray_parts(pairs[0][0])
-    part_b = _ndarray_parts(pairs[1][0])
+    a, b = pairs[0][0], pairs[1][0]
+    dist = _distribute_solve([a, b], lambda ma, mb: _cross_one(ctx, ma, mb))
+    return dist if dist is not None else _cross_one(ctx, a, b)
+
+
+def _linalg_cross_one(ctx: FunctionContext, a: Type, b: Type) -> Type:
+    from numty_plugin import _broadcast_result
+    part_a = _ndarray_parts(a)
+    part_b = _ndarray_parts(b)
     if part_a is None or part_b is None:
         return ctx.default_return_type
     dims_a, dtype_a = part_a
@@ -1374,6 +1390,16 @@ def linalg_cross_function_hook(ctx: FunctionContext) -> Type:
     if dtype is None:
         return ctx.default_return_type
     return _ndarray_type(ctx, out, dtype)
+
+
+def linalg_cross_function_hook(ctx: FunctionContext) -> Type:
+    """np.linalg.cross: single-axis variant of np.cross."""
+    pairs = _all_positionals(ctx)
+    if len(pairs) < 2:
+        return ctx.default_return_type
+    a, b = pairs[0][0], pairs[1][0]
+    dist = _distribute_solve([a, b], lambda ma, mb: _linalg_cross_one(ctx, ma, mb))
+    return dist if dist is not None else _linalg_cross_one(ctx, a, b)
 
 
 def _kind_of(name: str) -> str | None:

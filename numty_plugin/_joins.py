@@ -10,8 +10,8 @@ import math
 from collections.abc import Callable
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, ComplexExpr, Expression, FloatExpr, IntExpr, ListExpr, NameExpr, SliceExpr, TupleExpr,
-    UnaryExpr,
+    ARG_POS, CallExpr, ComplexExpr, Expression, FloatExpr, IndexExpr, IntExpr, ListExpr, NameExpr, SliceExpr,
+    TupleExpr, UnaryExpr,
 )
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import (
@@ -28,12 +28,13 @@ from ._repairs import _item_exprs, _message_count, _repair_note
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._types import (
     INT_FULLNAME, _dim_add2, _dim_eq, _dim_str, _has_unpack, _mul_dims, _named_sizes_differ, _names_enabled,
-    _ndarray_parts, _ndarray_type, _report_names, _rule_dim, _rule_size, _union_results,
+    _ndarray_parts, _ndarray_type, _parts_or_unpack, _report_names, _rule_dim, _rule_size, _union_results,
 )
 from ._reshape import (
     _all_positionals, _check_axis, _construct_dtype, _dims_str, _fail_axis, _formal_pair, _is_plain_int,
     _known_rank_parts, _promote_all, _scalar_key,
 )
+from ._sequences import _local_list_expr
 from ._builders import (
     _builder_single_dim, _concat_axis, _concat_dynamic, _concat_merge, _concatenate_array, _default_dtype,
     _dynamic_sequence_element, _is_dynamic_sequence, _is_empty_sequence, _given_other_axes, _join_clash, _join_dtype,
@@ -342,6 +343,8 @@ _JOIN_SIGNATURES = {
     "numpy._core.shape_base.stack": "stack",
     "numpy.lib._shape_base_impl.column_stack": "column_stack",
     "numpy.lib._shape_base_impl.dstack": "dstack",
+    "numpy._core.multiarray.concatenate": "concatenate",
+    "numpy.concat": "concatenate",
 }
 # The axis each stacking function joins, by the items' own rank (None: no
 # axis of the items is joined, they are lifted first): the axes that are
@@ -382,8 +385,28 @@ def _join_names_clash(ctx: FunctionSigContext, op: str, items: list[Expression])
     return False
 
 
+def _local_list_object(ctx: FunctionSigContext, expr: Expression) -> bool:
+    """Whether `expr` is an unannotated array-list local (or slice) mypy joined to `list[object]` (issue #590)."""
+    base = expr.base if isinstance(expr, IndexExpr) and isinstance(expr.index, SliceExpr) else expr
+    local = _local_list_expr(ctx, base)
+    if local is None:
+        return False
+    tp = get_proper_type(_quiet_type(ctx, expr))
+    if not (isinstance(tp, Instance) and tp.type.fullname == "builtins.list" and len(tp.args) == 1):
+        return False
+    elem = get_proper_type(tp.args[0])
+    if not (isinstance(elem, Instance) and elem.type.fullname == "builtins.object"):
+        return False
+    for item in local.items:
+        itp = _quiet_type(ctx, item)
+        if _ndarray_parts(itp) is None and _known_rank_parts(itp) is None and _parts_or_unpack(itp) is None:
+            if not (isinstance(item, ListExpr) and item.items):
+                return False
+    return True
+
+
 def join_signature_hook(ctx: FunctionSigContext, op: str) -> FunctionLike:
-    """The sequence argument as Any when the names report will be made (issue 409).
+    """The sequence argument as Any for names reports (#409) or local `list[object]` (#590).
 
     With three items or more in a list display, the report fails each
     overload item mypy tries, and its fallback adds an `[arg-type]` error
@@ -397,9 +420,14 @@ def join_signature_hook(ctx: FunctionSigContext, op: str) -> FunctionLike:
         if not isinstance(sig, CallableType) or not isinstance(call, CallExpr) or not call.args:
             return sig
         display = call.args[0]
-        if call.arg_kinds[0] != ARG_POS or not isinstance(display, (ListExpr, TupleExpr)):
+        if call.arg_kinds[0] != ARG_POS:
             return sig
-        if not _join_names_clash(ctx, op, list(display.items)):
+        widen = (
+            isinstance(display, (ListExpr, TupleExpr))
+            and op in _JOINED_AXIS
+            and _join_names_clash(ctx, op, list(display.items))
+        ) or _local_list_object(ctx, display)
+        if not widen:
             return sig
         return sig.copy_modified(arg_types=[AnyType(TypeOfAny.explicit)] + list(sig.arg_types[1:]))
     except Exception:

@@ -975,6 +975,91 @@ def _callsite_expr_bindings(
     return bindings
 
 
+def _nt_int_bindings(
+    sig: CallableType,
+    bindings: dict[str, int | Type | PolyForm],
+    ctx: FunctionSigContext | MethodSigContext,
+) -> set[str]:
+    """Callee size names bound to plain `int` by size or array arguments (for NamedTuple formulas)."""
+    own_ids = {v.id for v in sig.variables}
+    out: set[str] = set()
+    for i, formal in enumerate(sig.arg_types):
+        if i >= len(ctx.args) or len(ctx.args[i]) != 1:
+            continue
+        tvar = get_proper_type(formal)
+        try:
+            actual = ctx.api.get_expression_type(ctx.args[i][0])
+        except Exception:
+            _swallowed(ctx, "_nt_int_bindings")
+            continue
+        if isinstance(tvar, TypeVarType) and tvar.id in own_ids and tvar.fullname not in bindings:
+            if _is_plain_int(actual):
+                out.add(tvar.fullname)
+            continue
+        fparts = _parts_or_unpack(_strip_optional(formal))
+        aparts = _parts_with_int(actual)
+        if fparts is None or aparts is None or len(fparts[0]) != len(aparts[0]):
+            continue
+        for fdim, adim in zip(fparts[0], aparts[0]):
+            if (
+                isinstance(fdim, TypeVarType)
+                and fdim.id in own_ids
+                and _form_of(fdim) is None
+                and fdim.fullname not in bindings
+                and _is_plain_int(adim)
+            ):
+                out.add(fdim.fullname)
+    return out
+
+
+def _subst_nt_formula_item(
+    sig: CallableType,
+    item: Type,
+    bindings: dict[str, int | Type | PolyForm],
+    int_bindings: set[str],
+    ctx: FunctionSigContext | MethodSigContext,
+    seen: frozenset[TypeAliasType],
+) -> Type | None:
+    """Substitute formula dims inside a generic NamedTuple field, keeping plain fields untouched."""
+    if not any(tv.fullname.startswith(_EXPR_PREFIX) for tv in _iter_tvarlikes(item)):
+        return None
+    target = item
+    proper = get_proper_type(item)
+    if (
+        int_bindings
+        and isinstance(proper, Instance)
+        and _is_array_class(proper.type.fullname)
+        and len(proper.args) == 2
+    ):
+        shape = get_proper_type(proper.args[0])
+        if isinstance(shape, TupleType):
+            int_tp = ctx.api.named_generic_type(INT_FULLNAME, [])
+            new_dims: list[Type] = []
+            replaced = False
+            for d in shape.items:
+                dp = get_proper_type(d)
+                form = _form_of(dp) if isinstance(dp, TypeVarType) else None
+                if form is not None and any(n in int_bindings for n in _names(form)):
+                    new_dims.append(int_tp)
+                    replaced = True
+                else:
+                    new_dims.append(d)
+            if replaced:
+                has_any = any(isinstance(get_proper_type(d), AnyType) for d in new_dims)
+                fb = (
+                    ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit) if has_any else int_tp])
+                )
+                target = proper.copy_modified(args=[shape.copy_modified(items=new_dims, fallback=fb), proper.args[1]])
+    try:
+        sub = _substitute_return_exprs(sig.copy_modified(ret_type=target), bindings, ctx, seen)
+    except Exception:
+        _swallowed(ctx, "_subst_nt_formula_item")
+        sub = None
+    if sub is not None:
+        return sub
+    return None if target is item else target
+
+
 def _is_plain_int(d: int | Type) -> bool:
     if isinstance(d, int):
         return False
@@ -1215,7 +1300,32 @@ def _substitute_return_exprs(
                                 _swallowed(ctx, "_substitute_return_exprs")
                                 pass
                 if not needs_any:
-                    return None
+                    if not any(
+                        tv.fullname.startswith(_EXPR_PREFIX)
+                        for item in proper_ret.items
+                        for tv in _iter_tvarlikes(item)
+                    ):
+                        return None
+                    int_bindings = _nt_int_bindings(sig, bindings, ctx)
+                    new_items_f: list[Type] = []
+                    changed_f = False
+                    for item in proper_ret.items:
+                        sub_f = _subst_nt_formula_item(sig, item, bindings, int_bindings, ctx, _seen)
+                        if sub_f is None:
+                            new_items_f.append(item)
+                        else:
+                            new_items_f.append(sub_f)
+                            changed_f = True
+                    if not changed_f:
+                        return None
+                    try:
+                        return proper_ret.copy_modified(items=new_items_f)
+                    except Exception:
+                        _swallowed(ctx, "_substitute_return_exprs")
+                        return TupleType(
+                            new_items_f, proper_ret.partial_fallback,
+                            line=proper_ret.line, column=proper_ret.column,
+                        )
                 new_items_nt: list[Type] = []
                 changed_nt = False
                 for item in proper_ret.items:

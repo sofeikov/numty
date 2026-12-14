@@ -13052,3 +13052,149 @@ def test_issues_586_587_bad() -> None:
             "max(L+1, N)-min(L+1, N)+1 and -L+N+1 are different sizes  [numty-names]"
         ],
     }, result.stdout
+
+
+def test_issues_590_591_ok() -> None:
+    result = run_mypy(FIXTURES / "issues_590_591_ok.py")
+    assert result.returncode == 0, result.stdout
+    f64 = f"{_ND}[tuple[{{}}], {_F64}]"
+    c128 = f"{_ND}[tuple[{{}}], numpy.dtype[numpy.complex128]]"
+    f_any = f"{_ND}[tuple[{{}}], numpy.dtype[numpy.floating[Any]]]"
+    dt_any = f"{_ND}[tuple[{{}}], numpy.dtype[Any]]"
+    assert reveals_by_line(result) == {
+        75: f'"{f64.format("P+1")}"',
+        76: f'"{f64.format("P")}"',
+        81: f'"{f64.format("int")}"',
+        82: f'"{f64.format("int")}"',
+        86: f'"{f64.format("P+1")}"',
+        87: f'"{f64.format("int")}"',
+        93: f'"{f64.format("N, int")}"',
+        94: f'"{f64.format("N, ?U@94")}"',
+        96: f'"{f64.format("N, Literal[3]")}"',
+        107: f'"{f64.format("S, ?U@107")}"',
+        108: f'"{f64.format("S, ?U@108")}"',
+        109: f'"{f64.format("S, ?U@109")}"',
+        110: f'"{f64.format("?U@110, S")}"',
+        111: f'"{f64.format("?U@111")}"',
+        112: f'"{f_any.format("?U@112, S")}"',
+        113: f'"{dt_any.format("?U@113, S")}"',
+        114: f'"{f64.format("S, K+2")}"',
+        127: f'"{f64.format("K")} | {f64.format("K, Literal[1]")}"',
+        128: f'"{f64.format("K")} | {f64.format("K, Literal[1]")}"',
+        129: f'"{f64.format("K")} | {f64.format("K, Literal[1]")}"',
+        130: f'"{f64.format("K")} | {f64.format("K, Literal[1]")}"',
+        135: f'"{f64.format("N")} | float"',
+        136: f'"{f64.format("N")} | float"',
+        137: f'"{f64.format("N")} | float"',
+        138: f'"{f64.format("N")} | numpy.float64"',
+        139: f'"{f64.format("N")} | numpy.float64"',
+        146: f'"{f64.format("N, P")} | {f64.format("N, Literal[1]")}"',
+        147: f'"{f64.format("N, N")} | {f64.format("Literal[1], Literal[1]")}"',
+        148: f'"{f64.format("N, N")} | {f64.format("Literal[1], Literal[1]")}"',
+        149: f'"{f64.format("N, N")} | {f64.format("Literal[1], Literal[1]")}"',
+        150: f'"{f64.format("N, N")} | {f64.format("Literal[1], N")}"',
+        152: f'"{f64.format("int, int")}"',
+        153: f'"{f64.format("int, int")}"',
+        154: f'"{c128.format("int")}"',
+        155: f'"{f64.format("int")}"',
+        165: f'"{f64.format("N")} | {_ND}[tuple[()], numpy.dtype[Any]]"',
+        167: f'"{_ND}[tuple[()], numpy.dtype[Any]]"',
+        174: f'"{f64.format("N, ?U@174")}"',
+        175: f'"{f64.format("?U@175, K")}"',
+        176: f'"{f64.format("?U@176, N, K")}"',
+        186: f'"{f64.format("int")}"',
+        187: f'"{f64.format("int")}"',
+        188: f'"{f64.format("int")}"',
+        193: f'"{f64.format("int")}"',
+        194: '"numpy.float64"',
+        195: f'"{f64.format("-K+N")}"',
+        200: f'"{f64.format("N, Literal[2]")}"',
+        201: f'"{f64.format("N, Literal[2]")}"',
+        203: f'"{f64.format("N, Literal[2]")}"',
+    }, result.stdout
+    assert _run_fixture("issues_590_591_ok.py") == [
+        "(3,) (3,)",
+        "(5,)",
+        "(3,)",
+        "(4, 5)",
+        "(3, 3) (3,)",
+        "() (4,)",
+        "(4, 3) (1, 2, 3)",
+        "(4,) (2,)",
+        "(4, 2) float64",
+    ]
+
+
+def test_issues_590_591_bad() -> None:
+    result = run_mypy(FIXTURES / "bad_issues_590_591.py")
+    assert _messages_by_line(result) == {
+        23: [
+            'Incompatible return value type (got "tuple[ndarray[tuple[K], dtype[float64]], '
+            'ndarray[tuple[?J@22], dtype[float64]]]", expected "tuple[ndarray[tuple[K], dtype[float64]], '
+            'ndarray[tuple[K], dtype[float64]]]")  [return-value]'
+        ],
+        32: [
+            'Incompatible return value type (got "ndarray[tuple[Any], dtype[float64]]", '
+            'expected "ndarray[tuple[P, P], dtype[float64]]")  [return-value]'
+        ],
+        36: [
+            'Incompatible return value type (got "ndarray[tuple[?U@36+Z], dtype[float64]]", '
+            'expected "ndarray[tuple[P], dtype[float64]]")  [return-value]'
+        ],
+        50: [
+            'Incompatible return value type (got "ndarray[tuple[P+1], dtype[float64]]", '
+            'expected "ndarray[tuple[P], dtype[float64]]")  [return-value]'
+        ],
+        59: [
+            'Argument 1 to "take_col" has incompatible type "ndarray[tuple[K], dtype[float64]] | '
+            'ndarray[tuple[K, Literal[1]], dtype[float64]]"; expected '
+            '"ndarray[tuple[K, Literal[1]], dtype[float64]]"  [arg-type]'
+        ],
+        61: [
+            'Argument 1 to "take_col" has incompatible type "ndarray[tuple[K], dtype[float64]] | '
+            'ndarray[tuple[K, Literal[1]], dtype[float64]]"; expected '
+            '"ndarray[tuple[K, Literal[1]], dtype[float64]]"  [arg-type]'
+        ],
+        63: [
+            'Argument 1 to "take_col" has incompatible type "ndarray[tuple[K], dtype[float64]] | '
+            'ndarray[tuple[K, Literal[1]], dtype[float64]]"; expected '
+            '"ndarray[tuple[K, Literal[1]], dtype[float64]]"  [arg-type]'
+        ],
+        65: [
+            'Argument 1 to "take_col" has incompatible type "ndarray[tuple[K], dtype[float64]] | '
+            'ndarray[tuple[K, Literal[1]], dtype[float64]]"; expected '
+            '"ndarray[tuple[K, Literal[1]], dtype[float64]]"  [arg-type]'
+        ],
+        70: ["cannot assign value of shape (3,) into scalar target (shape (4, 2))  [numty-broadcast]"],
+        71: [
+            'Incompatible types in assignment (expression has type "ndarray[tuple[Literal[3]], '
+            'dtype[float64]] | float", variable has type "ndarray[tuple[Literal[2]], '
+            'dtype[float64]] | float")  [assignment]'
+        ],
+        81: [
+            'Incompatible types in assignment (expression has type "ndarray[tuple[N, N], dtype[float64]] | '
+            'ndarray[tuple[Literal[1], Literal[1]], dtype[float64]]", variable has type '
+            '"ndarray[tuple[N, P], dtype[float64]]")  [assignment]'
+        ],
+        83: [
+            'Incompatible types in assignment (expression has type "ndarray[tuple[int, int], '
+            'dtype[float64]]", variable has type "ndarray[tuple[int], dtype[float64]]")  [assignment]'
+        ],
+        84: ["linalg.solve inner dimensions (shapes (P, P) vs (N, N)): P and N are different names  [numty-names]"],
+        89: [
+            'Incompatible return value type (got "ndarray[tuple[?U@89, K], dtype[float64]]", '
+            'expected "ndarray[tuple[K], dtype[float64]]")  [return-value]'
+        ],
+        98: [
+            'Incompatible types in assignment (expression has type "ndarray[tuple[int], '
+            'dtype[float64]]", variable has type "ndarray[tuple[int, int], dtype[float64]]")  [assignment]'
+        ],
+        103: [
+            'Incompatible return value type (got "ndarray[tuple[Any], dtype[float64]]", '
+            'expected "ndarray[tuple[N, N], dtype[float64]]")  [return-value]'
+        ],
+        107: [
+            'Incompatible return value type (got "ndarray[tuple[N, Literal[2]], dtype[float64]]", '
+            'expected "ndarray[tuple[Literal[2], N], dtype[float64]]")  [return-value]'
+        ],
+    }, result.stdout

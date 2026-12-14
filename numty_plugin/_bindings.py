@@ -31,7 +31,9 @@ def _enclosing_func(
     count per function).
     """
     from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
     from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
 
     try:
         tree = getattr(ctx.api, "tree", None)
@@ -54,18 +56,26 @@ def _enclosing_func(
                 best_span = span
             body = getattr(getattr(node, "body", None), "body", []) or []
             for stmt in body:
-                if isinstance(stmt, _FuncDef):
-                    _visit_func(stmt, getattr(stmt, "name", "?") or "?")
+                _visit_stmt(stmt)
+
+        def _visit_stmt(stmt: object) -> None:
+            if isinstance(stmt, _FuncDef):
+                _visit_func(stmt, getattr(stmt, "name", "?") or "?")
+            elif isinstance(stmt, _Decorator):
+                _visit_func(stmt.func, getattr(stmt.func, "name", "?") or "?")
+            elif isinstance(stmt, _OverloadedFuncDef):
+                for item in stmt.items:
+                    _visit_stmt(item)
+                if stmt.impl is not None:
+                    _visit_stmt(stmt.impl)
+            elif isinstance(stmt, _ClassDef):
+                members = getattr(getattr(stmt, "defs", None), "body", []) or []
+                for member in members:
+                    _visit_stmt(member)
 
         defs = getattr(tree, "defs", []) or []
         for top in defs:
-            if isinstance(top, _FuncDef):
-                _visit_func(top, getattr(top, "name", "?") or "?")
-            elif isinstance(top, _ClassDef):
-                members = getattr(getattr(top, "defs", None), "body", []) or []
-                for member in members:
-                    if isinstance(member, _FuncDef):
-                        _visit_func(member, getattr(member, "name", "?") or "?")
+            _visit_stmt(top)
         return best
     except Exception:
         _swallowed(ctx, "_enclosing_func")
@@ -121,9 +131,11 @@ def _count_var_assignments(func_node: object | None, varname: str, deep: bool = 
     """
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
     from mypy.nodes import ForStmt as _ForStmt
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import OperatorAssignmentStmt as _OpAssign
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
     from mypy.nodes import WithStmt as _WithStmt
 
     if func_node is None:
@@ -148,7 +160,7 @@ def _count_var_assignments(func_node: object | None, varname: str, deep: bool = 
         nonlocal count
         items = list(stmts) if isinstance(stmts, list) else []
         for stmt in items:
-            if isinstance(stmt, (_FuncDef, _ClassDef)):
+            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
             if isinstance(stmt, _AssignmentStmt):
                 for lv in getattr(stmt, "lvalues", []) or []:
@@ -183,8 +195,10 @@ def _bound_in_loop(func_node: object | None, varname: str) -> bool:
     """
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
     from mypy.nodes import ForStmt as _ForStmt
     from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
     from mypy.nodes import WhileStmt as _WhileStmt
 
     count, is_param = _count_var_assignments(func_node, varname, deep=True)
@@ -202,7 +216,7 @@ def _bound_in_loop(func_node: object | None, varname: str) -> bool:
 
     def _walk(stmts: object, in_loop: bool) -> bool:
         for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef)):
+            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
             loop = in_loop or isinstance(stmt, (_ForStmt, _WhileStmt))
             if loop:
@@ -276,7 +290,9 @@ def _single_rvalue(func_node: object | None, varname: str) -> Expression | None:
     """The value of `varname = <expr>` when that is the only binding of the name in the function."""
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
     from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
 
     count, is_param = _count_var_assignments(func_node, varname, deep=True)
     if is_param or count != 1:
@@ -285,7 +301,7 @@ def _single_rvalue(func_node: object | None, varname: str) -> Expression | None:
 
     def _walk(stmts: object) -> None:
         for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef)):
+            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
             if isinstance(stmt, _AssignmentStmt) and len(stmt.lvalues) == 1:
                 lv = stmt.lvalues[0]
@@ -302,13 +318,15 @@ def _assignment_lines(func_node: object | None, varname: str) -> list[int]:
     """The lines of the plain assignments `varname = ...` in the function, at any depth."""
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
     from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
 
     lines: list[int] = []
 
     def _walk(stmts: object) -> None:
         for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef)):
+            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
             if isinstance(stmt, _AssignmentStmt) and any(
                 isinstance(lv, NameExpr) and lv.name == varname for lv in stmt.lvalues
@@ -363,7 +381,9 @@ def _names_bound_to(
     """The local names of `name = expr` statements whose whole value is `expr`, and the function, else None."""
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
     from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
 
     _, func_node = _enclosing_func(ctx, getattr(expr, "line", 0) or 0)
     if func_node is None:
@@ -372,7 +392,7 @@ def _names_bound_to(
 
     def _walk(stmts: object) -> None:
         for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef)):
+            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
             if isinstance(stmt, _AssignmentStmt) and stmt.rvalue is expr:
                 names.extend(lv.name for lv in stmt.lvalues if isinstance(lv, NameExpr))
@@ -434,7 +454,9 @@ def _is_conditional_branch(ctx: MethodContext | FunctionContext, expr: object) -
     """
     from mypy.nodes import ConditionalExpr as _ConditionalExpr
     from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
     from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
 
     def _branch_of(value: object) -> bool:
         if not isinstance(value, _ConditionalExpr):
@@ -448,7 +470,7 @@ def _is_conditional_branch(ctx: MethodContext | FunctionContext, expr: object) -
 
     def _walk(stmts: object) -> bool:
         for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef)):
+            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
             if _branch_of(getattr(stmt, "rvalue", None)) or _branch_of(getattr(stmt, "expr", None)):
                 return True

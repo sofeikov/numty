@@ -11,8 +11,8 @@ from math import prod
 from typing import cast
 
 from mypy.nodes import (
-    CallExpr, ComplexExpr, Expression, FloatExpr, GeneratorExpr, IntExpr, ListComprehension, ListExpr, MemberExpr,
-    NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr,
+    CallExpr, ComplexExpr, Expression, FloatExpr, GeneratorExpr, IndexExpr, IntExpr, ListComprehension, ListExpr,
+    MemberExpr, NameExpr, OpExpr, RefExpr, SliceExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.subtypes import is_same_type
@@ -54,7 +54,8 @@ from ._types import (
     _enum_member_count,
 )
 from ._sequences import (
-    _builder_seq_shape, _list_length, _list_of_shape, _list_sum_sides, _union_item_parts,
+    _builder_seq_shape, _list_length, _list_of_shape, _list_sum_sides, _local_list_expr, _promote_join_dtypes,
+    _union_item_parts,
 )
 from ._reshape import (
     _construct_dtype, _is_mixed_shape, _is_numpy_scalar, _is_plain_int, _literal_positions, _ndarrays_in,
@@ -1263,9 +1264,10 @@ def _sequence_parts(
             dims, dtype = parts
             items.append((list(dims), dtype))
         return items or None
-    if isinstance(expr, ListExpr):
+    list_expr = expr if isinstance(expr, ListExpr) else _local_list_expr(ctx, expr)
+    if isinstance(list_expr, ListExpr):
         items: list[tuple[list[int | Type], Type]] = []
-        for item_expr in expr.items:
+        for item_expr in list_expr.items:
             item_tp = ctx.api.get_expression_type(item_expr)
             if item_tp is None:
                 return None
@@ -1308,14 +1310,15 @@ def _sequence_variants(
     proper = get_proper_type(tp)
     item_types: list[Type] = []
     item_exprs: list[Expression | None] = []
+    list_expr = expr if isinstance(expr, ListExpr) else _local_list_expr(ctx, expr)
     if isinstance(proper, TupleType):
         item_types = list(proper.items)
         if isinstance(expr, TupleExpr) and len(expr.items) == len(proper.items):
             item_exprs = list(expr.items)
         else:
             item_exprs = [None] * len(item_types)
-    elif isinstance(expr, ListExpr):
-        for item_expr in expr.items:
+    elif isinstance(list_expr, ListExpr):
+        for item_expr in list_expr.items:
             item_tp = ctx.api.get_expression_type(item_expr)
             if item_tp is None:
                 return None
@@ -1397,7 +1400,8 @@ def _is_dynamic_sequence(tp: Type, expr: Expression | None) -> bool:
         return True
     # A list-typed name or attribute, or `[...] + [...]` of two lists
     # built at runtime (issue 581); a tuple or an array sum is no list.
-    if not isinstance(expr, (NameExpr, MemberExpr)) and _list_sum_sides(expr) is None:
+    sliced = isinstance(expr, IndexExpr) and isinstance(expr.index, SliceExpr)
+    if not isinstance(expr, (NameExpr, MemberExpr)) and not sliced and _list_sum_sides(expr) is None:
         return False
     proper = get_proper_type(tp)
     return (
@@ -1509,7 +1513,20 @@ def _dynamic_item_type(ctx: FunctionContext, tp: Type, expr: Expression | None) 
         and proper.args
     ):
         return None
-    return proper.args[0]
+    elem = proper.args[0]
+    if (
+        isinstance(expr, IndexExpr)
+        and isinstance(expr.index, SliceExpr)
+        and _ndarray_parts(elem) is None
+        and _known_rank_parts(elem) is None
+        and _union_members(elem) is None
+    ):
+        local = _local_list_expr(ctx, expr.base)
+        if local is not None:
+            elem_types = [ctx.api.get_expression_type(e) for e in local.items]
+            if elem_types and all(t is not None for t in elem_types):
+                return UnionType.make_union([t for t in elem_types if t is not None])
+    return elem
 
 
 def _concatenate_array(
@@ -1588,10 +1605,11 @@ def _join_dtype(ctx: FunctionContext, items: list[tuple[list[int | Type], Type]]
     # Issue #232: dtype[Any] items have no promotable dtype but the
     # shapes are known. Keep the stub dtype (Any) and continue with
     # rank/shape checks instead of bailing silently.
+    dtypes = [dtype for _, dtype in items]
     return (
-        _promote_all(ctx, [dtype for _, dtype in items])
-        or _one_dtype([dtype for _, dtype in items])
-        or _default_dtype(ctx)
+        _promote_all(ctx, dtypes)
+        or _one_dtype(dtypes)
+        or _promote_join_dtypes(ctx, dtypes)
     )
 
 
@@ -1615,9 +1633,7 @@ def _promoted_members(
     promoted = [(_stack_promote(list(dims), kind), dtype) for dims, dtype in known]
     if len({len(dims) for dims, _ in promoted}) != 1:
         return None, [_dims_str(list(dims)) for dims, _ in known]
-    dtype = _promote_all(ctx, [d for _, d in promoted])
-    if dtype is None:
-        return None, None
+    dtype = _promote_join_dtypes(ctx, [d for _, d in promoted])
     int_type = ctx.api.named_generic_type(INT_FULLNAME, [])
     dims = list(promoted[0][0])
     for other, _ in promoted[1:]:

@@ -14,7 +14,9 @@ from mypy.types import AnyType, Type, get_proper_type
 
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _quiet_type, _swallowed
 from ._bindings import _same_operand
-from ._types import _has_unpack, _parts_or_unpack, _scalar_union_members, _union_members, _union_results
+from ._types import (
+    _has_unpack, _is_scalar_member, _parts_or_unpack, _scalar_union_members, _union_members, _union_results,
+)
 from ._reshape import _movable_parts
 from ._matmul import _contraction_parts, _matmul_result
 from ._broadcast import _inplace_check
@@ -305,8 +307,9 @@ def _union_reflected_hook(
         fits: list[Type] = []
         anys: list[Type] = []
         for member in members:
-            if isinstance(get_proper_type(member), AnyType):
-                anys.append(member)
+            if isinstance(get_proper_type(member), AnyType) or _is_scalar_member(member):
+                if isinstance(get_proper_type(member), AnyType):
+                    anys.append(member)
                 continue
             message = _shape_clash(left, member, matmul)
             if message is None:

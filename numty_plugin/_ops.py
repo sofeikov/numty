@@ -105,7 +105,7 @@ def _same_shape_hook(
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0])
+    parts = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
     if parts is None:
         return ctx.default_return_type
     dims, _ = parts
