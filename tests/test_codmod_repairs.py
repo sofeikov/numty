@@ -270,7 +270,7 @@ def test_the_factors_of_a_product_exchanged(before: str, after: str) -> None:
     assert scope["f"](np.ones((5, 4))).shape == (4, 4)
 
 
-def test_a_step_shaperules_does_not_take() -> None:
+def test_a_size_that_depends_on_the_values() -> None:
     src = _function('x: F64["N K"]) -> F64["N K"]', "return x[np.flatnonzero(x)] / x.sum(axis=1)")
     assert _repaired(src) == (src, [])
 

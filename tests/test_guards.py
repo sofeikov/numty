@@ -501,6 +501,40 @@ def with_loop(x: F64["a b"]):
     assert any("with_loop" in w and "incomplete" in w for w in warns)
 
 
+def test_a_size_that_depends_on_the_values(tmp_path: Path) -> None:
+    # `np.flatnonzero` and `np.argwhere` were lowered to steps that take a
+    # mask, given an array: shaperules raised UnsupportedArgument, and the
+    # codemod stopped. They leave the guard open, as `x[mask]` does; what
+    # their argument needs is still in it.
+    src = """\
+import numpy as np
+from numty import F64, reveal_guard
+
+
+@reveal_guard
+def positions(x: F64["a b"], y: F64["c d"]):
+    return np.flatnonzero(x @ y)
+
+
+@reveal_guard
+def pairs(x: F64["a b"]):
+    return np.argwhere(np.min(x, axis=0) > 0)
+"""
+    wanted = {
+        "positions": ("b == c", "line 7: np.flatnonzero"),
+        "pairs": ("a >= 1", "line 12: np.argwhere"),
+    }
+    out, warns = codemod_source(src, guards=True)
+    assert out == src
+    checked = _run_mypy(tmp_path, src)
+    for name, (guard, reason) in wanted.items():
+        fg = guard_for_source(src, name)
+        assert fg is not None
+        assert (fg.guard_str, fg.complete, fg.incomplete_reasons) == (guard, False, (reason,))
+        assert any(name in warning and reason in warning for warning in warns), warns
+        assert f"note: guard for {name}: {guard} (incomplete: {reason})" in checked.stdout, checked.stdout
+
+
 # ---------------------------------------------------------------------------
 # Design Q3: always-true & always-false produce no note
 # ---------------------------------------------------------------------------

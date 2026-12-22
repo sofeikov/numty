@@ -208,7 +208,7 @@ def _lower(
             fn, qualname=name, aliases=aliases, head_libs=head_libs, is_method=owner is not None,
             is_nn_module_method=owner is not None and _is_nn_module_class(owner), trace=trace,
         )
-    except UnsupportedArgument:  # a step shaperules cannot take, as `np.flatnonzero` of an array
+    except UnsupportedArgument:  # a step shaperules cannot take
         return None
     if guard is None or trace.returned is None or not all(map(_sizes_only, guard.param_shapes.values())):
         return None

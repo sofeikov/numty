@@ -511,6 +511,8 @@ _SUMMED = frozenset({"dot-core", "inner-core", "vecdot-core", "tensordot-size"})
 # The kinds of its refusals that are about the axes named: an axis out of
 # range, a repeated one, two lists of different lengths.
 _AXES = frozenset({"axis-out-of-range", "tensordot-axes"})
+# The most axes a NumPy array has.
+_MAX_NDIM = 64
 
 
 def _fail_product_axes(
@@ -533,6 +535,25 @@ def _fail_product_axes(
     else:
         message = f"{refusal.message} {shapes}"
     ctx.api.fail(message, ctx.context, code=NUMTY_AXIS)
+
+
+def _never_in_range(a: list[int | Type], b: list[int | Type], axes: object) -> Refusal | None:
+    """The refusal of a tensordot axis that is out of range whatever the sizes are, else None.
+
+    `(M, 4)` with `(N,)` and 2 axes sums M with N first. The rule leaves
+    it open which error NumPy raises: the sizes differ, or axis 1 is not
+    there. One of the two is raised at every size. So the rule is asked
+    again with every size the same, where only the axes are left to
+    refuse, and with a `*Ts` as long as an array can be.
+    """
+    alike = [
+        tuple(size for d in dims for size in (("n",) * _MAX_NDIM if isinstance(d, UnpackType) else ("n",)))
+        for dims in (a, b)
+    ]
+    answer = _sr.tensordot(*alike, axes)
+    if isinstance(answer, Refused) and answer.refusal.kind == "axis-out-of-range":
+        return answer.refusal
+    return None
 
 
 def _product_result(
@@ -582,6 +603,11 @@ def _product_result(
             why = _given_test(x, y) or " given the other summed sizes"
             message += f"{why} (shapes {_dims_str(a)} vs {_dims_str(b)})"
         return None, message
+    if op == "tensordot" and ctx is not None:
+        absent = _never_in_range(a, b, *settings)
+        if absent is not None:
+            _fail_product_axes(ctx, absent, a, b, *settings)
+            return None, None
     core = next((doubt.sizes for doubt in answer.doubts if doubt.kind == "vecdot-core"), ())
     if len(core) == 2:
         # vecdot alone sums one pair and broadcasts the rest, as matmul does.
@@ -1073,12 +1099,19 @@ def tensordot_function_hook(ctx: FunctionContext) -> Type:
         pairs = raw
     if len(pairs) < 2:
         return ctx.default_return_type
+    form = _tensordot_axes(_formal_pair(ctx, "axes"))
+    if form is None:
+        return ctx.default_return_type
     parts_a = _parts_or_unpack(pairs[0][0])
     parts_b = _parts_or_unpack(pairs[1][0])
     if parts_a is None or parts_b is None:
-        return ctx.default_return_type
-    form = _tensordot_axes(_formal_pair(ctx, "axes"))
-    if form is None:
+        # An operand with an `int` size (`F64[int]`): its rank is known, so the axes can be checked.
+        ranked_a = parts_a or _known_rank_parts(pairs[0][0])
+        ranked_b = parts_b or _known_rank_parts(pairs[1][0])
+        if ranked_a is not None and ranked_b is not None:
+            absent = _never_in_range(ranked_a[0], ranked_b[0], form)
+            if absent is not None:
+                _fail_product_axes(ctx, absent, ranked_a[0], ranked_b[0], form)
         return ctx.default_return_type
     # The axes (out of range, named twice, lists of different lengths)
     # are the rule's to check, as the sizes they pair are.

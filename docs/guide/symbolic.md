@@ -38,7 +38,7 @@ Sizes stay exact through arithmetic, and a mismatch is reported with the formula
     - `pad` adds (`N+2`).
     - `convolve` adds the lengths (`N+M-1`).
     - `rfft` halves (`N//2+1`). An `n=` that is a size gives that size (`fft(x, n=m)` is `(B, M)`, `rfft(b, n=m)` is `(M//2+1,)`, `fft(b, n=2 * len(b))` is `(2*N,)`), and a plain `int` one gives an `int` axis.
-    - `split` divides (`N//2`).
+    - `split` divides (`N//2`). `a, b = np.array_split(x, 2)` gives the longer part first: `(N+1)//2`, then `N//2`.
     - The parts of a size add up to it again: `np.concatenate([x[::2], x[1::2]])` of `F64[N]` is `(N+1)//2 + N//2`, which is `N`.
 - **Products of names** stay products (`H*D`, `C*H*W`). Flattening `(B, C, H, W)` with `-1` gives `(B, C*H*W)`, `(N, K)` reshaped to `(N, -1)` gives `(N, K)`, and the reshape back is proven by commutativity.
 - **Products of sums** multiply out: `(m + 1) * (n + 1)` on sizes `M` and `N` is `M*N+M+N+1`, and flattening `(N+1, 2)` gives `(2*N+2,)`.

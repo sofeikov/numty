@@ -1485,7 +1485,13 @@ def _dynamic_sequence_element(
     item = _dynamic_item_type(ctx, tp, expr)
     if item is None:
         return None
-    return _ndarray_parts(item) or _known_rank_parts(item) or _union_item_parts(ctx, item)
+    parts = _ndarray_parts(item) or _known_rank_parts(item) or _union_item_parts(ctx, item)
+    if parts is not None:
+        return parts
+    # A NumPy scalar (`np.sum(row)`) is an item of shape ().
+    scalar = _scalar_ret_name(item)
+    dtype = None if scalar is None else _construct_dtype(ctx, scalar)
+    return None if dtype is None else ([], dtype)
 
 
 def _dynamic_item_type(ctx: FunctionContext, tp: Type, expr: Expression | None) -> Type | None:
