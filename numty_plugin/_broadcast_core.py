@@ -15,7 +15,7 @@ from collections.abc import Sequence
 
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BROADCAST, NUMTY_NAMES, _swallowed
-from ._rules import Doubt, Known, Refused, Run, Unknown, _run, _asked, _sr
+from ._rules import Doubt, Known, Refused, Run, Unknown, _run, _sr
 from ._types import (
     _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _names_enabled, _report_mask_names, _report_names,
     _rule_dim, _rule_size,
@@ -34,7 +34,7 @@ def _never_equal_pair(sizes: tuple[object, ...]) -> bool:
     return _sd.unequal(a, b)
 
 from ._forms import _forms_provably_ne
-from ._guards import _one_there, _sizes_at_one
+from ._guards import _asked, _one_there, _site_facts
 from ._bindings import _same_operand
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import _NO_LOOP, _promote_strong, _promote_weak, _result_type, _ufunc_dtype
@@ -244,10 +244,10 @@ def _side_at_one(ctx: FunctionContext | MethodContext | None, x: int | Type, y: 
     """The other side of a broadcast pair where a test fixes one side at 1 (issue 404), else None."""
     if ctx is None:
         return None
-    ones = _sizes_at_one(ctx)
-    if _one_there(x, ones):
+    facts = _site_facts()
+    if _one_there(x, facts):
         return y
-    if _one_there(y, ones):
+    if _one_there(y, facts):
         return x
     return None
 
@@ -382,8 +382,8 @@ def _broadcast_columns(
         column = [d for d in column if not (isinstance(d, int) and d == 1)]
         if isinstance(part.likely, Refused) and _never_equal_pair(part.likely.refusal.sizes):
             # Sizes a test fixed at 1 (issue 404) leave the others.
-            ones = _sizes_at_one(ctx)
-            rest = [d for d in column if not _one_there(d, ones)]
+            facts = _site_facts()
+            rest = [d for d in column if not _one_there(d, facts)]
             if len(rest) == len(column) or any(not _dim_eq(rest[0], d) for d in rest[1:]):
                 clash(k, part.likely.refusal.sizes)
                 return None

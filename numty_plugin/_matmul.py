@@ -13,7 +13,6 @@ from mypy.types import (
     AnyType, CallableType, FunctionLike, Type, TypeOfAny, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
 
-from shaperules import Facts
 from shaperules.cases import compare
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _quiet_type, _swallowed
@@ -29,7 +28,7 @@ from ._reshape import (
     _all_positionals, _dims_str, _dtype_fullname, _formal_pair, _promote_dtypes, _scalar_key,
 )
 from ._builders import (
-    _has_mixed_operand,
+    _given_test, _has_mixed_operand,
 )
 from ._reductions import (
     _promoted_result_type,
@@ -48,7 +47,8 @@ from ._broadcast_core import (
     _broadcast_clash, _report_run_doubts, _settle_broadcast, _solve_broadcast,
 )
 from ._repairs import _message_count, _operand_exprs, _repair_note
-from ._rules import AnyDim, Dim, Doubt, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _asked, _sr
+from ._guards import _asked, _site_facts
+from ._rules import AnyDim, Dim, Doubt, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _sr
 from ._types import _rule_dim, _rule_size, _same_own_size
 from ._reshape import (
     _mixed_result,
@@ -217,7 +217,7 @@ def _matmul_result(
     if isinstance(answer, Refused):
         refusal = answer.refusal
         if refusal.kind == "matmul-core":
-            return None, f"matmul inner dimensions disagree: {_dim_str(x)} vs {_dim_str(y)}"
+            return None, f"matmul inner dimensions disagree: {_dim_str(x)} vs {_dim_str(y)}{_given_test(x, y)}"
         if refusal.kind == "matmul-batch" and refusal.axis is not None:
             cause = _broadcast_clash(batch_a, batch_b, -refusal.axis - 1)
             return None, _matmul_batch_clash(batch_a, batch_b, cause)
@@ -277,7 +277,11 @@ def _batch_never_fits(
     if isinstance(x, (Run, AnyDim)) or isinstance(y, (Run, AnyDim)):
         return None
     # None where the pair is no plain fact about one name (`N*N` and 4).
-    facts = compare(x, "==", y).as_facts(Facts())
+    try:
+        facts = compare(x, "==", y).as_facts(_site_facts())
+    except ValueError:
+        # The tests around the call rule the pair out.
+        return None
     if facts is None:
         return None
     stated = rule(tuple(left), tuple(right), facts=facts)
@@ -574,7 +578,8 @@ def _product_result(
         message = f"{op} {summed} dimensions disagree: {_dim_str(x)} vs {_dim_str(y)}"
         if not (isinstance(x, int) and isinstance(y, int)) and not _dims_provably_ne(x, y):
             # The other summed pairs fixed a name (shaperules#79).
-            message += f" given the other summed sizes (shapes {_dims_str(a)} vs {_dims_str(b)})"
+            why = _given_test(x, y) or " given the other summed sizes"
+            message += f"{why} (shapes {_dims_str(a)} vs {_dims_str(b)})"
         return None, message
     core = next((doubt.sizes for doubt in answer.doubts if doubt.kind == "vecdot-core"), ())
     if len(core) == 2:

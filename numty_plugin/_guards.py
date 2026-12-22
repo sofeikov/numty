@@ -1,4 +1,4 @@
-"""Tests on a size's value that hold at a hook site (issue 404).
+"""Tests on sizes that hold at a hook site, as facts for the rules (issues 404, 596).
 
 mypy has no plugin hook for narrowing on a condition, so the tests are
 found here: from the site of a hook (its line and column), the source
@@ -12,22 +12,28 @@ it), and the tests that certainly hold at the site are collected:
   `continue` or `break`: the rest of the block runs only when the
   test took the other branch.
 
-Each test is read from mypy's own node for it as equalities `E == c`
-with an integer `c` (`and`, `or` and `not` are taken apart where the
-result is still certain). A test counts only when `E` is a local name,
-or attributes and constant indexes of one (`n`, `self.nstates`,
-`X.shape[1]`), and nothing in the function rebinds it between the test
-and the site: a store to the name or to a prefix of `E` (`X = ...`,
-`self.nstates = ...`) after the test and before the site, or anywhere
-in a loop that holds the site and not the test. A `global` or
+Each test is read from mypy's own node for it as comparisons `E < F`,
+with any of the six operators (`and`, `or`, `not` and `a < b < c` are
+taken apart where the result is still certain; `if E:` is `E != 0`). A
+side is an integer, a value, `+`, `-` or `*` of two sides, `E % c`
+against 0, or a whole shape (`x.shape == y.shape`, `x.shape == (n, 3)`).
+A value counts only when it is a local name, or attributes and constant
+indexes of one (`n`, `self.nstates`, `X.shape[1]`), and nothing in the
+function rebinds it between the test and the site: a store to the name
+or to a prefix of `E` (`X = ...`, `self.nstates = ...`) after the test
+and before the site, or anywhere in a loop that holds the site and not
+the test. A `global` or
 `nonlocal` name never counts. A site in a nested function, a lambda, a
 class body or a generator expression gets nothing from the code around
 it.
 
-`_sizes_at_one` reads the equalities as sizes: `E == 1` where mypy
-typed `E` as a named size `N` (`X.shape[1]` of `X: F64[P, N]`, a
-parameter `n: N`, an attribute set from `A.shape[0]`, a property whose
-body is `return self.A.shape[0]`) says that `N` is 1 at the site.
+`_site_facts` reads the comparisons as shaperules `Facts`: `E == 1`
+where mypy typed `E` as a named size `N` (`X.shape[1]` of `X: F64[P, N]`,
+a parameter `n: N`, an attribute set from `A.shape[0]`, a property whose
+body is `return self.A.shape[0]`) says that `N` is 1 at the site. A test
+on a value mypy types as a plain `int`, or on an unknown size, says
+nothing. `_asked` puts a rule's question again with those facts.
+
 A test on `.ndim` does not come through here: mypy narrows the union
 itself once `.ndim` has a literal type per member (`_sequences`, issue
 354). Top-level imports go to earlier layers only (order in
@@ -36,25 +42,31 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable
-from typing import TYPE_CHECKING, NamedTuple
+from bisect import bisect_right
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from functools import wraps
+from itertools import accumulate
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from mypy.expandtype import expand_type_by_instance
 from mypy.maptype import map_instance_to_supertype
 from mypy.nodes import (
     ARG_POS, AssertStmt, AssignmentStmt, Block, CallExpr, ClassDef, ComparisonExpr, Decorator, Expression,
     ExpressionStmt, FuncDef, IfStmt, IndexExpr, IntExpr, MemberExpr, NameExpr, OpExpr, OverloadedFuncDef,
-    ReturnStmt, StrExpr, UnaryExpr, Var,
+    ReturnStmt, StrExpr, TupleExpr, UnaryExpr, Var,
 )
 from mypy.typevars import fill_typevars
-from mypy.types import Instance, TupleType, TypeVarType, get_proper_type
-from shaperules import Facts
+from mypy.types import Instance, LiteralType, TupleType, TypeVarType, UnpackType, get_proper_type
+from shaperules import Dim, Doubt, Facts, Known, Outcome, Run, Unknown
 from shaperules import dims as _sd
+from shaperules import forms as _sf
+from shaperules.cases import compare
 from shaperules.forms import PolyForm
 from ._forms import _as_name, _names, _substitute
 
 from ._errors import _swallowed
-from ._forms import _is_unknown_fullname
+from ._forms import _extreme_positive, _form_has_unknown
 from ._library import is_array_class as _is_array_class
 from ._unknowns import _module_ast
 
@@ -78,6 +90,7 @@ _BOUNDARIES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, 
 _LOOPS = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _EXITS = (ast.Raise, ast.Return, ast.Continue, ast.Break)
 _MYPY_SCOPES = (FuncDef, Decorator, OverloadedFuncDef, ClassDef)
+_NO_FACTS = Facts()
 
 
 class _Test(NamedTuple):
@@ -102,7 +115,17 @@ class _Site(NamedTuple):
 
 
 _SITES: dict[tuple[str, int, int], tuple[ast.Module, _Site]] = {}
-_FUNC_SPANS: dict[str, tuple[ast.Module, list[ast.AST]]] = {}
+class _Spans(NamedTuple):
+    """The functions and other boundaries of a file by where they start, for `_site_function`."""
+
+    module: ast.Module
+    nodes: list[ast.AST]
+    starts: list[_Pos]
+    # The furthest end among the nodes up to each one.
+    reach: list[_Pos]
+
+
+_FUNC_SPANS: dict[str, _Spans] = {}
 
 
 def _start(node: ast.AST) -> _Pos:
@@ -141,15 +164,18 @@ def _child_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
 
 def _site_function(path: str, mod: ast.Module, at: _Pos) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     """The function whose own code holds `at`, else None (module code, or a boundary in between)."""
-    hit = _FUNC_SPANS.get(path)
-    if hit is None or hit[0] is not mod:
-        spans: list[ast.AST] = [node for node in ast.walk(mod) if isinstance(node, _BOUNDARIES)]
-        hit = (mod, spans)
-        _FUNC_SPANS[path] = hit
-    around = [node for node in hit[1] if _holds(node, at)]
-    if not around:
+    spans = _FUNC_SPANS.get(path)
+    if spans is None or spans.module is not mod:
+        nodes: list[ast.AST] = sorted((node for node in ast.walk(mod) if isinstance(node, _BOUNDARIES)), key=_start)
+        spans = _Spans(mod, nodes, [_start(node) for node in nodes], list(accumulate(map(_end, nodes), max)))
+        _FUNC_SPANS[path] = spans
+    # Boundaries nest, so the last one to start that holds `at` is the innermost.
+    i = bisect_right(spans.starts, at) - 1
+    while i >= 0 and at < spans.reach[i] and not _holds(spans.nodes[i], at):
+        i -= 1
+    if i < 0 or not at < spans.reach[i]:
         return None
-    inner = max(around, key=_start)
+    inner = spans.nodes[i]
     if not isinstance(inner, _FUNCS):
         return None
     if any(_holds(arg, at) for arg in (*inner.decorator_list, *inner.args.defaults, *inner.args.kw_defaults) if arg):
@@ -336,24 +362,26 @@ def _int_literal(expr: Expression) -> int | None:
     return None
 
 
-def _equalities(expr: Expression, holds: bool) -> list[tuple[Expression, int]]:
-    """The `E == c` that follow from `expr` being `holds`."""
-    if isinstance(expr, ComparisonExpr) and len(expr.operators) == 1:
-        if expr.operators[0] != ("==" if holds else "!="):
+_MIRRORED = {">": "<", ">=": "<="}
+_NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">"}
+
+
+def _comparisons(expr: Expression, holds: bool) -> list[tuple[Expression, str, Expression | int]]:
+    """The comparisons that follow from `expr` being `holds`, a truth test as one with 0."""
+    if isinstance(expr, ComparisonExpr):
+        if any(op not in _NEGATED for op in expr.operators) or (not holds and len(expr.operators) > 1):
             return []
-        left, right = expr.operands
-        value = _int_literal(right)
-        if value is not None:
-            return [(left, value)]
-        value = _int_literal(left)
-        return [] if value is None else [(right, value)]
+        return [
+            (left, op if holds else _NEGATED[op], right)
+            for left, op, right in zip(expr.operands, expr.operators, expr.operands[1:])
+        ]
     if isinstance(expr, OpExpr) and expr.op in ("and", "or"):
         if (expr.op == "and") != holds:
             return []
-        return _equalities(expr.left, holds) + _equalities(expr.right, holds)
+        return _comparisons(expr.left, holds) + _comparisons(expr.right, holds)
     if isinstance(expr, UnaryExpr) and expr.op == "not":
-        return _equalities(expr.expr, not holds)
-    return []
+        return _comparisons(expr.expr, not holds)
+    return [(expr, "!=" if holds else "==", 0)]
 
 
 def _blocks_of(stmt: Statement) -> list[Block]:
@@ -388,32 +416,190 @@ def _mypy_test(body: Block, stmt: ast.If | ast.Assert) -> Expression | None:
     return None
 
 
-def _site_equalities(ctx: _Ctx) -> list[tuple[Expression, int, list[Expression]]]:
-    """The equalities `E == c` that certainly hold at the site of `ctx`, with mypy's node for `E`.
+class _Reader(NamedTuple):
+    """Reads the sides of a test at `guard` as sizes, for a site at `at`."""
 
-    With each, the values a local `E` is bound to when each binding of
-    it is a plain `E = <value>` (see `_plain_bindings`), else no values.
+    lookup: Callable[[Expression], Type | None]
+    body: Block
+    scope: _Scope
+    guard: _Pos
+    at: _Pos
+
+    def value(self, expr: Expression) -> Expression | None:
+        """`expr` when it is a value that nothing rebinds between the test and the site."""
+        chain = _mypy_chain(expr)
+        return None if chain is None or _rebound(chain, self.guard, self.at, self.scope) else expr
+
+    def size(self, expr: Expression | int) -> PolyForm | None:
+        """One side as a size: an integer, a value, or `+`, `-`, `*` of two sides."""
+        literal = expr if isinstance(expr, int) else _int_literal(expr)
+        if literal is not None:
+            return _sf.const(literal)
+        assert not isinstance(expr, int)
+        if isinstance(expr, OpExpr):
+            combine = {"+": _sf.add, "-": _sf.sub, "*": _sf.mul}.get(expr.op)
+            left = self.size(expr.left) if combine is not None else None
+            right = self.size(expr.right) if left is not None else None
+            return None if combine is None or left is None or right is None else combine(left, right)
+        if self.value(expr) is None:
+            return None
+        found: Type | None = _size_type(self.lookup, expr)
+        if found is None and isinstance(expr, NameExpr):
+            found = _same_size(self.lookup, _plain_bindings(self.body, (expr.name,), self.scope))
+        return _size_form(found if found is not None else self.lookup(expr))
+
+    def shape(self, expr: Expression | int) -> list[PolyForm | None] | None:
+        """One side as the sizes of a shape, None when it is not a tuple of known length."""
+        if isinstance(expr, int):
+            return None
+        if isinstance(expr, TupleExpr):
+            return [self.size(item) for item in expr.items]
+        tp = self.lookup(expr) if self.value(expr) is not None else None
+        proper = get_proper_type(tp) if tp is not None else None
+        if not isinstance(proper, TupleType) or any(isinstance(item, UnpackType) for item in proper.items):
+            return None
+        return [_size_form(item) for item in proper.items]
+
+
+class _Here:
+    """The hook being run: its context, and what the tests that hold there say, read once and only when asked."""
+
+    ctx: _Ctx | None = None
+    facts: Facts | None = None
+
+
+_HERE = _Here()
+
+
+def at_site(getter: Callable[[Any, str], Callable[[Any], Any] | None]) -> Callable[[Any, str], Any]:
+    """A plugin's `get_..._hook`, whose hooks read the facts of the place they are called for.
+
+    A rule is asked in many places of a hook, some of them dry runs that
+    have no context (whether mypy's own check would fail too). They all
+    have to get one answer, so the place is set for the whole hook.
+    """
+
+    @wraps(getter)
+    def get(plugin: Any, fullname: str) -> Callable[[Any], Any] | None:
+        hook = getter(plugin, fullname)
+        if hook is None:
+            return None
+
+        def run(ctx: Any) -> Any:
+            before = (_HERE.ctx, _HERE.facts)
+            _HERE.ctx, _HERE.facts = ctx, None
+            try:
+                return hook(ctx)
+            finally:
+                _HERE.ctx, _HERE.facts = before
+
+        return run
+
+    return get
+
+
+def _site_facts() -> Facts:
+    """What the tests that hold where the hook is called say of the named sizes there (issues 404, 596).
+
+    `if C.shape[1] == 1:` with `C: F64[P, N]` gives `N == 1` in its
+    branch, and `assert d % 4 == 0` gives `d % 4 == 0` after it. No
+    facts outside a hook, without a test or on any failure.
+    """
+    if _HERE.ctx is None:
+        return _NO_FACTS
+    if _HERE.facts is None:
+        # Set first: reading a type can ask for the facts again.
+        _HERE.facts = _NO_FACTS
+        try:
+            _HERE.facts = _read_facts(_HERE.ctx)
+        except Exception:
+            _swallowed(_HERE.ctx, "_site_facts")
+    return _HERE.facts
+
+
+def _read_facts(ctx: _Ctx) -> Facts:
+    """The facts of the tests that hold at `ctx`.
+
+    A test that contradicts the ones around it is left out: that code
+    never runs, and the outer tests still hold.
     """
     site = _site(ctx)
     if site is None or not site.tests or site.scope is None:
-        return []
+        return _NO_FACTS
     scope_stack = getattr(getattr(ctx.api, "scope", None), "current_function", None)
-    func = scope_stack() if callable(scope_stack) else None
-    body = getattr(func, "body", None)
-    if not isinstance(body, Block):
-        return []
+    body = getattr(scope_stack() if callable(scope_stack) else None, "body", None)
+    lookup = getattr(ctx.api, "lookup_type_or_none", None)
+    if not isinstance(body, Block) or not callable(lookup):
+        return _NO_FACTS
     at = (ctx.context.line, ctx.context.column)
-    out: list[tuple[Expression, int, list[Expression]]] = []
+    facts = _NO_FACTS
     for test in site.tests:
         cond = _mypy_test(body, test.stmt)
         if cond is None:
             continue
-        for expr, value in _equalities(cond, test.holds):
-            chain = _mypy_chain(expr)
-            if chain is not None and not _rebound(chain, _start(test.stmt), at, site.scope):
-                values = _plain_bindings(body, chain, site.scope) if len(chain) == 1 else []
-                out.append((expr, value, values))
-    return out
+        reader = _Reader(lookup, body, site.scope, _start(test.stmt), at)
+        for left, op, right in _comparisons(cond, test.holds):
+            facts = _with_comparison(facts, reader, left, op, right)
+    return facts
+
+
+def _nonempty_facts(*shapes: Sequence[Dim | Run]) -> Facts | None:
+    """The facts here and every named size of `shapes` at least 1; None where a test makes one 0."""
+    facts = _site_facts()
+    for name in {name for shape in shapes for name in _sd.names(tuple(shape))}:
+        if _extreme_positive(name):
+            if facts.high(_sf.atom(name)) == 0:
+                return None
+            facts = facts.at_least(_sf.atom(name), 1)
+    return facts
+
+
+def _with_comparison(facts: Facts, reader: _Reader, left: Expression, op: str, right: Expression | int) -> Facts:
+    """`facts` and what one comparison adds to them."""
+    if isinstance(left, OpExpr) and left.op == "%":
+        # `d % 4 == 0`, and `not d % 4`.
+        divisor = _int_literal(left.right)
+        zero = right == 0 if isinstance(right, int) else _int_literal(right) == 0
+        form = reader.size(left.left) if op == "==" and zero and divisor is not None and divisor > 0 else None
+        name = _as_name(form) if form is not None else None
+        if name is None or divisor is None or _form_has_unknown(form):
+            return facts
+        return _stated(facts, lambda: facts.multiple_of(_sf.atom(name), divisor))
+    a, b = reader.size(left), reader.size(right)
+    if a is not None and b is not None:
+        return _with_pair(facts, a, op, b)
+    if op == "==":
+        # `x.shape == y.shape`: each axis of one is that of the other.
+        shape_a = reader.shape(left)
+        shape_b = reader.shape(right) if shape_a is not None else None
+        if shape_a is not None and shape_b is not None and len(shape_a) == len(shape_b):
+            for a, b in zip(shape_a, shape_b):
+                if a is not None and b is not None:
+                    facts = _with_pair(facts, a, op, b)
+    return facts
+
+
+def _with_pair(facts: Facts, a: PolyForm, op: str, b: PolyForm) -> Facts:
+    """`facts` and `a op b`, where the comparison is one that facts can state."""
+    if _form_has_unknown(a) or _form_has_unknown(b):
+        # One unknown may stand for several sizes.
+        return facts
+    if op in (">", ">="):
+        a, op, b = b, _MIRRORED[op], a
+    if op == "<":
+        op, b = "<=", _sf.sub(b, _sf.const(1))
+    if op == "<=" and _sf.as_constant(a) is not None:
+        # A least size is a fact about the name: `n >= 2`, not `2 <= n`.
+        a, op, b = b, ">=", a
+    return _stated(facts, lambda: compare(a, op, b).facts_part(facts))
+
+
+def _stated(facts: Facts, add: Callable[[], Facts]) -> Facts:
+    try:
+        return add()
+    except ValueError:
+        # A contradiction, or no fact about one name.
+        return facts
 
 
 def _plain_bindings(body: Block, chain: _Chain, scope: _Scope) -> list[Expression]:
@@ -552,71 +738,111 @@ def _same_size(lookup: Callable[[Expression], Type | None], values: list[Express
     return found
 
 
-def _sizes_at_one(ctx: _Ctx | None) -> frozenset[str]:
-    """Fullnames of the named sizes a test fixes at 1 where `ctx` is (issue 404).
-
-    `if C.shape[1] == 1:` with `C: F64[P, N]` gives `N` in its branch.
-    Empty without a context or on any failure: the answer only ever
-    lets a check accept more.
-    """
-    if ctx is None:
-        return frozenset()
-    try:
-        equalities = _site_equalities(ctx)
-        if not equalities:
-            return frozenset()
-        lookup = getattr(ctx.api, "lookup_type_or_none", None)
-        if not callable(lookup):
-            return frozenset()
-        from numty_plugin import _resolve_dim
-        names: set[str] = set()
-        for expr, value, values in equalities:
-            if value != 1:
-                continue
-            proper = _size_type(lookup, expr)
-            if proper is None and values:
-                proper = _same_size(lookup, values)
-            if proper is None or _is_unknown_fullname(proper.fullname):
-                continue
-            form = _resolve_dim(proper)
-            name = _as_name(form) if form is not None else None
-            if name is not None and not _is_unknown_fullname(name):
-                names.add(name)
-        return frozenset(names)
-    except Exception:
-        _swallowed(ctx, "_sizes_at_one")
-        return frozenset()
-
-
-def _fixed_at_one(ones: frozenset[str]) -> Facts:
-    """The facts a test gives: each name in `ones` is 1 (shaperules#97)."""
-    facts = Facts()
-    for name in ones:
-        facts = facts.equal(name, 1)
-    return facts
-
-
-def _one_there(d: object, ones: frozenset[str]) -> bool:
-    """Whether the size `d` is 1 once the names in `ones` are 1."""
-    if not ones or not isinstance(d, TypeVarType):
-        return False
+def _size_form(tp: Type | None) -> PolyForm | None:
+    """A size mypy knows (a literal, a named size, a formula) as a form, else None."""
     from numty_plugin import _resolve_dim
-    form = _resolve_dim(d)
-    if form is None or not any(name in ones for name in _names(form)):
-        return False
-    # Put the ones in first: shaperules cannot put them in a `max(M, N)` (issue 582).
-    return _sd.equal(_substitute(form, dict.fromkeys(ones, 1)), 1, facts=_fixed_at_one(ones))
+    proper = get_proper_type(tp) if tp is not None else None
+    if isinstance(proper, Instance) and proper.last_known_value is not None:
+        proper = proper.last_known_value
+    if isinstance(proper, LiteralType):
+        value = proper.value
+        return _sf.const(value) if isinstance(value, int) and not isinstance(value, bool) else None
+    return _resolve_dim(proper) if isinstance(proper, TypeVarType) else None
 
 
-def _equal_there(a: object, b: object, ones: frozenset[str]) -> bool:
-    """Whether two sizes are one number once the names in `ones` are 1 (and one of them names one)."""
-    if not ones or not isinstance(a, (int, TypeVarType)) or not isinstance(b, (int, TypeVarType)):
-        return False
+def _there(form: PolyForm, facts: Facts) -> PolyForm:
+    """`form` with the names the facts fix written as their values, in a `max(M, N)` too (issue 582)."""
+    fixed: dict[str, int | PolyForm] = {}
+    for name in _names(form):
+        value = facts.simplify(_sf.atom(name))
+        if isinstance(value, (int, PolyForm)) and value != _sf.atom(name):
+            fixed[name] = value
+    return _substitute(form, fixed) if fixed else form
+
+
+def _forms_equal_there(a: PolyForm, b: PolyForm, facts: Facts) -> bool:
+    """Whether two forms are one number given the facts of a test; False without facts."""
+    return facts != _NO_FACTS and _sd.equal(_there(a, facts), _there(b, facts), facts=facts)
+
+
+def _forms_of(a: object, b: object, facts: Facts) -> tuple[PolyForm, PolyForm] | None:
+    """The forms of two sizes that facts can be asked about, else None; None without facts."""
+    if facts == _NO_FACTS or not isinstance(a, (int, TypeVarType)) or not isinstance(b, (int, TypeVarType)):
+        return None
     from numty_plugin import _resolve_dim
     fa, fb = _resolve_dim(a), _resolve_dim(b)
-    if fa is None or fb is None:
-        return False
-    if not any(name in ones for name in (*_names(fa), *_names(fb))):
-        return False
-    at_one: dict[str, int | PolyForm] = dict.fromkeys(ones, 1)
-    return _sd.equal(_substitute(fa, at_one), _substitute(fb, at_one), facts=_fixed_at_one(ones))
+    if fa is None or fb is None or _form_has_unknown(fa) or _form_has_unknown(fb):
+        return None
+    return fa, fb
+
+
+def _equal_there(a: object, b: object, facts: Facts) -> bool:
+    """Whether two sizes are one number given the facts of a test; False without facts."""
+    forms = _forms_of(a, b, facts)
+    return forms is not None and _forms_equal_there(*forms, facts)
+
+
+def _unequal_there(a: object, b: object, facts: Facts) -> bool:
+    """Whether two sizes always differ given the facts of a test; False without facts."""
+    forms = _forms_of(a, b, facts)
+    return forms is not None and _sd.unequal(_there(forms[0], facts), _there(forms[1], facts), facts=facts)
+
+
+def _one_there(d: object, facts: Facts) -> bool:
+    """Whether a size with a name in it is 1 given the facts of a test."""
+    return isinstance(d, TypeVarType) and _equal_there(d, 1, facts)
+
+
+def _squeezed_there(d: int | Type, facts: Facts) -> int | Type:
+    """A size as a rule that drops it reads it: 1, or 2 for any other number, where the facts say so."""
+    if _one_there(d, facts):
+        return 1
+    return 2 if isinstance(d, TypeVarType) and _unequal_there(d, 1, facts) else d
+
+
+def _asked(rule: Callable[..., Outcome[Any]], *args: object) -> Outcome[Any]:
+    """What a rule that compares sizes answers, asked again with facts where it is in doubt (issues 595, 596).
+
+    Without `facts` a rule compares two formulas by their terms alone:
+    `N*N` against `2*N+1` is in doubt. Given `Facts()`, which says
+    nothing of the names, it asks whether any whole `N` makes them
+    equal, and refuses. Given the tests that hold at the call, it
+    also settles `N` against `M` under `if n == m:`. The first answer
+    settles nearly every call, so the source is read for tests, and the
+    second question put, only where the first is `Unknown`.
+    """
+    answer = rule(*args)
+    if not isinstance(answer, Unknown):
+        return answer
+    facts = _site_facts()
+    given = rule(*args, facts=facts)
+    if isinstance(given, Known):
+        return replace(given, value=_as_written(answer, given.value, facts))
+    if isinstance(given, Unknown):
+        if facts == _NO_FACTS or (given.partial is None and answer.partial is not None):
+            return answer
+        return replace(given, partial=_as_written(answer, given.partial, facts))
+    return given
+
+
+def _as_written(answer: Unknown[Any], sizes: object, facts: Facts) -> object:
+    """The sizes of an answer given facts, in the names the operands have.
+
+    With `N == M` the rule writes one of the two for both, in every
+    axis. An axis the facts did not have to settle keeps its size from
+    the answer without them, and one they settled is the first of the
+    pair in doubt that has its value.
+    """
+    before = answer.partial
+    if facts == _NO_FACTS or not isinstance(sizes, tuple) or before is None or len(before) != len(sizes):
+        return sizes
+    out: list[object] = []
+    for was, now in zip(before, sizes):
+        if not isinstance(was, Doubt):
+            out.append(was)
+        elif isinstance(now, PolyForm):
+            pair = (size for size in was.sizes if isinstance(size, PolyForm))
+            out.append(next((size for size in pair if _sd.equal(size, now, facts=facts)), now))
+        else:
+            out.append(now)
+    return tuple(out)

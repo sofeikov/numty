@@ -56,15 +56,16 @@ from ._exprs import (
     _EXPR_PREFIX, _expr_str, _form_names, _form_of, _implicit_scope_vars, _iter_tvarlikes, _ns_of_ctx, _resolve_dim,
     _short_var, _signature_names,
 )
-from shaperules import forms as _sf
-from ._forms import _substitute
+from shaperules import Facts, forms as _sf
 from shaperules.forms import PolyForm
 
 from ._bindings import _is_conditional_branch, _single_rvalue_of
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname, _linear_coeffs, _scaled_name
-from ._guards import _one_there, _sizes_at_one
+from ._guards import _NO_FACTS, _equal_there, _forms_equal_there, _site_facts
 from ._state import STATE
-from ._types import _OWN_NAME_OF, INT_FULLNAME, _dim_str, _fold_int, _names_enabled, _ndarray_parts
+from ._types import (
+    _OWN_NAME_OF, INT_FULLNAME, _dim_eq, _dim_str, _dim_value, _fold_int, _names_enabled, _ndarray_parts,
+)
 from ._unknowns import _AST_REPEATED, _module_ast
 
 
@@ -1225,17 +1226,17 @@ def _name_born_array(
         return tp
 
 
-def _ones_as_declared(
+def _sizes_as_declared(
     ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext, tp: Type
 ) -> Type:
-    """`tp` with a 1 written as the declared name a test has fixed at 1 (issue 404).
+    """`tp` with a size written as the declared one a test makes it equal to (issues 404, 596).
 
     After `if B.shape[1] != 1: raise`, with `B: F64[N, M]`, `M` is 1, so
     `return u.reshape(1, -1)` of shape (1, K) is the declared (M, K).
+    Under `if n == m:` a returned (N, K) is the declared (M, K).
     Only at a returned value (directly, or through one unannotated local)
     or the value of an annotated assignment, against the one declared
-    shape of its rank, and only on an axis that is the literal 1 where
-    the declaration has a name the test fixed.
+    shape of its rank.
     """
     proper = get_proper_type(tp)
     if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
@@ -1244,7 +1245,9 @@ def _ones_as_declared(
     if not isinstance(shape, TupleType):
         return tp
     items = [get_proper_type(item) for item in shape.items]
-    if not any(_literal_value(item) == 1 for item in items):
+    sizes = [_dim_value(item) for item in items]
+    facts = _site_facts()
+    if facts == _NO_FACTS or all(size is None for size in sizes):
         return tp
     try:
         tree = getattr(ctx.api, "tree", None)
@@ -1269,20 +1272,18 @@ def _ones_as_declared(
         if len(wanted) != 1:
             return tp
         want = wanted[0]
-        if not any(_literal_value(have) == 1 and isinstance(w, TypeVarType) for have, w in zip(items, want)):
-            return tp
-        ones = _sizes_at_one(ctx)
-        if not ones:
+        sought = [None if have is None or _dim_eq(have, w) else _dim_value(w) for have, w in zip(sizes, want)]
+        if all(size is None for size in sought):
             return tp
         new_items: list[Type] = [
-            w if _literal_value(have) == 1 and _one_there(w, ones) else item
-            for have, w, item in zip(items, want, shape.items)
+            w if size is not None and _equal_there(have, size, facts) else item
+            for have, size, w, item in zip(sizes, sought, want, shape.items)
         ]
         if all(new is old for new, old in zip(new_items, shape.items)):
             return tp
         return proper.copy_modified(args=[shape.copy_modified(items=new_items), proper.args[1]])
     except Exception:
-        _swallowed(ctx, "_ones_as_declared")
+        _swallowed(ctx, "_sizes_as_declared")
         return tp
 
 
@@ -1557,13 +1558,6 @@ def _no_int_solution(diff: PolyForm) -> bool:
     return g > 1 and _sf.constant(diff) % g != 0
 
 
-def _forms_equal_at_one(a: PolyForm, b: PolyForm, ones: frozenset[str]) -> bool:
-    if not ones:
-        return False
-    vals = {name: 1 for name in ones}
-    return _substitute(a, vals) == _substitute(b, vals)
-
-
 def _format_count_form(form: PolyForm, display: dict[str, str]) -> str:
     return _sf.format_form(form, lambda n: display.get(n) or _short_var(n))
 
@@ -1574,7 +1568,7 @@ def _builder_shape_problem(
     want: list[Type],
     display: dict[str, str],
     names_on: bool,
-    ones: frozenset[str],
+    facts: Facts,
 ) -> tuple[ErrorCode, str] | None:
     """Check a builder's `int`-expression axes against one declared shape (issue #306).
 
@@ -1675,7 +1669,7 @@ def _builder_shape_problem(
             ki, kj = factors
             lhs = _sf.scale(rhs_i, kj)
             rhs = _sf.scale(rhs_j, ki)
-            if lhs != rhs and not _forms_equal_at_one(lhs, rhs, ones):
+            if lhs != rhs and not _forms_equal_there(lhs, rhs, facts):
                 return (
                     NUMTY_NAMES,
                     f"shape {actual_str} for declared {want_str}: "
@@ -1792,9 +1786,9 @@ def _check_builder_consistency(
         if not any(f is not None for f in axis_forms):
             return
         names_on = _names_enabled(ctx)
-        ones = _sizes_at_one(ctx)
+        facts = _site_facts()
         problems = [
-            _builder_shape_problem(have_items, axis_forms, want, display, names_on, ones)
+            _builder_shape_problem(have_items, axis_forms, want, display, names_on, facts)
             for want in targets
         ]
         if any(p is None for p in problems):
@@ -1830,7 +1824,7 @@ def _return_any_for_dynamic(
     """
     _check_builder_consistency(ctx, tp, fullname)
     tp = _name_born_sizes(ctx, tp)
-    tp = _ones_as_declared(ctx, tp)
+    tp = _sizes_as_declared(ctx, tp)
     proper = get_proper_type(tp)
     if isinstance(proper, UnionType):
         members = [_return_any_for_dynamic(ctx, item) for item in proper.items]

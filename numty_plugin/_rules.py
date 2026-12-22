@@ -17,8 +17,8 @@ the rule's answer holds for every length of the batch.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import shaperules as _shaperules
 from mypy.types import TypeVarTupleType, UnpackType, get_proper_type
@@ -37,7 +37,6 @@ else:
     # Each rule answers for the library of the hook being run (_library).
     _sr = RULES
 
-_NO_FACTS = _shaperules.Facts()
 _REDUCTIONS = frozenset(_shaperules.reduce_shape_names())
 
 
@@ -153,22 +152,6 @@ def _normalized_axis(axis: int, rank: int) -> int | None:
     """One axis as a non-negative index, None when it is out of range."""
     fixed = _sr.normalize_axis(axis, rank)
     return None if isinstance(fixed, Refused) else fixed
-
-
-def _asked(rule: Callable[..., Outcome[Any]], *args: object) -> Outcome[Any]:
-    """What a rule that compares sizes answers, asked again with facts where it is in doubt (issue 595).
-
-    Without `facts` a rule compares two formulas by their terms alone:
-    `N*N` against `2*N+1` is in doubt. With `Facts()`, which says nothing
-    of the names, it asks whether any whole `N` makes them equal, and
-    refuses. The first answer settles nearly every call, so the second
-    question is put only where the first is `Unknown`.
-    """
-    answer = rule(*args)
-    if not isinstance(answer, Unknown):
-        return answer
-    proven = rule(*args, facts=_NO_FACTS)
-    return answer if isinstance(proven, Unknown) else proven
 
 
 def _compared(form: Form | None) -> Dim:

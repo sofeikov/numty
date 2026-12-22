@@ -2231,7 +2231,7 @@ def _extract_assert_facts(
     param_axis_names: dict[str, tuple[str, ...]],
     facts: sr.Facts,
 ) -> sr.Facts:
-    """Read simple ``assert d >= 1`` / ``assert a == b`` guards into ``shaperules.Facts``."""
+    """Read simple ``assert d >= 1`` / ``assert a == b`` / ``assert a != b`` guards into ``shaperules.Facts``."""
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
         for val in test.values:
             facts = _extract_assert_facts(val, dim_env, param_axis_names, facts)
@@ -2287,8 +2287,11 @@ def _extract_assert_facts(
                 return facts.equal(left, right)
             if isinstance(op, ast.NotEq):
                 return facts.not_equal(left, right)
-        elif isinstance(left, str) and isinstance(right, str) and isinstance(op, ast.Eq):
-            return facts.equal(left, right)
+        elif isinstance(left, str) and isinstance(right, str):
+            if isinstance(op, ast.Eq):
+                return facts.equal(left, right)
+            if isinstance(op, ast.NotEq):
+                return facts.not_equal(left, right)
     except Exception:
         return facts
     return facts
