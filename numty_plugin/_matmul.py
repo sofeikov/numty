@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from functools import partial
+from typing import Any
 
 from mypy.nodes import ARG_POS, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, OpExpr, TupleExpr, Var
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
@@ -537,7 +538,7 @@ def _fail_product_axes(
     ctx.api.fail(message, ctx.context, code=NUMTY_AXIS)
 
 
-def _never_in_range(a: list[int | Type], b: list[int | Type], axes: object) -> Refusal | None:
+def _never_in_range(a: list[int | Type], b: list[int | Type], axes: Any) -> Refusal | None:
     """The refusal of a tensordot axis that is out of range whatever the sizes are, else None.
 
     `(M, 4)` with `(N,)` and 2 axes sums M with N first. The rule leaves
