@@ -8,7 +8,9 @@ alone and on no assignment together, and the guards that become shorter.
 import itertools
 import subprocess
 import sys
+from pathlib import Path
 
+import numpy as np
 import pytest
 import shaperules as sr
 from hypothesis import given, strategies as st
@@ -161,6 +163,26 @@ def test_products_no_sizes_make_run() -> None:
         assert errors[line][0].endswith("[numty-names]" if line == 25 else "[numty-shape]"), result.stdout
     # numpy raises at every size tried.
     assert _run_fixture("bad_matmul_runs.py") == ["done"]
+
+
+def test_a_broadcast_of_sizes_that_never_match_is_a_names_report(tmp_path: Path) -> None:
+    # `N*N` is never `N+1`, but either one may be 1: at N = 1 the sizes are 1 and 2.
+    path = tmp_path / "never_match.py"
+    path.write_text(
+        "import numpy as np\n"
+        "from numty import F64\n"
+        'def f(a: F64["N*N"], b: F64["N+1"], c: F64["2*N+1"]) -> None:\n'
+        "    a + b\n"
+        "    np.where(c > 0, a, a)\n"
+        "    np.where(a > 0, b, a)\n"
+    )
+    result = run_mypy(path)
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [4, 5, 6], result.stdout
+    for own in errors.values():
+        assert len(own) == 1 and own[0].endswith("different sizes  [numty-names]"), result.stdout
+    a, b, c = np.zeros(1), np.zeros(2), np.zeros(3)
+    assert (a + b).shape == (2,) and np.where(c > 0, a, a).shape == (3,) and np.where(a > 0, b, a).shape == (2,)
 
 
 _FLOORS = st.lists(

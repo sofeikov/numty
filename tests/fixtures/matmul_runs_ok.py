@@ -69,11 +69,6 @@ def open_pairs(x: F64[M, M, 2, N], y: F64[3, 5, 4, 6], a: F64[N, K], b: F64[3, M
     reveal_type(a @ b)
 
 
-def broadcast_squares(x: F64["N*N"], y: F64["2*N+1"]) -> None:
-    # Never equal, but one of them is 1 at N = 0 and at N = 1.
-    x + y
-
-
 if __name__ == "__main__":
     a = np.ones((2, 3, 4))
     print(dot.__name__, np.matmul(a, np.ones(4)).shape, np.matmul(a[0, 0], np.ones(4)).shape)

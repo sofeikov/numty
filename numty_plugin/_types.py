@@ -174,18 +174,20 @@ def _named_sizes_differ(a: int | Type, b: int | Type) -> bool:
     `N` against `M`, `N+1` against `M`. A literal, an `int`, an `Any`
     and an unknown (`?U`) never count: nothing is known about them. A
     pair that is provably unequal (`N` against `N-1`) is an error
-    already, under the code of its check.
+    already, under the code of its check. `N*N` against `2*N+1` counts:
+    no `N` makes them equal, but a broadcast takes either one at 1, so
+    it is no error there.
     """
     from numty_plugin import _resolve_dim
     if not isinstance(a, TypeVarType) or not isinstance(b, TypeVarType):
         return False
-    if _dim_eq(a, b) or _dims_provably_ne(a, b):
+    if _dim_eq(a, b):
         return False
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None or _form_has_unknown(fa) or _form_has_unknown(fb):
         return False
-    return True
+    return not _forms_provably_ne(fa, fb)
 
 
 def _named_size(d: int | Type) -> bool:
