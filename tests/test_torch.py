@@ -250,6 +250,7 @@ def test_annotated_functions_and_modules(tmp_path: Path) -> None:
         91: [
             f'Incompatible types in assignment (expression has type "Tensor[tuple[Literal[3], Literal[2]], {_F32}]", '
             f'variable has type "Tensor[tuple[Literal[2], Literal[3]], {_F32}]")  [assignment]',
+            "note: torch.zeros(3, 2).transpose(0, 1) gives (2, 3), the declared shape",
         ],
     }, result.stdout
 
