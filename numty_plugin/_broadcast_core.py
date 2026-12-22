@@ -46,7 +46,7 @@ from ._reshape import (
     _any_rank_type, _construct_datetime_dtype, _construct_dtype, _datetime_kind, _dims_str, _dtype_fullname,
     _known_rank_parts, _promote_dtypes,
 )
-from ._builders import _default_dtype, _loose_dtype_name, _scalar_spec
+from ._builders import _default_dtype, _given_other_axes, _loose_dtype_name, _scalar_spec
 from ._reshape import _is_numpy_scalar
 from ._linalg import _scalar_family
 
@@ -137,8 +137,19 @@ def _broadcast_clash(a: list[int | Type], b: list[int | Type], k: int) -> str:
     x, y = a[-k - 1], b[-k - 1]
     return (
         f"broadcast shapes disagree at trailing axis {k}: "
-        f"{_dim_str(x)} vs {_dim_str(y)} (shapes {_dims_str(a)} vs {_dims_str(b)})"
+        f"{_dim_str(x)} vs {_dim_str(y)}{_given_other_axes(x, y)} (shapes {_dims_str(a)} vs {_dims_str(b)})"
     )
+
+
+def _clashing_pair(column: Sequence[int | Type]) -> tuple[int | Type, int | Type]:
+    """Two different sizes of a broadcast axis, for a refusal that names none.
+
+    The rule refuses `(N, N+2)` with `(2, 2)` on both axes together: each
+    axis alone fits some `N`, so its refusal has the axis and no sizes.
+    """
+    sizes = [d for d in column if not (isinstance(d, int) and d == 1)]
+    first = sizes[0]
+    return first, next((d for d in sizes[1:] if not _dim_eq(first, d)), first)
 
 
 def _settle_broadcast(
@@ -332,10 +343,13 @@ def _broadcast_columns(
     listing = ", ".join(_dims_str(shape) for shape in shapes)
 
     def clash(k: int, sizes: tuple[object, ...]) -> None:
-        x, y = (_rule_dim(size, held) for size in sizes)
+        if len(sizes) == 2:
+            x, y = (_rule_dim(size, held) for size in sizes)
+        else:
+            x, y = _clashing_pair([shape[-k - 1] for shape in shapes if len(shape) > k])
         ctx.api.fail(
             f"{op} shapes disagree: broadcast shapes disagree at trailing axis {k}: "
-            f"{_dim_str(x)} vs {_dim_str(y)} (shapes {listing})",
+            f"{_dim_str(x)} vs {_dim_str(y)}{_given_other_axes(x, y)} (shapes {listing})",
             ctx.context,
             code=NUMTY_BROADCAST,
         )
