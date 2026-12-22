@@ -47,7 +47,7 @@ from ._broadcast_core import (
     _broadcast_clash, _report_run_doubts, _settle_broadcast, _solve_broadcast,
 )
 from ._repairs import _message_count, _operand_exprs, _repair_note
-from ._guards import _asked, _site_facts
+from ._guards import _any_below_zero, _asked, _site_facts
 from ._rules import AnyDim, Dim, Doubt, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _sr
 from ._types import _rule_dim, _rule_size, _same_own_size
 from ._reshape import (
@@ -282,7 +282,8 @@ def _batch_never_fits(
     except ValueError:
         # The tests around the call rule the pair out.
         return None
-    if facts is None:
+    # Nor where a formula may be below 0: that size is 0, and the pair was read as it is written.
+    if facts is None or _any_below_zero((x, y, *left, *right), facts):
         return None
     stated = rule(tuple(left), tuple(right), facts=facts)
     return stated.refusal if isinstance(stated, Refused) and stated.refusal.kind.endswith("-batch") else None

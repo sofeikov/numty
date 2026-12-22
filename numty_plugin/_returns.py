@@ -61,7 +61,7 @@ from shaperules.forms import PolyForm
 
 from ._bindings import _is_conditional_branch, _single_rvalue_of
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname, _linear_coeffs, _scaled_name
-from ._guards import _NO_FACTS, _equal_there, _forms_equal_there, _site_facts
+from ._guards import _NO_FACTS, _equal_there, _forms_equal_there, _site_facts, _tested
 from ._state import STATE
 from ._types import (
     _OWN_NAME_OF, INT_FULLNAME, _dim_eq, _dim_str, _dim_value, _fold_int, _names_enabled, _ndarray_parts,
@@ -242,13 +242,14 @@ def _assigned_name_returned(returns: list, assigns: list, line: int, col: int) -
     """
     for assign, fstack in assigns:
         try:
+            # Asked for every array result, of every assignment in the file: the place goes first.
+            value = assign.value
+            if value.lineno != line or value.col_offset != col:
+                continue
             targets = assign.targets
             if not targets or not all(isinstance(t, ast.Name) for t in targets):
                 continue
             names = [t.id for t in targets]
-            value = assign.value
-            if (value.lineno, value.col_offset) != (line, col):
-                continue
             for ret, rfstack in returns:
                 if fstack != rfstack:
                     continue
@@ -1246,8 +1247,7 @@ def _sizes_as_declared(
         return tp
     items = [get_proper_type(item) for item in shape.items]
     sizes = [_dim_value(item) for item in items]
-    facts = _site_facts()
-    if facts == _NO_FACTS or all(size is None for size in sizes):
+    if all(size is None for size in sizes) or not _tested():
         return tp
     try:
         tree = getattr(ctx.api, "tree", None)
@@ -1273,7 +1273,8 @@ def _sizes_as_declared(
             return tp
         want = wanted[0]
         sought = [None if have is None or _dim_eq(have, w) else _dim_value(w) for have, w in zip(sizes, want)]
-        if all(size is None for size in sought):
+        facts = _site_facts() if any(size is not None for size in sought) else _NO_FACTS
+        if facts == _NO_FACTS:
             return tp
         new_items: list[Type] = [
             w if size is not None and _equal_there(have, size, facts) else item

@@ -5,15 +5,15 @@ A function-local facade import is used only for a monkeypatch seam (_LAZY_SEAMS)
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 from mypy.nodes import (
     ARG_POS, ARG_STAR, ARG_STAR2, ArgKind, Expression, ListExpr, NameExpr, OpExpr, StarExpr, TupleExpr,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
-    AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeOfAny, TypeVarType, UnpackType,
-    get_proper_type,
+    AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny, TypeVarType, UnionType,
+    UnpackType, get_proper_type,
 )
 
 from ._library import LIB
@@ -26,7 +26,9 @@ from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown
-from ._guards import _NO_FACTS, _asked, _nonempty_facts, _one_there, _site_facts, _squeezed_there, _there
+from ._guards import (
+    _NO_FACTS, _any_below_zero, _asked, _nonempty_facts, _one_there, _site_facts, _there, _unequal_there,
+)
 from ._rules import (
     AnyDim, Dim, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
     _normalized_axis, _rule_dims, _sr,
@@ -42,21 +44,11 @@ from ._types import (
 from ._types import (
     _has_unpack, _parts_or_unpack, _rule_size, _unpack_shape,
     _distribute_solve, _union_members,
+    _is_extreme_call, _fold_dim_expr, _has_unknown_shape,
+    _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _reshape_to_unpack, _union_dim_int,
 )
 from ._dtypes import (
     _DTYPE_BASE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
-)
-from ._types import (
-    _is_extreme_call, _fold_dim_expr, _has_unknown_shape,
-)
-from ._types import (
-    _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _reshape_to_unpack, _union_dim_int,
-)
-from collections.abc import (
-    Iterator,
-)
-from mypy.types import (
-    TypeAliasType, UnionType,
 )
 
 
@@ -609,7 +601,7 @@ def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type
     """Whether no sizes, or only an empty array, make a reshape with no -1 work."""
     question = _reshape_question(dims_old, raw)
     facts = _nonempty_facts(*question) if question is not None else None
-    if question is None or facts is None:
+    if question is None or facts is None or (_site_facts() != _NO_FACTS and _any_below_zero(question, facts)):
         return False
     # Every name >= 1 excludes empty arrays: if the rule still refuses,
     # no non-empty assignment can ever satisfy total_old == total_new.
@@ -1183,12 +1175,18 @@ def _solve_squeeze(
         return _ndarray_type(ctx, [d for d in dims if d != 1 and not _one_there(d, facts)], dtype)
     # Named axes: the rule is shaperules' `squeeze`.
     dropped = {_normalized_axis(ax, len(dims)) for ax in axis}
-    shape, held = _carry([_squeezed_there(d, _site_facts()) if i in dropped else d for i, d in enumerate(dims)])
+    facts = _site_facts()
+    shape, held = _carry([1 if i in dropped and _one_there(d, facts) else d for i, d in enumerate(dims)])
     # A named size on a written axis has to be 1 for the call to run,
     # and the result is the input without that axis (issue 406). In
     # shaperules 0.18 `Unknown.likely` is `Refused` (generic sizes != 1)
     # while `cases` carries the unique `Known` shape under `axis == 1`.
-    answer = _sr.squeeze(shape, _axis_argument(axis))
+    # A size that is never 1 by a test around the call is so for its name in `shape`.
+    known = _NO_FACTS
+    for i, (d, name) in enumerate(zip(dims, shape)):
+        if i in dropped and isinstance(name, PolyForm) and _unequal_there(d, 1, facts):
+            known = known.not_equal(name, 1)
+    answer = _sr.squeeze(shape, _axis_argument(axis), facts=known)
     if isinstance(answer, Unknown) and answer.cases is not None:
         known_cases = [c.then for c in answer.cases.expanded() if isinstance(c.then, Known)]
         if len(known_cases) == 1:

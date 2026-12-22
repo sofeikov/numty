@@ -45,7 +45,7 @@ import ast
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from functools import wraps
+from functools import lru_cache, wraps
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -58,7 +58,7 @@ from mypy.nodes import (
 )
 from mypy.typevars import fill_typevars
 from mypy.types import Instance, LiteralType, TupleType, TypeVarType, UnpackType, get_proper_type
-from shaperules import Dim, Doubt, Facts, Known, Outcome, Run, Unknown
+from shaperules import Dim, Doubt, Facts, Known, Outcome, Refused, Run, Unknown
 from shaperules import dims as _sd
 from shaperules import forms as _sf
 from shaperules.cases import compare
@@ -115,6 +115,8 @@ class _Site(NamedTuple):
 
 
 _SITES: dict[tuple[str, int, int], tuple[ast.Module, _Site]] = {}
+
+
 class _Spans(NamedTuple):
     """The functions and other boundaries of a file by where they start, for `_site_function`."""
 
@@ -123,6 +125,8 @@ class _Spans(NamedTuple):
     starts: list[_Pos]
     # The furthest end among the nodes up to each one.
     reach: list[_Pos]
+    # What each function asked about binds.
+    scopes: dict[ast.AST, _Scope]
 
 
 _FUNC_SPANS: dict[str, _Spans] = {}
@@ -167,7 +171,7 @@ def _site_function(path: str, mod: ast.Module, at: _Pos) -> ast.FunctionDef | as
     spans = _FUNC_SPANS.get(path)
     if spans is None or spans.module is not mod:
         nodes: list[ast.AST] = sorted((node for node in ast.walk(mod) if isinstance(node, _BOUNDARIES)), key=_start)
-        spans = _Spans(mod, nodes, [_start(node) for node in nodes], list(accumulate(map(_end, nodes), max)))
+        spans = _Spans(mod, nodes, [_start(node) for node in nodes], list(accumulate(map(_end, nodes), max)), {})
         _FUNC_SPANS[path] = spans
     # Boundaries nest, so the last one to start that holds `at` is the innermost.
     i = bisect_right(spans.starts, at) - 1
@@ -301,7 +305,13 @@ def _site(ctx: _Ctx) -> _Site | None:
         return hit[1]
     func = _site_function(path, mod, (line, col))
     tests = _tests_at(func, (line, col)) if func is not None else []
-    site = _Site(tests, _scope_of(func) if func is not None and tests else None)
+    scope = None
+    if func is not None and tests:
+        scopes = _FUNC_SPANS[path].scopes
+        scope = scopes.get(func)
+        if scope is None:
+            scope = scopes[func] = _scope_of(func)
+    site = _Site(tests, scope)
     _SITES[key] = (mod, site)
     return site
 
@@ -396,24 +406,53 @@ def _blocks_of(stmt: Statement) -> list[Block]:
     return out
 
 
+class _Conditions:
+    """The conditions of the function body asked about last, by kind of statement and place."""
+
+    body: Block | None = None
+    found: dict[tuple[type, int, int], Expression] = {}
+
+
 def _mypy_test(body: Block, stmt: ast.If | ast.Assert) -> Expression | None:
     """mypy's node for the condition of `stmt`, found in the function body `body`."""
-    want = IfStmt if isinstance(stmt, ast.If) else AssertStmt
-    line = stmt.lineno
-    at = _start(stmt.test)
+    if _Conditions.body is not body:
+        _Conditions.body, _Conditions.found = body, _conditions(body)
+    # An `elif` starts at the keyword in one tree and not in the other:
+    # the condition's own place is compared.
+    return _Conditions.found.get((IfStmt if isinstance(stmt, ast.If) else AssertStmt, *_start(stmt.test)))
+
+
+def _conditions(body: Block) -> dict[tuple[type, int, int], Expression]:
+    found: dict[tuple[type, int, int], Expression] = {}
     todo: list[Block] = [body]
     while todo:
         for node in todo.pop().body:
-            if isinstance(node, want) and node.line == line:
-                # An `elif` starts at the keyword in one tree and not
-                # in the other: the condition's own place is compared.
-                cond = node.expr[0] if isinstance(node, IfStmt) and len(node.expr) == 1 else node.expr
-                if isinstance(cond, Expression) and (cond.line, cond.column) == at:
-                    return cond
-            end = getattr(node, "end_line", None)
-            if node.line <= line and (end is None or line <= end) and not isinstance(node, _MYPY_SCOPES):
+            if isinstance(node, IfStmt) and len(node.expr) == 1:
+                found.setdefault((IfStmt, node.expr[0].line, node.expr[0].column), node.expr[0])
+            elif isinstance(node, AssertStmt):
+                found.setdefault((AssertStmt, node.expr.line, node.expr.column), node.expr)
+            if not isinstance(node, _MYPY_SCOPES):
                 todo.extend(_blocks_of(node))
-    return None
+    return found
+
+
+class _Size(NamedTuple):
+    """One side of a comparison: its form, and the formulas in it that stop at 0.
+
+    `x[2:]` of `x: F64[N]` is typed `N-2` and has `max(N-2, 0)`
+    entries, so a test on it says less than one on `n - 2`.
+    """
+
+    form: PolyForm
+    stops: tuple[PolyForm, ...] = ()
+
+
+class _Pair(NamedTuple):
+    """A comparison of two sizes, or `left % right == 0` with the operator `%`."""
+
+    left: _Size
+    op: str
+    right: _Size
 
 
 class _Reader(NamedTuple):
@@ -430,25 +469,27 @@ class _Reader(NamedTuple):
         chain = _mypy_chain(expr)
         return None if chain is None or _rebound(chain, self.guard, self.at, self.scope) else expr
 
-    def size(self, expr: Expression | int) -> PolyForm | None:
+    def size(self, expr: Expression | int) -> _Size | None:
         """One side as a size: an integer, a value, or `+`, `-`, `*` of two sides."""
         literal = expr if isinstance(expr, int) else _int_literal(expr)
         if literal is not None:
-            return _sf.const(literal)
+            return _Size(_sf.const(literal))
         assert not isinstance(expr, int)
         if isinstance(expr, OpExpr):
             combine = {"+": _sf.add, "-": _sf.sub, "*": _sf.mul}.get(expr.op)
             left = self.size(expr.left) if combine is not None else None
             right = self.size(expr.right) if left is not None else None
-            return None if combine is None or left is None or right is None else combine(left, right)
+            if combine is None or left is None or right is None:
+                return None
+            return _Size(combine(left.form, right.form), left.stops + right.stops)
         if self.value(expr) is None:
             return None
         found: Type | None = _size_type(self.lookup, expr)
         if found is None and isinstance(expr, NameExpr):
             found = _same_size(self.lookup, _plain_bindings(self.body, (expr.name,), self.scope))
-        return _size_form(found if found is not None else self.lookup(expr))
+        return _typed_size(found if found is not None else self.lookup(expr))
 
-    def shape(self, expr: Expression | int) -> list[PolyForm | None] | None:
+    def shape(self, expr: Expression | int) -> list[_Size | None] | None:
         """One side as the sizes of a shape, None when it is not a tuple of known length."""
         if isinstance(expr, int):
             return None
@@ -458,7 +499,7 @@ class _Reader(NamedTuple):
         proper = get_proper_type(tp) if tp is not None else None
         if not isinstance(proper, TupleType) or any(isinstance(item, UnpackType) for item in proper.items):
             return None
-        return [_size_form(item) for item in proper.items]
+        return [_typed_size(item) for item in proper.items]
 
 
 class _Here:
@@ -498,6 +539,16 @@ def at_site(getter: Callable[[Any, str], Callable[[Any], Any] | None]) -> Callab
     return get
 
 
+def _tested() -> bool:
+    """Whether any test holds where the hook is called; what the tests say is read by `_site_facts`."""
+    try:
+        site = _site(_HERE.ctx) if _HERE.ctx is not None else None
+    except Exception:
+        _swallowed(_HERE.ctx, "_tested")
+        return False
+    return site is not None and bool(site.tests)
+
+
 def _site_facts() -> Facts:
     """What the tests that hold where the hook is called say of the named sizes there (issues 404, 596).
 
@@ -532,14 +583,18 @@ def _read_facts(ctx: _Ctx) -> Facts:
     if not isinstance(body, Block) or not callable(lookup):
         return _NO_FACTS
     at = (ctx.context.line, ctx.context.column)
-    facts = _NO_FACTS
+    pairs: list[_Pair] = []
     for test in site.tests:
         cond = _mypy_test(body, test.stmt)
         if cond is None:
             continue
         reader = _Reader(lookup, body, site.scope, _start(test.stmt), at)
         for left, op, right in _comparisons(cond, test.holds):
-            facts = _with_comparison(facts, reader, left, op, right)
+            pairs.extend(_pairs(reader, left, op, right))
+    facts = _NO_FACTS
+    # A size that stops at 0 is read again when the other tests are known: `r.shape == y.shape and len(y) > 0`.
+    for pair in (*pairs, *(pair for pair in pairs if pair.left.stops or pair.right.stops)):
+        facts = _with_pair(facts, *pair)
     return facts
 
 
@@ -554,44 +609,105 @@ def _nonempty_facts(*shapes: Sequence[Dim | Run]) -> Facts | None:
     return facts
 
 
-def _with_comparison(facts: Facts, reader: _Reader, left: Expression, op: str, right: Expression | int) -> Facts:
-    """`facts` and what one comparison adds to them."""
+def _pairs(reader: _Reader, left: Expression, op: str, right: Expression | int) -> list[_Pair]:
+    """One comparison as pairs of sizes that say something of a name, none when it is not about sizes."""
     if isinstance(left, OpExpr) and left.op == "%":
         # `d % 4 == 0`, and `not d % 4`.
         divisor = _int_literal(left.right)
         zero = right == 0 if isinstance(right, int) else _int_literal(right) == 0
-        form = reader.size(left.left) if op == "==" and zero and divisor is not None and divisor > 0 else None
-        name = _as_name(form) if form is not None else None
-        if name is None or divisor is None or _form_has_unknown(form):
-            return facts
-        return _stated(facts, lambda: facts.multiple_of(_sf.atom(name), divisor))
-    a, b = reader.size(left), reader.size(right)
-    if a is not None and b is not None:
-        return _with_pair(facts, a, op, b)
-    if op == "==":
+        size = reader.size(left.left) if op == "==" and zero and divisor is not None and divisor > 0 else None
+        if size is None or divisor is None or _as_name(size.form) is None or _form_has_unknown(size.form):
+            return []
+        return [_Pair(size, "%", _Size(_sf.const(divisor)))]
+    sides = [(reader.size(left), reader.size(right))]
+    if None in sides[0] and op == "==":
         # `x.shape == y.shape`: each axis of one is that of the other.
         shape_a = reader.shape(left)
         shape_b = reader.shape(right) if shape_a is not None else None
-        if shape_a is not None and shape_b is not None and len(shape_a) == len(shape_b):
-            for a, b in zip(shape_a, shape_b):
-                if a is not None and b is not None:
-                    facts = _with_pair(facts, a, op, b)
-    return facts
+        same_rank = shape_a is not None and shape_b is not None and len(shape_a) == len(shape_b)
+        sides = list(zip(shape_a or [], shape_b or [])) if same_rank else []
+    # One unknown may stand for several sizes, and two numbers say nothing of a name.
+    return [
+        _Pair(a, op, b)
+        for a, b in sides
+        if a is not None
+        and b is not None
+        and not (_form_has_unknown(a.form) or _form_has_unknown(b.form))
+        and (_sf.as_constant(a.form) is None or _sf.as_constant(b.form) is None)
+    ]
 
 
-def _with_pair(facts: Facts, a: PolyForm, op: str, b: PolyForm) -> Facts:
-    """`facts` and `a op b`, where the comparison is one that facts can state."""
-    if _form_has_unknown(a) or _form_has_unknown(b):
-        # One unknown may stand for several sizes.
-        return facts
+# Each place in a function repeats the tests of the place before it.
+@lru_cache(maxsize=4096)
+def _with_pair(facts: Facts, a: _Size, op: str, b: _Size) -> Facts:
+    """`facts` and `a op b`, where the comparison is one that facts can state.
+
+    A side that stops at 0 is `max(f, 0)`, never below its formula `f`.
+    So `a <= b` gives `f <= b` for a side `a`, and `a != b` gives
+    `f != b`. For a side `b`, `a <= b` gives `a <= f` only where `a`
+    is at least 1. So `rest.shape[0] == 0` says `N-2 <= 0`, not
+    `N == 2`, and `rest.shape[0] == 3` says `N == 5`.
+    """
+    if op == "%":
+        divisor = _sf.as_constant(b.form)
+        assert divisor is not None
+        return _stated(facts, lambda: facts.multiple_of(a.form, divisor))
     if op in (">", ">="):
         a, op, b = b, _MIRRORED[op], a
+    stops_a, stops_b = _stops(a, facts), _stops(b, facts)
+    if (stops_a and a.stops != (a.form,)) or (stops_b and b.stops != (b.form,)):
+        # `rest.shape[0] + 1`: a size that stops at 0 inside a sum.
+        return facts
+    zero, one = _sf.const(0), _sf.const(1)
+    if op == "!=" and (stops_a or stops_b) and zero in (a.form, b.form):
+        return _with_pair(facts, _Size(one), "<=", b if stops_b else a)
+    if op == "==" and ((stops_a and not _at_least_one(b, facts)) or (stops_b and not _at_least_one(a, facts))):
+        return _with_pair(_with_pair(facts, a, "<=", b), b, "<=", a)
+    if op == "<=" and stops_b and not _at_least_one(a, facts):
+        return facts
+    left, right = a.form, b.form
     if op == "<":
-        op, b = "<=", _sf.sub(b, _sf.const(1))
-    if op == "<=" and _sf.as_constant(a) is not None:
+        op, right = "<=", _sf.sub(right, one)
+    if op == "<=" and _sf.as_constant(left) is not None:
         # A least size is a fact about the name: `n >= 2`, not `2 <= n`.
-        a, op, b = b, ">=", a
-    return _stated(facts, lambda: compare(a, op, b).facts_part(facts))
+        left, op, right = right, ">=", left
+    return _stated(facts, lambda: compare(left, op, right).facts_part(facts))
+
+
+def _never_negative(form: PolyForm, facts: Facts) -> bool:
+    return _sd.never_negative(form, facts=facts)
+
+
+def _at_least_one(size: _Size, facts: Facts) -> bool:
+    return _never_negative(_sf.sub(size.form, _sf.const(1)), facts)
+
+
+def _stops(size: _Size, facts: Facts) -> bool:
+    """Whether a formula in a side may be below 0, where the size it stands for is 0."""
+    return any(_below_zero(form, facts) for form in size.stops)
+
+
+def _below_zero(size: object, facts: Facts) -> bool:
+    """Whether a size typed as a formula may stand for a part that stops at 0, given the facts.
+
+    `N-2` may, unless `N` is at least 2. `N+M-1` may be the `N-1`
+    entries of a slice and `M` more, so each name on its own has to
+    reach what is taken away.
+    """
+    if not isinstance(size, PolyForm):
+        return False
+    less = _sf.scale(PolyForm(tuple(term for term in size.terms if term[1] < 0)), -1)
+    if not less.terms:
+        return False
+    more = [PolyForm((term,)) for term in size.terms if term[1] > 0]
+    return not more or not all(_never_negative(_sf.sub(term, less), facts) for term in more)
+
+
+def _any_below_zero(question: object, facts: Facts) -> bool:
+    """`_below_zero` for any size in a rule's arguments."""
+    if isinstance(question, PolyForm) or not isinstance(question, (tuple, list)):
+        return _below_zero(question, facts)
+    return any(_any_below_zero(item, facts) for item in question)
 
 
 def _stated(facts: Facts, add: Callable[[], Facts]) -> Facts:
@@ -707,6 +823,10 @@ def _size_type(lookup: Callable[[Expression], Type | None], expr: Expression) ->
     self_type = fill_typevars(func.info)
     if inner is None and func.arguments and isinstance(self_type, Instance):
         inner = _declared_type(value, func.arguments[0].variable.name, self_type)
+        proper = get_proper_type(inner) if inner is not None else None
+        if not isinstance(proper, TypeVarType) or all(var.id != proper.id for var in func.info.defn.type_vars):
+            # `self.A = A` in an `__init__` over its own `N`: no size of the class.
+            return None
     if inner is None or not isinstance(get_proper_type(inner), TypeVarType):
         return None
     if func.info is not owner.type:
@@ -750,14 +870,29 @@ def _size_form(tp: Type | None) -> PolyForm | None:
     return _resolve_dim(proper) if isinstance(proper, TypeVarType) else None
 
 
+def _typed_size(tp: Type | None) -> _Size | None:
+    """`_size_form` as a side of a test: a formula with a minus in it stops at 0."""
+    form = _size_form(tp)
+    if form is None:
+        return None
+    return _Size(form, (form,) if any(coeff < 0 for _, coeff in form.terms) else ())
+
+
 def _there(form: PolyForm, facts: Facts) -> PolyForm:
-    """`form` with the names the facts fix written as their values, in a `max(M, N)` too (issue 582)."""
+    """`form` with the names the facts fix written as their values, in a `max(M, N)` too (issue 582).
+
+    `N-1` where a test makes `N` 0 is the size of an empty slice: 0.
+    """
     fixed: dict[str, int | PolyForm] = {}
     for name in _names(form):
         value = facts.simplify(_sf.atom(name))
         if isinstance(value, (int, PolyForm)) and value != _sf.atom(name):
             fixed[name] = value
-    return _substitute(form, fixed) if fixed else form
+    if not fixed:
+        return form
+    there = _substitute(form, fixed)
+    value = _sf.as_constant(there)
+    return _sf.const(0) if value is not None and value < 0 else there
 
 
 def _forms_equal_there(a: PolyForm, b: PolyForm, facts: Facts) -> bool:
@@ -785,19 +920,14 @@ def _equal_there(a: object, b: object, facts: Facts) -> bool:
 def _unequal_there(a: object, b: object, facts: Facts) -> bool:
     """Whether two sizes always differ given the facts of a test; False without facts."""
     forms = _forms_of(a, b, facts)
-    return forms is not None and _sd.unequal(_there(forms[0], facts), _there(forms[1], facts), facts=facts)
+    if forms is None or _any_below_zero(forms, facts):
+        return False
+    return _sd.unequal(_there(forms[0], facts), _there(forms[1], facts), facts=facts)
 
 
 def _one_there(d: object, facts: Facts) -> bool:
     """Whether a size with a name in it is 1 given the facts of a test."""
     return isinstance(d, TypeVarType) and _equal_there(d, 1, facts)
-
-
-def _squeezed_there(d: int | Type, facts: Facts) -> int | Type:
-    """A size as a rule that drops it reads it: 1, or 2 for any other number, where the facts say so."""
-    if _one_there(d, facts):
-        return 1
-    return 2 if isinstance(d, TypeVarType) and _unequal_there(d, 1, facts) else d
 
 
 def _asked(rule: Callable[..., Outcome[Any]], *args: object) -> Outcome[Any]:
@@ -810,12 +940,18 @@ def _asked(rule: Callable[..., Outcome[Any]], *args: object) -> Outcome[Any]:
     also settles `N` against `M` under `if n == m:`. The first answer
     settles nearly every call, so the source is read for tests, and the
     second question put, only where the first is `Unknown`.
+
+    A refusal by the tests does not count where a formula may be below 0
+    at the sizes they let through: `x[2:]` is typed `N-2`, and after
+    `if n < 2:` it is empty.
     """
     answer = rule(*args)
     if not isinstance(answer, Unknown):
         return answer
     facts = _site_facts()
     given = rule(*args, facts=facts)
+    if facts != _NO_FACTS and isinstance(given, Refused) and _any_below_zero(args, facts):
+        return answer
     if isinstance(given, Known):
         return replace(given, value=_as_written(answer, given.value, facts))
     if isinstance(given, Unknown):
