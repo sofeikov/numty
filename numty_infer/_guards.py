@@ -39,6 +39,7 @@ from ._chains import (
     _parse_pad_width,
 )
 from ._dialects import (
+    ARRAY_API,
     JAX_NN_SHAPE_PRESERVING,
     TORCH_BINARY_BROADCAST_FUNCS,
     TORCH_CAST_METHODS,
@@ -47,9 +48,12 @@ from ._dialects import (
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
     aliases_of_module,
+    array_api_function,
     attr_of_dotted,
     detect_function_library,
+    function_aliases,
     is_dotted_attr,
+    is_namespace_call,
 )
 from ._ir import VALID_DTYPES
 
@@ -170,7 +174,7 @@ class LoweringTrace:
 
 
 def _module_head_libraries(tree: ast.Module) -> dict[str, str]:
-    """Map imported local head names / module aliases to ``'numpy' | 'jax' | 'torch'``."""
+    """Map imported local head names / module aliases to ``'numpy' | 'jax' | 'torch' | 'mlx' | 'array-api-strict'``."""
     libs: dict[str, str] = {}
     for stmt in tree.body:
         if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module:
@@ -183,6 +187,9 @@ def _module_head_libraries(tree: ast.Module) -> dict[str, str]:
             elif stmt.module == "numty.mlx":
                 for a in stmt.names:
                     libs[a.asname or a.name] = "mlx"
+            elif stmt.module == "numty.array_api":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = ARRAY_API
             elif stmt.module == "numty":
                 for a in stmt.names:
                     libs[a.asname or a.name] = "numpy"
@@ -194,6 +201,8 @@ def _module_head_libraries(tree: ast.Module) -> dict[str, str]:
                     libs[a.asname or "numty.torch"] = "torch"
                 elif a.name == "numty.mlx":
                     libs[a.asname or "numty.mlx"] = "mlx"
+                elif a.name == "numty.array_api":
+                    libs[a.asname or "numty.array_api"] = ARRAY_API
                 elif a.name == "numty":
                     libs[a.asname or "numty"] = "numpy"
     return libs
@@ -729,6 +738,9 @@ def analyze_function_guard(
     if _is_overloaded(fn):
         return None
 
+    own_aliases = function_aliases(fn, aliases)
+    has_own_namespace = own_aliases is not aliases
+    aliases = own_aliases
     qname = qualname or fn.name
     all_params = list(fn.args.posonlyargs) + list(fn.args.args) + list(fn.args.kwonlyargs)
     if is_method and all_params and all_params[0].arg in ("self", "cls"):
@@ -768,7 +780,9 @@ def analyze_function_guard(
     library = library_override or (
         next(iter(ann_libs))
         if len(ann_libs) == 1
-        else detect_function_library(fn, aliases, ann_libs, is_nn_module_method=is_nn_module_method)
+        else detect_function_library(
+            fn, aliases, ann_libs, is_nn_module_method=is_nn_module_method, has_own_namespace=has_own_namespace
+        )
     )
     dim_exprs = _collect_dim_exprs(param_shapes, scalar_dim_params)
 
@@ -868,6 +882,7 @@ def _eval_block(
     """Lower and evaluate a block of statements, supporting branch-scoped ``if`` facts."""
     is_torch = library == "torch"
     is_jax = library == "jax"
+    is_strict = library == ARRAY_API
 
     steps = list(steps)
     env = dict(env)
@@ -993,7 +1008,7 @@ def _eval_block(
             return True
         if attr_of_dotted(func, cur_aliases.jnp) is not None:
             return True
-        if attr_of_dotted(func, cur_aliases.torch) is not None:
+        if attr_of_dotted(func, cur_aliases.torch) is not None or attr_of_dotted(func, cur_aliases.xp) is not None:
             return True
         if attr_of_dotted(func, cur_aliases.torch_f) is not None:
             return True
@@ -1044,7 +1059,7 @@ def _eval_block(
             op_name = op_name[1:]
         rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
         ref = add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd))
-        if ax is None and not kd and not (is_jax or is_torch):
+        if ax is None and not kd and not (is_jax or is_torch or is_strict):
             return None
         return ref
 
@@ -1063,7 +1078,7 @@ def _eval_block(
         if kd is None:
             return None
         ref = add_step(Step("arg_reduce", operand, axis=ax, keepdims=kd))
-        if ax is None and not kd and not (is_jax or is_torch):
+        if ax is None and not kd and not (is_jax or is_torch or is_strict):
             return None
         return ref
 
@@ -1144,7 +1159,7 @@ def _eval_block(
         saved_env, saved_dims, saved_aliases = env, dim_env, cur_aliases
         env = bound_env
         dim_env = bound_dims
-        cur_aliases = callee_aliases
+        cur_aliases = function_aliases(callee_fn, callee_aliases)
         inline_stack.append(callee_name)
         inlined_returns: list[Ref | None] = []
         ok = True
@@ -1203,6 +1218,10 @@ def _eval_block(
             if base is None:
                 return None
             return add_step(Step("transpose", base))
+
+        if is_strict and isinstance(expr, ast.Attribute) and expr.attr == "mT":
+            base = lower_expr(expr.value)
+            return None if base is None else add_step(Step("moveaxis", base, -1, -2))
 
         if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
             return lower_expr(expr.operand)
@@ -1278,6 +1297,8 @@ def _eval_block(
         # Builtin `len(x)` / `print(...)` / `x.size(...)` don't raise shape errors on arrays.
         if isinstance(call.func, ast.Name) and call.func.id in ("len", "print", "type", "id", "repr", "str"):
             return None
+        if is_namespace_call(call):
+            return None  # `xp = x.__array_namespace__()`
 
         # 1. Method calls on a tracked array/tensor
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):
@@ -1468,6 +1489,13 @@ def _eval_block(
 
         # 2c. `np.<func>` / `jnp.<func>`
         fn_name = attr_of_dotted(call.func, cur_aliases.np) or attr_of_dotted(call.func, cur_aliases.jnp)
+        if fn_name is None:
+            fn_name = array_api_function(call.func, cur_aliases)
+            if fn_name in ("astype", "matrix_transpose") and call.args:
+                arg = lower_expr(call.args[0])
+                if arg is not None:
+                    swapped = fn_name == "matrix_transpose"
+                    return add_step(Step("moveaxis", arg, -1, -2) if swapped else Step("like", arg))
         if fn_name is not None:
             res = _lower_np_call(
                 fn_name,

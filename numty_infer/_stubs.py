@@ -72,6 +72,26 @@ def _format_def_stub(
     return f"{indent}{prefix} {fn.name}({', '.join(parts)}){ret}: ..."
 
 
+def _imports_of_annotations(tree: ast.Module, functions: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> list[str]:
+    """The file's imports that the annotations kept from the source need: `Namespace` of `xp: Namespace`."""
+    used: set[str] = set()
+    for fn in functions:
+        args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs, fn.args.vararg, fn.args.kwarg]
+        for ann in [fn.returns, *(arg.annotation for arg in args if arg is not None)]:
+            if ann is not None:
+                used.update(node.id for node in ast.walk(ann) if isinstance(node, ast.Name))
+    lines = []
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            names = [a for a in stmt.names if (a.asname or a.name).partition(".")[0] in used]
+            if names:
+                if isinstance(stmt, ast.Import):
+                    lines.append(ast.unparse(ast.Import(names)))
+                else:
+                    lines.append(ast.unparse(ast.ImportFrom(stmt.module, names, stmt.level)))
+    return lines
+
+
 def render_stub(
     src: str,
     inferred_list: list[InferredFunction],
@@ -105,12 +125,14 @@ def render_stub(
             need_any = True
 
     body_blocks: list[str] = []
+    emitted: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             inf = by_qual.get(stmt.name)
             if inf is None:
                 continue
             collect_specs(inf, stmt)
+            emitted.append(stmt)
             body_blocks.append(_format_def_stub(stmt, inf))
         elif isinstance(stmt, ast.ClassDef):
             methods: list[str] = []
@@ -121,6 +143,7 @@ def render_stub(
                     if inf is None:
                         continue
                     collect_specs(inf, member)
+                    emitted.append(member)
                     for dec in member.decorator_list:
                         if isinstance(dec, ast.Name) and dec.id in ("staticmethod", "classmethod", "property"):
                             methods.append(f"    @{dec.id}")
@@ -143,6 +166,7 @@ def render_stub(
         names = needed_by_module[mod_name]
         if names:
             header.append(f"from {mod_name} import {', '.join(sorted(names))}")
+    header.extend(line for line in _imports_of_annotations(tree, emitted) if line not in header)
     for tv in sorted(needed_tvars):
         header.append(f'{tv} = TypeVar("{tv}", bound=int)')
 

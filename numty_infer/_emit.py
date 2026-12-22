@@ -16,7 +16,7 @@ from _numty_source import Edit, Source, import_insert_position, imported_names, 
 
 from ._chains import is_refinable_array_annotation
 from ._dialects import aliases_of_module
-from ._ir import PRELUDE_DIMS, InferredFunction
+from ._ir import LIBRARY_IMPORT_MODULE, PRELUDE_DIMS, InferredFunction
 
 _RESERVED = set(dir(builtins)) | set(keyword.kwlist) | {"TypeVar"}
 
@@ -132,7 +132,7 @@ def splice_inferred(
     if len(libs_used) > 1:
         for lib in sorted(libs_used):
             if lib != primary_lib:
-                qualify_mods[lib] = f"_numty_{lib}"
+                qualify_mods[lib] = "_" + LIBRARY_IMPORT_MODULE[lib].replace(".", "_")
 
     def render_spec(spec_fmt: str, lib: str) -> str:
         prefix = qualify_mods.get(lib)
@@ -178,7 +178,7 @@ def splice_inferred(
             bare = spec.one_d_bare_name()
             if bare is not None:
                 if bare in PRELUDE_DIMS:
-                    primary_mod = "numty" if primary_lib == "numpy" else f"numty.{primary_lib}"
+                    primary_mod = LIBRARY_IMPORT_MODULE[primary_lib]
                     needed_by_module.setdefault(primary_mod, set()).add(bare)
                 elif bare not in existing_tvars:
                     needed_typevars.add(bare)
@@ -201,7 +201,7 @@ def splice_inferred(
             bare = inf.returns.one_d_bare_name()
             if bare is not None:
                 if bare in PRELUDE_DIMS:
-                    primary_mod = "numty" if primary_lib == "numpy" else f"numty.{primary_lib}"
+                    primary_mod = LIBRARY_IMPORT_MODULE[primary_lib]
                     needed_by_module.setdefault(primary_mod, set()).add(bare)
                 elif bare not in existing_tvars:
                     needed_typevars.add(bare)
@@ -221,7 +221,7 @@ def splice_inferred(
         if missing:
             header_lines.append(f"from {mod_name} import {', '.join(sorted(missing))}")
     for lib, alias in sorted(qualify_mods.items()):
-        header_lines.append(f"import numty.{lib} as {alias}")
+        header_lines.append(f"import {LIBRARY_IMPORT_MODULE[lib]} as {alias}")
     for tv in sorted(needed_typevars):
         header_lines.append(f'{tv} = TypeVar("{tv}", bound=int)')
 
