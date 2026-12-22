@@ -771,3 +771,17 @@ def scaled(x: F64["2*c"]):
     out, warns = codemod_source(src, guards=True)
     assert out == src
     assert any("not directly bound" in w for w in warns)
+
+
+def test_array_api_cumulative_sum_with_an_initial_value() -> None:
+    """`include_initial=True` makes the axis one longer, so no guard may say that it has the size of `x`."""
+    source = """\
+from numty.array_api import F64, Namespace
+
+def f(xp: Namespace, x: F64["n k"], y: F64["n m"]) -> F64["n m"]:
+    return xp.cumulative_sum(x, axis=1, include_initial={}) + y
+"""
+    longer, same = guard_for_source(source.format(True), "f"), guard_for_source(source.format(False), "f")
+    assert longer is not None and same is not None
+    assert not longer.complete and longer.is_trivial
+    assert same.complete and same.guard_str == "m == 1 or m == k or k == 1"

@@ -51,6 +51,7 @@ MLX_BASE_FULLNAME = "mlx.core.array"
 # of `xp`, and the array class of array-api-strict, its reference.
 STRICT_ARRAY_FULLNAME = "numty.array_api.Array"
 STRICT_BASE_FULLNAME = "array_api_strict._array_object.Array"
+NAMESPACE_FULLNAME = "numty.array_api.Namespace"
 _CARRIERS = frozenset({
     JAX_ARRAY_FULLNAME, TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME, MLX_ARRAY_FULLNAME, STRICT_ARRAY_FULLNAME,
 })

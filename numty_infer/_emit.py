@@ -102,6 +102,18 @@ def _def_header_colon_offset(fn: ast.FunctionDef | ast.AsyncFunctionDef, source:
     return None
 
 
+def qualified_libraries(used: set[str]) -> tuple[str, dict[str, str]]:
+    """The library whose heads are imported by name, and the module alias of each other one.
+
+    Two libraries in one file can need the same head (`numty.F32` and
+    `numty.jax.F32`), so the heads of the others are `_numty_jax.F32`.
+    """
+    primary = "numpy" if "numpy" in used else min(used)
+    return primary, {
+        lib: "_" + LIBRARY_IMPORT_MODULE[lib].replace(".", "_") for lib in sorted(used) if lib != primary
+    }
+
+
 def splice_inferred(
     src: str,
     tree: ast.Module,
@@ -124,15 +136,7 @@ def splice_inferred(
     existing_tvars = module_typevar_names(tree)
     forbidden = module_non_typevar_names(tree)
 
-    # If multiple libraries in the same file need the same head name (e.g. both
-    # `numty.F32` and `numty.jax.F32`), qualify the non-primary library heads.
-    libs_used = {inf.library for _, inf in active}
-    primary_lib = "numpy" if "numpy" in libs_used else next(iter(sorted(libs_used)))
-    qualify_mods: dict[str, str] = {}
-    if len(libs_used) > 1:
-        for lib in sorted(libs_used):
-            if lib != primary_lib:
-                qualify_mods[lib] = "_" + LIBRARY_IMPORT_MODULE[lib].replace(".", "_")
+    primary_lib, qualify_mods = qualified_libraries({inf.library for _, inf in active})
 
     def render_spec(spec_fmt: str, lib: str) -> str:
         prefix = qualify_mods.get(lib)

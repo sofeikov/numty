@@ -380,6 +380,38 @@ def scores(x: F32["N D"], w: F32["K D"]) -> F32["N K"]:
     assert run.stdout == "(2, 3) (2, 4)\n", run.stderr
 
 
+def test_array_api_words() -> None:
+    """The standard's arrays have no `reshape` or `transpose`: the edit calls the function's own namespace."""
+    source = """\
+from numty.array_api import F64, Namespace
+
+def turned(ns: Namespace, x: F64["n k p"]) -> F64["k p n"]:
+    y = x * 2
+    return y
+
+def merged(xp: Namespace, x: F64["n k p"]) -> F64["n k*p"]:
+    return x * 2
+
+def flat(xp: Namespace, x: F64["n k 1"]) -> F64["n k"]:
+    return xp.exp(x)
+
+def centred(xp: Namespace, x: F64["n k"]) -> F64["n k"]:
+    return x - xp.mean(x, axis=1)
+
+def nameless(x: F64["n k p"]) -> F64["k p n"]:
+    return x * 2
+"""
+    text, _ = _repaired(source)
+    returned = [line.strip() for line in text.splitlines() if line.startswith("    return")]
+    assert returned == [
+        "return ns.permute_dims(y, (1, 2, 0))",
+        "return xp.reshape((x * 2), (x.shape[0], -1))",
+        "return xp.squeeze(xp.exp(x), axis=2)",
+        "return x - xp.mean(x, axis=1, keepdims=True)",
+        "return x * 2",
+    ], text
+
+
 def test_command_line(tmp_path: Path) -> None:
     path = tmp_path / "model.py"
     path.write_text(_function('x: F64["B N"]) -> F64["B N"]', "return x / x.sum(axis=1)"))

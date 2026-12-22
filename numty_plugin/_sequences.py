@@ -25,15 +25,15 @@ from mypy.types import (
 )
 from shaperules import forms as _sf
 
-from ._library import LIB, is_array_class as _is_array_class
-from ._bindings import _enclosing_func, _single_rvalue, _value_of_rebound_name, _walk_nodes
+from ._library import LIB, NAMESPACE_FULLNAME, is_array_class as _is_array_class
+from ._bindings import _enclosing_func, _single_rvalue, _single_rvalue_of, _value_of_rebound_name, _walk_nodes
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._unknowns import _OWN_SIZE_MARK, _module_ast
 from ._types import (
     _builder_fold_dim_expr, _dim_eq, _enum_member_count, _is_extreme_call, _kept_name, _linear_product,
     _named_size, _ndarray_parts, _ndarray_type, _union_members, _union_results,
-    DTYPE_FULLNAME, INT_FULLNAME, _dim_add2, _dim_value, _fold_int,
+    DTYPE_FULLNAME, INT_FULLNAME, _dim_add2, _dim_value, _fold_int, _int_value,
 )
 from ._reshape import (
     _all_positionals, _dtype_fullname, _known_rank_parts, _promote_all, _scalar_of_dtype,
@@ -143,7 +143,8 @@ def _comprehension_length(
     """The number of items of an unfiltered list comprehension, else None.
 
     One `for` and no `if`: the length is the length of what it runs over.
-    `range(k)` with one argument, the rows of an array (its first size),
+    `range(k)` with one argument, the rows of an array (its first size,
+    `for r in xp.unstack(x)` included),
     `zip(...)` of sequences of one length, `enumerate(s)`, and a tuple or
     list display. Only a literal or a size over names counts: an `int`
     or an unknown is no better than the fresh unknown the caller makes.
@@ -197,6 +198,9 @@ def _sequence_length(ctx: FunctionContext | MethodContext, seq: Expression) -> i
     if tp is None:
         return None
     proper = get_proper_type(tp)
+    if isinstance(proper, Instance) and proper.type.fullname == "builtins.tuple":
+        value = _single_rvalue_of(ctx, seq) if isinstance(seq, NameExpr) else seq
+        return _unstacked_size(ctx, value)
     if isinstance(proper, TupleType):
         if any(isinstance(get_proper_type(i), UnpackType) for i in proper.items):
             return None
@@ -205,6 +209,25 @@ def _sequence_length(ctx: FunctionContext | MethodContext, seq: Expression) -> i
     if parts is None or not parts[0]:
         return None
     return parts[0][0]
+
+
+def _unstacked_size(ctx: FunctionContext | MethodContext, call: Expression | None) -> int | Type | None:
+    """The size of the axis `np.unstack(x, axis=0)` or `xp.unstack(x)` runs over: its tuple holds no length."""
+    if not isinstance(call, CallExpr) or not isinstance(call.callee, MemberExpr) or call.callee.name != "unstack":
+        return None
+    if call.arg_names not in ([None], [None, "axis"]) or call.arg_kinds[0] != ARG_POS:
+        return None
+    lookup = getattr(ctx.api, "lookup_type_or_none", lambda expr: None)
+    owner = get_proper_type(lookup(call.callee.expr))
+    portable = isinstance(owner, Instance) and owner.type.fullname == NAMESPACE_FULLNAME
+    if not portable and not call.callee.fullname.startswith(("numpy.", "jax.", "array_api_strict.")):
+        return None
+    array, given = lookup(call.args[0]), lookup(call.args[-1])
+    parts = _ndarray_parts(array) if array is not None else None
+    axis = 0 if len(call.args) == 1 else _int_value(given) if given is not None else None
+    if parts is None or axis is None or not -len(parts[0]) <= axis < len(parts[0]):
+        return None
+    return parts[0][axis]
 
 
 def _may_be_positive(size: Type) -> bool:

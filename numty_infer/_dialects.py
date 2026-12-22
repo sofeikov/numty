@@ -89,6 +89,12 @@ def array_api_function(node: ast.AST, aliases: LibAliases) -> str | None:
     return None if name is None else _ARRAY_API_TO_NUMPY.get(name, name)
 
 
+def adds_initial(call: ast.Call) -> bool:
+    """Whether a cumulative sum or product may start with one more value: ``include_initial=True``."""
+    given = [keyword.value for keyword in call.keywords if keyword.arg == "include_initial"]
+    return any(not (isinstance(value, ast.Constant) and value.value is False) for value in given)
+
+
 def function_aliases(fn: ast.FunctionDef | ast.AsyncFunctionDef, aliases: LibAliases) -> LibAliases:
     """The aliases inside one function: with its Array API namespace, when it has one of its own.
 
@@ -300,6 +306,10 @@ def detect_function_library(
         if fn.name == "__call__" and "torch" not in votes:
             return "mlx"
         return "torch"
+    if not votes and ARRAY_API in observed_libs:
+        # A portable function calls it, and its body fits any array. The
+        # heads of `numty.array_api` take a NumPy caller's arrays too.
+        return ARRAY_API
     if "torch" in votes and "numpy" not in votes:
         return "torch"
     if "jax" in votes and "numpy" not in votes:

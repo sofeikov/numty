@@ -18,13 +18,20 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from mypy.errors import ErrorInfo
-from mypy.nodes import CallExpr, ComparisonExpr, Expression, ListExpr, MemberExpr, NameExpr, OpExpr, TupleExpr
+from mypy.nodes import (
+    CallExpr, ComparisonExpr, Expression, FuncItem, ListExpr, MemberExpr, MypyFile, NameExpr, OpExpr, TupleExpr, Var,
+)
 from mypy.plugin import FunctionContext, MethodContext
-from mypy.types import Type, UnpackType
+from mypy.types import Instance, Type, UnionType, UnpackType, get_proper_type
 
-from ._library import LIB
+from ._bindings import _walk_nodes
+from ._library import LIB, NAMESPACE_FULLNAME
 from ._rules import Dim, Run, _sr
 from ._types import _dims_str, _named_size, _parts_or_unpack, _rule_size
+
+_STANDARD_MODULES = frozenset({
+    "array_api_strict", "array_api_compat.numpy", "array_api_compat.torch", "array_api_compat.cupy",
+})
 
 
 def _report_lists(ctx: FunctionContext | MethodContext) -> list[list[ErrorInfo]]:
@@ -84,18 +91,52 @@ def _operand_text(expr: Expression) -> str | None:
     return None
 
 
-def _edited(text: str, edit: _sr.Edit) -> str:
-    """An operand after one edit, as code."""
+def is_namespace_type(tp: Type | None) -> bool:
+    """Whether a type is `numty.array_api.Namespace`, or a union with it."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, UnionType):
+        return any(is_namespace_type(item) for item in proper.items)
+    return isinstance(proper, Instance) and proper.type.fullname == NAMESPACE_FULLNAME
+
+
+def namespace_name(scope: Sequence[object]) -> str | None:
+    """The name code has for its Array API namespace, None when it shows none.
+
+    Args:
+        scope: The file and the functions around the code, outermost first.
+    """
+    for function in reversed(scope):
+        if not isinstance(function, FuncItem):
+            continue
+        for argument in function.arguments:
+            if is_namespace_type(argument.variable.type):
+                return argument.variable.name
+        for node in _walk_nodes(function):
+            if isinstance(node, MemberExpr) and isinstance(node.expr, NameExpr):
+                held = node.expr.node
+                if is_namespace_type(held.type) if isinstance(held, Var) else (
+                    isinstance(held, MypyFile) and held.fullname in _STANDARD_MODULES
+                ):
+                    return node.expr.name
+    return None
+
+
+def _edited(text: str, edit: _sr.Edit, xp: str | None) -> str | None:
+    """An operand after one edit, as code. None for a function of an Array API namespace with no known name."""
     axes = edit.axes
     if LIB.strict:
         # The Array API has these as functions of `xp`, and takes a key that names every axis or has a `...`.
+        if edit.kind == "add-axis" and axes[0] == -1:
+            return f"{text}[..., None]"
+        if xp is None:
+            return None
         if edit.kind == "add-axis":
-            return f"{text}[..., None]" if axes[0] == -1 else f"xp.expand_dims({text}, axis={axes[0]})"
+            return f"{xp}.expand_dims({text}, axis={axes[0]})"
         if edit.kind == "swap-axes":
-            return f"xp.moveaxis({text}, ({axes[0]}, {axes[1]}), ({axes[1]}, {axes[0]}))"
+            return f"{xp}.moveaxis({text}, ({axes[0]}, {axes[1]}), ({axes[1]}, {axes[0]}))"
         if edit.kind == "move-axis":
-            return f"xp.moveaxis({text}, {axes[0]}, {axes[1]})"
-        return f"xp.squeeze({text}, axis={axes[0]})"
+            return f"{xp}.moveaxis({text}, {axes[0]}, {axes[1]})"
+        return f"{xp}.squeeze({text}, axis={axes[0]})"
     if edit.kind == "add-axis":
         if axes[0] == -1:
             return f"{text}[..., None]"
@@ -180,9 +221,13 @@ def _repair_note(
     if not found or not found[0].edits:
         return
     edited = list(written)
+    xp = namespace_name(getattr(getattr(ctx.api, "scope", None), "stack", ())) if LIB.strict else None
     for edit in found[0].edits:
         if edit.operand is not None:
-            edited[edit.operand] = _edited(written[edit.operand], edit)
+            code = _edited(written[edit.operand], edit, xp)
+            if code is None:
+                return
+            edited[edit.operand] = code
     if any(edit.kind == "exchange" for edit in found[0].edits):
         change = f"{edited[1]} @ {edited[0]}"
     else:

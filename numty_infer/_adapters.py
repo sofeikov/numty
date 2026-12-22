@@ -155,7 +155,7 @@ def choose_adapter(
     """The one shortest pipeline from `source` to `target`, None when there is none or more than one.
 
     Args:
-        library: ``numpy``, ``jax``, ``torch`` or ``mlx``.
+        library: ``numpy``, ``jax``, ``torch``, ``mlx`` or ``array-api-strict``.
         source: The sizes there are. A run of axes or a size nothing is
             known of (``ANY``) gives None.
         target: The sizes asked for.
@@ -208,7 +208,8 @@ def _pipelines(library: str, source: Sizes, target: Sizes) -> list[tuple[Adapter
     if not _in_reach(start, end) or not equal(prod(start), prod(end)):
         return []
     try:
-        found = search_rules(library).synthesize_adapter(start, expect=end)
+        # The standard has the view calls as functions, with the shapes they have as methods elsewhere.
+        found = search_rules("jax" if library == "array-api-strict" else library).synthesize_adapter(start, expect=end)
     except ValueError:
         return []
     pipelines = [
@@ -429,6 +430,7 @@ def render(
     library: str,
     size_text: Callable[[Dim], str | None],
     name_text: Callable[[Dim], str],
+    namespace: str = "xp",
 ) -> Rendered:
     """`text` after `steps`, in the words of `library`.
 
@@ -436,7 +438,8 @@ def render(
     torch's, which has ``transpose`` and ``permute``; a longer
     permutation is ``transpose(...)`` or ``permute(...)``, so no module
     alias is needed. An axis of size 1 is added by ``[:, None]``, or by
-    torch's ``unsqueeze``.
+    torch's ``unsqueeze``. An array of the Array API standard has none of
+    these methods: there they are functions of `namespace`.
 
     A size in a ``reshape`` is a literal, or `size_text`'s expression for
     it (``x.shape[0]``). One size with no expression is -1. When two or
@@ -449,10 +452,12 @@ def render(
         text: The operand, already in parentheses if it needs them.
         source: The operand's sizes.
         steps: `Adapter.steps`.
-        library: ``numpy``, ``jax``, ``torch`` or ``mlx``.
+        library: ``numpy``, ``jax``, ``torch``, ``mlx`` or ``array-api-strict``.
         size_text: An expression that is the size at run time, or None.
         name_text: The size by name.
+        namespace: The function's name for its Array API namespace.
     """
+    portable = library == "array-api-strict"
     torch = library == "torch"
     rank = len(source)
     runs = True
@@ -460,19 +465,25 @@ def render(
         if step.op is AdapterOp.RESHAPE:
             sizes, exact = _reshape_sizes(step.args[0], size_text, name_text)
             runs = runs and exact
-            text += f".reshape({sizes})"
+            text = f"{namespace}.reshape({text}, {sizes})" if portable else f"{text}.reshape({sizes})"
             rank = len(step.args[0])
         elif step.op is AdapterOp.SQUEEZE:
             axes = sorted(_axes(step.args[0], rank))
-            text += f".squeeze({axes[0] if len(axes) == 1 else tuple(axes)})"
+            which = axes[0] if len(axes) == 1 else tuple(axes)
+            text = f"{namespace}.squeeze({text}, axis={which})" if portable else f"{text}.squeeze({which})"
             rank -= len(axes)
         elif step.op is AdapterOp.EXPAND_DIMS:
             rank += _count(step.args[0])
             axes = sorted(_axes(step.args[0], rank))
-            if torch:
+            if portable and axes != [rank - 1]:
+                for axis in axes:
+                    text = f"{namespace}.expand_dims({text}, axis={axis})"
+            elif torch:
                 text += "".join(f".unsqueeze({axis})" for axis in axes)
             else:
                 text += f"[{_new_axes(axes, rank)}]"
+        elif portable:
+            text = f"{namespace}.permute_dims({text}, {permutation(step.op, step.args, rank)})"
         elif step.op is AdapterOp.SWAPAXES:
             text += f".{'transpose' if torch else 'swapaxes'}({step.args[0]}, {step.args[1]})"
         else:

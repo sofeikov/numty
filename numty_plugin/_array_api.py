@@ -36,7 +36,7 @@ from itertools import product
 from typing import Any, NamedTuple, cast
 
 from mypy.nodes import (
-    Expression, Import, ImportAll, ImportBase, ImportFrom, IntExpr, ListExpr, TupleExpr,
+    Expression, Import, ImportAll, ImportBase, ImportFrom, IntExpr, ListExpr, MemberExpr, TupleExpr,
     UnaryExpr,
 )
 from mypy.plugin import AnalyzeTypeContext, AttributeContext, FunctionContext, MethodContext
@@ -50,14 +50,16 @@ from ._broadcast import _ufunc_types
 from ._dtypes import _NUMPY, _WEAK_TYPES
 from ._errors import NUMTY_ANNOTATION, NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._indexing import _index_pairs
-from ._jax import ARRAY_API, ARRAY_API_BUILTINS, ARRAY_API_MODULE, JAX_ATTRIBUTES, flavored_hook
-from ._library import LIB, NDARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, canonical
+from ._jax import ARRAY_API, ARRAY_API_BUILTINS, ARRAY_API_MODULE, JAX_ATTRIBUTES, as_jax, flavored_hook
+from ._library import LIB, NAMESPACE_FULLNAME, NDARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, canonical
 from ._linalg import _dtype_family
 from ._matmul import _product_solution, _solve_vec_gufunc
-from ._reshape import _dtype_fullname, _formal_pair, _is_none_type, _known_rank_parts
+from ._reshape import (
+    _dtype_fullname, _fold_flag, _formal_pair, _is_none_type, _known_rank_parts, _parse_axis_arg,
+)
+from ._returns import _return_any_for_dynamic
 from ._types import DTYPE_FULLNAME, _dims_str, _ndarray_type, _parts_or_unpack, _union_members
 
-NAMESPACE_FULLNAME = ARRAY_API_MODULE + ".Namespace"
 # A method is named after the class of the receiver, an attribute after
 # the class that declares it.
 ARRAY_API_PREFIXES = (ARRAY_API_MODULE + ".", "numty._array_api.")
@@ -65,6 +67,7 @@ _ARRAY_METHOD = STRICT_ARRAY_FULLNAME + "."
 _NAMESPACES = {
     NAMESPACE_FULLNAME + ".": "", "numty._array_api.LinalgAPI.": "linalg.", "numty._array_api.FftAPI.": "fft.",
 }
+ARRAY_API_NAMESPACES = tuple(_NAMESPACES)
 
 # The heads of numty.array_api, by the numpy scalar that names their dtype.
 ARRAY_API_HEAD_DTYPES = {
@@ -137,7 +140,7 @@ _FUNCTIONS: dict[str, _Twin] = {
     "meshgrid": _Twin("meshgrid", ()),
     **_twins("tril triu", ("m",)),
     # Shape manipulation.
-    **_twins("broadcast_arrays", ()),
+    **_twins("broadcast_arrays broadcast_shapes", ()),
     "broadcast_to": _Twin("broadcast_to", ("array",)),
     "concat": _Twin("concatenate", ("arrays",)),
     "stack": _Twin("stack", ("arrays",)),
@@ -240,6 +243,8 @@ _PROMOTES = {"where": (1, 2), "isin": (0, 1), "linalg.solve": (0, 1)}
 _CREATION = frozenset({
     "asarray", "arange", "empty", "ones", "zeros", "full", "eye", "linspace", "fft.fftfreq", "fft.rfftfreq",
 })
+# Those of one axis, whose size may not be known (`xp.arange(count)`).
+_ONE_AXIS = frozenset({"arange", "linspace", "fft.fftfreq", "fft.rfftfreq"})
 # The results that are positions or counts: the library's default integer.
 _POSITIONS = frozenset({
     "argmax", "argmin", "argsort", "count_nonzero", "nonzero", "searchsorted", "linalg.matrix_rank",
@@ -267,6 +272,12 @@ _UNARY = {"__neg__": "negative", "__pos__": "positive", "__abs__": "absolute", "
 # The names the standard has for the ufuncs it calls otherwise, for the messages.
 _STANDARD_NAMES = {numpy: name for name, numpy in _UFUNC_RENAMES.items() if "." not in name and numpy != "matmul"}
 
+_OTHER_DTYPES = ("numty.array_api._TorchDtype", "numty.array_api._MlxDtype")
+# The kinds of element type `xp.isdtype` knows by a name.
+_DTYPE_KINDS = (
+    "bool", "signed integer", "unsigned integer", "integral", "real floating", "complex floating", "numeric",
+)
+
 _ATTRIBUTES = {name: JAX_ATTRIBUTES[name] for name in ("shape", "size", "ndim", "T", "mT")}
 
 
@@ -293,7 +304,8 @@ _Held = str | type
 def _candidates(tp: Type) -> tuple[_Held, ...] | None:
     """Every element type an operand may have, None when it cannot be told.
 
-    `F64[n]` has one, `Floating[n]` the standard's two real floats, and
+    `F64[n]` has one, `Floating[n]` the standard's two real floats, a
+    dtype what an array of it has, and
     an array of no known type any of the thirteen. A union has those of
     its members. A type that is no array and no Python number (`Any`, a
     NumPy scalar) is None: nothing is said about it.
@@ -316,6 +328,8 @@ def _candidates(tp: Type) -> tuple[_Held, ...] | None:
         dtype = parts[1]
     elif isinstance(proper, Instance) and proper.type.fullname == STRICT_ARRAY_FULLNAME and len(proper.args) == 2:
         dtype = proper.args[1]
+    elif isinstance(proper, Instance) and proper.type.fullname == DTYPE_FULLNAME:
+        dtype = proper
     else:
         if isinstance(proper, LiteralType):
             proper = proper.fallback
@@ -561,6 +575,12 @@ def _of_family(ctx: Any, scalar: str) -> Type:
     return ctx.api.named_generic_type(DTYPE_FULLNAME, [ctx.api.named_generic_type(scalar, [_any_dtype()])])
 
 
+def _is_object(tp: Type) -> bool:
+    """Whether a `dtype=` is typed `object`, mypy's join of two element types (`_portable.dtype_signature`)."""
+    proper = get_proper_type(tp)
+    return isinstance(proper, Instance) and proper.type.fullname == "builtins.object"
+
+
 def _with_dtype(tp: Type, change: Callable[[Type], Type]) -> Type:
     """`tp` with the dtype of each array in it changed; tuples are read through."""
     proper = get_proper_type(tp)
@@ -717,6 +737,12 @@ def _check_call(ctx: FunctionContext, op: str) -> bool:
             ctx.context, code=NUMTY_AXIS,
         )
         return True
+    if op == "take" and len(ctx.arg_types) > 1 and ctx.arg_types[1] and _rank(ctx.arg_types[1][0]) not in (1, None):
+        ctx.api.fail(
+            f"the Array API's take takes indices of one axis, got shape {_shape_text(ctx.arg_types[1][0])}",
+            ctx.context, code=NUMTY_AXIS,
+        )
+        return True
     if op == "take" and (axis is None or _is_none_type(axis[0])) and _rank(first) not in (1, None):
         ctx.api.fail(
             f"the Array API's take needs axis= for an array of other than one axis (shape {_shape_text(first)})",
@@ -730,6 +756,15 @@ def _check_call(ctx: FunctionContext, op: str) -> bool:
             f"{'two axes' if needs == 2 else 'one axis'}, got shape {_shape_text(first)}",
             ctx.context, code=NUMTY_AXIS,
         )
+        return True
+    if op == "asarray" and any(_array_dims(tp) is not None for tp in _sequence_items(ctx)):
+        _report(ctx, "the Array API's asarray takes no list of arrays: use xp.stack")
+        return True
+    if op in ("fft.fftfreq", "fft.rfftfreq") and (dtype := _formal_pair(ctx, "dtype")) is not None:
+        held = _candidates(dtype[0]) or ()
+        if not held or any(not isinstance(name, str) or _kind(name) == "f" for name in held):
+            return False
+        _report(ctx, f"the Array API's {op.removeprefix('fft.')} makes a real floating-point array, not {_named(held)}")
         return True
     if op == "meshgrid":
         return _check_meshgrid(ctx)
@@ -789,6 +824,60 @@ def _in_own_tuple(ctx: FunctionContext, result: Type) -> Type:
     return result
 
 
+def _unsized(ctx: FunctionContext, op: str) -> Type:
+    """What is known where the solver leaves the call to NumPy's stubs, whose answers `xp`'s do not have.
+
+    `xp.arange(count)` has one axis, whose size fits a declared one as
+    that of `np.arange(count)` does, and `xp.count_nonzero(x)` has none.
+    """
+    if op in _ONE_AXIS:
+        made = _ndarray_type(ctx, [ctx.api.named_generic_type("builtins.int", [])], _any_dtype())
+        return _return_any_for_dynamic(ctx, made)
+    if op != "count_nonzero" or not ctx.arg_types[0]:
+        return ctx.default_return_type
+    rank = _rank(ctx.arg_types[0][0])
+    pair, keep = _formal_pair(ctx, "axis"), _formal_pair(ctx, "keepdims")
+    axis = _parse_axis_arg(pair)
+    everything = pair is None or _is_none_type(pair[0]) or (
+        rank is not None and isinstance(axis, list) and sorted(a % rank for a in axis if rank) == list(range(rank))
+    )
+    kept = keep is not None and _fold_flag(keep)
+    if not everything or kept is None or kept and rank is None:
+        return ctx.default_return_type
+    return _ndarray_type(ctx, [1] * (rank or 0) if kept else [], _any_dtype())
+
+
+def inspection_hook(op: str) -> Callable[..., Type]:
+    """The hook of a function about element types: it reports a name or a type the standard has no answer for."""
+
+    def checked(ctx: FunctionContext | MethodContext) -> Type:
+        given = [tp for group in ctx.arg_types for tp in group]
+        if op == "result_type":
+            _check_promotion(ctx, op, given)
+        elif op == "isdtype":
+            kinds = get_proper_type(given[1]) if len(given) > 1 else None
+            for tp in kinds.items if isinstance(kinds, TupleType) else [kinds]:
+                name = _literal_str(tp)
+                if name is not None and name not in _DTYPE_KINDS:
+                    _report(ctx, f"the Array API has no kind '{name}': its kinds are {', '.join(_DTYPE_KINDS)}")
+        elif given:
+            held, kinds_taken = _candidates(given[0]) or (), "fc" if op == "finfo" else "iu"
+            if held and all(isinstance(t, str) and _kind(t) not in kinds_taken for t in held):
+                what = "a floating-point" if op == "finfo" else "an integer"
+                _report(ctx, f"the Array API's {op} takes {what} type, got {_named(held)}")
+        return ctx.default_return_type
+
+    return _strict_hook(checked)
+
+
+def _literal_str(tp: Type | None) -> str | None:
+    """The value of a string written as a literal."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance):
+        proper = proper.last_known_value
+    return proper.value if isinstance(proper, LiteralType) and isinstance(proper.value, str) else None
+
+
 def function_hook(op: str, twin: _Twin, solve: Callable[..., Type] | None) -> Callable[..., Type]:
     """The hook of a function of the standard: its own refusals, then NumPy's solver by the standard's rules."""
 
@@ -799,9 +888,19 @@ def function_hook(op: str, twin: _Twin, solve: Callable[..., Type] | None) -> Ca
         if solve is None:
             return ctx.default_return_type
         call = _without(call, _NEUTRAL)
-        result = solve(call)
+        dtype = _formal_pair(call, "dtype")
+        joined = dtype is not None and _is_object(dtype[0])
+        result = solve(_without(call, ("dtype",)) if joined else call)
         if result is ctx.default_return_type:
-            return result
+            result = _unsized(call, op)
+            if result is ctx.default_return_type:
+                return result
+        # `xp.sum(x)` is a NumPy scalar to the solver.
+        result = as_jax(ctx, result, ARRAY_API)
+        if op in _ONE_AXIS and dtype is not None and _dtype_bases(dtype[0]):
+            result = _with_dtype(result, lambda _: dtype[0])
+        if joined:
+            result = _with_dtype(result, lambda _: _any_dtype())
         if op == "clip":
             result = _clip_result(call, result)
         return _in_own_tuple(call, _opened(call, op, result))
@@ -1008,15 +1107,44 @@ def _t_hook(solve: Callable[..., Type] | None) -> Callable[..., Type]:
     return _strict_hook(checked)
 
 
-def _result_field(name: str, ctx: AttributeContext) -> Type:
-    """`xp.linalg.svd(x).S`: the solved item. mypy answers what the class of the result declares."""
-    result = get_proper_type(ctx.type)
+def named_item(tp: Type, name: str) -> Type | None:
+    """The item of a named tuple that `name` is, None for no field of one."""
+    result = get_proper_type(tp)
     if not isinstance(result, TupleType):
-        return ctx.default_attr_type
+        return None
     fields: list[str] = list(result.partial_fallback.type.metadata.get("namedtuple", {}).get("fields", []))
     if name not in fields or len(fields) != len(result.items):
-        return ctx.default_attr_type
+        return None
     return result.items[fields.index(name)]
+
+
+def _result_field(name: str, ctx: AttributeContext) -> Type:
+    """`xp.linalg.svd(x).S`: the solved item. mypy answers what the class of the result declares."""
+    item = named_item(ctx.type, name)
+    return ctx.default_attr_type if item is None else item
+
+
+def _shape_attribute(solve: Callable[..., Type]) -> Callable[[AttributeContext], Type]:
+    """`x.shape`, and the declared shape when mypy asks for the member to compare an array with it.
+
+    The solver makes a literal size an `int`, which any size fits.
+    """
+    return lambda ctx: solve(ctx) if isinstance(ctx.context, MemberExpr) else ctx.default_attr_type
+
+
+def _dtype_attribute(ctx: AttributeContext) -> Type:
+    """`x.dtype` as the `np.dtype` the array holds.
+
+    torch's and MLX's are in the declaration so that their arrays fit
+    it. mypy asks for the member then too, with no expression.
+    """
+    default = get_proper_type(ctx.default_attr_type)
+    if not isinstance(default, UnionType) or not isinstance(ctx.context, MemberExpr):
+        return ctx.default_attr_type
+    return UnionType.make_union([
+        item for item in default.items
+        if not (isinstance(proper := get_proper_type(item), Instance) and proper.type.fullname in _OTHER_DTYPES)
+    ])
 
 
 def _astype_hook(method: Callable[..., Type] | None) -> Callable[..., Type]:
@@ -1056,8 +1184,23 @@ def _rows_hook(solve: Callable[..., Type]) -> Callable[..., Type]:
     return checked
 
 
+def _whole_hook(solve: Callable[..., Type]) -> Callable[..., Type]:
+    """`sum(x)`, `max(x)`: the iteration of `for` over the one array given. `max(a, b)` compares two."""
+
+    def checked(ctx: FunctionContext) -> Type:
+        first = ctx.arg_types[0] if ctx.arg_types else []
+        alone = len(first) == 1 and not any(name is None for group in ctx.arg_names[1:] for name in group)
+        with _past_overload_trial(ctx):
+            if alone and _check_rows(ctx, first[0]):
+                return _checked(ctx)
+        return solve(ctx)
+
+    return checked
+
+
 ARRAY_API_BUILTINS["abs"] = lambda solve: abs_hook
 ARRAY_API_BUILTINS.update({name: _rows_hook for name in ("list", "iter", "enumerate", "zip")})
+ARRAY_API_BUILTINS.update({name: _whole_hook for name in ("sum", "max", "min", "sorted", "any", "all", "tuple")})
 
 
 class ArrayApiRouter:
@@ -1089,6 +1232,8 @@ class ArrayApiRouter:
             return _ufunc_hook(ufunc, self._ufunc_hook(ufunc))
         if op == "astype":
             return _astype_hook(self._method_hook("numpy.ndarray.astype"))
+        if op in ("isdtype", "finfo", "iinfo", "result_type"):
+            return inspection_hook(op)
         if op in ("vecdot", "linalg.vecdot"):
             return function_hook(op, _Twin("vecdot", ("x1", "x2")), _vecdot)
         twin = _FUNCTIONS.get(op)
@@ -1123,9 +1268,13 @@ class ArrayApiRouter:
         owner, _, short = fullname.rpartition(".")
         if owner.endswith("Result"):
             return partial(_result_field, short)
+        if fullname == _ARRAY_METHOD + "dtype":
+            return _dtype_attribute
         if short not in _ATTRIBUTES or fullname.partition(".Array")[2] == "":
             return None
         solve = self._attribute_hook(_ATTRIBUTES[short])
+        if short == "shape" and solve is not None:
+            return _shape_attribute(_strict_hook(solve))
         if short == "T":
             return _t_hook(solve)
         return None if solve is None else _strict_hook(solve)

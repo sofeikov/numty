@@ -47,6 +47,7 @@ from ._dialects import (
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
+    adds_initial,
     aliases_of_module,
     array_api_function,
     attr_of_dotted,
@@ -739,7 +740,7 @@ def analyze_function_guard(
         return None
 
     own_aliases = function_aliases(fn, aliases)
-    has_own_namespace = own_aliases is not aliases
+    has_own_namespace = own_aliases is not aliases and own_aliases.xp is not None
     aliases = own_aliases
     qname = qualname or fn.name
     all_params = list(fn.args.posonlyargs) + list(fn.args.args) + list(fn.args.kwonlyargs)
@@ -2059,7 +2060,7 @@ def _lower_np_call(
         return res if (res is not None or len(steps) > before) else _UNRESOLVED
     if fn_name in ("cumsum", "cumprod") and call.args:
         arg = lower_expr(call.args[0])
-        if arg is None:
+        if arg is None or adds_initial(call):
             return _UNRESOLVED
         ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
         ax = None if ax_node is None else _int_literal(ax_node)

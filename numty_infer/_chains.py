@@ -31,6 +31,7 @@ from ._dialects import (
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
+    adds_initial,
     array_api_function,
     attr_of_dotted,
     detect_function_library,
@@ -918,7 +919,7 @@ def lower_function(
         return None, None
 
     own_aliases = function_aliases(fn, aliases)
-    has_own_namespace = own_aliases is not aliases
+    has_own_namespace = own_aliases is not aliases and own_aliases.xp is not None
     aliases = own_aliases
     param_names = {p.arg for p in all_params}
     ranks, body_axis_names, equal_groups = _extract_body_cues(fn, param_names, aliases)
@@ -1813,7 +1814,7 @@ def lower_function(
 
         if fn_name in ("cumsum", "cumprod") and call.args:
             arg = lower_expr(call.args[0])
-            if arg is None:
+            if arg is None or adds_initial(call):
                 return None
             ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
             ax = None if ax_node is None else _int_literal(ax_node)

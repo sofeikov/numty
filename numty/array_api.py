@@ -44,6 +44,15 @@ if TYPE_CHECKING:
     _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
     _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
 
+    # The element types of torch and MLX, by what `np.dtype` does not have.
+    class _TorchDtype(Protocol):
+        is_floating_point: bool
+        is_complex: bool
+
+    class _MlxDtype(Protocol):
+        @property
+        def size(self) -> int: ...
+
     # A protocol: a `numpy.ndarray` is one, with the sizes its own type
     # holds. Most operators come from a class that is no protocol, so no
     # library's array has to match their signatures.
@@ -61,8 +70,10 @@ if TYPE_CHECKING:
 
         @property
         def shape(self) -> _ShapeT_co: ...
+        # The plugin leaves the other two out of `x.dtype`: they are here
+        # so that a tensor fits, and its element type is then not compared.
         @property
-        def dtype(self) -> _DTypeT_co: ...
+        def dtype(self) -> _DTypeT_co | _TorchDtype | _MlxDtype: ...
 
         # What `float(x)`, `abs(x)` and `list(x)` ask for. A protocol type
         # fits another protocol by the members it declares itself, so these

@@ -126,11 +126,12 @@ from ._mlx import (
 )
 from ._mlx_layers import MLX_CARRIER_PREFIX, MlxLayerRouter
 from ._array_api import (
-    ARRAY_API_HEAD_DTYPES, ARRAY_API_MODULE, ARRAY_API_PREFIXES, ArrayApiRouter, imports_array_api, strict_head,
+    ARRAY_API_HEAD_DTYPES, ARRAY_API_MODULE, ARRAY_API_NAMESPACES, ARRAY_API_PREFIXES, ArrayApiRouter,
+    imports_array_api, strict_head,
 )
 from ._portable import (
-    array_namespace_hook, is_array_namespace, library_signature, loads_array_api, strict_module_hook,
-    strict_module_signature,
+    array_namespace_hook, dtype_signature, field_hook, is_array_namespace, library_signature, loads_array_api,
+    partial_call_hook, partial_hook, strict_module_hook, strict_module_signature,
 )
 
 
@@ -424,6 +425,8 @@ class NumtyPlugin(Plugin):
             "numpy.ndarray.__imatmul__",
         }:
             return _matmul_signature_hook
+        if fullname.startswith(ARRAY_API_NAMESPACES):
+            return dtype_signature
         if fullname.startswith(("numpy.", "numty.", "jax.", "torch.", "mlx.", "array_api_strict.")):
             return None
         # mypy names the call after the class of the callee, not after
@@ -1006,6 +1009,8 @@ class NumtyPlugin(Plugin):
             return self._mlx.function(fullname)
         if fullname.startswith("array_api_strict."):
             return strict_module_hook(fullname, self._array_api)
+        if fullname == "functools.partial":
+            return partial_hook
         hook = self._solved_function_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
@@ -1086,7 +1091,7 @@ class NumtyPlugin(Plugin):
         if fullname.startswith(ARRAY_API_PREFIXES):
             return self._array_api.attribute(fullname)
         hook = self._solved_attribute_hook(fullname)
-        return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
+        return numpy_hook(hook) if fullname.startswith("numpy.") else field_hook(user_hook(hook))
 
     def _solved_attribute_hook(
         self, fullname: str
@@ -1107,6 +1112,8 @@ class NumtyPlugin(Plugin):
             return self._mlx.method(fullname)
         if fullname.startswith(ARRAY_API_PREFIXES):
             return self._array_api.method(fullname)
+        if fullname == "functools.partial.__call__":
+            return partial_call_hook
         if LIB.torch_files and fullname.endswith(".__call__"):
             called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module
             if called is not None:

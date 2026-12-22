@@ -331,7 +331,13 @@ REFUSED = {
     "xp.linalg.outer(x, x)": "[numty-shape]",
     "xp.vecdot(x, x, axis=0)": "[numty-axis]",
     "xp.take(x, i)": "the Array API's take needs axis= for an array of other than one axis (shape (3, 4))",
+    "xp.take(x, k[:, 0:2], axis=0)": "the Array API's take takes indices of one axis, got shape (3, 2)  [numty-axis]",
+    "xp.take(x, i[0], axis=0)": "the Array API's take takes indices of one axis, got shape ()  [numty-axis]",
     "xp.zeros_like(x, shape=(2,))": "[call-arg]",
+    "xp.asarray([x[0, 0], xp.max(x)])": "the Array API's asarray takes no list of arrays: use xp.stack  [numty-shape]",
+    "xp.asarray((x, x), dtype=x.dtype)": "the Array API's asarray takes no list of arrays: use xp.stack",
+    "sum(x)": "the Array API iterates over no array of more than one axis (shape (3, 4)): use xp.unstack(x)",
+    "tuple(x)": "the Array API iterates over no array of more than one axis (shape (3, 4))",
     # Element types.
     "k + f": "the Array API promotes no int64 with float32 in add: convert one with xp.astype  [numty-shape]",
     "k / k": "the Array API's divide takes floating-point arrays, got int64: convert it with xp.astype  [numty-shape]",
@@ -342,6 +348,9 @@ REFUSED = {
     "k + 1.5": "the Array API promotes no int64 with a Python float in add",
     "xp.concat([k, f])": "the Array API promotes no int64 with float32 in concat",
     "xp.where(b, 1, 0)": "the Array API's where takes an array: neither x1 nor x2 is one",
+    "xp.result_type(x, k)": "the Array API promotes no float64 with int64 in result_type",
+    "x / xp.count_nonzero(b)": "the Array API's divide takes floating-point arrays, got a signed integer type",
+    "xp.arange(len('ab'), dtype=xp.int64) / 2": "the Array API's divide takes floating-point arrays, got int64",
     "xp.sort(b)": "the Array API's sort takes real numeric arrays, got bool",
     # Functions the standard does not have.
     "xp.dot(x, u)": '"Namespace" has no attribute "dot"  [attr-defined]',
@@ -394,6 +403,31 @@ def test_refusals_at_runtime(expr: str) -> None:
         eval(expr, {"xp": xp, **_arguments(xp)})  # noqa: S307
 
 
+# The same, where NumPy raises too or has no such argument.
+REFUSED_BY_NUMPY = {
+    "xp.isdtype(x.dtype, 'floating')": "the Array API has no kind 'floating': its kinds are bool, signed integer, ",
+    "xp.isdtype(x.dtype, ('bool', 'float'))": "the Array API has no kind 'float'",
+    "xp.finfo(k.dtype)": "the Array API's finfo takes a floating-point type, got int64  [numty-shape]",
+    "xp.iinfo(x.dtype)": "the Array API's iinfo takes an integer type, got float64  [numty-shape]",
+    "xp.broadcast_shapes((2, 3), (2, 2))": "broadcast shapes disagree at trailing axis 0: 3 vs 2",
+    "xp.fft.fftfreq(5, dtype=xp.complex64)": "fftfreq makes a real floating-point array, not complex64  [numty-shape]",
+    "max(x)": "the Array API iterates over no array of more than one axis (shape (3, 4))",
+    "sorted(x)": "the Array API iterates over no array of more than one axis (shape (3, 4))",
+}
+
+
+def test_refusals_numpy_shares(tmp_path: Path) -> None:
+    source = ["from numty.array_api import *", f"def f(xp: Namespace, {_ARGUMENTS}) -> None:"]
+    _, errors, stdout = _check(tmp_path, "\n".join([*source, *(f"    {expr}" for expr in REFUSED_BY_NUMPY)]) + "\n")
+    for line, (expr, message) in enumerate(REFUSED_BY_NUMPY.items(), len(source) + 1):
+        assert len(errors.get(line, [])) == 1 and message in errors[line][0], (expr, message, errors.get(line))
+    assert len(errors) == len(REFUSED_BY_NUMPY), stdout
+    xp = pytest.importorskip("array_api_strict")
+    for expr in REFUSED_BY_NUMPY:
+        with pytest.raises((TypeError, ValueError)):
+            eval(expr, {"xp": xp, **_arguments(xp)})  # noqa: S307
+
+
 def test_float16_is_no_element_type(tmp_path: Path) -> None:
     source = (
         "import numpy as np\n"
@@ -433,6 +467,15 @@ KNOWN = {
     "xp.zeros((2, 3))": "tuple[Literal[2], Literal[3]], Any",
     "xp.arange(x.shape[0])": "tuple[n], Any",
     "xp.argmax(x, axis=1)": "tuple[n], numpy.signedinteger[Any]",
+    "xp.arange(m)": "tuple[int], Any",
+    "xp.arange(m, dtype=xp.float64)": "tuple[int], numpy.float64",
+    "xp.linspace(0.0, 1.0, m, dtype=x.dtype)": "tuple[int], numpy.float64",
+    "xp.fft.rfftfreq(m, dtype=xp.float64)": "tuple[int], numpy.float64",
+    "xp.fft.fftfreq(5, dtype=xp.float64)": "tuple[Literal[5]], numpy.float64",
+    "xp.count_nonzero(x)": "tuple[()], numpy.signedinteger[Any]",
+    "xp.count_nonzero(x, axis=(0, 1), keepdims=True)": "tuple[Literal[1], Literal[1]], numpy.signedinteger[Any]",
+    "xp.sum(c)": "tuple[()], numpy.signedinteger[Any]",
+    "xp.sum(x, dtype={'a': xp.float32, 'b': xp.int64}[s])": "tuple[()], Any",
     "xp.sum(c, axis=0)": "tuple[k], numpy.signedinteger[Any]",
 }
 
@@ -441,7 +484,7 @@ def test_known_types(tmp_path: Path) -> None:
     """The oracle lets a type be open where numty knows nothing: these it must know."""
     head = [
         "from numty.array_api import F64, I32, Namespace",
-        "def f(xp: Namespace, x: F64['n k'], c: I32['n k']) -> None:",
+        "def f(xp: Namespace, x: F64['n k'], c: I32['n k'], m: int, s: str) -> None:",
     ]
     reveals, errors, stdout = _check(tmp_path, "\n".join([*head, *(f"    reveal_type({e})" for e in KNOWN)]) + "\n")
     assert not errors, stdout
@@ -458,6 +501,7 @@ import functools
 import itertools
 import math
 import operator
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -466,6 +510,7 @@ from numty.array_api import Arr, Array, Bool, F64, Floating, I64, Integer, Names
 
 n = TypeVar("n", bound=int)
 k = TypeVar("k", bound=int)
+m = TypeVar("m", bound=int)
 DT = TypeVar("DT", np.float32, np.float64)
 
 
@@ -539,6 +584,32 @@ def builtins(xp: Namespace, x: F64["n k"], parts: list[Array[Any, Any]]) -> floa
     both = functools.reduce(operator.add, [x, x]) + sum(parts) + pow(x, 2)
     cumulative = list(itertools.accumulate([low, high]))
     return math.sqrt(largest) + sum(float(row) for row in x[:, 0]) + min(0.0, float(ranked[0]))
+
+
+def tables(xp: Namespace, x: F64["n k"], y: Array[Any, Any], name: str) -> None:
+    wide = {xp.float32: xp.complex64, xp.float64: xp.complex128}
+    xp.zeros(3, dtype=wide[x.dtype])
+    xp.empty_like(x, dtype={"float32": xp.float32, "float64": xp.float64}.get(name, xp.float64))
+    for dtype in [xp.float32, xp.int64]:
+        xp.astype(x, dtype)
+    if xp.isdtype(x.dtype, name) or xp.isdtype(y.dtype, ("integral", xp.bool)):
+        xp.finfo(y.dtype), xp.iinfo(y.dtype), xp.finfo(xp.complex64), xp.result_type(x, 1.0, xp.float32)
+
+
+def by_row(xp: Namespace, x: F64["n k"], f: Callable[[F64[k]], F64[()]]) -> F64[n]:
+    return xp.stack([f(row) for row in xp.unstack(x)])
+
+
+def by_column(xp: Namespace, x: F64["n k"]) -> F64[k]:
+    columns = xp.unstack(x, axis=-1)
+    return xp.stack([xp.sum(column) for column in columns])
+
+
+def grid(xp: Namespace, x: F64["n k"], count: int) -> F64[m]:
+    parts = xp.asarray([1.0, float(x[0, 0])]), xp.asarray(x), xp.asarray([x.shape[0], count])
+    if max(x.shape) > 3 or sum(x[0, :]) > max(xp.min(x), xp.max(x)):
+        return xp.linspace(0.0, 1.0, count, dtype=xp.float64)
+    return xp.arange(count, dtype=xp.float64)
 
 
 @dataclass
@@ -635,6 +706,96 @@ def test_calls_give_the_caller_s_arrays(tmp_path: Path, module: str, make: str, 
     assert sorted(errors) == [9, 10] and all("[arg-type]" in errors[line][0] for line in errors), stdout
 
 
+@pytest.mark.parametrize(("module", "head", "dtype"), [
+    ("numpy", "numty", "F64"), ("jax.numpy", "numty.jax", "F32"), ("torch", "numty.torch", "F32"),
+])
+def test_partial_and_callbacks(tmp_path: Path, module: str, head: str, dtype: str) -> None:
+    """`partial(f, np)` and a function given as an argument are typed with the caller's arrays."""
+    pytest.importorskip(module)
+    source = (
+        f"from functools import partial\nfrom typing import Callable\nimport {module} as np\n"
+        f"from {head} import {dtype} as Own, features\n"
+        f"from numty.array_api import {dtype} as Real, Namespace, batch\n"
+        "def total(xp: Namespace, x: Real[batch, features]) -> Real[batch]:\n    return xp.sum(x, axis=1)\n"
+        "def solve(\n    xp: Namespace, fun: Callable[[Real[features]], Real[features]], x: Real[features]\n"
+        ") -> Real[features]:\n"
+        "    return x - fun(x)\n"
+        "def grad(v: Own[features]) -> Own[features]:\n    return 2 * v\n"
+        "def wrong(v: Own[features, 2]) -> Own[features, 2]:\n    return v\n"
+        "a = np.zeros(4)\n"
+        "summed = partial(total, np)\n"
+        "reveal_type(summed(a[None, :]))\n"
+        "summed(a)\n"
+        "reveal_type(solve(np, grad, a))\n"
+        "solve(np, lambda v: np.sin(v), a).mean()\n"
+        "solve(np, wrong, a)\n"
+    )
+    reveals, errors, stdout = _check(tmp_path, source)
+    array = {"numpy": "numpy.ndarray", "jax.numpy": "numty.jax.Array", "torch": "numty.torch.Tensor"}[module]
+    assert reveals[18].startswith(f"{array}[tuple[Literal[1]], "), stdout
+    assert reveals[20].startswith(f"{array}[tuple[Literal[4]], "), stdout
+    assert sorted(errors) == [19, 22], stdout
+
+
+def test_torch_and_mlx_arrays_fit_the_protocol(tmp_path: Path) -> None:
+    """An annotated name takes an array of each library, and its sizes are compared."""
+    pytest.importorskip("torch")
+    pytest.importorskip("mlx.core")
+    source = (
+        "import numpy as np\nimport torch\nimport mlx.core as mx\n"
+        "from numty.array_api import F32, F64\n"
+        "a: F64[3, 4] = torch.ones(3, 4).double()\n"
+        "b: F32[3, 4] = mx.zeros((3, 4))\n"
+        "c: F64[3, 4] = np.zeros((3, 4))\n"
+        "d: F64[3, 5] = torch.ones(3, 4).double()\n"
+        "e: F32[3, 5] = mx.zeros((3, 4))\n"
+        "f: F64[5] = np.zeros(3)\n"
+        "g: F32[3] = np.zeros(3)\n"
+        "def dtype(x: F64[3]) -> None:\n    reveal_type(x.dtype)\n"
+    )
+    reveals, errors, stdout = _check(tmp_path, source)
+    assert reveals[13] == "numpy.dtype[numpy.float64]", stdout
+    assert sorted(errors) == [8, 9, 10, 11], stdout
+
+
+def test_named_tuple_fields(tmp_path: Path) -> None:
+    """The field of a result has the array its tuple holds."""
+    source = (
+        "from typing import Any, NamedTuple\nimport numpy as np\n"
+        "from numty.array_api import Array, F64, Namespace, batch\n"
+        "class Result(NamedTuple):\n    stat: Array[Any, Any]\n    size: int\n"
+        "def test(xp: Namespace, x: F64[batch, 4]) -> Result:\n    return Result(xp.mean(x), 3)\n"
+        "r = test(np, np.ones((3, 4)))\n"
+        "np.sum(r.stat) + r.size\n"
+        "reveal_type(r.stat)\n"
+        "reveal_type(r.size)\n"
+    )
+    reveals, errors, stdout = _check(tmp_path, source)
+    assert not errors and reveals[11].startswith("numpy.ndarray[") and reveals[12] == "int", stdout
+
+
+def test_notes_are_the_standard_s_functions(tmp_path: Path) -> None:
+    """A repair is written with the function's own name of its namespace, or not at all."""
+    source = (
+        "from numty.array_api import F64, Namespace, batch, features\n"
+        "def turned(ns: Namespace, x: F64['n k p']) -> F64['k p n']:\n    return x\n"
+        "def merged(x: F64['n k p']) -> F64['n k*p']:\n"
+        "    space = x.__array_namespace__()\n    y = space.exp(x)\n    return y\n"
+        "def swapped(ns: Namespace, x: F64['n k'], w: F64['n m']) -> F64['k m']:\n    return ns.matmul(x, w)\n"
+        "def nameless(x: F64['n k'], w: F64['n m']) -> F64['k m']:\n    return x @ w\n"
+        "def column(ns: Namespace, x: F64[batch]) -> F64[1, batch]:\n    return x\n"
+    )
+    _, errors, stdout = _check(tmp_path, source)
+    notes = {int(line.split(":")[1]): line.partition("note: ")[2] for line in stdout.splitlines() if " gives (" in line}
+    assert notes == {
+        3: "ns.permute_dims(x, (1, 2, 0)) gives (k, p, n), the declared shape",
+        7: "space.reshape(y, (y.shape[0], -1)) gives (n, k*p), the declared shape",
+        9: "ns.moveaxis(x, (-2, -1), (-1, -2)) in place of x gives (k, m), the declared shape",
+        13: "ns.expand_dims(x, axis=0) gives (1, batch), the declared shape",
+    }, stdout
+    assert set(errors) == {3, 7, 9, 11, 13}, stdout
+
+
 def test_calls_of_unread_arrays_are_open(tmp_path: Path) -> None:
     """An array class with no shape in its type (array-api-strict's, CuPy's) is taken, and the result is `Any`."""
     (tmp_path / "portable.py").write_text(PORTABLE)
@@ -693,11 +854,20 @@ def test_module_functions_of_array_api_strict(tmp_path: Path) -> None:
         "    return xp.sqrt(xp.sum(x * x, axis=0))\n"
         "a = xp.zeros((3, 4))\n"
         "reveal_type(xp.sum(a, axis=0))\n"
+        "def center(x: F64['n k']) -> F64['n k']:\n"
+        "    out = xp.zeros(x.shape, dtype=x.dtype)\n"
+        "    if not xp.isdtype(x.dtype, 'real floating') or xp.finfo(x.dtype).eps > 1:\n"
+        "        raise TypeError\n"
+        "    reveal_type(xp.concat([xp.zeros((1, x.shape[1]), dtype=xp.float64), x], axis=0))\n"
+        "    out[...] = x - xp.mean(x, axis=0)\n"
+        "    return out\n"
+        "center(xp.zeros((3, 4), dtype=xp.float64))\n"
     )
     reveals, errors, stdout = _check(tmp_path, source)
     assert reveals[6] == "numty.array_api.Array[tuple[2*n, k], numpy.dtype[numpy.float64]]", stdout
     # Its own arrays hold no shape, and stay its own.
     assert reveals[11] == "array_api_strict._array_object.Array", stdout
+    assert reveals[16] == "numty.array_api.Array[tuple[n+1, k], numpy.dtype[numpy.float64]]", stdout
     assert sorted(errors) == [7, 8], stdout
 
 
@@ -833,6 +1003,71 @@ def test_infer_reads_the_module(tmp_path: Path) -> None:
     assert "->" not in text.split("def cupy_style", 1)[1].splitlines()[0], text
     pytest.importorskip("array_api_strict")
     assert "Success" in _mypy(tmp_path, path), text
+
+
+def test_infer_keeps_an_xp_parameter_apart(tmp_path: Path) -> None:
+    """A NumPy function with a parameter `xp` stays a NumPy function beside `import array_api_strict as xp`."""
+    path = tmp_path / "mixed.py"
+    path.write_text(
+        "import numpy as np\nimport array_api_strict as xp\n\n\n"
+        "def mean(x, xp=None):\n    n, k = x.shape\n    return np.mean(x, axis=0)\n\n\n"
+        "def best(x, xp=np):\n    n, k = x.shape\n    return np.argmax(x, axis=0)\n"
+    )
+    _infer(str(path), "--default-dtype", "F64", "--no-harvest", "--in-place")
+    text = path.read_text()
+    assert "from numty import F64, Intp\n" in text and "array_api import" not in text, text
+    assert 'def mean(x: F64["n k"], xp=None) -> F64[k]:' in text, text
+
+
+def test_infer_reads_include_initial(tmp_path: Path) -> None:
+    """`include_initial=True` makes the axis one longer: no return is written for it."""
+    path = tmp_path / "sums.py"
+    call = "def {0}(xp: Namespace, x):\n    n, k = x.shape\n    return xp.cumulative_sum(x, axis=1{1})\n"
+    path.write_text("from numty.array_api import Namespace\n" + "".join(
+        call.format(name, more) for name, more in [
+            ("one_more", ", include_initial=True"), ("as_asked", ", include_initial=k > 3"),
+            ("same", ", include_initial=False"), ("plain", ""),
+        ]
+    ))
+    _infer(str(path), "--default-dtype", "F64", "--no-harvest", "--in-place")
+    found = dict(re.findall(r"^def (\w+)\(.*?\)(.*):$", path.read_text(), re.MULTILINE))
+    assert found == {"one_more": "", "as_asked": "", "same": ' -> F64["n k"]', "plain": ' -> F64["n k"]'}
+
+
+def test_infer_a_helper_of_numpy_and_portable_code(tmp_path: Path) -> None:
+    """A helper that names no library, called from both, takes the arrays of any."""
+    (tmp_path / "lib.py").write_text(
+        "import numpy as np\n"
+        "def helper(x):\n    n, k = x.shape\n    return x * 2\n"
+        "def center(x):\n    xp = x.__array_namespace__()\n    n, k = x.shape\n"
+        "    return helper(x) - xp.mean(x, axis=0)\n"
+        "def rows(x):\n    n, k = x.shape\n    return np.mean(x, axis=1)\n"
+    )
+    (tmp_path / "main.py").write_text(
+        "import numpy as np\nfrom lib import center, helper, rows\n"
+        "x = np.zeros((3, 4))\nrows(helper(x))\ncenter(x)\n"
+    )
+    _infer(str(tmp_path), "--verify", "--in-place")
+    text = (tmp_path / "lib.py").read_text()
+    assert 'def helper(x: _numty_array_api.F64["n k"]) -> _numty_array_api.F64["n k"]:' in text, text
+    assert 'def rows(x: F64["n k"]) -> F64[n]:' in text, text
+
+
+def test_infer_stubs_of_two_libraries(tmp_path: Path) -> None:
+    """The stub qualifies the second library's heads, and finds a `Namespace` for type checkers only."""
+    path = tmp_path / "both.py"
+    path.write_text(
+        "from __future__ import annotations\nfrom typing import TYPE_CHECKING\nimport numpy as np\n"
+        "if TYPE_CHECKING:\n    from numty.array_api import Namespace\n"
+        "def center(xp: 'Namespace | None', x):\n    n, k = x.shape\n    return x - xp.mean(x, axis=0)\n"
+        "def ours(x):\n    n, k = x.shape\n    return x - np.mean(x, axis=0)\n"
+    )
+    _infer(str(path), "--default-dtype", "F64", "--no-harvest", "--stubs", str(tmp_path / "stubs"))
+    stub = tmp_path / "stubs" / "both.pyi"
+    text = stub.read_text()
+    assert 'x: _numty_array_api.F64["n k"]) -> _numty_array_api.F64["n k"]: ...' in text, text
+    assert 'def ours(x: F64["n k"]) -> F64["n k"]: ...' in text, text
+    assert "Success" in _mypy(tmp_path, stub), text
 
 
 # --- At runtime ---------------------------------------------------------------

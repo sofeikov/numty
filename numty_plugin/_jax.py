@@ -712,13 +712,15 @@ def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[.
     """A hook of `len`, `list`, `iter`: JAX's when an argument is a JAX array.
 
     `abs` has no hook for NumPy, whose stubs answer it. For a JAX array
-    the stubs answer the array's own type, so it is solved here.
+    the stubs answer the array's own type, so it is solved here. The
+    others in ARRAY_API_BUILTINS (`sum`, `sorted`) are read for the
+    Array API only.
     """
     numpy = hook
     if hook is None:
-        if name != "abs":
+        if name not in ARRAY_API_BUILTINS:
             return None
-        hook = _abs_hook
+        hook = _abs_hook if name == "abs" else _default
     as_jax_hook = jax_hook(hook, name=name, bail=lambda ctx: widened(ctx.api, ctx.default_return_type, erase=True))
     assert as_jax_hook is not None
     as_torch_hook = flavored_hook(
