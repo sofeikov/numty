@@ -152,8 +152,10 @@ The shapes prove which size each axis has, not what you meant by it. So there is
 
 - the shapes do not say which axis goes where, as from `(N, N, M)` to `(N, M, N)`;
 - only a `reshape` that mixes two axes gives the shape, as from `(3, 4)` to `(2, 6)`;
-- a size is `Any`, a plain `int` or a `*Batch` pack.
+- a product such as `H*D` would have to be split and the array is not a parameter, or arithmetic on parameters. `x.reshape(b, h * t, d)` has an axis of H rows of T, and its type `(B, H*T, D)` equals `(B, T*H, D)`;
+- a size is `Any`, a plain `int` or a `*Batch` pack;
+- the sizes of one shape have more than eight factors, where the search would take too long. A product that both shapes have counts as one.
 
-A factored axis is split in the order in which the declared shape lists the factors, and neighbours are merged in the order in which they stand. Check this when your data is laid out the other way.
+A product in the annotation of a parameter is split in the order in which it is written: `H*D` is H rows of D. A literal size is split in the order in which the declared shape lists the factors, and neighbours are merged in the order in which they stand. Check this when your data is laid out the other way. On a line with letters outside ASCII the expression is shown as `(...)`, because the columns of mypy's parser are not exact there.
 
 The note carries the code of the error, so `# type: ignore[return-value]` silences both. To change the source of a whole function, use [`numty_codmod --repairs`](../guide/repairs.md).

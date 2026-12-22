@@ -246,8 +246,11 @@ def _same_operand(a: object, b: object) -> bool:
 _SKIPPED_ATTRS = frozenset({"node", "analyzed", "info", "expanded", "__match_args__"})
 
 
-def _walk_nodes(root: object) -> Iterator[object]:
+def _walk_nodes(root: object, line: int | None = None) -> Iterator[object]:
     """Every expression, statement and block under `root`, `root` included.
+
+    With a `line`, statements that do not reach over it are left out, so
+    a long module is not read again for each of its errors.
 
     mypy's compiled `TraverserVisitor` cannot be subclassed from a
     plugin, so the children are read from the attributes mypyc lists
@@ -257,7 +260,18 @@ def _walk_nodes(root: object) -> Iterator[object]:
     checked it.
     """
     from mypy.nodes import Block as _Block
+    from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
     from mypy.nodes import Statement as _Statement
+
+    def is_elsewhere(item: object) -> bool:
+        if line is None or not isinstance(item, _Statement) or item.end_line is None:
+            return False
+        # The lines of these need not include their decorators.
+        if isinstance(item, (_Block, _ClassDef, _Decorator, _OverloadedFuncDef)):
+            return False
+        return not item.line <= line <= item.end_line
 
     stack: list[object] = [root]
     while stack:
@@ -265,7 +279,7 @@ def _walk_nodes(root: object) -> Iterator[object]:
         if isinstance(item, (list, tuple)):
             stack.extend(item)
             continue
-        if not isinstance(item, (Expression, _Statement, _Block)):
+        if not isinstance(item, (Expression, _Statement, _Block)) or is_elsewhere(item):
             continue
         yield item
         for attr in _node_attrs(item):

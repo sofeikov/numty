@@ -8,6 +8,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -176,6 +177,32 @@ def _function(signature: str, *body: str) -> str:
         ('x: F64["2 6"]) -> F64["3 4"]', ["return x.reshape(2, 6)"]),
         # The shape does not say which `N` goes where.
         ('x: F64["N N M"]) -> F64["N M N"]', ["return np.exp(x)"]),
+        # A reshape that fits and mixes what an earlier line merged.
+        ('x: F64["B H T D"]) -> F64["B T H*D"]', ["b, h, t, d = x.shape", "return x.reshape(b, h * t, d)"]),
+        ('x: F64["B C H W"]) -> F64["B H W C"]', ["y = x.reshape(x.shape[0], -1)", "return np.exp(y)"]),
+        ('x: F64["B C H W"]) -> F64["B H W C"]', ["y = x.reshape(x.shape[0], -1)", "return y + y * 2"]),
+        ('x: F64["N M"]) -> F64["M N"]', ["return x.ravel()"]),
+        ('x: F64["3 4"]) -> F64["4 3"]', ["return x.ravel()"]),
+        ('x: F64["N*M"]) -> F64["M N"]', ["return x * 2"]),
+        ('x: F64["N M"], y: F64["K M"]) -> F64["M N+K"]', ["return np.concatenate([x, y]).ravel()"]),
+        # Declared `D` rows of `H`.
+        ('x: F64["B H T D"]) -> F64["B T D*H"]', ["return x * 2"]),
+        # Right for the arrays that pass a guard not read here.
+        ('a: F64["N K"], b: F64["K N"]) -> F64["N K"]', ["assert a.shape == b.shape", "return a + b"]),
+        ('a: F64["N K"], b: F64["K N"]) -> F64["N K"]', ["if a.shape != b.shape:", "    raise E", "return a + b"]),
+        (
+            'a: F64["N K"], b: F64["N K"]) -> F64["N N"]',
+            ["n, k = a.shape", "if not n == k > 0:", "    raise E", "return a @ b"],
+        ),
+        (
+            'a: F64["N K"]) -> F64["N K"]',
+            ["if a.ndim != 2 or a.shape[0] != a.shape[1]:", "    raise E", "return a + a.T"],
+        ),
+        ('a: F64["N K"]) -> F64["N K"]', ["assert is_square(a)", "return a + a.T"]),
+        ('a: F64["N K"]) -> F64["N K"]', ["assert (a == a.T).all()", "return a + a.T"]),
+        ('a: F64["N K"]) -> F64["N K"]', ["assert a.shape[0] in (1, a.shape[1])", "return a / a.sum(axis=1)"]),
+        # Too many factors to search.
+        ('a: F64["N*N*M*M*D*D N*N*M*M*D*D"]) -> F64["N*M*D N*M*D N*M*D N*M*D"]', ["return a * 2"]),
     ],
 )
 def test_left_alone(signature: str, body: list[str]) -> None:
@@ -377,3 +404,65 @@ def test_every_repair_is_read_again() -> None:
 def test_correct_modules_are_left_alone(name: str) -> None:
     src = (ROOT / "tests" / "fixtures" / name).read_text()
     assert _repaired(src) == (src, [])
+
+
+@pytest.mark.parametrize(
+    ("signature", "body", "after"),
+    [
+        # What was merged is cut where it was joined.
+        ('x: F64["N M"]) -> F64["N M"]', ["return x.ravel()"], ".reshape((x.shape[0], x.shape[1]))"),
+        (
+            'x: F64["B H T D"]) -> F64["B T H D"]',
+            ["y = x.reshape(-1, x.shape[2], x.shape[3])", "return y * 2"],
+            ".reshape((x.shape[0], x.shape[1], x.shape[2], x.shape[3])).swapaxes(1, 2)",
+        ),
+        # The sums still run over all of `N*M`.
+        (
+            'x: F64["K N M"]) -> F64["N M K"]',
+            ["return np.cumsum(x.reshape(x.shape[0], -1), axis=1)"],
+            ".reshape((x.shape[0], x.shape[1], x.shape[2])).transpose(1, 2, 0)",
+        ),
+        # A guard on the values or on the rank says nothing of the sizes.
+        (
+            'x: F64["N K"], e: float) -> F64["K N"]',
+            ["assert x.ndim == 2 and np.isfinite(x).all() and (x > 0).all()", "return x"],
+            ".swapaxes(0, 1)",
+        ),
+        (
+            'x: F64["N K"], e: float) -> F64["K N"]',
+            ["if not isinstance(x, np.ndarray) or e <= 0:", "    raise ValueError", "return x"],
+            ".swapaxes(0, 1)",
+        ),
+    ],
+)
+def test_the_values_keep_their_places(signature: str, body: list[str], after: str) -> None:
+    src = _function(signature, *body)
+    out, _ = _repaired(src)
+    returned = body[-1].removeprefix("return ")
+    fixed = returned if returned.isidentifier() or returned.endswith(")") else f"({returned})"
+    assert out == src.replace(body[-1], f"return {fixed}{after}")
+
+
+@pytest.mark.parametrize(
+    ("signature", "before", "after"),
+    [
+        ('x: F64["B N"]) -> F64["N B"]', "x.transpose(0, 1)", "x.transpose(1, 0)"),
+        ('x: F64["B N M"]) -> F64["M N B"]', "x.transpose((0, 2, 1))", "x.transpose((2, 1, 0))"),
+        ('x: F64["B N"]) -> F64["N B"]', "np.transpose(x, (0, 1))", "np.transpose(x, (1, 0))"),
+        ('x: F64["B N"]) -> F64["N B"]', "np.transpose(x, axes=(0, 1))", "np.transpose(x, axes=(1, 0))"),
+    ],
+)
+def test_no_axes_is_the_reversed_order(signature: str, before: str, after: str) -> None:
+    src = _function(signature, f"return {before}")
+    assert _repaired(src)[0] == src.replace(before, after)
+
+
+def test_eight_axes_take_no_longer() -> None:
+    src = _function(
+        'x: F64["A B C D E K M N"], y: F64["N M K E D C B A"]) -> F64["N M K E D C B A"]',
+        "z = x * 2", "return z + y + y * y",
+    )
+    start = time.process_time()
+    out, _ = _repaired(src)
+    assert out == src.replace("return z", "return z.transpose(7, 6, 5, 4, 3, 2, 1, 0)")
+    assert time.process_time() - start < 5  # 30 seconds before

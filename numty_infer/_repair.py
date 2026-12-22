@@ -21,7 +21,10 @@ Which edit is the only one:
 - An edit that changes more of a step than another one needs to is left
   out: with ``keepdims=True`` alone enough, ``keepdims=True`` and another
   axis is no second answer.
-- A ``reshape`` that mixes axes is no edit (`_adapters`).
+- A ``reshape`` that mixes axes is no edit (`_adapters`). Each axis is
+  followed from the parameters through the steps above the edit
+  (`_axes_of_values`): what ``x.reshape(b, h * t, d)`` merged is not cut
+  into ``(T, H)`` later.
 - When no step can be changed and each fits, the pipeline between the
   returned shape and the declared one is taken, at the ``return``.
 
@@ -47,7 +50,10 @@ from shaperules.outcome import UnsupportedArgument
 
 from _numty_source import Edit, Source, splice
 
-from ._adapters import axes_after, choose_adapter, render
+from ._adapters import (
+    Axes, Part, axes_after, axes_after_step, choose_adapter, contradicts, cuts_closed, has_few_factors, render,
+    search_rules, whole_axes, written_axes,
+)
 from ._chains import _BINARY_BROADCAST_NP_FUNCS, _REDUCTION_NAMES, _int_literal
 from ._dialects import TORCH_REDUCTION_NAMES, LibAliases, aliases_of_module, attr_of_dotted
 from ._guards import (
@@ -56,6 +62,9 @@ from ._guards import (
 )
 
 _MOST_REPAIRS = 256
+# What a guard line can read the sizes of an array from.
+_SIZE_WORDS = frozenset({"shape", "size", "numel", "nbytes", "strides"})
+_VALUE_BUILTINS = frozenset({"isinstance", "bool", "int", "float", "abs", "any", "all", "min", "max", "hasattr"})
 _SCALAR_TYPES = frozenset({"int", "float", "bool", "complex"})
 _SCALAR_BUILTINS = frozenset({"int", "float", "abs", "min", "max", "round", "len"})
 _SCALAR_MATH = frozenset({"sqrt", "log", "log2", "exp", "prod"})
@@ -119,12 +128,29 @@ class _Lowered:
         return facts
 
     @property
+    def input_axes(self) -> dict[str, Axes]:
+        """The parts of each axis of the parameters, as their annotations write them."""
+        annotations = {arg.arg: arg.annotation for arg in _parameters(self.fn)}
+        return {name: _annotated(annotations[name], shape) for name, shape in self.guard.param_shapes.items()}
+
+    @property
+    def declared_axes(self) -> Axes:
+        return _annotated(self.fn.returns, self.expect)
+
+    @property
     def library(self) -> str:
         return self.guard.library
 
     @property
     def rules(self) -> Any:
         return sr if self.library == "numpy" else sr.library(self.library)
+
+    @property
+    def search_rules(self) -> Any:
+        """The rules to look for edits with. What they find is checked with `rules`."""
+        steps = self.chain.steps if self.chain is not None else ()
+        faster = search_rules(self.library)
+        return faster if all(step.rule == "ravel" or step.rule in faster.held for step in steps) else self.rules
 
     def node(self, step: int) -> ast.AST:
         return self.trace.nodes[self.kept[step]]
@@ -163,6 +189,8 @@ def _lower(
     owner: ast.ClassDef | None = None,
 ) -> _Lowered | None:
     """A function as a chain ending at its return, None when anything on the way is not known."""
+    if not _is_straight_line(fn):
+        return None
     expect, _ = parse_param_annotation(fn.returns, head_libs)
     if expect is None or not _sizes_only(expect):
         return None
@@ -181,7 +209,9 @@ def _lower(
         return None
     if guard is None or trace.returned is None or not all(map(_sizes_only, guard.param_shapes.values())):
         return None
-    if not _Reader(trace, aliases, guard.library).reads(fn):
+    if not all(has_few_factors(_dims(shape)) for shape in (*guard.param_shapes.values(), expect)):
+        return None  # the search takes too long
+    if not _Reader(trace, aliases, guard).reads(fn):
         return None
     chain, kept, returned = _pruned(guard.param_shapes, trace.steps, trace.returned)
     if len(kept) < len(trace.steps):
@@ -239,6 +269,21 @@ def _statements(fn: ast.FunctionDef) -> list[ast.stmt]:
     if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
         return fn.body[1:]
     return fn.body
+
+
+def _is_guard_line(stmt: ast.stmt) -> bool:
+    """``assert ...`` or ``if ...: raise``."""
+    return isinstance(stmt, ast.Assert) or (
+        isinstance(stmt, ast.If) and not stmt.orelse and _is_pure_raise_block(stmt.body)
+    )
+
+
+def _is_straight_line(fn: ast.FunctionDef) -> bool:
+    """Assignments and guard lines, then one ``return``."""
+    body = _statements(fn)
+    return bool(body) and isinstance(body[-1], ast.Return) and all(
+        isinstance(stmt, (ast.Assign, ast.AnnAssign)) or _is_guard_line(stmt) for stmt in body[:-1]
+    )
 
 
 def _scalars(fn: ast.FunctionDef, aliases: LibAliases) -> set[int]:
@@ -325,6 +370,10 @@ def _is_one_of(node: ast.AST, names: set[str]) -> bool:
     return isinstance(node, ast.Name) and node.id in names
 
 
+def _mentions(node: ast.AST, names: set[str]) -> bool:
+    return any(_is_one_of(child, names) for child in ast.walk(node))
+
+
 def _is_shape(node: ast.AST, parameters: set[str]) -> bool:
     """``x.shape`` of a parameter. The shape of a local is no constant: an edit may change it."""
     return isinstance(node, ast.Attribute) and node.attr == "shape" and _is_one_of(node.value, parameters)
@@ -363,22 +412,26 @@ def _is_literal(node: ast.expr) -> bool:
 class _Reader:
     """Whether the lowering left nothing out of a function, statement by statement."""
 
-    def __init__(self, trace: LoweringTrace, aliases: LibAliases, library: str) -> None:
+    def __init__(self, trace: LoweringTrace, aliases: LibAliases, guard: FunctionGuard) -> None:
         self.trace = trace
         self.aliases = aliases
-        self.library = library
+        self.library = guard.library
+        self.shapes = guard.param_shapes
 
     def reads(self, fn: ast.FunctionDef) -> bool:
         """The body is straight-line code, and the returned value and all it is made of are known."""
         body = _statements(fn)
         parameters = {arg.arg for arg in _parameters(fn)}
         arrays: set[str] = set()
+        sizes = {arg.arg for arg in _parameters(fn) if _type_name(arg) in _size_names(fn)}
         for stmt in body[:-1]:
-            if isinstance(stmt, ast.Assert) or (
-                isinstance(stmt, ast.If) and not stmt.orelse and _is_pure_raise_block(stmt.body)
-            ):
+            if isinstance(stmt, (ast.Assert, ast.If)):
                 # `assert m.ndim == 1` fails after an edit of `m`.
                 if any(_is_one_of(node, arrays) for node in ast.walk(stmt)):
+                    return False
+                # `assert a.shape == b.shape`: the function can be right for
+                # the sizes that pass, and the facts do not say which.
+                if stmt.test in self.trace.unread and self.is_about_sizes(stmt.test, parameters, sizes):
                     return False
                 continue
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
@@ -399,8 +452,38 @@ class _Reader:
             # parameter must keep the value it came with.
             if parameters & bound:
                 return False
+            sizes |= bound - arrays
         last = body[-1]
         return isinstance(last, ast.Return) and last.value is not None and self.known(last.value)
+
+    def is_about_sizes(self, test: ast.expr, parameters: set[str], sizes: set[str]) -> bool:
+        """Whether a test may say something of the sizes of an array.
+
+        ``x.ndim == 2`` and ``np.isfinite(x).all()`` do not. Two arrays in
+        one comparison do: ``(a == b).all()`` needs shapes that fit.
+        """
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return self.is_about_sizes(test.operand, parameters, sizes)
+        if isinstance(test, ast.BoolOp):
+            return any(self.is_about_sizes(value, parameters, sizes) for value in test.values)
+        nodes = list(ast.walk(test))
+        if any(isinstance(node, ast.Attribute) and node.attr in _SIZE_WORDS for node in nodes):
+            return True
+        if any(_is_one_of(node, sizes) for node in nodes):
+            return True
+        shaped = {name for name in parameters if name in self.shapes}
+        if sum(_is_one_of(node, shaped) for node in nodes) > 1:
+            return True
+        return any(
+            isinstance(node, ast.Call) and _mentions(node, shaped) and not self.is_value_call(node, shaped)
+            for node in nodes
+        )
+
+    def is_value_call(self, call: ast.Call, arrays: set[str]) -> bool:
+        """A function of the library, a method of an array, or a builtin that reads no size."""
+        if isinstance(call.func, ast.Attribute):
+            return self.is_static(call.func) or _mentions(call.func.value, arrays)
+        return _is_one_of(call.func, set(_VALUE_BUILTINS))
 
     def ref(self, node: ast.AST) -> Ref | None:
         return self.trace.refs.get(id(node), (node, None))[1]
@@ -514,20 +597,23 @@ def _repair(text: str, name: str, lowered: _Lowered) -> FunctionRepair | None:
 def _candidates(lowered: _Lowered) -> list[GraphRepair] | None:
     """The smallest edits of the steps, None when the function returns its declared shape as it is."""
     if lowered.chain is None:
-        same = _result(lowered)
-        return None if same is not None and _same_shape(same, lowered.expect) else []
+        same = lowered.guard.param_shapes[str(lowered.returned.to)]
+        return None if _same_shape(same, lowered.expect) else []
+    if _fits(lowered, lowered.chain, lowered.expect) is not None:
+        return None
+    rules = lowered.search_rules
     for count in (1, 2):
         # shaperules numbers the second edit after the first was made, so
         # two edits are only taken where neither puts a step in between.
-        found = lowered.rules.repair_graph(
+        found = rules.repair_graph(
             lowered.chain, expect=lowered.expect, facts=lowered.facts, max_edits=count, allow_insert=count == 1,
             max_candidates=_MOST_REPAIRS,
         )
-        if any(not repair.edits for repair in found):
-            return None
         if len(found) >= _MOST_REPAIRS:
             return []
-        changes = [(_changes(lowered.rules, repair), repair) for repair in found]
+        if rules is not lowered.rules:
+            found = [repair for repair in found if _fits(lowered, repair.chain, lowered.expect) is not None]
+        changes = [(_changes(lowered, repair), repair) for repair in found if repair.edits]
         sound = [(change, repair) for change, repair in changes if change is not None]
         smallest: dict[frozenset[Change], GraphRepair] = {}
         for change, repair in sound:
@@ -573,10 +659,7 @@ def _another_axis_fits(lowered: _Lowered, repair: GraphRepair) -> bool:
         for axis in set(range(rank)) - used:
             steps = list(repair.chain.steps)
             steps[edit.step] = Step(edit.after.rule, *edit.after.args, **{**dict(edit.after.kwargs), "axis": axis})
-            tried = lowered.rules.repair_graph(
-                Chain(inputs=repair.chain.inputs, steps=steps), expect=lowered.expect, facts=lowered.facts
-            )
-            if any(not other.edits for other in tried):
+            if _fits(lowered, Chain(inputs=repair.chain.inputs, steps=steps), lowered.expect) is not None:
                 return True
     return False
 
@@ -587,42 +670,135 @@ def _same_shape(a: Shape, b: Shape) -> bool:
     )
 
 
-def _result(lowered: _Lowered) -> Shape | None:
-    """The returned shape as the function stands, None when a step in it is not proven to fit."""
-    if lowered.chain is None:
-        return lowered.guard.param_shapes[str(lowered.returned.to)]
-    for repair in lowered.rules.repair_graph(lowered.chain, facts=lowered.facts):
-        if not repair.edits:
-            return repair.result
-    return None
+def _fits(lowered: _Lowered, chain: Chain, expect: Shape | None = None) -> GraphRepair | None:
+    """A chain as it stands with the shape of each step, None when a step or `expect` is not proven to fit."""
+    found = lowered.rules.repair_graph(chain, expect=expect, facts=lowered.facts, allow_insert=False)
+    return next((repair for repair in found if not repair.edits), None)
 
 
-def _changes(rules: Any, repair: GraphRepair) -> frozenset[Change] | None:
+# ---------------------------------------------------------------------------
+# Where each axis comes from
+# ---------------------------------------------------------------------------
+
+_MOVES_AXES = frozenset({"reshape", "ravel", "transpose", "swapaxes", "moveaxis", "squeeze", "expand_dims"})
+_KEEPS_AXES = frozenset({"like", "clip", "cumulative", "partition", "argpartition"})
+
+
+def _annotated(annotation: ast.expr | None, shape: Shape) -> Axes:
+    text = "" if annotation is None else ast.unparse(annotation)
+    return written_axes(text, _dims(shape), _size_name)
+
+
+def _axes_of_values(repair: GraphRepair, inputs: Mapping[str, Axes]) -> dict[str | int, Axes | None]:
+    """The parts of each axis of every value of a chain, None for a value whose axes a ``reshape`` mixed.
+
+    An axis from a step not followed here is closed.
+    """
+    found: dict[str | int, Axes | None] = {**inputs}
+    for i, step in enumerate(repair.chain.steps):
+        operands = [(_shape_of(repair, ref), found[ref.to]) for ref in _refs(step.args)]
+        known = [(shape, axes) for shape, axes in operands if axes is not None]
+        found[i] = _axes_of_step(step, known, _shape_of(repair, Ref(i))) if len(known) == len(operands) else None
+    return found
+
+
+def _axes_of_step(step: Step, operands: Sequence[tuple[tuple[Dim, ...], Axes]], shape: tuple[Dim, ...]) -> Axes | None:
+    kwargs = dict(step.kwargs)
+    first = operands[0][1] if operands else ()
+    axes: Axes = ()
+    if step.rule in _MOVES_AXES and len(operands) == 1 and not kwargs:
+        args = tuple(arg for arg in step.args[1:] if arg is not None)
+        if step.rule in ("reshape", "ravel"):
+            return axes_after_step(first, AdapterStep(AdapterOp.RESHAPE, (shape,)))
+        if step.rule == "moveaxis" and not all(isinstance(arg, int) for arg in args):
+            pass  # several axes at once: not followed
+        elif args or step.rule == "transpose":
+            axes = axes_after_step(first, AdapterStep(step.rule, args)) or ()
+        else:  # `squeeze()`
+            axes = tuple(parts for parts in first if parts)
+    elif step.rule in _KEEPS_AXES and len(operands) == 1:
+        axes = first
+    elif step.rule in ("reduce_shape", "arg_reduce") and len(operands) == 1:
+        given = kwargs.get("axis")
+        over = range(len(first)) if given is None else given if isinstance(given, tuple) else (given,)
+        gone = {axis % len(first) for axis in over if first}
+        axes = tuple(() if i in gone else parts for i, parts in enumerate(first))
+        if not kwargs.get("keepdims"):
+            axes = tuple(parts for i, parts in enumerate(axes) if i not in gone)
+    elif step.rule == "matmul" and all(len(own) > 1 for own, _ in operands):
+        (a, a_axes), (b, b_axes) = operands
+        batch = [(own[:-2], held[:-2]) for own, held in operands]
+        axes = (*_shared_axes(shape[:-2], batch), a_axes[-2], b_axes[-1])
+        shape = (*shape[:-2], a[-2], b[-1])
+    elif step.rule in ("broadcast", "where"):
+        axes = _shared_axes(shape, operands)
+    return axes if len(axes) == len(shape) else whole_axes(shape, closed=True)
+
+
+def _shared_axes(shape: tuple[Dim, ...], operands: Sequence[tuple[tuple[Dim, ...], Axes]]) -> Axes:
+    """The axes of operands joined element by element: an operand that knows the parts of an axis says them."""
+    out: list[tuple[Part, ...]] = []
+    for back in range(len(shape), 0, -1):
+        size = shape[-back]
+        held = {axes[-back] for own, axes in operands if back <= len(own) and equal(own[-back], size)}
+        known = {parts for parts in held if len(parts) > 1 or not all(equal(part.size, size) for part in parts)}
+        if len(known) == 1:
+            out.extend(known)
+        elif not known and len(held) == 1:
+            out.extend(held)
+        else:
+            out.extend(whole_axes((size,), closed=True))
+    return tuple(out)
+
+
+def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None:
     """What a repair changes, None when it mixes the axes of an array.
 
     An axis counts from the front, so ``-1`` and ``1`` of a matrix are
     one change, or none. `_EITHER_WAY` is among the changes when the
-    shape alone does not say where each axis of an operand goes.
+    shape alone does not say where each axis of an operand goes. An edit
+    that moves axes is refused where any ``reshape`` of the function
+    mixes them, since which axis is which is then not known, and where
+    ``H*D`` is returned as ``D`` rows of ``H``.
     """
     out: set[Change] = set()
+    held = _axes_of_values(repair, lowered.input_axes)
+    returned = held[len(repair.chain.steps) - 1]
+    if any(isinstance(edit, EdgeEdit) or edit.after.rule in _MOVES_AXES for edit in repair.edits) and (
+        returned is None or None in held.values() or contradicts(returned, lowered.declared_axes)
+    ):
+        return None
     for edit in repair.edits:
         if isinstance(edit, EdgeEdit):
-            source = _shape_of(repair, edit.source_ref)
-            origins = axes_after(source, edit.adapter.steps)
-            if origins is None:
+            axes = held[edit.source_ref.to] or ()
+            moved = axes_after(axes, edit.adapter.steps)
+            if moved is None or cuts_closed(moved) or _accumulates_over_another(repair, edit, held):
                 return None
-            out.add(("adapter", edit.consumer, edit.arg_index, origins, edit.adapter.result))
-            if choose_adapter(rules, source, edit.adapter.result) is None:
+            out.add(("adapter", edit.consumer, edit.arg_index, moved, edit.adapter.result))
+            if choose_adapter(lowered.library, _shape_of(repair, edit.source_ref), edit.adapter.result, axes) is None:
                 out.add(_EITHER_WAY)
             continue
-        if edit.after.rule == "reshape" and not _is_split(repair, edit):
-            return None
+        if edit.after.rule == "reshape":
+            step = AdapterStep(AdapterOp.RESHAPE, (_shape_of(repair, Ref(edit.step)),))
+            moved = axes_after(held[edit.after.args[0].to] or (), (step,))
+            if moved is None or cuts_closed(moved):
+                return None
         rank = _axis_rank(repair, edit)
         out.update(
             ("step", edit.step, edit.after.rule, key, _from_front(new, rank))
             for key, _, new in _written_changes(repair, edit)
         )
     return frozenset(out)
+
+
+def _accumulates_over_another(repair: GraphRepair, edit: EdgeEdit, held: Mapping[str | int, Axes | None]) -> bool:
+    """Whether an adapter puts another axis where ``cumsum(axis=1)`` runs. The shape does not show it."""
+    consumer = repair.chain.steps[edit.consumer + len(edit.adapter.steps)]
+    axis = dict(consumer.kwargs).get("axis")
+    if consumer.rule != "cumulative" or not isinstance(axis, int):
+        return False
+    before, after = held[edit.source_ref.to], held[next(_refs(consumer.args)).to]
+    return before is None or after is None or before[axis] != after[axis]
 
 
 def _shape_of(repair: GraphRepair, ref: Ref) -> tuple[Dim, ...]:
@@ -647,6 +823,8 @@ def _written_changes(repair: GraphRepair, edit: StepEdit) -> Iterator[tuple[int 
     """
     rank = _axis_rank(repair, edit)
     for key, old, new in _changed_args(edit):
+        if edit.after.rule == "transpose" and rank is not None:  # no axes is the reversed order
+            old, new = (tuple(reversed(range(rank))) if axes is None else axes for axes in (old, new))
         if _from_front(old, rank) != _from_front(new, rank):
             from_end = isinstance(old, int) and old < 0
             yield key, old, new if from_end else _from_front(new, rank)
@@ -671,22 +849,28 @@ def _from_front(value: Any, rank: int | None) -> Any:
     return value
 
 
-def _is_split(repair: GraphRepair, edit: StepEdit) -> bool:
-    """Whether an edited ``reshape`` only splits axes and merges neighbours."""
-    step = AdapterStep(AdapterOp.RESHAPE, (repair.shapes[edit.step],))
-    return axes_after(_shape_of(repair, edit.after.args[0]), (step,)) is not None
-
-
 def _output_repair(text: str, name: str, lowered: _Lowered, source: Source) -> FunctionRepair | None:
     """The pipeline from the returned shape to the declared one, for a function whose every step fits."""
-    result = _result(lowered)
-    if result is None or not _sizes_only(result):
-        return None
-    adapter = choose_adapter(lowered.rules, result, lowered.expect)
+    if lowered.chain is None:
+        parameter = str(lowered.returned.to)
+        result, axes = lowered.guard.param_shapes[parameter], lowered.input_axes[parameter]
+    else:
+        fitted = _fits(lowered, lowered.chain)
+        if fitted is None or not _sizes_only(fitted.result):
+            return None
+        held = _axes_of_values(fitted, lowered.input_axes)
+        last = held[len(fitted.chain.steps) - 1]
+        if last is None or None in held.values():
+            return None
+        result, axes = fitted.result, last
+    steps = choose_adapter(lowered.library, _dims(result), lowered.expect, axes)
+    moved = None if steps is None else axes_after(axes, steps)
     returned = lowered.fn.body[-1]
-    if adapter is None or not isinstance(returned, ast.Return) or returned.value is None:
+    if steps is None or moved is None or not isinstance(returned, ast.Return) or returned.value is None:
         return None
-    code, runs = _adapted(lowered, returned.value, _dims(result), adapter.steps, source)
+    if contradicts(moved, tuple(parts for parts in lowered.declared_axes if parts)):
+        return None
+    code, runs = _adapted(lowered, returned.value, _dims(result), steps, source)
     words = (f"line {returned.lineno}: {code} in place of {_short(source.segment(returned.value))}",)
     edits = [(*source.span(returned.value), code)]
     if not runs or not _fits_after(text, name, lowered.fn.lineno, edits):
@@ -842,10 +1026,12 @@ def _adapted(
     """An operand after a pipeline, and whether the code runs as written."""
     text = _atom(operand, source.segment(operand) if source.text else ast.unparse(operand))
     sizes = _size_code(lowered)
-    done = render(
-        text, shape, steps, lowered.library, sizes.get, lambda size: sr.fmt_shape((size,)).strip("(),")
-    )
+    done = render(text, shape, steps, lowered.library, sizes.get, _size_name)
     return done.code, done.runs
+
+
+def _size_name(size: Dim) -> str:
+    return sr.fmt_shape((size,)).strip("(),")
 
 
 def _dims(shape: Shape) -> tuple[Dim, ...]:
@@ -897,7 +1083,8 @@ def _step_edits(
         if key == "keepdims":
             place, keywords = None, ("keepdims", "keepdim")
         elif edit.after.rule == "transpose" and key == 1:
-            if len(own) != 1:  # `x.transpose(0, 2, 1)`: every axis is an argument
+            by_name = any(keyword.arg == "axes" for keyword in call.keywords)
+            if len(own) != 1 and not by_name:  # `x.transpose(0, 2, 1)`: every axis is an argument
                 if not own or not isinstance(new, tuple) or not is_method:
                     return None
                 edits.append((source.span(own[0])[0], source.span(own[-1])[1], ", ".join(map(str, new))))

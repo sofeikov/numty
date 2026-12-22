@@ -135,7 +135,8 @@ class LoweringTrace:
 
     `_repair` changes the source where a step came from, so it needs the
     way back from a step to its expression, and to know what the lowering
-    left out. The lists are filled up to the function's ``return``.
+    left out. The lists are filled up to the function's ``return``. A
+    lowering with a trace makes no guard: only the steps are asked for.
 
     Attributes:
         scalars: Given: the ids of the expressions that are known to be
@@ -147,6 +148,7 @@ class LoweringTrace:
         steps: The steps.
         returned: The operand of the returned expression.
         facts: What the ``assert`` and ``raise`` lines above it say.
+        unread: The tests of those lines that say more than `facts` holds.
     """
 
     scalars: set[int] = field(default_factory=set)
@@ -155,6 +157,12 @@ class LoweringTrace:
     steps: list[Step] = field(default_factory=list)
     returned: Ref | None = None
     facts: sr.Facts = field(default_factory=sr.Facts)
+    unread: list[ast.expr] = field(default_factory=list)
+
+    def read(self, test: ast.expr, cond: Condition | None, facts: sr.Facts) -> None:
+        """Note a guard line: its test, what it says of the sizes, and the facts after it."""
+        if cond is None or cond.under(facts) is not True:
+            self.unread.append(test)
 
     def record(self, expr: ast.AST, ref: Ref | None, steps: list[Step]) -> None:
         self.nodes.extend([expr] * (len(steps) - len(self.nodes)))
@@ -1576,6 +1584,8 @@ def _eval_block(
                 cur_facts = _facts_from_condition(cond, cur_facts)
                 assumed.append(cond)
                 unconditional_assumed.append(cond)
+            if trace is not None:
+                trace.read(stmt.test, cond, cur_facts)
 
         elif isinstance(stmt, ast.Return):
             ref = None if stmt.value is None else lower_expr(stmt.value)
@@ -1597,6 +1607,8 @@ def _eval_block(
                     cur_facts = _facts_from_condition(cond_else, cur_facts)
                     assumed.append(cond_else)
                     unconditional_assumed.append(cond_else)
+                if trace is not None:
+                    trace.read(stmt.test, cond_else, cur_facts)
                 continue
 
             # Flush prefix steps before branching.
@@ -1733,6 +1745,8 @@ def _eval_block(
         elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match)):
             incomplete_reasons.append(f"line {stmt.lineno}: {type(stmt).__name__.lower()} statement")
 
+    if trace is not None:
+        return TRUE, False, incomplete_reasons
     tail_guard, tail_ok, tail_reasons = _eval_chain_steps(
         inputs, steps, cur_facts, assumed, dialect, no_copy=no_copy
     )

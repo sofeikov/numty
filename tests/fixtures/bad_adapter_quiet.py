@@ -103,5 +103,32 @@ def silenced_call(x: F32[3, N]) -> None:
 def second(x: F32[N, 3]) -> None: ...
 
 
+def merged(x: F32[N, M]) -> F32[M, N]:
+    return x.reshape(-1)
+
+
+def merged_literals(x: F32[3, 4]) -> F32[4, 3]:
+    return x.ravel()
+
+
+def merged_local(x: F32[N, H, T, D]) -> F32["N T H*D"]:
+    n, h, t, d = x.shape
+    y = x.reshape(n, h * t, d)
+    return y
+
+
+def merged_parameter(x: F32["N*M"], y: F32[M, N]) -> F32[N, M]:
+    x = y.reshape(-1)
+    return x
+
+
+def written_the_other_way(x: F32["N*M"]) -> F32[M, N]:
+    return x
+
+
+def may_be_none(x: F32[N, M] | None) -> F32[M, N] | None:
+    return x
+
+
 def right(x: F32[N, M]) -> F32[M, N]:
     return x.T

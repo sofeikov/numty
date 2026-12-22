@@ -11,26 +11,31 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 import shaperules as sr
 
-from numty_infer._adapters import choose_adapter, render
+from numty_infer._adapters import choose_adapter, copies, render, written_axes
 from tests.test_static import FIXTURES, ROOT, _errors_by_line, _run_fixture, run_mypy
 
 SPANS = ("--show-column-numbers", "--show-error-end")
 NOTE = re.compile(r":(\d+):(\d+):(\d+):(\d+): note: (.*) gives \(.*\), (?:the declared shape|the shape argument)")
 
 
+def _name(size: Any) -> str:
+    return sr.fmt_shape((size,)).strip("(),")
+
+
 def _code(source: str, target: str, library: str = "numpy") -> str | None:
-    rules = sr if library == "numpy" else sr.library(library)
-    adapter = choose_adapter(rules, sr.as_shape(tuple(source.split())), sr.as_shape(tuple(target.split())))
+    adapter = choose_adapter(library, sr.as_shape(tuple(source.split())), sr.as_shape(tuple(target.split())))
     if adapter is None:
         return None
     before = [sr.dim(size) for size in source.split()]
-    return render("x", before, adapter.steps, library, lambda size: None, lambda size: sr.fmt_shape((size,))[1:-2]).code
+    return render("x", before, adapter, library, lambda size: None, _name).code
 
 
 @pytest.mark.parametrize(
@@ -46,6 +51,8 @@ def _code(source: str, target: str, library: str = "numpy") -> str | None:
         ("N M", "N*M", "x.reshape((-1,))"),
         ("12", "3 4", "x.reshape((3, 4))"),
         ("768 1024", "1024 768", "x.swapaxes(0, 1)"),
+        ("B 12 T 64", "B T 768", "x.swapaxes(1, 2).reshape((B, T, 768))"),
+        ("B T 768", "B 12 T 64", "x.reshape((B, T, 12, 64)).swapaxes(1, 2)"),
         # The counts agree, and only a reshape that mixes the axes fits.
         ("2 6", "3 4", None),
         ("3 4", "2 6", None),
@@ -63,6 +70,75 @@ def _code(source: str, target: str, library: str = "numpy") -> str | None:
 )
 def test_the_pipeline_that_is_no_guess(source: str, target: str, code: str | None) -> None:
     assert _code(source, target) == code
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "code"),
+    [
+        ("C*H*W C*H*W N", "N C*H*W C*H*W", None),
+        ("B N C*H*W C*H*W", "N B C*H*W C*H*W", None),
+        ("B N C*H*W", "N B C*H*W", "x.swapaxes(0, 1)"),
+        ("C*H*P*Q C*H*P*Q", "1 C*H*P*Q C*H*P*Q", "x[None]"),
+        ("A*B*C*D E*G*H*K N*M*P*Q", "E*G*H*K A*B*C*D N*M*P*Q", "x.swapaxes(0, 1)"),
+        (
+            "B C H*P W*Q", "B H*W C*P*Q",
+            "x.reshape((B, C, H, P, W, Q)).transpose(0, 2, 4, 1, 3, 5).reshape((B, H*W, C*P*Q))",
+        ),
+        # Too many factors to search.
+        ("N*N*M*M*D*D N*N*M*M*D*D", "N*M*D N*M*D N*M*D N*M*D", None),
+        ("36 A*A 12 24 A", "108 A*A*A 96", None),
+        (f"{10**15 + 37} 2", f"{2 * (10**15 + 37)}", None),
+    ],
+)
+def test_products_do_not_make_the_search_long(source: str, target: str, code: str | None) -> None:
+    start = time.process_time()
+    assert _code(source, target) == code
+    assert time.process_time() - start < 3  # tens of seconds before
+
+
+@pytest.mark.parametrize(
+    ("source", "parts", "target", "code"),
+    [
+        # `x.reshape(b, h * t, d)`: H rows of T.
+        ("B H*T D", "B H*T D", "B H T D", "x.reshape((B, H, T, D))"),
+        ("B H*T D", "B H*T D", "B T H D", None),
+        ("B H*T D", "B H*T D", "B T H*D", None),
+        ("B C*H*W", "B C*H*W", "B H W C", None),
+        ("B T H*D", "B T D*H", "B H T D", "x.reshape((B, T, D, H)).transpose(0, 3, 1, 2)"),
+        # The order is not known, or written in two ways.
+        ("B T H*D", "", "B H T D", None),
+        ("B T H*D", "H*D D*H", "B H T D", None),
+        ("B T H*D", "", "T B H*D", "x.swapaxes(0, 1)"),
+        ("N N*M", "", "N*M N", None),
+    ],
+)
+def test_an_axis_is_cut_where_it_was_joined(source: str, parts: str, target: str, code: str | None) -> None:
+    shape = [sr.dim(size) for size in source.split()]
+    axes = written_axes(parts, shape, _name)
+    steps = choose_adapter("numpy", shape, [sr.dim(size) for size in target.split()], axes)
+    assert (steps and render("x", shape, steps, "numpy", lambda size: None, _name).code) == code
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("A B C D", "A C B*D"), ("A B C D", "A C D*B"), ("A B C D", "C D A*B"), ("A B*C D", "D*A B C"),
+        ("A B*C D", "A B C*D"), ("A B C*D", "A*C B D"), ("A B C*D", "C B*D A"), ("A*B C D", "A C B*D"),
+        ("A B", "A*B"), ("A B C", "B*C A"), ("A B C", "C*A B"), ("A B*C", "A*B C"), ("A B", "B 1 A"),
+    ],
+)
+def test_the_remark_about_copies_is_what_numpy_does(source: str, target: str) -> None:
+    lengths = {"A": 2, "B": 3, "C": 5, "D": 7}
+    shape, wanted = ([sr.dim(size) for size in text.split()] for text in (source, target))
+    steps = choose_adapter("numpy", shape, wanted)
+    assert steps is not None
+
+    def length(size: Any) -> str:
+        return str(np.prod([lengths[name] for name in _name(size).split("*")]))
+
+    x = np.zeros([int(length(size)) for size in shape])
+    y = eval(render("x", shape, steps, "numpy", length, _name).code)
+    assert copies(shape, steps) is not np.shares_memory(x, y)
 
 
 def test_torch_spelling() -> None:
@@ -144,7 +220,45 @@ def test_the_code_of_the_notes_fixes_the_module(tmp_path: Path) -> None:
 def test_no_note_without_a_proof() -> None:
     result = run_mypy(FIXTURES / "bad_adapter_quiet.py")
     assert _notes(result.stdout) == {}, result.stdout
-    assert len(_errors_by_line(result)) == 15, result.stdout
+    assert len(_errors_by_line(result)) == 21, result.stdout
+
+
+def test_a_line_that_is_not_ascii(tmp_path: Path) -> None:
+    # The columns of mypy's native parser are wrong there.
+    path = tmp_path / "letters.py"
+    path.write_text('''\
+from numty import F64
+
+
+def f(größe: F64["N M"]) -> F64["M N"]:
+    return größe * 2
+
+
+def g(αβ: F64["N M"]) -> F64["M N"]:
+    return αβ
+
+
+def h(x: F64["N M"]) -> F64["M N"]:
+    return x * 2
+''', encoding="utf-8")
+    for flags, first in (((), "(...)"), (("--no-native-parser",), "(größe * 2)")):
+        assert _notes(run_mypy(path, flags=flags).stdout) == {
+            5: [f"{first}.swapaxes(0, 1) gives (M, N), the declared shape"],
+            9: ["αβ.swapaxes(0, 1) gives (M, N), the declared shape"],
+            13: ["(x * 2).swapaxes(0, 1) gives (M, N), the declared shape"],
+        }
+
+
+def test_the_walk_to_an_error_reads_its_lines_only() -> None:
+    from mypy.nodes import AssignmentStmt, Block, IntExpr, NameExpr
+
+    from numty_plugin._bindings import _walk_nodes
+
+    block = Block([AssignmentStmt([NameExpr("x")], IntExpr(i)) for i in range(100)])
+    for line, stmt in enumerate(block.body, 1):
+        stmt.set_line(line, 0, line, 9)
+    assert len(list(_walk_nodes(block))) == 301
+    assert len(list(_walk_nodes(block, 7))) == 4
 
 
 def _env() -> dict[str, str]:

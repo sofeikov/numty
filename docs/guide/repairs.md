@@ -67,13 +67,16 @@ The tool reads the changed function again. It keeps an edit only when the functi
 
 - **The function fits already.**
 - **More than one edit would do.** The tool prints them all. One exception: `keepdims=True` is taken before another axis, because another axis sums other numbers.
+- **The edit would mix the values of two axes.** The tool follows each axis from the parameters to the edit. `x.ravel()` of an `(N, M)` is N rows of M, so it is not reshaped to `(M, N)`. An annotation counts as well: `H*D` is H rows of D. An axis that `concatenate`, indexing or another step not followed made is moved whole and never split.
 - **The edit has no exact place in the source**, or needs a size that no parameter gives. The tool prints the edit.
 - **Something in the function is not known**: a parameter without an annotation, a call to another function of yours, an axis held in a variable, a `mlx.core` function (methods and operators of MLX arrays are read).
 - **The function is not straight-line code.** Assignments to names, `assert`, `if ...: raise` and one `return` at the end are read. Loops, other branches and `y /= z` are not.
+- **A guard line about sizes is not understood**, as `assert a.shape == b.shape` or `if not n == k > 0: raise`. The function can be right for the arrays that pass. A test on values or `ndim` does not matter.
 - **Another line reads the shape of a local**, as `assert mean.ndim == 1` or `len(mean)`. An edit could break that line.
 - **A shape has `*Batch`, `...` or a plain `int`.** Only named and literal sizes are used.
+- **A shape has more than eight axes or factors**: `(N*N*M*M*D, N*N*M*M*D)` has ten. The search would take too long.
 
-The tool says nothing about a function in the last four groups, nor when it finds no edit.
+The tool says nothing about a function in the last six groups, nor when an edit would mix values or none is found.
 
 ## What is proven
 

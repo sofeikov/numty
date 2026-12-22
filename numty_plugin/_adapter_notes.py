@@ -7,7 +7,10 @@ shapes hold the same values and one pipeline of views takes the first to
 the second, this module adds it as code: `x.reshape((B, T, H,
 D)).swapaxes(1, 2) gives (B, H, T, D), the declared shape`. shaperules
 proves the pipeline for every value of the names, and
-`numty_infer._adapters` picks the one that is not a guess.
+`numty_infer._adapters` picks the one that is not a guess. An axis of a
+product is cut only for a parameter as it came (`_annotations`): its
+annotation `H*D` says `H` rows of `D`. In any other array it can be `D`
+rows of `H`, and the type does not say so.
 
 No plugin hook runs when mypy compares a returned type with the declared
 one. The hold on the error is an `ErrorWatcher`, the class mypy itself
@@ -24,7 +27,7 @@ _LAYERS).
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -33,25 +36,24 @@ from mypy.checker_state import checker_state
 from mypy.errorcodes import ARG_TYPE, ASSIGNMENT, RETURN_VALUE
 from mypy.errors import ErrorInfo, Errors, ErrorWatcher
 from mypy.nodes import (
-    AssignmentStmt, CallExpr, Expression, FuncItem, IndexExpr, LambdaExpr, MemberExpr, NameExpr, ReturnStmt,
-    TypeInfo, Var,
+    AssignmentStmt, CallExpr, Expression, FloatExpr, FuncItem, IndexExpr, IntExpr, LambdaExpr, MemberExpr, NameExpr,
+    OpExpr, ReturnStmt, TypeInfo, UnaryExpr, Var,
 )
 from mypy.types import AnyType, CallableType, Instance, Type, TypeOfAny, TypeVarType, get_proper_type
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
-from numty_infer._adapters import choose_adapter, copies, render
+from numty_infer._adapters import choose_adapter, copies, render, whole_axes, written_axes
 
-from ._bindings import _walk_nodes
+from ._bindings import _count_var_assignments, _walk_nodes
 from ._callbind import _formal_name, _strip_optional
 from ._errors import _swallowed
 from ._exprs import _expr_str, _iter_tvarlikes, _resolve_dim
 from ._forms import _names, _substitute
 from ._library import (
     JAX_ARRAY_FULLNAME, MLX_ARRAY_FULLNAME, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode,
-    jax_mode, mlx_mode, numpy_mode, torch_mode,
 )
-from ._rules import Dim, _compared, _sr
+from ._rules import Dim, _compared
 from ._types import _dim_value, _named_size, _ndarray_parts, _rule_size
 
 if TYPE_CHECKING:
@@ -59,12 +61,9 @@ if TYPE_CHECKING:
 
 _CODES = (RETURN_VALUE, ASSIGNMENT, ARG_TYPE)
 _LONGEST_OPERAND = 40
-_LIBRARIES: dict[str, tuple[str, Callable[[], Any]]] = {
-    JAX_ARRAY_FULLNAME: ("jax", jax_mode),
-    TORCH_TENSOR_FULLNAME: ("torch", torch_mode),
-    TORCH_PARAMETER_FULLNAME: ("torch", torch_mode),
-    MLX_ARRAY_FULLNAME: ("mlx", mlx_mode),
-}
+_LIBRARIES = {JAX_ARRAY_FULLNAME: "jax", TORCH_TENSOR_FULLNAME: "torch", MLX_ARRAY_FULLNAME: "mlx"}
+# The operators that keep each value of an array at its place.
+_ARITHMETIC = frozenset({"+", "-", "*", "/", "//", "%", "**"})
 
 Dims = list[int | Type]
 
@@ -181,30 +180,53 @@ def _adapter_note(errors: Errors, file: str, info: ErrorInfo) -> str | None:
         found = _mismatch(checker, info)
         if found is None:
             return None
-        actual, declared = _parts(found.actual), _parts(found.declared)
+        # `x` of type `F32[N, M] | None` has no method to call: `_parts` of a union is None.
+        actual, declared = _parts(found.actual), _parts(_strip_optional(found.declared))
         if actual is None or declared is None or actual[0] != declared[0]:
             return None
-        library, mode = _LIBRARIES.get(actual[0], ("numpy", numpy_mode))
+        library = _LIBRARIES.get(actual[0], "numpy")
         source = _sizes(actual[1])
         target = found.dims if found.dims is not None else _sizes(declared[1])
         if source is None or target is None:
             return None
         sizes = _size_texts(checker, found.expr, source)
-    with mode():
-        adapter = choose_adapter(_sr, source, target)
-        if adapter is None:
-            return None
-        remark = "; it copies the data" if library == "numpy" and copies(_sr, source, adapter) else ""
+    text = _annotations(checker.scope.current_function(), found.expr)
+    axes = whole_axes(source, closed=True) if text is None else written_axes(text, source, _size_name)
+    steps = choose_adapter(library, source, target, axes)
+    if steps is None:
+        return None
+    remark = "; it copies the data" if library == "numpy" and copies(source, steps) else ""
     if remark and _sf_names(source):
         remark += " unless an axis has size 0 or 1"
-    code = render(_operand(checker, found.expr), source, adapter.steps, library, sizes.get, _size_name).code
+    code = render(_operand(checker, found.expr), source, steps, library, sizes.get, _size_name).code
     shape = ", ".join(_size_name(size) for size in target) + ("," if len(target) == 1 else "")
     return f"{code} gives ({shape}), {found.what}{remark}"
 
 
+def _annotations(function: FuncItem | None, expr: Expression) -> str | None:
+    """The annotations behind an expression, None for one that is not a parameter or arithmetic on parameters.
+
+    Only those show how the axes lie. `x.ravel()` of an `(N, M)` has the
+    size `N*M` as well, in whatever order `M*N` is written elsewhere.
+    """
+    if isinstance(expr, (IntExpr, FloatExpr)):
+        return ""
+    if isinstance(expr, NameExpr) and function is not None:
+        given = next((arg for arg in function.arguments if arg.variable is expr.node), None)
+        if given is None or _count_var_assignments(function, expr.name, deep=True)[0]:
+            return None
+        return str(given.type_annotation)
+    if isinstance(expr, UnaryExpr):
+        return _annotations(function, expr.expr)
+    if not isinstance(expr, OpExpr) or expr.op not in _ARITHMETIC:
+        return None
+    left, right = _annotations(function, expr.left), _annotations(function, expr.right)
+    return None if left is None or right is None else f"{left} {right}"
+
+
 def _parts(tp: Type) -> tuple[str, Dims] | None:
-    """The array class and the sizes of a type, `None` left out of a union."""
-    proper = get_proper_type(_strip_optional(tp))
+    """The array class and the sizes of a type."""
+    proper = get_proper_type(tp)
     parts = _ndarray_parts(proper)
     if parts is None or not isinstance(proper, Instance):
         return None
@@ -239,7 +261,7 @@ def _mismatch(checker: TypeChecker, info: ErrorInfo) -> _Mismatch | None:
         return expr is not None and (expr.line, expr.column, expr.end_line, expr.end_column) == at
 
     function = checker.scope.current_function()
-    for node in _walk_nodes(function if function is not None else checker.tree.defs):
+    for node in _walk_nodes(function if function is not None else checker.tree.defs, info.line):
         if info.code is RETURN_VALUE and isinstance(node, ReturnStmt) and pointed(node.expr):
             return _returned(checker, function, node)
         if info.code is ASSIGNMENT and isinstance(node, AssignmentStmt) and pointed(node.rvalue):
@@ -329,7 +351,7 @@ def _passed(checker: TypeChecker, call: CallExpr, index: int) -> _Mismatch | Non
     if len(own) != 1 or formals[own[0]] != [index] or call.arg_kinds[index].is_star():
         return None
     formal = sig.arg_types[own[0]]
-    wanted, held = _parts(formal), _parts(actual)
+    wanted, held = _parts(_strip_optional(formal)), _parts(actual)
     if wanted is None or held is None or _sizes(held[1]) is None or _sizes(wanted[1]) is None:
         return None
     bound, unsure = _bound_names(sig, formals, own[0], given)
@@ -373,7 +395,8 @@ def _bound_names(
             continue
         formal = sig.arg_types[i]
         actual = given[actuals[0]] if len(actuals) == 1 else None
-        wanted, held = _parts(formal), _parts(actual) if actual is not None else None
+        wanted = _parts(_strip_optional(formal))
+        held = _parts(_strip_optional(actual)) if actual is not None else None
         pairs: list[tuple[int | Type, int | Type | None]] = []
         if wanted is not None and held is not None and len(wanted[1]) == len(held[1]):
             pairs = list(zip(wanted[1], held[1]))
@@ -395,13 +418,18 @@ def _bound_names(
 
 
 def _operand(checker: TypeChecker, expr: Expression) -> str:
-    """The expression as written, `(...)` for a long one."""
+    """The expression as written, `(...)` for a long one.
+
+    The columns count bytes. Those of mypy's native parser are wrong on a
+    line that is not ASCII, so nothing of such a line is shown.
+    """
     if isinstance(expr, NameExpr):
         return expr.name
     try:
         with open(checker.path, "rb") as source:
             line = source.read().splitlines()[expr.line - 1]
-        text = line[expr.column:expr.end_column].decode() if expr.end_line == expr.line else ""
+        exact = expr.end_line == expr.line and (line.isascii() or not checker.options.native_parser)
+        text = line[expr.column:expr.end_column].decode() if exact else ""
     except (OSError, IndexError, UnicodeDecodeError):
         text = ""
     if not text or len(text) > _LONGEST_OPERAND:
