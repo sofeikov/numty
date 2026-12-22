@@ -1279,13 +1279,16 @@ def _along_axis_dims(
     """take_along_axis/put_along_axis: the dims the indices pick, else None (after a report, or to bail).
 
     axis=None flattens, so the indices must be 1-D and are the result.
+    No axis given is the last one.
     Otherwise the axis must be in range and the indices of the array's
     rank, each other axis equal or 1 on either side, as numpy raises.
     """
     axis = _parse_axis_arg(axis_pair)
+    if axis == "absent":
+        axis = [-1]  # the default of take_along_axis, in NumPy (since 2.3) and in the Array API
     if axis is None:
         return None
-    if axis in ("absent", "none"):
+    if axis == "none":
         if len(dims_i) != 1:
             ctx.api.fail(
                 f"{op} with axis=None needs 1-d `indices`, got shape {_dims_str(dims_i)}",

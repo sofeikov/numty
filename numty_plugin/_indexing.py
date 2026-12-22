@@ -1197,6 +1197,14 @@ def _mask_side(size: int | Type) -> str:
     return str(size) if isinstance(size, int) else _dims_str([size])
 
 
+# What the Array API standard takes no index by and NumPy does: the rule's
+# words say it, since NumPy has none.
+_ARRAY_API_KINDS = frozenset({
+    "index-bool", "index-sequence", "index-every-axis", "index-arrays-beside", "index-mask-alone",
+    "index-slice-bounds",
+})
+
+
 def _index_refusal(
     ctx: MethodContext,
     refusal: Refusal,
@@ -1241,6 +1249,8 @@ def _index_refusal(
         item = next((item for item, label in zip(items, labels) if label == refusal.axis), None)
         what = "an integer" if item is not None and item[0] == "int_any" else "an index array"
         message = f"{what} indexes axis {refusal.axis}, of size 0 (shape {shape})"
+    elif kind in _ARRAY_API_KINDS:
+        message = f"{refusal.message} (shape {shape})"
     elif kind == "index-broadcast":
         message = f"indexing arrays could not be broadcast together (shape {shape})"
     else:
@@ -1322,6 +1332,10 @@ def _solve_getitem(
                 key.append(Ellipsis)
             elif kind == "int":
                 key.append(item[1])
+            elif kind == "int_any" and LIB.strict:
+                # The standard takes an integer beside a slice and an index
+                # array beside integers only, so this one goes in as an integer.
+                key.append(0)
             elif kind in ("int_any", "fancy0d"):
                 key.append(IntArray(()))  # an integer of unknown value takes its axis as a 0-d array does
             elif kind == "fancy":

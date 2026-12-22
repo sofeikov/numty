@@ -18,6 +18,7 @@ from shaperules import Known, Refused, Unknown
 from shaperules import dtypes as _numpy_rules
 
 from ._library import DTYPES as _rules
+from ._library import LIB
 from ._library import canonical as _canonical
 from ._library import library_cache as cache
 
@@ -219,7 +220,19 @@ for _name, (_kind, _size) in _numpy_rules.DTYPE_INFO.items():
     _FAMILY_MEMBERS[_kind] = (*_FAMILY_MEMBERS.get(_kind, ()), _name)
 
 _ARRAY_TYPES: tuple[str, ...] = tuple(_numpy_rules.DTYPE_INFO)
-_OPERAND_TYPES: tuple[str | type, ...] = (*_ARRAY_TYPES, int, float, complex)
+_NUMBERS: tuple[type, ...] = (int, float, complex)
+
+
+def _library_types(names: tuple[str, ...]) -> tuple[str, ...]:
+    """The element types of `names` a family's answer ranges over in the hook being run.
+
+    The Array API has no `float16`, so what `Floating[N]` stands for
+    there is float32 or float64. Every other library answers for each
+    name as it did before.
+    """
+    if not LIB.strict:
+        return names
+    return tuple(name for name in names if _canonical(name) is not None)
 
 
 def _ufunc_cell(name: str, operands: tuple[str | type, ...]) -> str | None:
@@ -277,17 +290,18 @@ def _ufunc_family_refused(name: str, position: int, family: str) -> bool:
     `floor_divide` for a complex one on either side. The other operand
     of a two-input ufunc ranges over every type.
     """
-    members = _FAMILY_MEMBERS.get(family)
+    members = _library_types(_FAMILY_MEMBERS.get(family, ()))
     arity = _ufunc_arity(name)
+    operands = (*_library_types(_ARRAY_TYPES), *_NUMBERS)
     if not members or arity is None or position >= arity:
         return False
     for member in members:
         if arity == 1:
             cells = [_ufunc_cell(name, (member,))]
         elif position == 0:
-            cells = [_ufunc_cell(name, (member, other)) for other in _OPERAND_TYPES]
+            cells = [_ufunc_cell(name, (member, other)) for other in operands]
         else:
-            cells = [_ufunc_cell(name, (other, member)) for other in _OPERAND_TYPES]
+            cells = [_ufunc_cell(name, (other, member)) for other in operands]
         if any(cell != _NO_LOOP for cell in cells):
             return False
     return True
@@ -311,9 +325,9 @@ def _ufunc_family_result(name: str, family: str | None) -> str | None:
         dtype fullname when they all give that one type, else None.
     """
     if family is None:
-        members: tuple[str, ...] = tuple(t for t in _ARRAY_TYPES if t != "bool")
+        members: tuple[str, ...] = tuple(t for t in _library_types(_ARRAY_TYPES) if t != "bool")
     else:
-        members = _FAMILY_MEMBERS.get(family, ())
+        members = _library_types(_FAMILY_MEMBERS.get(family, ()))
     cells = {member: _ufunc_cell(name, (member,)) for member in members}
     if family is None:
         cells = {member: cell for member, cell in cells.items() if cell != _NO_LOOP}
@@ -330,10 +344,11 @@ def _ufunc_family_result(name: str, family: str | None) -> str | None:
 def _ufunc_cells(name: str) -> list[tuple[tuple[str | type, ...], str | None]]:
     """Every cell of a ufunc's table: the operands and the answer."""
     arity = _ufunc_arity(name)
+    operands: tuple[str | type, ...] = (*_library_types(_ARRAY_TYPES), *_NUMBERS)
     if arity == 1:
-        mixes: list[tuple[str | type, ...]] = [(a,) for a in _OPERAND_TYPES]
+        mixes: list[tuple[str | type, ...]] = [(a,) for a in operands]
     elif arity == 2:
-        mixes = [(a, b) for a in _OPERAND_TYPES for b in _OPERAND_TYPES]
+        mixes = [(a, b) for a in operands for b in operands]
     else:
         mixes = []
     return [(mix, _ufunc_cell(name, mix)) for mix in mixes]
@@ -369,6 +384,9 @@ def _ufunc_promotes(name: str) -> bool:
         if isinstance(a, type) and isinstance(b, type):
             continue
         promoted = _rules.result_type(a, b)
+        if LIB.strict and isinstance(promoted, Unknown):
+            # A Python int given by its type: the answer for one that fits, as `_ufunc_cell` reads it.
+            promoted = promoted.likely
         if cell is None or not isinstance(promoted, Known) or _NUMPY + promoted.value != cell:
             return False
         found = True
@@ -403,7 +421,7 @@ def _ufunc_method_result(name: str, family: str | None, exact: str | None) -> st
     if rule_name is not None:
         found = cell(rule_name)
         return _SAME if found == exact else found
-    members = _FAMILY_MEMBERS.get(family or "", ())
+    members = _library_types(_FAMILY_MEMBERS.get(family or "", ()))
     cells = {member: cell(member) for member in members}
     if not cells or None in cells.values():
         return None

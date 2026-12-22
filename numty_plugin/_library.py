@@ -4,21 +4,23 @@ numty's solvers were written for NumPy. A JAX or torch call runs the
 same solvers with three things switched for the length of the hook:
 
 - the rules: shaperules answers for JAX through `shaperules.library("jax")`
-  for torch through `shaperules.library("torch")` and for MLX through
-  `shaperules.library("mlx")`, with every rule
+  for torch through `shaperules.library("torch")`, for MLX through
+  `shaperules.library("mlx")` and for the Array API standard through
+  `shaperules.library("array-api-strict")`, with every rule
   under NumPy's name and signature, so `RULES.matmul` and
   `DTYPES.promote` are the library's while its hook runs;
-- what counts as an array: `numty.jax.Array`, `numty.torch.Tensor` and
-  `numty.mlx.Array`, the types that carry an array's shape and dtype,
+- what counts as an array: `numty.jax.Array`, `numty.torch.Tensor`,
+  `numty.mlx.Array` and `numty.array_api.Array`, the types that carry an array's shape and dtype,
   are read like `numpy.ndarray`;
 - the element types: JAX makes a 64-bit type as the 32-bit one unless
   `jax_enable_x64` is set, so a 64-bit name is read as JAX reads it.
   torch keeps every width, and its default float is float32. MLX keeps
-  every width but `complex128`, which it has no type for.
+  every width but `complex128`, which it has no type for. The Array API
+  has the widths of NumPy and no `float16`.
 
 Outside such a hook nothing here changes an answer: `LIB.jax`,
-`LIB.torch` and `LIB.mlx` are False, the rules are the module functions of shaperules,
-and only `numpy.ndarray` is an array.
+`LIB.torch`, `LIB.mlx` and `LIB.strict` are False, the rules are the
+module functions of shaperules, and only `numpy.ndarray` is an array.
 
 No mypy import, no package imports.
 """
@@ -45,7 +47,13 @@ TORCH_BASE_FULLNAME = "torch._tensor.Tensor"
 # The same pair for MLX (numty/mlx.py).
 MLX_ARRAY_FULLNAME = "numty.mlx.Array"
 MLX_BASE_FULLNAME = "mlx.core.array"
-_CARRIERS = frozenset({JAX_ARRAY_FULLNAME, TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME, MLX_ARRAY_FULLNAME})
+# The same pair for the Array API standard (numty/array_api.py): the arrays
+# of `xp`, and the array class of array-api-strict, its reference.
+STRICT_ARRAY_FULLNAME = "numty.array_api.Array"
+STRICT_BASE_FULLNAME = "array_api_strict._array_object.Array"
+_CARRIERS = frozenset({
+    JAX_ARRAY_FULLNAME, TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME, MLX_ARRAY_FULLNAME, STRICT_ARRAY_FULLNAME,
+})
 # torch's names for its element types (`torch.float32`, `torch.long`), by numpy's.
 TORCH_DTYPE_NAMES = {
     "float16": "numpy.float16", "half": "numpy.float16",
@@ -94,7 +102,9 @@ class _Library:
             are torch's.
         mlx: An MLX hook is running: the rules and the element types
             are MLX's.
-        other: `jax`, `torch` or `mlx`: the rules are not NumPy's.
+        strict: A hook of the Array API standard is running: the rules
+            and the element types are array-api-strict's.
+        other: `jax`, `torch`, `mlx` or `strict`: the rules are not NumPy's.
         carriers: `numty.jax.Array` and `numty.torch.Tensor` read as
             arrays. On in a JAX or torch hook, and in the hooks of a
             user's own functions, which bind sizes by every library's
@@ -105,29 +115,38 @@ class _Library:
             `numty.jax`: their annotations may name `numty.jax.Array`.
         torch_files: The same for torch and `numty.torch`.
         mlx_files: The same for MLX and `numty.mlx`.
+        strict_files: The same for array-api-strict and `numty.array_api`.
     """
 
     __slots__ = (
-        "jax", "torch", "mlx", "other", "carriers", "loaded", "jax_files", "torch_files", "mlx_files",
-        "_jax", "_torch", "_mlx",
+        "jax", "torch", "mlx", "strict", "other", "carriers", "loaded",
+        "jax_files", "torch_files", "mlx_files", "strict_files",
+        "_jax", "_torch", "_mlx", "_strict",
     )
 
     def __init__(self) -> None:
         self.jax = False
         self.torch = False
         self.mlx = False
+        self.strict = False
         self.other = False
         self.carriers = False
         self.loaded = False
         self.jax_files: set[str] = set()
         self.torch_files: set[str] = set()
         self.mlx_files: set[str] = set()
+        self.strict_files: set[str] = set()
         self._jax: Any = None
         self._torch: Any = None
         self._mlx: Any = None
+        self._strict: Any = None
 
     def facade(self) -> Any:
-        """shaperules' rules for the library of the hook: torch's, MLX's, or JAX's in the mode `jax_x64` names."""
+        """shaperules' rules for the library of the hook, JAX's in the mode `jax_x64` names."""
+        if self.strict:
+            if self._strict is None:
+                self._strict = _shaperules.library("array-api-strict")
+            return self._strict
         if self.mlx:
             if self._mlx is None:
                 self._mlx = _shaperules.library("mlx")
@@ -141,11 +160,13 @@ class _Library:
         return self._jax
 
     def key(self) -> int:
-        """A cache key part: 0 for NumPy, 1 for JAX, 2 for torch, 3 for MLX."""
-        return 3 if self.mlx else 2 if self.torch else 1 if self.jax else 0
+        """A cache key part: 0 for NumPy, 1 for JAX, 2 for torch, 3 for MLX, 4 for the Array API."""
+        return 4 if self.strict else 3 if self.mlx else 2 if self.torch else 1 if self.jax else 0
 
     def array(self) -> str:
         """The class a head of the library being analyzed is: `numpy.ndarray` for `numty.F64`."""
+        if self.strict:
+            return STRICT_ARRAY_FULLNAME
         if self.mlx:
             return MLX_ARRAY_FULLNAME
         return TORCH_TENSOR_FULLNAME if self.torch else JAX_ARRAY_FULLNAME if self.jax else NDARRAY_FULLNAME
@@ -155,13 +176,14 @@ LIB = _Library()
 
 
 @contextmanager
-def _mode(jax: bool, torch: bool, carriers: bool, mlx: bool = False) -> Generator[None]:
-    before = (LIB.jax, LIB.torch, LIB.mlx, LIB.other, LIB.carriers)
-    LIB.jax, LIB.torch, LIB.mlx, LIB.other, LIB.carriers = jax, torch, mlx, jax or torch or mlx, carriers
+def _mode(jax: bool, torch: bool, carriers: bool, mlx: bool = False, strict: bool = False) -> Generator[None]:
+    before = (LIB.jax, LIB.torch, LIB.mlx, LIB.strict, LIB.other, LIB.carriers)
+    LIB.jax, LIB.torch, LIB.mlx, LIB.strict, LIB.carriers = jax, torch, mlx, strict, carriers
+    LIB.other = jax or torch or mlx or strict
     try:
         yield
     finally:
-        LIB.jax, LIB.torch, LIB.mlx, LIB.other, LIB.carriers = before
+        LIB.jax, LIB.torch, LIB.mlx, LIB.strict, LIB.other, LIB.carriers = before
 
 
 def jax_mode() -> Any:
@@ -177,6 +199,11 @@ def torch_mode() -> Any:
 def mlx_mode() -> Any:
     """The rules, the arrays and the element types are MLX's inside."""
     return _mode(False, False, True, mlx=True)
+
+
+def strict_mode() -> Any:
+    """The rules, the arrays and the element types are the Array API standard's inside."""
+    return _mode(False, False, True, strict=True)
 
 
 def numpy_mode() -> Any:
@@ -259,7 +286,7 @@ def canonical(name: str) -> str | None:
 
 def library_cache(function: Callable[_P, _R]) -> Callable[_P, _R]:
     """`functools.cache`, with one table per library."""
-    tables: tuple[dict[Any, _R], ...] = ({}, {}, {}, {})
+    tables: tuple[dict[Any, _R], ...] = ({}, {}, {}, {}, {})
 
     @wraps(function)
     def cached(*args: _P.args, **kwargs: _P.kwargs) -> _R:

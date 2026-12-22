@@ -22,6 +22,7 @@ from mypy.nodes import CallExpr, ComparisonExpr, Expression, ListExpr, MemberExp
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import Type, UnpackType
 
+from ._library import LIB
 from ._rules import Dim, Run, _sr
 from ._types import _dims_str, _named_size, _parts_or_unpack, _rule_size
 
@@ -86,6 +87,15 @@ def _operand_text(expr: Expression) -> str | None:
 def _edited(text: str, edit: _sr.Edit) -> str:
     """An operand after one edit, as code."""
     axes = edit.axes
+    if LIB.strict:
+        # The Array API has these as functions of `xp`, and takes a key that names every axis or has a `...`.
+        if edit.kind == "add-axis":
+            return f"{text}[..., None]" if axes[0] == -1 else f"xp.expand_dims({text}, axis={axes[0]})"
+        if edit.kind == "swap-axes":
+            return f"xp.moveaxis({text}, ({axes[0]}, {axes[1]}), ({axes[1]}, {axes[0]}))"
+        if edit.kind == "move-axis":
+            return f"xp.moveaxis({text}, {axes[0]}, {axes[1]})"
+        return f"xp.squeeze({text}, axis={axes[0]})"
     if edit.kind == "add-axis":
         if axes[0] == -1:
             return f"{text}[..., None]"

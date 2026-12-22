@@ -31,6 +31,7 @@ from ._library import (
     JAX_ARRAY_FULLNAME,
     MLX_ARRAY_FULLNAME,
     NDARRAY_FULLNAME,
+    STRICT_ARRAY_FULLNAME,
     TORCH_TENSOR_FULLNAME,
     both_arrays_mode,
 )
@@ -110,6 +111,8 @@ def _extract_mypy_param_shapes(func: FuncDef) -> tuple[dict[str, Shape], str | N
             lib = "torch"
         elif fullname == MLX_ARRAY_FULLNAME:
             lib = "mlx"
+        elif fullname == STRICT_ARRAY_FULLNAME:
+            lib = "array-api-strict"
         else:
             continue
         with both_arrays_mode():
