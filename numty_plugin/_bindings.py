@@ -243,7 +243,7 @@ def _same_operand(a: object, b: object) -> bool:
     return False
 
 
-_SKIPPED_ATTRS = frozenset({"node", "analyzed", "info", "__match_args__"})
+_SKIPPED_ATTRS = frozenset({"node", "analyzed", "info", "expanded", "__match_args__"})
 
 
 def _walk_nodes(root: object) -> Iterator[object]:
@@ -252,7 +252,9 @@ def _walk_nodes(root: object) -> Iterator[object]:
     mypy's compiled `TraverserVisitor` cannot be subclassed from a
     plugin, so the children are read from the attributes mypyc lists
     for each node class. A name's `node` (its symbol), a special form's
-    `analyzed` copy and a class's `info` are not children.
+    `analyzed` copy and a class's `info` are not children, and a
+    function's `expanded` list holds the function itself once mypy has
+    checked it.
     """
     from mypy.nodes import Block as _Block
     from mypy.nodes import Statement as _Statement

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
     ARG_POS, CallExpr, Decorator, Expression, FuncDef, ImportBase, ListExpr, MypyFile, OpExpr,
-    OverloadedFuncDef, StarExpr, TupleExpr, TypeInfo, TypeVarLikeExpr,
+    OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr,
 )
 from mypy.argmap import map_actuals_to_formals
 from mypy.build import PRI_MED
@@ -42,6 +42,7 @@ from ._types import (
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _mentions_ndarray,
     _info_mentions_array, _note_rank_mismatches, _ndarray_type, _union_members, _OPERATOR_DUNDERS,
 )
+from ._adapter_notes import is_watching, stop_watching, watch_analyzer, watch_checker
 from ._callbind import (
     TS_SHAPE_FUNCTIONS, _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _relax_free_unpack,
     _union_actual_variants, ts_shape_signature_hook,
@@ -240,6 +241,8 @@ class NumtyPlugin(Plugin):
         # hook adds them back so concrete calls still check and infer.
         self._fam_late_bound: set[str] = set()
         self._bare_tuple_guard: set[str] = set()
+        self._alias_guard: set[str] = set()
+        stop_watching()
         # Issue #164 step 2: stub canary state, once per module per run.
         self._startup_canary_checked: set[str] = set()
         # Bundle fields mirror the owning plugin's set objects (identity).
@@ -303,6 +306,7 @@ class NumtyPlugin(Plugin):
         # shape TypeVars in its formals gets the call-site conflict
         # check. Overloads are skipped: the hook runs per candidate and
         # a non-matching item would false-positive.
+        watch_checker()
         if fullname == "numpy.linalg._linalg.norm":
             return _norm_signature_hook
         if fullname == "numpy._core.einsumfunc.einsum":
@@ -344,6 +348,7 @@ class NumtyPlugin(Plugin):
         # Instance/class/static methods and __call__ get the call-site
         # conflict check plus rank notes; anything else the checker
         # resolves without shape generics stays unhooked.
+        watch_checker()
         if fullname == "numpy.ndarray.reshape":
             return _reshape_signature_hook
         # Broadcast operators: suppress mechanical [operator] duplicate
@@ -678,6 +683,43 @@ class NumtyPlugin(Plugin):
     def get_type_analyze_hook(
         self, fullname: str
     ) -> Callable[[AnalyzeTypeContext], Type] | None:
+        """The hook of an annotation, which also starts the notes of `_adapter_notes`.
+
+        A module checked again from the cache may name its shapes only
+        through an alias of another module, so an alias starts them too:
+        it is analyzed as mypy would, once, with this hook out of the way.
+        """
+        hook = self._type_hook(fullname)
+        if hook is not None:
+
+            def watched(ctx: AnalyzeTypeContext) -> Type:
+                watch_analyzer(ctx)
+                return hook(ctx)
+
+            return watched
+        if fullname in self._alias_guard or not self._starts_notes(fullname):
+            return None
+
+        def alias_hook(ctx: AnalyzeTypeContext) -> Type:
+            watch_analyzer(ctx)
+            self._alias_guard.add(fullname)
+            try:
+                return ctx.api.analyze_type(ctx.type)
+            finally:
+                self._alias_guard.discard(fullname)
+
+        return alias_hook
+
+    def _starts_notes(self, fullname: str) -> bool:
+        """Whether a name with no hook of its own may be an array type, and the notes have not started."""
+        if is_watching() or fullname.startswith(("builtins.", "typing.", "typing_extensions.", "mypy.")):
+            return False
+        if fullname == "numpy.ndarray":
+            return True
+        sym = self.lookup_fully_qualified(fullname)
+        return sym is not None and isinstance(sym.node, TypeAlias)
+
+    def _type_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type] | None:
         # Issue #286: Index[P, N] spells positions on P, N of them. Flat
         # args like the other heads (a nested Index[P][N] cannot round-trip
         # through analyze hooks), so it dispatches before the dtype map.
@@ -988,6 +1030,7 @@ class NumtyPlugin(Plugin):
     def get_attribute_hook(
         self, fullname: str
     ) -> Callable[[AttributeContext], Type] | None:
+        watch_checker()
         if fullname.startswith("jax."):
             return self._jax.attribute(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
