@@ -44,6 +44,7 @@ from mypy.nodes import (
     NameExpr,
     OpExpr,
     StarExpr,
+    Statement,
     TupleExpr,
     UnaryExpr,
     Var,
@@ -805,7 +806,7 @@ def _plain_tuple(proper: TupleType) -> bool:
     )
 
 
-def _assign_of(block: Block, value: object) -> AssignmentStmt | None:
+def _assign_of(block: Block | list[Statement], value: object) -> AssignmentStmt | None:
     """The assignment in `block` (nested blocks too, not nested functions) whose value is
     `value` or a subscript of it."""
     todo: list[object] = [block]
@@ -825,6 +826,25 @@ def _assign_of(block: Block, value: object) -> AssignmentStmt | None:
                 if isinstance(sub, (Block, list)):
                     todo.append(sub)
     return None
+
+
+def _unpacked_into(ctx: FunctionContext) -> int | None:
+    """How many targets the hooked value is unpacked into (`a, b = f(x)`: 2), else None.
+
+    None also with a starred target, and with a second target list, which may want the value whole.
+    """
+    scope = getattr(ctx.api, "scope", None)
+    func = scope.current_function() if scope is not None else None
+    if func is not None and not isinstance(func, FuncDef):
+        return None
+    block = func.body if func is not None else getattr(getattr(ctx.api, "tree", None), "defs", None)
+    stmt = _assign_of(block, ctx.context) if block is not None else None
+    if stmt is None or stmt.rvalue is not ctx.context or len(stmt.lvalues) != 1:
+        return None
+    target = stmt.lvalues[0]
+    if not isinstance(target, (TupleExpr, ListExpr)) or any(isinstance(item, StarExpr) for item in target.items):
+        return None
+    return len(target.items)
 
 
 def _target_declared(

@@ -2187,8 +2187,10 @@ def _lower_np_call(
                 return add_step(Step("searchsorted", a, ()))
         return _UNRESOLVED
     if fn_name in ("argwhere", "flatnonzero") and call.args:
-        arg = lower_expr(call.args[0])
-        return add_step(Step(fn_name, arg)) if arg is not None else _UNRESOLVED
+        # How many entries are true depends on the values, as for `x[mask]`,
+        # and a chain has no step for it. The argument's own steps count.
+        lower_expr(call.args[0])
+        return _UNRESOLVED
     if fn_name in _SHAPE_CONSTRUCTORS and call.args:
         shape = resolve_shape_arg([call.args[0]])
         return add_step(Step("like", shape)) if shape is not None else None

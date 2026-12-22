@@ -17,6 +17,7 @@ from ._rules import Dim, Known, Refused, Run, Unknown, _sr
 from shaperules import forms as _sf
 
 from ._forms import _extreme, _form_has_unknown
+from ._returns import _unpacked_into
 from ._heads import _record_index_on
 
 from ._types import (
@@ -1127,15 +1128,31 @@ def split_function_hook(ctx: FunctionContext, op: str = "split") -> Type:
     return ctx.api.named_generic_type("builtins.list", [element])
 
 
+def _array_split_size(ctx: FunctionContext, axis: int, size: int | Type, sections: int, part: int) -> int | Type:
+    """The size of one part of an array_split: `(size + sections - 1 - part) // sections`.
+
+    The first `size % sections` parts have one entry more than the rest:
+    5 in 2 parts is 3 and 2, and N in 2 parts is `(N+1)//2` and `N//2`.
+    """
+    longer = _dim_add_const(ctx, "array_split", axis, size, sections - 1 - part)
+    return _dim_div(ctx, "array_split", axis, longer, sections, 0)
+
+
 def array_split_function_hook(ctx: FunctionContext) -> Type:
     """array_split: like split, but unequal division is allowed.
 
+    The parts can differ in size. Unpacked into as many names as there
+    are parts (`a, b = np.array_split(x, 2)`), each has its own size, and
+    a concatenate of them all adds up to the whole axis again. Kept as a
+    list, the parts share one item type, so the split axis is `int` as
+    for a split at indices (issue 421), unless they all have one size.
+
     Issue #183: array_split with a literal axis out of range for a known
-    rank always raises, so it must fail even though the section sizes
-    are unknowable (unequal sections mint an unknown). Otherwise bail
-    to the stubs, preserving current silence on working code.
+    rank always raises, so it must fail whatever the sizes are.
+    Otherwise bail to the stubs, preserving current silence on working
+    code.
     """
-    from numty_plugin import _fresh_unknown
+    from numty_plugin import _resolve_dim
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
@@ -1170,9 +1187,22 @@ def array_split_function_hook(ctx: FunctionContext) -> Type:
                 code=NUMTY_SHAPE,
             )
             return ctx.default_return_type
-        # Unequal division is allowed, so the section length is
-        # unknowable even for literal dims: mint an unknown.
-        out[target] = _fresh_unknown(ctx, "array_split", target)
+        if _resolve_dim(dims[target]) is None:
+            out[target] = _split_point_size(ctx)
+        elif _unpacked_into(ctx) == sections:
+            sizes = [_array_split_size(ctx, target, dims[target], sections, i) for i in range(sections)]
+            pieces: list[Type] = [
+                _ndarray_type(ctx, [*dims[:target], size, *dims[target + 1:]], dtype) for size in sizes
+            ]
+            return TupleType(
+                pieces, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+            )
+        else:
+            # A list has one item type: a size when the longest part and
+            # the shortest are one size, else `int`.
+            longest = _array_split_size(ctx, target, dims[target], sections, 0)
+            shortest = _array_split_size(ctx, target, dims[target], sections, sections - 1)
+            out[target] = longest if _dim_eq(longest, shortest) else _split_point_size(ctx)
     elif sections == "bail":
         seq = _fft_seq_arg(found_sections)
         if seq == "bail" or isinstance(seq, str):
@@ -1182,7 +1212,7 @@ def array_split_function_hook(ctx: FunctionContext) -> Type:
                 isinstance(proper, Instance)
                 and proper.type.fullname == "builtins.int"
             ) or isinstance(proper, TypeVarType):
-                out[target] = _fresh_unknown(ctx, "array_split", target)
+                out[target] = _split_point_size(ctx)
             elif index_array is not None and len(index_array[0]) == 1:
                 out[target] = _split_point_size(ctx)
             else:
