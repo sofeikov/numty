@@ -1,6 +1,6 @@
 """numty_codmod: opt-in pre-pass rewrites the solver understands better.
 
-Three transforms, each behind its own flag (all default off). Every rewrite
+Four transforms, each behind its own flag (all default off). Every rewrite
 is spliced into the original text so comments, blank lines and formatting stay
 byte-identical, and with no flags the file comes back unchanged.
 
@@ -49,6 +49,17 @@ byte-identical, and with no flags the file comes back unchanged.
     listcomp / `tuple(...)` twins), which is value-identical when the
     display items are side-effect-free names because unpacking consumes
     the iterable fully in order.
+
+--guards: insert ``if not (...): raise ValueError(...)`` at the top of
+    each function whose calls need a size guard; ``--no-copy`` also
+    holds every reshape to a view.
+--repairs: change a function that does not return the shape it declares,
+    where exactly one edit of it does: ``keepdims=True`` on a reduction
+    three lines above the division it breaks, two axes swapped on an
+    operand. The changed function is checked again before the edit is
+    kept. A function that fits, or in which an operand is not known, is
+    left alone. An edit that is not the only one, or has no exact place
+    in the source, is reported and not made.
 
 Rewrites are spliced into the original text: only the rewritten
 expressions change, so comments (including the `# type: ignore` notes
@@ -894,6 +905,22 @@ def _guard_edits(
     return edits, warnings
 
 
+def _repair_edits(src: str) -> tuple[list[Edit], list[str]]:
+    """The edits after which each function returns its declared shape (see ``numty_infer._repair``)."""
+    from numty_infer._repair import repairs_for_source
+
+    edits: list[Edit] = []
+    warnings: list[str] = []
+    for repair in repairs_for_source(src):
+        found = "; or ".join(repair.found)
+        if repair.skipped:
+            warnings.append(f"line {repair.lineno}: repair skipped for {repair.name}: {repair.skipped}: {found}")
+        else:
+            edits.extend(repair.edits)
+            warnings.append(f"line {repair.lineno}: repaired {repair.name}: {found}")
+    return edits, warnings
+
+
 def codemod_source(
     src: str,
     *,
@@ -901,6 +928,7 @@ def codemod_source(
     unpack_displays: bool = False,
     guards: bool = False,
     no_copy: bool = False,
+    repairs: bool = False,
 ) -> tuple[str, list[str]]:
     """Apply the enabled rewrites; return (out, warnings).
 
@@ -924,6 +952,10 @@ def codemod_source(
     if unpack_displays:
         tree = ast.parse(out)
         out = splice(out, _unpack_display_edits(tree, Source(out)))
+    if repairs:  # before the guards, which hold the repaired calls
+        edits, repair_warnings = _repair_edits(out)
+        warnings.extend(repair_warnings)
+        out = splice(out, edits)
     if guards or no_copy:
         tree = ast.parse(out)
         edits, guard_warnings = _guard_edits(tree, Source(out), no_copy=no_copy)
@@ -966,6 +998,13 @@ def main(argv: list[str]) -> int:
         help="with --guards (or implies --guards), also hold every reshape and"
         " ravel to a view (NumPy only)",
     )
+    parser.add_argument(
+        "--repairs",
+        action="store_true",
+        help="change a function that does not return the shape it declares,"
+        " where exactly one edit does it (`keepdims=True` on an earlier"
+        " reduction, two axes swapped); print the edits it does not make",
+    )
     parser.add_argument("src", help="Python file to rewrite")
     parser.add_argument(
         "dst", nargs="?", help="where to write the result (default: stdout)"
@@ -980,6 +1019,7 @@ def main(argv: list[str]) -> int:
             unpack_displays=args.unpack_displays,
             guards=args.guards,
             no_copy=args.no_copy,
+            repairs=args.repairs,
         ),
     )
 

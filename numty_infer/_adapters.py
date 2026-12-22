@@ -30,7 +30,7 @@ from typing import Any
 
 import shaperules as sr
 from shaperules import forms
-from shaperules.adapters import Adapter, AdapterOp
+from shaperules.adapters import Adapter, AdapterOp, AdapterStep
 from shaperules.dims import AnyDim, Dim, Run, equal, names, normalize, prod
 from shaperules.forms import PolyForm
 
@@ -80,7 +80,7 @@ def choose_adapter(rules: Any, source: Sequence[Any], target: Sequence[Any]) -> 
     # goes round the coincidence that made the shortest one fit.
     shortest = min((len(adapter.steps) for adapter in found), default=0)
     short = [adapter for adapter in found if len(adapter.steps) == shortest]
-    kept = [(adapter, origins) for adapter in short if (origins := trace(source, adapter)) is not None]
+    kept = [(adapter, origins) for adapter in short if (origins := axes_after(source, adapter.steps)) is not None]
     if len({origins for _, origins in kept}) > 1:
         kept = [(adapter, origins) for adapter, origins in kept if _splits_in_order(origins)]
     if len({origins for _, origins in kept}) != 1:
@@ -119,12 +119,12 @@ def _prime_count(value: int) -> int:
     return count + (value > 1)
 
 
-def trace(source: Sequence[Dim], adapter: Adapter) -> Origins | None:
+def axes_after(source: Sequence[Dim], steps: Sequence[AdapterStep]) -> Origins | None:
     """Where each axis of `source` ends up, None when a ``reshape`` mixes axes instead of splitting them."""
     sizes: list[Dim] = list(source)
     held: list[tuple[Piece, ...]] = [() if _is_one(size) else ((i, ()),) for i, size in enumerate(sizes)]
     literal: set[Piece] = set()  # the pieces cut out of an axis as a number
-    for step in adapter.steps:
+    for step in steps:
         if step.op is AdapterOp.RESHAPE:
             target = list(step.args[0])
             moved = _split(sizes, target, held, literal)
@@ -264,7 +264,7 @@ def copies(rules: Any, source: Sequence[Any], adapter: Adapter) -> bool:
 def render(
     text: str,
     source: Sequence[Dim],
-    steps: Sequence[Any],
+    steps: Sequence[AdapterStep],
     library: str,
     size_text: Callable[[Dim], str | None],
     name_text: Callable[[Dim], str],

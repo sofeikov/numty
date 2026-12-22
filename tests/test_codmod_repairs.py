@@ -1,0 +1,353 @@
+"""`numty_codmod --repairs`: the one edit after which a function returns its declared shape (issue 597).
+
+Each repaired module is checked three ways: the text of the edits, mypy
+with the plugin (an error in every function before, none after), and
+numpy, which gives the declared shapes and the values meant.
+"""
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from numty_codmod import codemod_source
+from numty_infer._repair import repairs_for_source
+from tests.test_static import ROOT, _errors_by_line, run_mypy
+
+FLAGS = ("--show-column-numbers", "--show-error-end")
+
+BROKEN = '''\
+import numpy as np
+
+from numty import F64
+
+
+def normalize(x: F64["B N"]) -> F64["B N"]:
+    total = x.sum(axis=-1)  # row sums
+    return x / total
+
+
+def softmax(x: F64["B T D"]) -> F64["B T D"]:
+    """Over the last axis."""
+    e = np.exp(x - x.max(axis=-1, keepdims=True))
+    return e / np.sum(e, axis=2)
+
+
+def zscore(x: F64["B N"]) -> F64["B N"]:
+    m = x.mean(axis=-1)
+    s = x.std(axis=1)
+    return (x - m) / s
+
+
+def scores(q: F64["N D"], k: F64["K D"]) -> F64["N K"]:
+    return q @ k / np.sqrt(k.shape[1])
+
+
+def covariance(x: F64["N D"]) -> F64["D D"]:
+    c = x - x.mean(axis=0)
+    return c @ c / x.shape[0]
+
+
+def heads(x: F64["B T H*D"], w: F64["H D"]) -> F64["B H T D"]:
+    y = x.reshape(x.shape[0], x.shape[1], w.shape[0], -1)
+    return y.swapaxes(1, 3)
+
+
+def join(x: F64["N D"], y: F64["N K"]) -> F64["N D+K"]:
+    return np.concatenate([x, y])
+
+
+def totals(x: F64["B N D"]) -> F64["B N"]:
+    return (
+        x.sum(
+            axis=1,  # which one?
+        )
+    )
+'''
+
+FIXED = [
+    ("    total = x.sum(axis=-1)", "    total = x.sum(axis=-1, keepdims=True)"),
+    ("np.sum(e, axis=2)", "np.sum(e, axis=2, keepdims=True)"),
+    ("x.mean(axis=-1)", "x.mean(axis=-1, keepdims=True)"),
+    ("x.std(axis=1)", "x.std(axis=1, keepdims=True)"),
+    ("q @ k /", "q @ k.swapaxes(0, 1) /"),
+    ("c @ c /", "c.swapaxes(0, 1) @ c /"),
+    ("y.swapaxes(1, 3)", "y.swapaxes(1, 2)"),
+    ("np.concatenate([x, y])", "np.concatenate([x, y], axis=1)"),
+    ("            axis=1,  # which", "            axis=2,  # which"),
+]
+
+VALUES = '''
+
+if __name__ == "__main__":
+    rng = np.random.default_rng(0)
+    x = rng.random((5, 4))
+    b = rng.random((2, 5, 12))
+    assert np.allclose(normalize(x).sum(axis=1), 1)
+    assert np.allclose(softmax(b).sum(axis=2), 1)
+    assert np.allclose(zscore(x).mean(axis=1), 0) and np.allclose(zscore(x).std(axis=1), 1)
+    assert np.allclose(scores(x, x[:3]), np.einsum("nd,kd->nk", x, x[:3]) / 2)
+    assert np.allclose(covariance(x), np.cov(x, rowvar=False, bias=True))
+    split = heads(b, np.zeros((3, 4)))
+    assert split.shape == (2, 3, 5, 4) and split[1, 2, 3, 1] == b[1, 3, 2 * 4 + 1]
+    assert join(x, x[:, :1]).shape == (5, 5)
+    assert np.allclose(totals(b), np.einsum("bnd->bn", b))
+    print("ok")
+'''
+
+
+def _repaired(src: str) -> tuple[str, list[str]]:
+    return codemod_source(src, repairs=True)
+
+
+def test_only_the_one_edit_of_each_function_changes() -> None:
+    out, notes = _repaired(BROKEN)
+    expected = BROKEN
+    for before, after in FIXED:
+        assert expected.count(before) == 1, before
+        expected = expected.replace(before, after)
+    assert out == expected
+    assert notes[0] == "line 6: repaired normalize: line 7, x.sum(axis=-1): keepdims False -> True"
+    assert notes[3] == "line 23: repaired scores: line 24: k.swapaxes(0, 1) in place of k"
+    assert len(notes) == 8 and all("repaired" in note for note in notes)
+    assert _repaired(out) == (out, [])
+    assert codemod_source(BROKEN) == (BROKEN, [])
+
+
+def test_mypy_and_numpy_agree(tmp_path: Path) -> None:
+    before, after = tmp_path / "repairs_before.py", tmp_path / "repairs_after.py"
+    before.write_text(BROKEN)
+    after.write_text(_repaired(BROKEN)[0] + VALUES)
+    broken = _errors_by_line(run_mypy(before, flags=FLAGS))
+    assert sorted(broken) == [8, 14, 20, 24, 29, 34, 38, 43], broken
+    result = run_mypy(after, flags=FLAGS)
+    assert result.returncode == 0, result.stdout
+    run = subprocess.run(
+        [sys.executable, str(after)], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT)}
+    )
+    assert run.stdout == "ok\n", run.stderr
+
+
+def _function(signature: str, *body: str) -> str:
+    lines = "\n".join(f"    {line}" for line in body)
+    return f"import numpy as np\nfrom numty import F64\n\n\ndef f({signature}:\n{lines}\n"
+
+
+@pytest.mark.parametrize(
+    ("signature", "body"),
+    [
+        # Right already.
+        ('x: F64["B N"]) -> F64["B N"]', ["return x / x.sum(axis=-1, keepdims=True)"]),
+        ('x: F64["N N"]) -> F64["N N"]', ["return x / x.sum(axis=-1)"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["return x / np.max(x)"]),
+        # Something in it is not known.
+        ('x: F64["B N"], k) -> F64["B N"]', ["return x * k / x.sum(axis=1)"]),
+        ('x: F64["B N"], m: F64["B N"]) -> F64["B N"]', ["return x / np.sum(x, axis=1, where=m)"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["s = helper(x)", "return x / x.sum(axis=1) * s"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["return x / x.sum(1, None, None, True)"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["return x / np.percentile(x, 1)"]),
+        ('x: F64["N M"], n: int) -> F64["M N"]', ["return x.reshape(n, -1)"]),
+        # Not straight-line code, or a parameter that is no longer what was passed.
+        ('x: F64["B N"]) -> F64["B N"]', ["for _ in range(3):", "    x = x * 2", "return x / x.sum(axis=1)"]),
+        ('x: F64["B N"], c: bool) -> F64["B N"]', ["if c:", "    return x", "return x / x.sum(axis=1)"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["x = x.T", "return x / x.sum(axis=1)"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["y = x * 2", "y /= y.sum(axis=1)", "return y"]),
+        # An edit would change what another line reads.
+        ('x: F64["B N"]) -> F64["B N"]', ["m = x.sum(axis=1)", "assert m.ndim == 1", "return x / m"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["m = x.sum(axis=1)", "if len(m) < 2:", "    raise E", "return x / m"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["m = x.sum(axis=1)", "return x / m / m.shape[-1]"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["m = x.sum(axis=1)", "B, = m.shape", "return x / m / B"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["m = x.sum(axis=1)", "square = m @ m", "return x / m"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["m = x.sum(axis=1)", "helper(m)", "return x / m"]),
+        # The axis is a variable.
+        ('x: F64["B N"], axis: int) -> F64["B N"]', ["return x / x.sum(axis=axis)"]),
+        ('x: F64["B N"], keep: bool) -> F64["B N"]', ["return x / x.sum(axis=1, keepdims=keep)"]),
+        ('x: F64["B N M"], i: int) -> F64["B M N"]', ["return x.swapaxes(i, 1)"]),
+        # No size to speak of.
+        ('x: F64["*B N"]) -> F64["*B N"]', ["return x / x.sum(axis=-1)"]),
+        ("x: F64[int, 3]) -> F64[3, int]", ["return x * 2"]),
+        # No edit, or only a reshape that mixes the axes.
+        ('x: F64["N D"], b: F64["K"]) -> F64["N D"]', ["return x + b"]),
+        ('x: F64["N 4"]) -> F64["2 N"]', ["return x * 2"]),
+        ('x: F64["2 6"]) -> F64["3 4"]', ["return x.reshape(2, 6)"]),
+        # The shape does not say which `N` goes where.
+        ('x: F64["N N M"]) -> F64["N M N"]', ["return np.exp(x)"]),
+    ],
+)
+def test_left_alone(signature: str, body: list[str]) -> None:
+    src = _function(signature, *body)
+    assert _repaired(src) == (src, [])
+
+
+@pytest.mark.parametrize(
+    ("signature", "body", "note"),
+    [
+        (
+            'x: F64["N 1 D"]) -> F64["N D"]',
+            ["return np.squeeze(x, axis=0)"],
+            "line 5: repair skipped for f: 2 edits would do: line 6, np.squeeze(x, axis=0): axis 0 -> 1; "
+            "or line 6: x.reshape((1, x.shape[0], x.shape[2])) in place of x",
+        ),
+        (
+            'x: F64["B T H*D"]) -> F64["B H T D"]',
+            ["return x"],
+            "line 5: repair skipped for f: make this edit by hand: "
+            "line 6: x.reshape((B, T, H, D)).swapaxes(1, 2) in place of x",
+        ),
+        (
+            'x: F64["B N"]) -> F64["B N"]',
+            ["return x / x.sum(axis=(1))"],
+            "line 5: repair skipped for f: make this edit by hand: line 6, x.sum(axis=1): keepdims False -> True",
+        ),
+    ],
+)
+def test_printed_and_not_made(signature: str, body: list[str], note: str) -> None:
+    src = _function(signature, *body)
+    assert _repaired(src) == (src, [note])
+
+
+def test_guard_lines_and_methods() -> None:
+    src = '''\
+import numpy as np
+from numty import F64
+
+
+class Net:
+    def scale(self, x: F64["B N"]) -> F64["B N"]:
+        if x.shape[1] == 0:
+            raise ValueError("no columns")
+        return x / x.sum(1)
+
+    def layer(self, x: F64["B N"]) -> F64["B N"]:
+        return x @ self.w / x.sum(axis=1)
+'''
+    out, notes = _repaired(src)
+    assert out == src.replace("x.sum(1)", "x.sum(1, keepdims=True)")
+    assert notes == ["line 6: repaired Net.scale: line 9, x.sum(1): keepdims False -> True"]
+
+
+def test_a_name_defined_twice() -> None:
+    right = _function('x: F64["B N"]) -> F64["B N"]', "return x / x.sum(axis=1, keepdims=True)")
+    second = _function('x: F64["B N 4"]) -> F64["B N"]', "return x / x.sum(axis=(1))").split("\n", 2)[2]
+    src = right + second
+    assert _repaired(src)[0] == src
+
+
+def test_repairs_come_before_guards() -> None:
+    src = _function('x: F64["B N"]) -> F64["B N"]', "return x / x.sum(axis=1)")
+    out, _ = codemod_source(src, repairs=True, guards=True)
+    assert "keepdims=True" in out and "raise ValueError" not in out
+
+
+TORCH = '''\
+import torch
+import torch.nn.functional as F
+
+from numty.torch import F32
+
+
+def normalize(x: F32["B N"]) -> F32["B N"]:
+    e = torch.exp(x)
+    return e / e.sum(dim=-1)
+
+
+def scores(x: F32["N D"], w: F32["K D"]) -> F32["N K"]:
+    return F.relu(x) @ w
+
+
+def last(x: F32["B C H W"]) -> F32["B H W C"]:
+    return x.permute(0, 2, 1, 3)
+
+
+def pair(x: F32["B N"]) -> F32["B N"]:
+    return x / x.max(dim=1)
+
+
+def positional(x: F32["B N"]) -> F32["B N"]:
+    return x / x.sum(1, True)
+'''
+
+
+def test_torch_words(tmp_path: Path) -> None:
+    out, notes = _repaired(TORCH)
+    assert out == (
+        TORCH.replace("e.sum(dim=-1)", "e.sum(dim=-1, keepdim=True)")
+        .replace("F.relu(x) @ w", "F.relu(x) @ w.transpose(0, 1)")
+        .replace("x.permute(0, 2, 1, 3)", "x.permute(0, 2, 3, 1)")
+    )
+    assert len(notes) == 3
+    if importlib.util.find_spec("torch") is None:
+        return
+    path = tmp_path / "repairs_torch.py"
+    path.write_text(out.split("def pair")[0] + (
+        'print(normalize(torch.ones(2, 3)).shape, scores(torch.ones(2, 3), torch.ones(4, 3)).shape,\n'
+        '      last(torch.ones(2, 3, 4, 5)).shape)\n'
+    ))
+    result = run_mypy(path, flags=FLAGS)
+    assert result.returncode == 0, result.stdout
+    run = subprocess.run(
+        [sys.executable, str(path)], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT)}
+    )
+    assert run.stdout == "torch.Size([2, 3]) torch.Size([2, 4]) torch.Size([2, 4, 5, 3])\n", run.stderr
+
+
+def test_an_axis_the_array_does_not_have() -> None:
+    src = _function('x: F64["N D"], w: F64["K D"]) -> F64["N K"]', "return x @ w.swapaxes(2, 1)")
+    out, notes = _repaired(src)
+    assert out == src.replace("(2, 1)", "(0, 1)")
+    assert notes == ["line 5: repaired f: line 6, w.swapaxes(2, 1): first axis 2 -> 0"]
+
+
+@pytest.mark.parametrize(
+    ("module", "imports", "head"),
+    [("jax", "import jax.numpy as xp", "numty.jax"), ("mlx", "import mlx.core as xp", "numty.mlx")],
+)
+def test_jax_and_mlx_words(module: str, imports: str, head: str, tmp_path: Path) -> None:
+    src = f'''\
+{imports}
+
+from {head} import F32
+
+
+def normalize(x: F32["B N"]) -> F32["B N"]:
+    return x / x.sum(axis=-1)
+
+
+def scores(x: F32["N D"], w: F32["K D"]) -> F32["N K"]:
+    return x @ w
+'''
+    out, notes = _repaired(src)
+    assert len(notes) == 2
+    assert out == src.replace("axis=-1)", "axis=-1, keepdims=True)").replace("x @ w", "x @ w.swapaxes(0, 1)")
+    if importlib.util.find_spec(module) is None:
+        return
+    path = tmp_path / f"repairs_{module}.py"
+    path.write_text(out + (
+        "\n\nprint(tuple(normalize(xp.ones((2, 3))).shape), tuple(scores(xp.ones((2, 3)), xp.ones((4, 3))).shape))\n"
+    ))
+    run = subprocess.run(
+        [sys.executable, str(path)], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT)}
+    )
+    assert run.stdout == "(2, 3) (2, 4)\n", run.stderr
+
+
+def test_command_line(tmp_path: Path) -> None:
+    path = tmp_path / "model.py"
+    path.write_text(_function('x: F64["B N"]) -> F64["B N"]', "return x / x.sum(axis=1)"))
+    before = path.read_text()
+    run = subprocess.run(
+        [sys.executable, "-m", "numty_codmod", "--repairs", str(path)], capture_output=True, text=True, cwd=ROOT
+    )
+    assert run.returncode == 0
+    assert "x.sum(axis=1, keepdims=True)" in run.stdout
+    assert run.stderr == f"{path}: line 5: repaired f: line 6, x.sum(axis=1): keepdims False -> True\n"
+    assert path.read_text() == before
+
+
+def test_every_repair_is_read_again() -> None:
+    # An edit is kept only when the changed function fits, so what is
+    # returned for a source has nothing left to repair in it.
+    for repair in repairs_for_source(BROKEN):
+        assert repair.edits and not repair.skipped

@@ -26,10 +26,10 @@ NOTE = re.compile(r":(\d+):(\d+):(\d+):(\d+): note: (.*) gives \(.*\), (?:the de
 
 def _code(source: str, target: str, library: str = "numpy") -> str | None:
     rules = sr if library == "numpy" else sr.library(library)
-    before, after = sr.as_shape(tuple(source.split())), sr.as_shape(tuple(target.split()))
-    adapter = choose_adapter(rules, before, after)
+    adapter = choose_adapter(rules, sr.as_shape(tuple(source.split())), sr.as_shape(tuple(target.split())))
     if adapter is None:
         return None
+    before = [sr.dim(size) for size in source.split()]
     return render("x", before, adapter.steps, library, lambda size: None, lambda size: sr.fmt_shape((size,))[1:-2]).code
 
 
