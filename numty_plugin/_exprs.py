@@ -16,7 +16,7 @@ from mypy.types import AnyType, Type, TypeOfAny, TypeVarId, TypeVarLikeType, Typ
 
 from ._errors import _swallowed
 from shaperules import forms as _sf
-from ._forms import _as_name, _extreme_of, _names
+from ._forms import _as_name, _extreme_of, _joined, _names
 from shaperules.forms import PolyForm
 
 from ._forms import _eval_form
@@ -325,6 +325,7 @@ def _materialize_dim(
     mints a formula-named variable. A form of more terms than shaperules
     keeps (`forms.MAX_TERMS`, a product of many sums) is a fresh unknown.
     """
+    form = _joined(form)
     if len(form.terms) > _sf.MAX_TERMS:
         return _fresh_unknown(ctx, op, index)
     value = _sf.as_constant(form)

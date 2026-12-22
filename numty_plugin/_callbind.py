@@ -27,7 +27,7 @@ from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._unknowns import _fresh_own_size
 from shaperules import forms as _sf
-from ._forms import _as_name, _names, _substitute
+from ._forms import _as_name, _joined, _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_in, _scaled_name
@@ -1635,7 +1635,7 @@ def _substitute_return_exprs(
                 new_dims.append(_fresh_unknown(ctx, "callsite-return", index))
                 changed = True
                 continue
-            new_form = _substitute(form_r, values)
+            new_form = _joined(_substitute(form_r, values))
             fixed = _sf.as_constant(new_form)
             if fixed is not None:
                 new_dims.append(fixed)

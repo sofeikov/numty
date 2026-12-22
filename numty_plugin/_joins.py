@@ -23,7 +23,7 @@ from ._dtypes import _WEAK_DEFAULT
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _quiet_type, _swallowed
 from shaperules.forms import PolyForm
 
-from ._rules import Known, Refused, Unknown, _sr
+from ._rules import Known, Refused, Unknown, _asked, _sr
 from ._repairs import _item_exprs, _message_count, _repair_note
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._types import (
@@ -601,7 +601,7 @@ def _join_run(
         return ctx.default_return_type
     held: dict[object, int | Type] = {}
     shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
-    answer = (_sr.stack if op == "stack" else _sr.concatenate)(shapes, axis)
+    answer = _asked(_sr.stack if op == "stack" else _sr.concatenate, shapes, axis)
     if isinstance(answer, Refused):
         refusal = answer.refusal
         if refusal.axis is None and refusal.kind in ("join-rank", "stack-mismatch"):
@@ -780,7 +780,7 @@ def _stack_new_axis(
     # message (issue #266): it has no effect on this error.
     held: dict[object, int | Type] = {}
     shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
-    answer = _sr.stack(shapes)
+    answer = _asked(_sr.stack, shapes)
     if isinstance(answer, Refused):
         clash = _join_clash("stack", answer.refusal, shapes, [dims for dims, _ in items])
         if clash is not None:

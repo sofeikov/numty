@@ -1,16 +1,21 @@
-"""Proofs shaperules draws with its Z3 layer, as numty reports them (issue 594).
+"""Proofs shaperules draws with its Z3 layer, as numty reports them (issues 594 and 595).
 
 shaperules 0.20 keeps a pure-Python tier and asks Z3 only what that tier
 cannot decide. These tests hold the answers that changed for numty: a
 reshape whose count divides at every size, sizes that fit on each axis
 alone and on no assignment together, and the guards that become shorter.
 """
+import itertools
 import subprocess
 import sys
 
 import pytest
+import shaperules as sr
+from hypothesis import given, strategies as st
+from shaperules import forms as sf
 
 from numty_infer._guards import guard_for_source
+from numty_plugin._forms import _extreme, _forms_never_equal, _joined
 from tests.test_static import FIXTURES, ROOT, _errors_by_line, _run_fixture, reveals_by_line, run_mypy
 
 _F64 = "numpy.dtype[numpy.float64]"
@@ -98,3 +103,116 @@ def test_z3_is_loaded_on_the_first_query_it_is_needed_for() -> None:
     )
     result = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def _shapes(result: "subprocess.CompletedProcess[str]") -> dict[int, str]:
+    """The revealed shape of each float64 array, by line; another type as it is."""
+    return {
+        line: text.removeprefix('"numpy.ndarray[tuple[').removesuffix(f'], {_F64}]"')
+        for line, text in reveals_by_line(result).items()
+    }
+
+
+def test_products_over_a_run_and_sizes_spelled_twice() -> None:
+    result = run_mypy(FIXTURES / "matmul_runs_ok.py")
+    assert result.returncode == 0, result.stdout
+    got = _shapes(result)
+    assert list(got.values()) == [
+        "*Ts",
+        "*Ts, M",
+        "*Ts, M",
+        "*Ts, Literal[5]",
+        '"numpy.ndarray[Any, Any]"',
+        '"numpy.ndarray[Any, Any]"',
+        "N",
+        "N*N+1",
+        "N",
+        "max(M, N)",
+        "N, M",
+    ], result.stdout
+    assert _run_fixture("matmul_runs_ok.py") == [
+        "dot (2, 3) ()",
+        "project (2, 3, 5) (5,)",
+        "(3, 5, 2, 6)",
+        "4.0 (3,) (0,)",
+    ]
+
+
+def test_products_no_sizes_make_run() -> None:
+    result = run_mypy(FIXTURES / "bad_matmul_runs.py")
+    errors = _errors_by_line(result)
+    wanted = {
+        17: "matmul inner dimensions disagree: 3 vs 4",
+        21: "matmul inner dimensions disagree: 3 vs 4",
+        25: "matmul inner dimensions (shapes (*Ts, K) vs (J, M)): K and J are different names",
+        29: "matmul batch dimensions disagree: (N,) vs (3,) (broadcast shapes disagree at trailing axis 0: "
+        "N vs 3 given the inner dimensions N and 4 are equal)",
+        33: "N vs 5 given the inner dimensions N+1 and 4 are equal",
+        37: "vecdot batch dimensions disagree: (N,) vs (3,)",
+        41: "vecdot batch dimensions disagree: (*Ts, N) vs (3,)",
+        45: "matvec batch dimensions disagree: (N,) vs (3,)",
+        49: "matmul inner dimensions disagree: N*N vs 2*N+1",
+        53: "concatenate dimension 0 differs: N*N vs 2*N+1",
+        57: "reshape changes total size: N*N -> 2*N+1",
+    }
+    assert sorted(errors) == sorted(wanted), result.stdout
+    for line, text in wanted.items():
+        assert text in errors[line][0], result.stdout
+        assert errors[line][0].endswith("[numty-names]" if line == 25 else "[numty-shape]"), result.stdout
+    # numpy raises at every size tried.
+    assert _run_fixture("bad_matmul_runs.py") == ["done"]
+
+
+_FLOORS = st.lists(
+    st.tuples(st.sampled_from([1, 2, -1]), st.integers(0, 4), st.sampled_from([2, 3]), st.booleans()), max_size=6
+)
+
+
+@given(_FLOORS)
+def test_joined_parts_keep_their_value(parts: list[tuple[int, int, int, bool]]) -> None:
+    # Each part is c*((N+k)//d), times M where the flag is set.
+    form = sf.const(0)
+    for coeff, offset, div, scaled in parts:
+        part = sf.scale(sf.floor_div(sf.add(sf.atom("N"), sf.const(offset)), div), coeff)
+        form = sf.add(form, sf.mul(part, sf.atom("M")) if scaled else part)
+    joined = _joined(form)
+    assert _joined(joined) == joined
+    for n in range(7):
+        for m in range(3):
+            assert sf.substitute(joined, {"N": n, "M": m}) == sf.substitute(form, {"N": n, "M": m})
+
+
+def _form(text: str) -> sf.PolyForm:
+    size = sr.dim(text)
+    assert not isinstance(size, sr.AnyDim)
+    return sf.const(size) if isinstance(size, int) else size
+
+
+def test_joined_takes_whole_sets_of_parts() -> None:
+    def joined(text: str) -> str:
+        return sr.fmt(_joined(_form(text)))
+
+    assert joined("N//2 + (N+1)//2") == "N"
+    assert joined("N//3 + (N+1)//3 + (N+2)//3 + 1") == "N+1"
+    assert joined("M*(N//2) + M*((N+1)//2)") == "M*N"
+    assert joined("N//2 + (N+1)//2 + N//2") == "N+N//2"
+    assert joined("N//2 + (M+1)//2") == sr.fmt(sr.dim("N//2 + (M+1)//2"))
+
+
+@pytest.mark.parametrize("nonzero", [False, True])
+def test_never_equal_forms_differ_at_every_size(nonzero: bool) -> None:
+    texts = ["N", "2*N", "N*N", "N*N+1", "2*N+1", "N*N+N", "N//2", "N//2+1", "N*M", "M+2", "3*M", "3", "0"]
+    forms = [_form(text) for text in texts]
+    found = 0
+    for a, b in itertools.product(forms, repeat=2):
+        if _forms_never_equal(a, b, nonzero):
+            found += 1
+            for n, m in itertools.product(range(int(nonzero), 12), repeat=2):
+                sizes = {"N": n, "M": m}
+                assert sf.substitute(a, sizes) != sf.substitute(b, sizes), (sr.fmt(a), sr.fmt(b), sizes)
+    assert found > 20
+    # An unknown can be several sizes, and a `max` is no plain name.
+    unknown = sf.atom("__numty_unknown__.m_1_0_bcast_0")
+    assert not _forms_never_equal(sf.add(unknown, sf.const(1)), unknown)
+    largest = _extreme("max", [sf.atom("N"), sf.atom("M")])
+    assert largest is not None and not _forms_never_equal(sf.add(largest, sf.const(1)), largest)

@@ -22,17 +22,19 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import cache
 
-from shaperules import forms as _sf
+from shaperules import Facts, dims as _sd, forms as _sf
 from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
     "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_as_name", "_eval_form", "_extreme", "_extreme_of", "_extreme_positive",
-    "_form_has_clash", "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_provably_ne",
+    "_form_has_clash", "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_never_equal",
+    "_forms_provably_eq", "_forms_provably_ne",
     "_is_extreme_fullname", "_is_own_size_fullname", "_is_site_unknown_fullname", "_is_unknown_fullname",
-    "_linear_coeffs", "_linear_in", "_names", "_never_size", "_scaled_name", "_substitute",
+    "_joined", "_linear_coeffs", "_linear_in", "_names", "_never_size", "_scaled_name", "_substitute",
 ]
 
 
@@ -101,8 +103,20 @@ def _as_name(form: PolyForm) -> str | None:
 
 def _at_least(a: PolyForm, b: PolyForm) -> bool:
     """Whether `a >= b` for every value of the names."""
-    low = _sf.lower_bound(_sf.sub(a, b))
-    return low is not None and low >= 0
+    return _never_negative(_sf.sub(a, b))
+
+
+@cache
+def _never_negative(form: PolyForm) -> bool:
+    """Whether a difference of sizes is at least 0 for every value of the names.
+
+    `N*N + 1 - 2*N` is (issue 595): `(N-1)**2`. Past the least value of
+    each term, only a form with no unknown, `max` or `min` in it.
+    """
+    low = _sf.lower_bound(form)
+    if low is not None and low >= 0:
+        return True
+    return _open_to_rules(form, _form_has_unknown) and _sd.never_negative(form)
 
 
 def _shifted_extreme(form: PolyForm, kind: str) -> tuple[tuple[PolyForm, ...], int] | None:
@@ -347,6 +361,87 @@ def _forms_provably_ne(fa: object, fb: object, nonzero: bool = False) -> bool:
     (issues #63, #137).
     """
     return _sf.provably_ne(fa, fb, nonzero, is_wild=_is_wild)
+
+
+def _joined(form: PolyForm) -> PolyForm:
+    """`form` with the parts a size was split into added up again: `N//2 + (N+1)//2` is `N` (issue 595).
+
+    Hermite's identity: `E//d + (E+1)//d + ... + (E+d-1)//d` is `E` for
+    every whole `E`. shaperules proves the two spellings equal but keeps
+    both; here the short one is taken, so that mypy compares one type.
+    A shared factor stays (`M*(N//2) + M*((N+1)//2)` is `M*N`), and what
+    is left over of a part does too (`2*(N//2) + (N+1)//2`, `N//2 + N`).
+    """
+    if sum(isinstance(atom, Floor) for mono, _ in form.terms for atom in mono) < 2:
+        return form
+    parts: dict[tuple[tuple[str | Floor, ...], int, PolyForm], dict[int, int]] = {}
+    for mono, coeff in form.terms:
+        floors = [atom for atom in mono if isinstance(atom, Floor)]
+        if len(floors) != 1:
+            continue
+        rest = tuple(atom for atom in mono if atom is not floors[0])
+        offset = _sf.constant(floors[0].inner)
+        base = _sf.sub(floors[0].inner, _sf.const(offset))
+        parts.setdefault((rest, floors[0].div, base), {})[offset] = coeff
+    for (rest, div, base), coeffs in parts.items():
+        if set(coeffs) != set(range(div)):
+            continue
+        if not (all(c > 0 for c in coeffs.values()) or all(c < 0 for c in coeffs.values())):
+            continue
+        times = min(coeffs.values(), key=abs)
+        shared = PolyForm(((rest, times),)) if rest else _sf.const(times)
+        for offset in coeffs:
+            part = _sf.floor_div(_sf.add(base, _sf.const(offset)), div)
+            form = _sf.sub(form, _sf.mul(shared, part))
+        form = _sf.add(form, _sf.mul(shared, base))
+    return form
+
+
+def _forms_provably_eq(fa: PolyForm, fb: PolyForm) -> bool:
+    """Whether two forms spelled apart are one size at every value of their names (issue 595).
+
+    `N//2 + (N+1)//2` is `N`: the two halves a split leaves, joined
+    again. Not for a form with an unknown in it, which is not even equal
+    to itself (issue #63), nor with a `max` or `min`, an atom shaperules
+    cannot see into.
+    """
+    if not (_form_has_floor(fa) or _form_has_floor(fb)):
+        # Without a division, forms have one spelling each.
+        return False
+    return _open_to_rules(fa, _form_has_unknown) and _open_to_rules(fb, _form_has_unknown) and _equal_forms(fa, fb)
+
+
+def _forms_never_equal(fa: PolyForm | None, fb: PolyForm | None, nonzero: bool = False) -> bool:
+    """`_forms_provably_ne` for what its linear reading leaves open (issue 595).
+
+    `N*N` and `2*N+1` have no whole `N` in common. The limits are the
+    same: nothing is proven of a site unknown, and only `nonzero` takes
+    every name to be at least 1. A `max` or `min` is left out.
+    """
+    if fa is None or fb is None:
+        return False
+    if not (_open_to_rules(fa, _form_has_site_unknown) and _open_to_rules(fb, _form_has_site_unknown)):
+        return False
+    return _unequal_forms(fa, fb, nonzero)
+
+
+def _open_to_rules(form: PolyForm, unknown: Callable[[object], bool]) -> bool:
+    """Whether shaperules may reason about every atom of `form`: none is `unknown`, a `max` or a `min`."""
+    return not unknown(form) and not any(_is_extreme_fullname(name) for name in _sf.names(form))
+
+
+@cache
+def _equal_forms(fa: PolyForm, fb: PolyForm) -> bool:
+    return _sd.equal(fa, fb)
+
+
+@cache
+def _unequal_forms(fa: PolyForm, fb: PolyForm, nonzero: bool) -> bool:
+    facts = Facts()
+    if nonzero:
+        for name in {*_sf.names(fa), *_sf.names(fb)}:
+            facts = facts.at_least(_sf.atom(name), 1)
+    return _sd.unequal(fa, fb, facts)
 
 
 def _is_wild(name: str) -> bool:

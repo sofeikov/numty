@@ -17,7 +17,7 @@ from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
-from ._rules import Known, Refused, _sr
+from ._rules import Known, Refused, _asked, _sr
 from ._types import _dim_str, _rule_dim, _rule_size, _shape_dims_unpack
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
@@ -101,7 +101,7 @@ def _broadcast_result(
             # One selection count, or one size a call chose, on both
             # sides: the result keeps it (no proof is drawn from it).
             right[-back] = left[-back]
-    answer = _sr.broadcast(tuple(left), tuple(right))
+    answer = _asked(_sr.broadcast, tuple(left), tuple(right))
     if isinstance(answer, Known):
         return [_rule_dim(size, held) for size in answer.value], None
     if isinstance(answer, Refused):
@@ -897,8 +897,8 @@ def _broadcast_to_compatible(
     # the target (a scalar target takes only a 0-d source, numpy refuses
     # even (1,)), or a size that is neither the target's nor 1.
     held: dict[object, int | Type] = {}
-    answer = _sr.broadcast_to(
-        tuple(_rule_size(d, held) for d in arr_dims), tuple(_rule_size(d, held) for d in dims)
+    answer = _asked(
+        _sr.broadcast_to, tuple(_rule_size(d, held) for d in arr_dims), tuple(_rule_size(d, held) for d in dims)
     )
     if isinstance(answer, Refused):
         refusal = answer.refusal
