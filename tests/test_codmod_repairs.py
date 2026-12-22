@@ -9,7 +9,9 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pytest
 
 from numty_codmod import codemod_source
@@ -228,6 +230,24 @@ class Net:
     assert notes == ["line 6: repaired Net.scale: line 9, x.sum(1): keepdims False -> True"]
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("x @ x.T", "x.T @ x"), ("(x * 2) @ x.T / 3", "(x.T) @ (x * 2) / 3"), ("x * 2 @ x.T", "x.T @ (x * 2)")],
+)
+def test_the_factors_of_a_product_exchanged(before: str, after: str) -> None:
+    src = _function('x: F64["N D"]) -> F64["D D"]', f"return {before}")
+    out, _ = _repaired(src)
+    assert out == src.replace(before, after)
+    scope: dict[str, Any] = {}
+    exec(out, scope)
+    assert scope["f"](np.ones((5, 4))).shape == (4, 4)
+
+
+def test_a_step_shaperules_does_not_take() -> None:
+    src = _function('x: F64["N K"]) -> F64["N K"]', "return x[np.flatnonzero(x)] / x.sum(axis=1)")
+    assert _repaired(src) == (src, [])
+
+
 def test_a_name_defined_twice() -> None:
     right = _function('x: F64["B N"]) -> F64["B N"]', "return x / x.sum(axis=1, keepdims=True)")
     second = _function('x: F64["B N 4"]) -> F64["B N"]', "return x / x.sum(axis=(1))").split("\n", 2)[2]
@@ -351,3 +371,9 @@ def test_every_repair_is_read_again() -> None:
     # returned for a source has nothing left to repair in it.
     for repair in repairs_for_source(BROKEN):
         assert repair.edits and not repair.skipped
+
+
+@pytest.mark.parametrize("name", ["static_ok.py", "own_size_bindings.py", "repeat_counts.py"])
+def test_correct_modules_are_left_alone(name: str) -> None:
+    src = (ROOT / "tests" / "fixtures" / name).read_text()
+    assert _repaired(src) == (src, [])

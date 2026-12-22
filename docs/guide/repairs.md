@@ -58,6 +58,7 @@ def scores(q: F64["N D"], k: F64["K D"]) -> F64["N K"]:
 
 - An argument of a step: `keepdims`, the axis of a reduction, the axes of `swapaxes` or `transpose`, the axis of `concatenate`, `stack`, `squeeze` or `expand_dims`. PyTorch calls get `keepdim`.
 - An operand of a step, or the returned value: `swapaxes`, `reshape` and similar calls are added after it.
+- The order of a matrix product: `x @ x.T` becomes `x.T @ x`.
 - Two steps at most, and two only when one is not enough.
 
 The tool reads the changed function again. It keeps an edit only when the function then returns its declared shape. A second run changes nothing.

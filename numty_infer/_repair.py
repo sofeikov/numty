@@ -43,6 +43,7 @@ from shaperules.adapters import AdapterOp, AdapterStep
 from shaperules.chains import Chain, Ref, Step
 from shaperules.dims import equal, names, normalize
 from shaperules.graph import EdgeEdit, GraphRepair, StepEdit
+from shaperules.outcome import UnsupportedArgument
 
 from _numty_source import Edit, Source, splice
 
@@ -171,10 +172,13 @@ def _lower(
         return None
     scalars = _scalars(fn, aliases)
     trace = LoweringTrace(scalars=scalars)
-    guard = analyze_function_guard(
-        fn, qualname=name, aliases=aliases, head_libs=head_libs, is_method=owner is not None,
-        is_nn_module_method=owner is not None and _is_nn_module_class(owner), trace=trace,
-    )
+    try:
+        guard = analyze_function_guard(
+            fn, qualname=name, aliases=aliases, head_libs=head_libs, is_method=owner is not None,
+            is_nn_module_method=owner is not None and _is_nn_module_class(owner), trace=trace,
+        )
+    except UnsupportedArgument:  # a step shaperules cannot take, as `np.flatnonzero` of an array
+        return None
     if guard is None or trace.returned is None or not all(map(_sizes_only, guard.param_shapes.values())):
         return None
     if not _Reader(trace, aliases, guard.library).reads(fn):
@@ -735,6 +739,11 @@ def _words(lowered: _Lowered, repair: GraphRepair) -> str:
     for edit in repair.edits:
         if isinstance(edit, StepEdit):
             node = lowered.node(edit.step)
+            exchanged = _exchanged(lowered, edit)
+            if exchanged is not None:
+                left, right = (_atom(operand, ast.unparse(operand)) for operand in exchanged)
+                out.append(f"line {exchanged[0].lineno}: {right} @ {left} in place of {left} @ {right}")
+                continue
             what = ", ".join(
                 f"{_ARGUMENT_NAMES.get((edit.after.rule, key), key)} {_shown(old)} -> {_shown(new)}"
                 for key, old, new in _written_changes(repair, edit)
@@ -758,6 +767,12 @@ def _source_edits(lowered: _Lowered, repair: GraphRepair, source: Source) -> lis
     for edit in repair.edits:
         if isinstance(edit, StepEdit):
             node = lowered.node(edit.step)
+            exchanged = _exchanged(lowered, edit)
+            if exchanged is not None and _is_within(node, lowered.fn):
+                left, right = exchanged
+                edits.append((*source.span(left), _atom(right, source.segment(right))))
+                edits.append((*source.span(right), _atom(left, source.segment(left))))
+                continue
             own = _step_edits(lowered, repair, node, edit, source) if isinstance(node, ast.Call) else None
             if own is None or not _is_within(node, lowered.fn):
                 return None
@@ -772,6 +787,22 @@ def _source_edits(lowered: _Lowered, repair: GraphRepair, source: Source) -> lis
             return None
         edits.append((*source.span(operand), code))
     return edits
+
+
+def _exchanged(lowered: _Lowered, edit: StepEdit) -> tuple[ast.expr, ast.expr] | None:
+    """The two sides of an ``a @ b`` whose edit is ``b @ a``."""
+    node = lowered.node(edit.step)
+    before, after = edit.before, edit.after
+    if not isinstance(node, ast.BinOp) or before.rule != "matmul" or after.rule != "matmul":
+        return None
+    if dict(before.kwargs) != dict(after.kwargs) or tuple(after.args) != tuple(before.args)[::-1]:
+        return None
+    return node.left, node.right
+
+
+def _atom(operand: ast.expr, text: str) -> str:
+    """The text of an operand, in parentheses where another operator could take part of it."""
+    return text if isinstance(operand, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)) else f"({text})"
 
 
 def _is_within(node: ast.AST, fn: ast.FunctionDef) -> bool:
@@ -809,9 +840,7 @@ def _adapted(
     lowered: _Lowered, operand: ast.expr, shape: tuple[Dim, ...], steps: Sequence[AdapterStep], source: Source
 ) -> tuple[str, bool]:
     """An operand after a pipeline, and whether the code runs as written."""
-    text = source.segment(operand) if source.text else ast.unparse(operand)
-    if not isinstance(operand, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)):
-        text = f"({text})"
+    text = _atom(operand, source.segment(operand) if source.text else ast.unparse(operand))
     sizes = _size_code(lowered)
     done = render(
         text, shape, steps, lowered.library, sizes.get, lambda size: sr.fmt_shape((size,)).strip("(),")
