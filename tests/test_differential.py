@@ -481,12 +481,17 @@ def test_a_reshape_that_fits_at_nine_is_not_a_miss(tmp_path: Path) -> None:
 
 
 def test_a_fit_at_size_zero_only_is_counted(tmp_path: Path) -> None:
-    # Seed 207: M*P*P elements into (3*M,) need P*P to be 3, or M to be 0.
-    case = d.Case("a0.reshape((a1.size,))", [("a0", "U8", ("M", "P", "P")), ("a1", "U8", ("M", 3))])
+    # M*P*P elements into (3*M*K*K,) need P*P to be 3*K*K, or a size to be 0.
+    case = d.Case("a0.reshape((a1.size,))", [("a0", "U8", ("M", "P", "P")), ("a1", "U8", ("M", "K", "K", 3))])
     assert d._always_raises(case) and d._fits_at_zero(case)
     findings, stats = d.check([case], tmp_path)
     assert not findings, "\n".join(str(f) for f in findings)
     assert stats[d.ZERO_FIT] >= 1, stats
+    # Seed 207: P*P is never 3, so with (3*M,) numty reports the line.
+    known = d.Case("a0.reshape((a1.size,))", [("a0", "U8", ("M", "P", "P")), ("a1", "U8", ("M", 3))])
+    findings, stats = d.check([known], tmp_path)
+    assert not findings, "\n".join(str(f) for f in findings)
+    assert stats["numpy raises, flagged"] >= 1, stats
     # A rejection that no size lifts is still a miss.
     never = d.Case("a0.reshape((7,))", [("a0", "F64", (2, "N", 2))])
     assert d._always_raises(never) and not d._fits_at_zero(never)
