@@ -1,7 +1,7 @@
 <h1 align="center">numty</h1>
 
 <p align="center">
-  <b>Static shape checking, symbolic dim algebra, stateful layers, and whole-repo shape inference for NumPy, JAX, PyTorch and MLX.</b><br>
+  <b>Static shape checking, symbolic dim algebra, stateful layers, and whole-repo shape inference for NumPy, JAX, PyTorch, MLX and the Array API standard.</b><br>
   Wrong-shaped arrays, tensors, and neural-network layers become mypy errors before anything runs.
 </p>
 
@@ -13,6 +13,7 @@
   <a href="https://sofeikov.github.io/numty/guide/jax/">JAX</a> ·
   <a href="https://sofeikov.github.io/numty/guide/torch/">PyTorch</a> ·
   <a href="https://sofeikov.github.io/numty/guide/mlx/">MLX</a> ·
+  <a href="https://sofeikov.github.io/numty/guide/array-api/">Array API</a> ·
   <a href="https://sofeikov.github.io/numty/internals/limitations/">Limitations</a>
 </p>
 
@@ -23,6 +24,7 @@
   <img alt="JAX 0.12+" src="https://img.shields.io/badge/jax-0.12%2B-blue">
   <img alt="PyTorch 2.6+" src="https://img.shields.io/badge/pytorch-2.6%2B-blue">
   <img alt="MLX 0.32.5+" src="https://img.shields.io/badge/mlx-0.32.5%2B-blue">
+  <img alt="Array API 2025.12" src="https://img.shields.io/badge/array%20API-2025.12-blue">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -62,6 +64,7 @@ train.py:12: error: true_divide shapes disagree: broadcast shapes disagree at tr
 | Capability | Details | Guide |
 |---|---|---|
 | **Four libraries, one plugin** | NumPy (`numpy.ndarray`), JAX (`numty.jax.Array`, `jax.jit`, `JAX_ENABLE_X64`), PyTorch (`numty.torch.Tensor`, `nn.Module`), MLX (`numty.mlx.Array`, `mx.compile`), each checked by its own dtype/shape rules — even in the same file. | [JAX](https://sofeikov.github.io/numty/guide/jax/) · [PyTorch](https://sofeikov.github.io/numty/guide/torch/) · [MLX](https://sofeikov.github.io/numty/guide/mlx/) |
+| **Portable code** | Functions over `xp: Namespace` (`numty.array_api`), checked by the rules of the [Array API standard](https://data-apis.org/array-api/) and called with the arrays of any library. | [Array API](https://sofeikov.github.io/numty/guide/array-api/) |
 | **Symbolic dim algebra** | jaxtyping-style heads (`F64["batch time"]`, `F32["batch 3 height width"]`) solve `time-1`, `time//2+1`, `2*time`, `*Ts` rank polymorphism, and index-bound checks statically. | [Annotations](https://sofeikov.github.io/numty/guide/annotations/) · [Symbolic](https://sofeikov.github.io/numty/guide/symbolic/) |
 | **Stateful layers & models** | `nn.Linear`, `nn.Conv1d/2d/3d`, `nn.Embedding`, `nn.LayerNorm`, `nn.BatchNorm*`, `nn.GroupNorm`, `nn.MaxPool*`/`AvgPool*`, `nn.Flatten`, `nn.Softmax`, `nn.Sequential`, `nn.Parameter`, plus `Generic[I, O]` custom layers with derived dims and scope-leak checks. MLX's `mlx.nn` layers (channels last), including `nn.RNN`/`GRU`/`LSTM` and `nn.MultiHeadAttention`. | [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) |
 | **Whole-repo shape inference** | `python -m numty_infer` infers heads across unannotated NumPy/JAX/PyTorch/MLX repos (including `__init__`-bound `nn.Module` and `mlx.nn.Module` layers) with **zero LLMs**, `--stubs`, `--refine`, `--verify --rollback`, and `--show-guards`. | [Infer](https://sofeikov.github.io/numty/guide/infer/) · [Guards](https://sofeikov.github.io/numty/guide/guards/) |
@@ -166,6 +169,39 @@ model.py:17: error: MLX's matmul takes floats only: int32 and int32  [numty-shap
 model.py:18: error: MLX takes no boolean index (shape (64, 10)): select with mx.where(mask, x, other)  [numty-axis]
 ```
 
+## Portable code: the Array API standard
+
+A function that takes its namespace as `xp` runs on NumPy, JAX, PyTorch or CuPy arrays. numty checks it by the rules of the [Array API standard](https://data-apis.org/array-api/), which leaves out much of what NumPy accepts (see [Array API guide](https://sofeikov.github.io/numty/guide/array-api/)):
+
+```python
+import numpy as np
+from numty.array_api import F64, I64, Namespace
+
+
+def standardize(xp: Namespace, x: F64["n k"]) -> F64["n k"]:
+    return (x - xp.mean(x, axis=0)) / xp.std(x, axis=0)
+
+
+def rates(xp: Namespace, counts: I64["n k"]) -> F64["n k"]:
+    first = counts[0]  # NumPy takes a partial key
+    share = counts / counts[0, :]  # NumPy makes integers float64
+    return xp.dot(share, share)  # NumPy has a dot
+
+
+scaled = standardize(np, np.zeros((100, 4)))
+reveal_type(scaled)
+standardize(np, np.zeros(100))
+```
+
+```text
+model.py:10: error: the Array API asks for '...' where a key names fewer axes than the array has (shape (n, k))  [numty-axis]
+model.py:11: error: the Array API's divide takes floating-point arrays, got int64: convert it with xp.astype  [numty-shape]
+model.py:12: error: "Namespace" has no attribute "dot"  [attr-defined]
+model.py:16: note: Revealed type is "numpy.ndarray[tuple[Literal[100], Literal[4]], numpy.dtype[numpy.float64]]"
+model.py:17: error: Argument 2 to "standardize" has incompatible type "ndarray[tuple[Literal[100]], dtype[float64]]"; expected "ndarray[tuple[Never, Never], dtype[float64]]"  [arg-type]
+model.py:17: note: "standardize" declares parameter "x" with shape (n, k); the argument has shape (100,) (rank 1, not 2)
+```
+
 ## Symbolic dim algebra
 
 Write names once in the signature — numty derives exact formulas (`time-1`, `time//2+1`, `2*time`, `chan*height*width`) and flags provable off-by-ones before any concrete size is passed:
@@ -197,7 +233,7 @@ error: broadcast shapes disagree at trailing axis 0: time-1 vs time (shapes (bat
 
 ## Infer annotations for existing code
 
-`numty_infer` deterministically infers static shape annotations across unannotated NumPy, JAX, PyTorch and MLX codebases (including `__init__`-bound `nn.Module` and `mlx.nn.Module` layers) with **zero LLMs and zero guessing**:
+`numty_infer` deterministically infers static shape annotations across unannotated NumPy, JAX, PyTorch, MLX and Array API codebases (including `__init__`-bound `nn.Module` and `mlx.nn.Module` layers) with **zero LLMs and zero guessing**:
 
 ```sh
 python -m numty_infer --default-dtype F64 model.py
@@ -233,7 +269,7 @@ See [Inferring annotations](https://sofeikov.github.io/numty/guide/infer/) and t
 
 | Check | Evidence |
 |---|---|
-| **Differential oracles** | Checked against real NumPy (42,000 expressions), JAX 32-bit & 64-bit (11,504 each), PyTorch (7,948 generated + fixed library/layer suite), and MLX (a fixed suite of 231 calls, layers included) with zero disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/) |
+| **Differential oracles** | Checked against real NumPy (42,000 expressions), JAX 32-bit & 64-bit (11,504 each), PyTorch (7,948 generated + fixed library/layer suite), MLX (a fixed suite of 231 calls, layers included), and array-api-strict (11,836 expressions) with zero disagreements. [Details](https://sofeikov.github.io/numty/internals/checked-against-numpy/) |
 | **Seeded bug hunt** | Catches 17/18 realistic seeded bugs in [bench/](bench) before execution; examples above are pinned verbatim in `tests/`. |
 | **Real library code** | scikit-learn's Cholesky ridge solver checks clean and matches runtime results. [See it](https://sofeikov.github.io/numty/examples/ridge/) |
 | **Unknown is not an error** | Dynamic sizes stay silent rather than producing false positives on unannotated code. |
@@ -247,6 +283,7 @@ pip install "numty @ git+https://github.com/sofeikov/numty" mypy          # NumP
 pip install "numty[jax] @ git+https://github.com/sofeikov/numty" mypy     # + JAX
 pip install "numty[torch] @ git+https://github.com/sofeikov/numty" mypy   # + PyTorch
 pip install "numty[mlx] @ git+https://github.com/sofeikov/numty" mypy     # + MLX
+pip install "numty[array-api-strict] @ git+https://github.com/sofeikov/numty" mypy   # + array-api-strict, to test portable code
 ```
 
 Enable the plugin in `mypy.ini` (pass `disable_error_code = numty-names` to silence different-name warnings):
@@ -259,7 +296,7 @@ allow_redefinition = True
 
 ## Documentation & notes
 
-- **Guides:** [Get started](https://sofeikov.github.io/numty/get-started/) · [Annotations](https://sofeikov.github.io/numty/guide/annotations/) · [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) · [Infer](https://sofeikov.github.io/numty/guide/infer/) · [Size guards](https://sofeikov.github.io/numty/guide/guards/) · [JAX](https://sofeikov.github.io/numty/guide/jax/) · [PyTorch](https://sofeikov.github.io/numty/guide/torch/) · [MLX](https://sofeikov.github.io/numty/guide/mlx/) · [Coming from jaxtyping](https://sofeikov.github.io/numty/jaxtyping/)
+- **Guides:** [Get started](https://sofeikov.github.io/numty/get-started/) · [Annotations](https://sofeikov.github.io/numty/guide/annotations/) · [Stateful layers](https://sofeikov.github.io/numty/guide/layers/) · [Infer](https://sofeikov.github.io/numty/guide/infer/) · [Size guards](https://sofeikov.github.io/numty/guide/guards/) · [JAX](https://sofeikov.github.io/numty/guide/jax/) · [PyTorch](https://sofeikov.github.io/numty/guide/torch/) · [MLX](https://sofeikov.github.io/numty/guide/mlx/) · [Array API](https://sofeikov.github.io/numty/guide/array-api/) · [Coming from jaxtyping](https://sofeikov.github.io/numty/jaxtyping/)
 - **Reference:** [Operations](https://sofeikov.github.io/numty/reference/operations/) · [Error codes](https://sofeikov.github.io/numty/reference/error-codes/) · [Bug gallery](https://sofeikov.github.io/numty/examples/bug-gallery/) · [Limitations](https://sofeikov.github.io/numty/internals/limitations/) · [How it works](https://sofeikov.github.io/numty/internals/how-it-works/)
 - **Other checkers:** The solver is a mypy plugin; pyright and ty check rank and fixed sizes through plain `ndarray` types without the solver. Preview docs locally with `uv run --only-group docs mkdocs serve`.
 - **License:** MIT — see [LICENSE](LICENSE) and [LICENSES/](LICENSES).
