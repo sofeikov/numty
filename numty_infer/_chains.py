@@ -49,12 +49,15 @@ from ._dialects import (
     array_api_function,
     attr_of_dotted,
     detect_function_library,
+    dtype_argument,
     dtype_from_expr,
     function_aliases,
     is_dotted_attr,
     jax_x64_enabled,
+    stated_head,
+    torch_cast_head,
 )
-from ._ir import VALID_DTYPES, join_dtype_heads
+from ._ir import UNKNOWN_DTYPE, VALID_DTYPES, join_dtype_heads
 from ._layers import (
     ChannelNormLayer,
     ConvSameSpatialLayer,
@@ -99,6 +102,15 @@ _REDUCTION_NAMES = (
         "amin", "amax", "nansum", "nanmean", "nanstd", "nanvar", "nanmin", "nanmax", "nanprod",
     })
 ) - frozenset({"argmax", "argmin", "nanargmax", "nanargmin"})
+
+# Functions whose result is a bool array, whatever `dtype=` says.
+_BOOL_RESULTS = frozenset({
+    "isfinite", "isinf", "isnan", "logical_not", "logical_and", "logical_or", "logical_xor", "equal", "not_equal",
+    "less", "less_equal", "greater", "greater_equal", "any", "all",
+})
+_COMPLEX_HEADS = frozenset({"C64", "C128"})
+# Functions that give real numbers for complex ones.
+_REAL_RESULTS = frozenset({"abs", "absolute", "std", "var", "nanstd", "nanvar", "real", "imag"})
 
 # Constructors that produce a shape directly from their first argument.
 _SHAPE_CONSTRUCTORS = frozenset({"zeros", "ones", "empty", "full"})
@@ -246,8 +258,10 @@ def _parse_torch_varargs_shape(args: list[ast.expr]) -> tuple[int | None, ...] |
 
 def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray | None:
     """Recognize NumPy, JAX, and PyTorch constructors for call-site harvesting."""
-    dtype_node = _kwarg(call, "dtype")
-    explicit_dtype = _dtype_from_expr(dtype_node, aliases)
+    stated = dtype_argument(call, aliases)
+
+    def head(default: str | None, *, jax: bool = False) -> str | None:
+        return stated_head(stated, aliases, default, jax=jax)
 
     # --- PyTorch constructors ---
     t_fn = attr_of_dotted(call.func, aliases.torch)
@@ -260,7 +274,7 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
                 else _parse_torch_varargs_shape(list(call.args))
             )
             if shape is not None:
-                return ObservedArray(rank=len(shape), dtype=explicit_dtype or "F32", shape=shape, library="torch")
+                return ObservedArray(rank=len(shape), dtype=head("F32"), shape=shape, library="torch")
         elif t_fn == "full" and call.args:
             shape = _parse_constructor_shape(call.args[0])
             if shape is not None:
@@ -271,18 +285,18 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
                         default_dt = "Bool"
                     elif isinstance(fill.value, int):
                         default_dt = "I64"
-                return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="torch")
+                return ObservedArray(rank=len(shape), dtype=head(default_dt), shape=shape, library="torch")
         elif t_fn == "arange":
-            return ObservedArray(rank=1, dtype=explicit_dtype or "I64", library="torch")
+            return ObservedArray(rank=1, dtype=head("I64"), library="torch")
         elif t_fn == "linspace":
-            return ObservedArray(rank=1, dtype=explicit_dtype or "F32", library="torch")
+            return ObservedArray(rank=1, dtype=head("F32"), library="torch")
         elif t_fn == "eye":
-            return ObservedArray(rank=2, dtype=explicit_dtype or "F32", library="torch")
+            return ObservedArray(rank=2, dtype=head("F32"), library="torch")
         elif t_fn == "tensor" and call.args:
             rank, dt = _array_literal_info(call.args[0])
             if rank is not None:
                 dt_torch = "F32" if dt == "F64" else dt
-                return ObservedArray(rank=rank, dtype=explicit_dtype or dt_torch, library="torch")
+                return ObservedArray(rank=rank, dtype=head(dt_torch), library="torch")
         return None
 
     # --- JAX random samplers: `jax.random.normal(key, (784, 10))` ---
@@ -300,7 +314,7 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
             if shape is not None:
                 default_f = "F64" if jax_x64_enabled() else "F32"
                 default_dt = "Bool" if call.func.attr == "bernoulli" else default_f
-                return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="jax")
+                return ObservedArray(rank=len(shape), dtype=head(default_dt, jax=True), shape=shape, library="jax")
         return None
 
     # --- JAX (`jnp.*`) constructors ---
@@ -322,19 +336,19 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
                             elif isinstance(fill.value, int):
                                 default_dt = default_i
                     return ObservedArray(
-                        rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="jax"
+                        rank=len(shape), dtype=head(default_dt, jax=True), shape=shape, library="jax"
                     )
         elif j_fn == "arange":
-            return ObservedArray(rank=1, dtype=explicit_dtype or default_i, library="jax")
+            return ObservedArray(rank=1, dtype=head(default_i, jax=True), library="jax")
         elif j_fn in ("linspace", "logspace", "geomspace"):
-            return ObservedArray(rank=1, dtype=explicit_dtype or default_f, library="jax")
+            return ObservedArray(rank=1, dtype=head(default_f, jax=True), library="jax")
         elif j_fn in ("eye", "identity"):
-            return ObservedArray(rank=2, dtype=explicit_dtype or default_f, library="jax")
+            return ObservedArray(rank=2, dtype=head(default_f, jax=True), library="jax")
         elif j_fn == "array" and call.args:
             rank, dt = _array_literal_info(call.args[0])
             if rank is not None:
                 dt_jax = default_f if dt == "F64" else (default_i if dt == "I64" else dt)
-                return ObservedArray(rank=rank, dtype=explicit_dtype or dt_jax, library="jax")
+                return ObservedArray(rank=rank, dtype=head(dt_jax, jax=True), library="jax")
         return None
 
     # --- MLX (`mx.*`) constructors: float32 and int32 defaults, the shape first ---
@@ -351,7 +365,7 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
             shape_node = call.args[position]
         shape = _parse_constructor_shape(shape_node) if shape_node is not None else None
         if shape is not None:
-            return ObservedArray(rank=len(shape), dtype=explicit_dtype or "F32", shape=shape, library="mlx")
+            return ObservedArray(rank=len(shape), dtype=head("F32"), shape=shape, library="mlx")
         return None
     m_fn = attr_of_dotted(call.func, aliases.mx)
     if m_fn is not None:
@@ -366,18 +380,18 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
                         default_dt = "Bool"
                     elif isinstance(fill.value, int):
                         default_dt = "I32"
-                return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="mlx")
+                return ObservedArray(rank=len(shape), dtype=head(default_dt), shape=shape, library="mlx")
         elif m_fn == "arange":
-            return ObservedArray(rank=1, dtype=explicit_dtype or "I32", library="mlx")
+            return ObservedArray(rank=1, dtype=head("I32"), library="mlx")
         elif m_fn == "linspace":
-            return ObservedArray(rank=1, dtype=explicit_dtype or "F32", library="mlx")
+            return ObservedArray(rank=1, dtype=head("F32"), library="mlx")
         elif m_fn in ("eye", "identity"):
-            return ObservedArray(rank=2, dtype=explicit_dtype or "F32", library="mlx")
+            return ObservedArray(rank=2, dtype=head("F32"), library="mlx")
         elif m_fn == "array" and call.args:
             rank, dt = _array_literal_info(call.args[0])
             if rank is not None:
                 dt_mlx = "F32" if dt == "F64" else ("I32" if dt == "I64" else dt)
-                return ObservedArray(rank=rank, dtype=explicit_dtype or dt_mlx, library="mlx")
+                return ObservedArray(rank=rank, dtype=head(dt_mlx), library="mlx")
         return None
 
     # --- NumPy (`np.*`) constructors ---
@@ -425,18 +439,18 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
                     default_dt = "I64"
                 elif isinstance(fill.value, float):
                     default_dt = "F64"
-        return ObservedArray(rank=len(shape), dtype=explicit_dtype or default_dt, shape=shape, library="numpy")
+        return ObservedArray(rank=len(shape), dtype=head(default_dt), shape=shape, library="numpy")
 
     if fn == "arange":
-        return ObservedArray(rank=1, dtype=explicit_dtype or "I64", library="numpy")
+        return ObservedArray(rank=1, dtype=head("I64"), library="numpy")
     if fn in ("linspace", "logspace", "geomspace"):
-        return ObservedArray(rank=1, dtype=explicit_dtype or "F64", library="numpy")
+        return ObservedArray(rank=1, dtype=head("F64"), library="numpy")
     if fn in ("eye", "identity"):
-        return ObservedArray(rank=2, dtype=explicit_dtype or "F64", library="numpy")
+        return ObservedArray(rank=2, dtype=head("F64"), library="numpy")
     if fn == "array" and call.args:
         rank, dt = _array_literal_info(call.args[0])
         if rank is not None:
-            return ObservedArray(rank=rank, dtype=explicit_dtype or dt, library="numpy")
+            return ObservedArray(rank=rank, dtype=head(dt), library="numpy")
     return None
 
 
@@ -522,10 +536,16 @@ def collect_same_file_callsites(
                             return ObservedArray(rank=len(raw.elts), dtype=base.dtype, library=base.library)
                         if expr.args and not any(isinstance(a, ast.Starred) for a in expr.args):
                             return ObservedArray(rank=len(expr.args), dtype=base.dtype, library=base.library)
-                    elif m == "astype" and expr.args:
-                        dt = _dtype_from_expr(expr.args[0], aliases)
+                    elif m == "astype" or (m in ("to", "type", "type_as") and base.library == "torch"):
+                        if m == "astype":
+                            stated = dtype_argument(expr, aliases, method_of=base.library)
+                            dt = stated_head(stated, aliases, base.dtype, jax=base.library == "jax")
+                        else:
+                            dt = torch_cast_head(
+                                expr, aliases, lambda node: stated_head(node, aliases, None), base.dtype
+                            )
                         return ObservedArray(
-                            rank=base.rank, dtype=dt or base.dtype, shape=base.shape, library=base.library
+                            rank=base.rank, dtype=dt, shape=base.shape, library=base.library
                         )
                     elif m in TORCH_CAST_METHODS:
                         return ObservedArray(
@@ -1081,7 +1101,7 @@ def lower_function(
                 ranks.setdefault(p.arg, next(iter(obs_ranks)))
             obs_dtypes = {o.dtype for o in obs_list if o.dtype is not None}
             joined = join_dtype_heads(obs_dtypes)
-            if joined is not None and p.arg not in param_dtypes:
+            if joined not in (None, UNKNOWN_DTYPE) and p.arg not in param_dtypes:
                 param_dtypes[p.arg] = joined
 
     _propagate_equal_ranks(ranks, equal_groups)
@@ -1555,19 +1575,56 @@ def lower_function(
         return None
 
     def lower_call(call: ast.Call) -> Ref | tuple[Any, ...] | None:
+        before = len(steps)
+        ref = lower_call_shape(call)
+        if not isinstance(ref, Ref) or not isinstance(call.func, ast.Attribute):
+            return ref
+        of_module = _is_module_call(call.func)
+        if not of_module and layer_called(call.func) is not None:
+            return ref
+        name = call.func.attr
+        if name in _BOOL_RESULTS:
+            return ref
+        node = dtype_argument(call, cur_aliases, method_of=None if of_module else library)
+        head = dtype_of(ref) if node is None else head_of(node)
+        if name in _REAL_RESULTS:
+            head = {"C64": "F32", "C128": "F64"}.get(head or "", head)
+        if node is None and head == dtype_of(ref):
+            return ref
+        if isinstance(ref.to, int) and ref.to >= before:
+            step_dtypes[ref.to] = head
+            return ref
+        return add_step(Step("like", ref), head)
+
+    def head_of(node: ast.expr) -> str | None:
+        """The head for ``node``: an element type, ``y.dtype`` or a tensor. None when `--default-dtype` decides."""
+        if is_torch and isinstance(node, ast.Name) and isinstance(env.get(node.id), Ref):
+            return dtype_of(env[node.id])
+        if isinstance(node, ast.Attribute) and node.attr == "dtype" and isinstance(node.value, ast.Name):
+            owner = env.get(node.value.id)
+            return dtype_of(owner) if isinstance(owner, Ref) else UNKNOWN_DTYPE
+        return stated_head(node, cur_aliases, None, jax=is_jax) or UNKNOWN_DTYPE
+
+    def layer_called(func: ast.Attribute) -> str | None:
+        """The layer that ``self.<layer>(x)`` or ``self.<layer>.forward(x)`` calls."""
+        if not (is_method and known_layers):
+            return None
+        if isinstance(func.value, ast.Name) and func.value.id == "self":
+            return func.attr if func.attr in known_layers else None
+        if (
+            func.attr == "forward"
+            and isinstance(func.value, ast.Attribute)
+            and isinstance(func.value.value, ast.Name)
+            and func.value.value.id == "self"
+        ):
+            return func.value.attr if func.value.attr in known_layers else None
+        return None
+
+    def lower_call_shape(call: ast.Call) -> Ref | tuple[Any, ...] | None:
         # 0. Stateful `self.<layer>(x)` / `self.<layer>.forward(x)` calls (#559, #561, #562).
-        if is_method and known_layers and isinstance(call.func, ast.Attribute):
-            layer_attr: str | None = None
-            if isinstance(call.func.value, ast.Name) and call.func.value.id == "self":
-                layer_attr = call.func.attr
-            elif (
-                call.func.attr == "forward"
-                and isinstance(call.func.value, ast.Attribute)
-                and isinstance(call.func.value.value, ast.Name)
-                and call.func.value.value.id == "self"
-            ):
-                layer_attr = call.func.value.attr
-            if layer_attr is not None and layer_attr in known_layers:
+        if isinstance(call.func, ast.Attribute):
+            layer_attr = layer_called(call.func)
+            if layer_attr is not None:
                 arg_node = call.args[0] if call.args else _kwarg(call, "input")
                 if arg_node is None:
                     return None
@@ -1586,11 +1643,8 @@ def lower_function(
             if m in TORCH_CAST_METHODS and is_torch:
                 return add_step(Step("like", recv), TORCH_CAST_METHODS[m])
             if m in _SHAPE_PRESERVING_METHODS or (is_torch and m in TORCH_SHAPE_PRESERVING_METHODS):
-                if m == "astype" and call.args:
-                    dt = dtype_from_expr(call.args[0], cur_aliases) or dt
-                elif m == "to" and is_torch:
-                    dtype_node = _kwarg(call, "dtype") or (call.args[0] if call.args else None)
-                    dt = dtype_from_expr(dtype_node, cur_aliases) or dt
+                if is_torch and m in ("to", "type", "type_as"):
+                    dt = torch_cast_head(call, cur_aliases, head_of, dt)
                 return add_step(Step("like", recv), dt)
             if m == "reshape" or (m == "view" and is_torch):
                 shape = resolve_shape_arg(list(call.args))
@@ -1704,8 +1758,7 @@ def lower_function(
                 shape = None if shape_node is None else resolve_shape_arg([shape_node])
                 if shape is None or position is None:
                     return None
-                dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or "F32"
-                return add_step(Step("like", shape), dt)
+                return add_step(Step("like", shape), "F32")
 
         # 2a. `jax.nn.<op>(x, ...)` & `jax.random.<dist>(key, shape, ...)`
         if isinstance(call.func, ast.Attribute) and cur_aliases.jax is not None:
@@ -1722,8 +1775,7 @@ def lower_function(
                         default_dt = (
                             "Bool" if call.func.attr == "bernoulli" else ("F64" if jax_x64_enabled() else "F32")
                         )
-                        dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or default_dt
-                        return add_step(Step("like", shape), dt)
+                        return add_step(Step("like", shape), default_dt)
                 return None
 
         # 2b. `torch.<func>(...)` and `F.<func>(...)`
@@ -1895,8 +1947,7 @@ def lower_function(
             if torch_fn in ("zeros", "ones", "empty", "randn", "rand") and call.args:
                 shape = resolve_shape_arg(list(call.args))
                 if shape is not None:
-                    dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or "F32"
-                    return add_step(Step("like", shape), dt)
+                    return add_step(Step("like", shape), "F32")
                 return None
             if (
                 torch_fn in ("zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "rand_like")
@@ -1904,8 +1955,7 @@ def lower_function(
             ):
                 arg = lower_expr(call.args[0])
                 if arg is not None:
-                    dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or dtype_of(arg)
-                    return add_step(Step("like", arg), dt)
+                    return add_step(Step("like", arg), dtype_of(arg))
                 return None
             return None
 
@@ -1931,8 +1981,7 @@ def lower_function(
                 return None
             if fn_name == "matrix_transpose":
                 return add_step(Step("moveaxis", arg, -1, -2), dtype_of(arg))
-            made = dtype_from_expr(call.args[1], cur_aliases) if len(call.args) > 1 else None
-            return add_step(Step("like", arg), made)
+            return add_step(Step("like", arg), dtype_of(arg))
         if fn_name is None:
             # 3. Same-repo user function calls: inline straight-line body into the Chain!
             if (
@@ -2152,8 +2201,7 @@ def lower_function(
                     default_dt = "F32"
                 if is_xp_call:
                     default_dt = None  # float64 on NumPy, float32 on torch
-                dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or default_dt
-                return add_step(Step("like", shape), dt)
+                return add_step(Step("like", shape), default_dt)
             return None
 
         return None
@@ -2415,6 +2463,13 @@ def _parse_pad_width(node: ast.AST) -> Any:
 
 
 def _promote_simple_dtypes(a: str | None, b: str | None, *, is_truediv: bool = False) -> str | None:
+    if UNKNOWN_DTYPE in (a, b):
+        return UNKNOWN_DTYPE
+    if a in _COMPLEX_HEADS or b in _COMPLEX_HEADS:
+        if "C128" in (a, b) or a == b:
+            return "C128" if "C128" in (a, b) else a
+        real = b if a in _COMPLEX_HEADS else a
+        return UNKNOWN_DTYPE if real in (None, "F64", "Floating") else "C64"
     if is_truediv:
         if a in ("F32", "F16") and b in ("F32", "F16"):
             return "F32"
