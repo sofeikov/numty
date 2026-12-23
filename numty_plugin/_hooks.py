@@ -110,6 +110,7 @@ from ._aliases import masked_function_hook, masked_method_hook
 from ._table import _NUMPY_FUNCTION_HOOKS
 from ._export import wrap_infer_export
 from ._require import reveal_guard_hook
+from ._guards import at_site
 from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, mlx_mode, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
@@ -294,6 +295,7 @@ class NumtyPlugin(Plugin):
         except Exception:
             _swallowed(None, "startup_check")
 
+    @at_site
     def get_function_signature_hook(
         self, fullname: str
     ) -> Callable[[FunctionSigContext], FunctionLike] | None:
@@ -335,6 +337,7 @@ class NumtyPlugin(Plugin):
         _note_rank_mismatches(ctx, sig)
         return sig
 
+    @at_site
     def get_method_signature_hook(
         self, fullname: str
     ) -> Callable[[MethodSigContext], FunctionLike] | None:
@@ -914,6 +917,7 @@ class NumtyPlugin(Plugin):
         LIB.loaded = LIB.loaded or bool(deps)
         return deps
 
+    @at_site
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         if fullname.startswith("jax."):
             return self._jax.function(fullname)
@@ -980,6 +984,7 @@ class NumtyPlugin(Plugin):
         hook = _guard_mixed(fullname, hook) or held_call_hook(fullname, _NUMPY_FUNCTION_HOOKS)
         return self._failed_overload_hook(fullname, hook)
 
+    @at_site
     def get_attribute_hook(
         self, fullname: str
     ) -> Callable[[AttributeContext], Type] | None:
@@ -1001,6 +1006,7 @@ class NumtyPlugin(Plugin):
             fullname, hook, strict_reports=hook is not substituted_attribute_hook
         )
 
+    @at_site
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         if fullname.startswith(("jax.", JAX_CARRIER_METHOD)):
             return self._jax.method(fullname)

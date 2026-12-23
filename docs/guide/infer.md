@@ -151,7 +151,7 @@ python -m numty_infer --default-dtype F32 --show-guards heads.py
 heads.py:4: note: split_heads requires d % 4 == 0; b*s >= 1
 ```
 
-If the function already checks a condition with `assert t >= 2` or `if t < 2: raise ValueError(...)`, `numty_infer` feeds that fact into `shaperules` and omits the satisfied guard.
+If the function already checks a condition with `assert t >= 2`, `assert a != b` or `if t < 2: raise ValueError(...)`, `numty_infer` feeds that fact into `shaperules` and omits the satisfied guard.
 
 ## What it infers and what it leaves alone
 

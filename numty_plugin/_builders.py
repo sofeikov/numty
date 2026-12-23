@@ -33,7 +33,8 @@ from ._dtypes import (
 
 from collections.abc import Sequence
 
-from ._rules import Doubt, Known, Refusal, Refused, _asked, _sr
+from ._guards import _asked, _site_facts, _unequal_there
+from ._rules import Doubt, Known, Refusal, Refused, _sr
 from ._types import _rule_size, _tuple_unpack_dims
 from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
@@ -1743,11 +1744,19 @@ def _given_other_axes(x: int | Type, y: int | Type) -> str:
 
     The rule refuses `(M, 2)` with `(3, M)`: axis 0 makes `M` 3, so axis
     1 never fits (shaperules#98). Its sizes there, 2 and `M`, are not
-    different on their own, so the message says what made them so.
+    different on their own, so the message says what made them so. A
+    size test around the call can do it alone (issue 596).
     """
     if (isinstance(x, int) and isinstance(y, int)) or _dims_provably_ne(x, y):
         return ""
-    return " given the other axes"
+    return _given_test(x, y) or " given the other axes"
+
+
+def _given_test(x: int | Type, y: int | Type) -> str:
+    """The note for two sizes that differ only because of a size test around the call (issue 596)."""
+    if _dims_provably_ne(x, y) or not _unequal_there(x, y, _site_facts()):
+        return ""
+    return " given the size test above"
 
 
 def _join_clash(

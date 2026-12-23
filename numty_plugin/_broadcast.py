@@ -17,7 +17,7 @@ from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
-from ._rules import Known, Refused, _asked, _sr
+from ._rules import Known, Refused, _sr
 from ._types import _dim_str, _rule_dim, _rule_size, _shape_dims_unpack
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
@@ -65,6 +65,7 @@ from ._linalg import (
     _dtype_base, _dtype_family, _kind_of,
 )
 from ._values import _value_refused
+from ._guards import _asked
 from ._broadcast_core import (
     _datetime_scalar_dtype, _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name,
     _broadcast_operand, _rank_in_doubt_dims, _report_run_doubts,
@@ -897,9 +898,8 @@ def _broadcast_to_compatible(
     # the target (a scalar target takes only a 0-d source, numpy refuses
     # even (1,)), or a size that is neither the target's nor 1.
     held: dict[object, int | Type] = {}
-    answer = _asked(
-        _sr.broadcast_to, tuple(_rule_size(d, held) for d in arr_dims), tuple(_rule_size(d, held) for d in dims)
-    )
+    source, target = (tuple(_rule_size(d, held) for d in shape) for shape in (arr_dims, dims))
+    answer = _asked(_sr.broadcast_to, source, target)
     if isinstance(answer, Refused):
         refusal = answer.refusal
         if refusal.kind == "broadcast-to-rank":

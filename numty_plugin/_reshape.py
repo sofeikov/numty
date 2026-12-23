@@ -5,15 +5,15 @@ A function-local facade import is used only for a monkeypatch seam (_LAZY_SEAMS)
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 from mypy.nodes import (
     ARG_POS, ARG_STAR, ARG_STAR2, ArgKind, Expression, ListExpr, NameExpr, OpExpr, StarExpr, TupleExpr,
 )
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
-    AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeOfAny, TypeVarType, UnpackType,
-    get_proper_type,
+    AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny, TypeVarType, UnionType,
+    UnpackType, get_proper_type,
 )
 
 from ._library import LIB
@@ -22,10 +22,13 @@ from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
     _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
-from shaperules import Facts as _Facts, dims as _sd, forms as _sf
+from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
-from ._forms import _extreme_positive, _form_has_unknown
+from ._forms import _form_has_unknown
+from ._guards import (
+    _NO_FACTS, _any_below_zero, _asked, _nonempty_facts, _one_there, _site_facts, _there, _unequal_there,
+)
 from ._rules import (
     AnyDim, Dim, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
     _normalized_axis, _rule_dims, _sr,
@@ -41,21 +44,11 @@ from ._types import (
 from ._types import (
     _has_unpack, _parts_or_unpack, _rule_size, _unpack_shape,
     _distribute_solve, _union_members,
+    _is_extreme_call, _fold_dim_expr, _has_unknown_shape,
+    _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _reshape_to_unpack, _union_dim_int,
 )
 from ._dtypes import (
     _DTYPE_BASE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
-)
-from ._types import (
-    _is_extreme_call, _fold_dim_expr, _has_unknown_shape,
-)
-from ._types import (
-    _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _reshape_to_unpack, _union_dim_int,
-)
-from collections.abc import (
-    Iterator,
-)
-from mypy.types import (
-    TypeAliasType, UnionType,
 )
 
 
@@ -483,7 +476,9 @@ def _solve_reshape(
         # nothing about the total. `(2, ?U)` into `(P, N)` is what
         # `x.reshape(2, -1).reshape(x.shape)` asks, and it is valid.
         open_total = _has_unknown_dim(dims_old) or _has_unknown_dim(raw)
-        if size_new != size_old and not forms_equal and (both_formed or literal_only) and not open_total:
+        never = size_new != size_old and not forms_equal and (both_formed or literal_only) and not open_total
+        # A test around the call can make the counts equal: `if n == 4:`.
+        if never and not isinstance(_reshape_answer(dims_old, raw), Known):
             if old_form is not None and new_form is not None:
                 ctx.api.fail(
                     f"reshape changes total size: {_expr_str(old_form)} -> "
@@ -546,37 +541,54 @@ def _bad_reshape_request(ctx: FunctionContext | MethodContext, raw: Sequence[int
     return True
 
 
-def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> Outcome[Shape]:
-    """shaperules' answer for a reshape of the plugin's sizes; -1 stays -1."""
+def _reshape_question(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> tuple[Shape, list[Dim]] | None:
+    """The operand's sizes and the requested ones for shaperules' `reshape`; -1 stays -1, a run of axes is None."""
     held: dict[object, int | Type] = {}
     operand = tuple(_rule_size(d, held) for d in dims_old)
     asked: list[Dim] = []
     for d in raw:
         size = d if isinstance(d, int) and d == -1 else _rule_size(d, held)
         if isinstance(size, Run):
-            return Unknown("reshape does not take a run of axes")
+            return None
         asked.append(size)
-    return _sr.reshape(operand, asked)
+    return operand, asked
 
 
-def _reshape_inferred(
-    dims_old: Sequence[int | Type], raw: Sequence[int | Type]
-) -> PolyForm | None:
+def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> Outcome[Shape]:
+    """shaperules' answer for a reshape of the plugin's sizes."""
+    question = _reshape_question(dims_old, raw)
+    return Unknown("reshape does not take a run of axes") if question is None else _asked(_sr.reshape, *question)
+
+
+def _reshape_inferred(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> PolyForm | None:
     """The size -1 stands for, when the element count divides exactly, else None.
 
     `(N, 2)` into `(-1,)` is `2*N`; `(B, C, H, W)` into `(B, -1)` is
     `C*H*W`. The second is true unless `B` is 0, where -1 has no one
     value: the rule says so and gives the quotient as its likely
-    reading, which is what a type checker wants.
+    reading, which is what a type checker wants. Where a test settles
+    the quotient (`d % 4 == 0`, `d == h * k`), it is read the same way.
     """
-    answer = _reshape_answer(dims_old, raw)
+    at = list(raw).index(-1)
+    size = _inferred_size(_reshape_answer(dims_old, raw), at)
+    question = _reshape_question(dims_old, raw) if size is None and _site_facts() != _NO_FACTS else None
+    facts = _nonempty_facts(*question) if question is not None else None
+    if question is None or facts is None:
+        return size
+    operand = tuple(_there(d, facts) if isinstance(d, PolyForm) else d for d in question[0])
+    asked = [_there(d, facts) if isinstance(d, PolyForm) else d for d in question[1]]
+    return _inferred_size(_sr.reshape(operand, asked, facts=facts), at)
+
+
+def _inferred_size(answer: Outcome[Shape], at: int) -> PolyForm | None:
+    """The exact size a reshape's answer has on axis `at`, by its likely reading in doubt, else None."""
     if isinstance(answer, Unknown):
         if not isinstance(answer.likely, Known):
             return None
         answer = answer.likely
     if not isinstance(answer, Known):
         return None
-    size = answer.value[list(raw).index(-1)]
+    size = answer.value[at]
     if isinstance(size, int):
         return _sf.const(size)
     if isinstance(size, (AnyDim, Run)) or any("#" in name for name in _names(size)):
@@ -587,21 +599,13 @@ def _reshape_inferred(
 
 def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> bool:
     """Whether no sizes, or only an empty array, make a reshape with no -1 work."""
-    held: dict[object, int | Type] = {}
-    operand = tuple(_rule_size(d, held) for d in dims_old)
-    asked: list[Dim] = []
-    for d in raw:
-        size = d if isinstance(d, int) and d == -1 else _rule_size(d, held)
-        if isinstance(size, Run):
-            return False
-        asked.append(size)
+    question = _reshape_question(dims_old, raw)
+    facts = _nonempty_facts(*question) if question is not None else None
+    if question is None or facts is None or (_site_facts() != _NO_FACTS and _any_below_zero(question, facts)):
+        return False
     # Every name >= 1 excludes empty arrays: if the rule still refuses,
     # no non-empty assignment can ever satisfy total_old == total_new.
-    facts = _Facts()
-    for name in set(_sd.names(operand)) | set(_sd.names(tuple(asked))):
-        if _extreme_positive(name):
-            facts = facts.at_least(_sf.atom(name), 1)
-    return isinstance(_sr.reshape(operand, asked, facts=facts), Refused)
+    return isinstance(_sr.reshape(*question, facts=facts), Refused)
 
 
 def _actuals(ctx: FunctionContext | MethodContext) -> Iterator[tuple[ArgKind, Type, Expression]]:
@@ -1167,28 +1171,34 @@ def _solve_squeeze(
             for d in dims
         ):
             return _any_rank_type(ctx, dtype)
-        return _ndarray_type(ctx, [d for d in dims if d != 1], dtype)
+        facts = _site_facts()
+        return _ndarray_type(ctx, [d for d in dims if d != 1 and not _one_there(d, facts)], dtype)
     # Named axes: the rule is shaperules' `squeeze`.
-    shape, held = _carry(dims)
-    axes = axis
+    dropped = {_normalized_axis(ax, len(dims)) for ax in axis}
+    facts = _site_facts()
+    shape, held = _carry([1 if i in dropped and _one_there(d, facts) else d for i, d in enumerate(dims)])
     # A named size on a written axis has to be 1 for the call to run,
     # and the result is the input without that axis (issue 406). In
     # shaperules 0.18 `Unknown.likely` is `Refused` (generic sizes != 1)
     # while `cases` carries the unique `Known` shape under `axis == 1`.
-    answer = _sr.squeeze(shape, _axis_argument(axes))
+    # A size that is never 1 by a test around the call is so for its name in `shape`.
+    known = _NO_FACTS
+    for i, (d, name) in enumerate(zip(dims, shape)):
+        if i in dropped and isinstance(name, PolyForm) and _unequal_there(d, 1, facts):
+            known = known.not_equal(name, 1)
+    answer = _sr.squeeze(shape, _axis_argument(axis), facts=known)
     if isinstance(answer, Unknown) and answer.cases is not None:
         known_cases = [c.then for c in answer.cases.expanded() if isinstance(c.then, Known)]
         if len(known_cases) == 1:
             answer = known_cases[0]
     out = _rule_dims(answer, held)
     if isinstance(out, Refusal):
-        assert axes is not None
-        if _fail_axis_refusal(ctx, "squeeze", out, axes, dims):
+        if _fail_axis_refusal(ctx, "squeeze", out, axis, dims):
             return ctx.default_return_type
         if out.kind == "squeeze-size" and out.axis is not None:
-            written = next(ax for ax in axes if _normalized_axis(ax, len(dims)) == out.axis)
+            written = next(ax for ax in axis if _normalized_axis(ax, len(dims)) == out.axis)
             ctx.api.fail(
-                f"squeeze axis {written} has size {dims[out.axis]}, not 1 "
+                f"squeeze axis {written} has size {_dim_str(dims[out.axis])}, not 1 "
                 f"(shape {_dims_str(dims)})",
                 ctx.context,
                 code=NUMTY_SHAPE,

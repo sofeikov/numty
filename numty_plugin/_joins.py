@@ -23,7 +23,8 @@ from ._dtypes import _WEAK_DEFAULT
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _quiet_type, _swallowed
 from shaperules.forms import PolyForm
 
-from ._rules import Known, Refused, Unknown, _asked, _sr
+from ._guards import _asked, _equal_there, _site_facts
+from ._rules import Known, Refused, Unknown, _sr
 from ._repairs import _item_exprs, _message_count, _repair_note
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._types import (
@@ -765,11 +766,15 @@ def _stack_new_axis(
     if not isinstance(axis, int):
         return ctx.default_return_type
     first = list(items[0][0])
+    facts = _site_facts()
 
     def same(x: int | Type, y: int | Type) -> bool:
         # One unknown minted once is one size (`np.stack(np.nonzero(m))`
         # of a `Bool[int, int]`, whose arrays share it).
-        return _dim_eq(x, y) or (_is_same_unknown(x, y) and _is_one_size_unknown(x))
+        # A test can make two sizes one (`if n == m:`, issue 596).
+        return (
+            _dim_eq(x, y) or (_is_same_unknown(x, y) and _is_one_size_unknown(x)) or _equal_there(x, y, facts)
+        )
 
     if len({len(dims) for dims, _ in items}) != 1:
         return _ranks_differ(ctx, "stack", [dims for dims, _ in items])
@@ -792,7 +797,7 @@ def _stack_new_axis(
             # the plugin cannot prove equal is the one in doubt.
             diff_at: int | None = None
             for i, (x, y) in enumerate(zip(first, dims)):
-                if not _dim_eq(x, y):
+                if not same(x, y):
                     diff_at = i
                     break
             # Issue #227: plain-int (dynamic) axes never prove equal but

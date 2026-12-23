@@ -118,27 +118,35 @@ A report on `hstack`, `vstack`, `stack`, `column_stack` or `dstack` of a list of
 
 With the code off a contraction over two names is silent and keeps the outer dims, `(N, H)` here, which are the result's whenever the call runs (`tests/fixtures/bad_matmul_names_optin.py`). It does not cover shapes with `*Ts`, nor a contraction with an operand that is a union of arrays (mypy checks its members with errors held back). A literal, an `int` and an `Any` against a name stay silent, and so do two names of a callee that a call binds to one size. An unknown (`?U`) stays silent too, with one exception: the count of a boolean mask is a size of its own under this code, so it is reported against a named size and against another mask's count (see [Unknown dims](../guide/unknown-dims.md)). The code also covers index positions: positions on one named size used on an axis of another, and positions that may run past the axis. Where two names are known to be one size, give them one name. The fixture is `tests/fixtures/names_opt_in.py`.
 
-### A size a test has fixed at 1
+### A size a test has settled
 
-Code that handles one state, one input or one output on its own path tests the size first. Where such a test certainly holds, the size is 1 (issue 404):
+A size test in the code around a call holds for the call. numty reads the test and gives it to the shape rule as a fact (issues 404, 596):
 
 ```python
+def project(x: F64[K, N], w: F64[M, D]) -> F64[K, D]:
+    if x.shape[1] != w.shape[0]:
+        x @ w                    # error: matmul inner dimensions disagree: N vs M given the size test above
+        raise ValueError
+    return x @ w                 # N is M here: no [numty-names] report
+
+
+def heads(x: F64[N, D], h: H, k: K) -> F64[N, H, K]:
+    assert x.shape[1] == h * k
+    return x.reshape(x.shape[0], h, -1)      # D is H*K, so -1 is K
+
+
 def one_state(C: F64[P, N], B: F64[N, M], x: F64[K]) -> F64[P, M, K]:
     if C.shape[1] == 1:
         # N is 1 here: (P, 1, K) * (1, M, 1) is (P, M, K)
         return C[:, :, np.newaxis] / x * B[:, :, np.newaxis]
     raise NotImplementedError
-
-
-def one_input_row(u: F64[K], B: F64[N, M]) -> F64[M, K]:
-    if B.shape[1] != 1:
-        raise ValueError("a 1-D input needs a single-input system")
-    return u.reshape(1, -1)      # (1, K) is (M, K): M is 1 here
 ```
 
-The tests read are `E == 1` and `1 == E`, joined by `and`, and on the branch where the test fails, `E != 1` and `not E == 1`, joined by `or`. `E` is an expression mypy types as a named size: `X.shape[i]` of `X: F64[..., N, ...]`, `len(X)` (its first axis), a parameter `n: N`, a local or an attribute that holds `X.shape[i]`, a local each of whose bindings is a plain `n = <value>` of the same size (`n = len(z)` in one branch of an `if` and `n = z.shape[0]` in the other, issue 580), or a property whose body is `return self.X.shape[i]`. They count in the branch of an `if` (or `elif`) that holds, after an `assert`, and after an `if` whose branch ends in `raise`, `return`, `continue` or `break`, for the rest of that block. A test does not count in the other branch, after its `if` block ends, in a nested function, lambda or generator expression, or when the tested name (or a prefix of the tested expression, as `self.nstates`) is assigned between the test and the use, or anywhere in a loop that holds the use and not the test.
+**What is read.** The comparisons `==`, `!=`, `<`, `<=`, `>`, `>=` and chains of them (`0 < n < 4`), `n % 4 == 0` and `not n % 4` with an integer divisor, a bare `if n:`, and two whole shapes (`x.shape == y.shape`, `x.shape == (n, 3)`). A side is an integer, a value mypy types as a named size, or `+`, `-` and `*` of such sides. Values are `X.shape[i]` of `X: F64[..., N, ...]`, `len(X)` (its first axis), a parameter `n: N`, a local or an attribute that holds `X.shape[i]`, a local each of whose bindings is a plain `n = <value>` of the same size (`n = len(z)` in one branch of an `if` and `n = z.shape[0]` in the other, issue 580), and a property whose body is `return self.X.shape[i]`, where the size is one of the class's own names (`class Model(Generic[N])`). The size of a slice stops at 0: after `rest = x[2:]`, `rest.shape[0] == 0` says that N is at most 2, and `rest.shape[0] == 3` says that it is 5. A parameter `n: int` is not a named size, so a test on it says nothing. `and`, `or` and `not` are taken apart where the result is still certain.
 
-Where it counts, a broadcast reads the size as 1 (the other operand's size is the result), two names both fixed at 1 are one size for every `numty-names` check, and a literal 1 in a returned value (or the value of an annotated assignment) stands for the declared name on its axis. The fixtures are `tests/fixtures/size_at_one_ok.py` and `tests/fixtures/bad_size_at_one.py`.
+**Where it counts.** In the branch of an `if` (or `elif`) that holds, after an `assert`, and after an `if` whose branch ends in `raise`, `return`, `continue` or `break`, for the rest of that block. In the other branch the opposite counts. A test does not count after its `if` block ends, in a nested function, lambda or generator expression, for a `global` or `nonlocal` name, or when the tested name (or a prefix of the tested expression, as `self.nstates`) is assigned between the test and the use, or anywhere in a loop that holds the use and not the test.
+
+**What it changes.** The broadcasts, the products, `reshape`, `squeeze`, `broadcast_to`, `concatenate`, `stack` and the other joins are decided with it. Two names a test makes equal are one size for every `numty-names` check. A size in a returned value (or the value of an annotated assignment) stands for the declared size it is equal to. `if n != m: x + y` stays a `numty-names` report and not a proven error, because one of the two can still be 1. The fixtures are `tests/fixtures/size_facts_ok.py`, `tests/fixtures/bad_size_facts.py`, `tests/fixtures/size_facts_slices.py`, `tests/fixtures/size_at_one_ok.py` and `tests/fixtures/bad_size_at_one.py`.
 
 ### Turning it off
 
