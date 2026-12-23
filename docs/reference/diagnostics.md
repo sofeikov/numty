@@ -114,3 +114,48 @@ scale.py:10: note: s[..., None] in place of s gives (N, K), the declared shape
 ```
 
 The note is added only when each operand is written as a name or an attribute (`s`, `self.w`), so the edit can be shown as code, and only when one of the edits gives the declared shape. It carries the report's code, so `# type: ignore[numty-names]` silences both.
+
+## The view that gives the declared shape: the note under a mypy error
+
+When mypy reports that a returned value, a value assigned to an annotated name or an argument has another array shape than the declared one, numty looks for the shortest chain of `reshape`, `swapaxes`, `transpose` and similar calls between the two shapes ([`synthesize_adapter`](https://sofeikov.github.io/shaperules/) of shaperules). For `heads.py`:
+
+```python
+from typing import TypeVar
+
+from numty import F64
+
+B = TypeVar("B", bound=int)
+T = TypeVar("T", bound=int)
+H = TypeVar("H", bound=int)
+D = TypeVar("D", bound=int)
+
+
+def split_heads(x: F64["B T H*D"], h: H) -> F64[B, H, T, D]:
+    return x
+
+
+def predict(x: F64[B, T], w: F64[T, D]) -> F64[D, B]:
+    y = x @ w
+    return y
+```
+
+```text
+heads.py:12: error: Incompatible return value type (got "ndarray[tuple[B, T, D*H], dtype[float64]]", expected "ndarray[tuple[B, H, T, D], dtype[float64]]")  [return-value]
+heads.py:12: note: x.reshape((x.shape[0], x.shape[1], h, -1)).swapaxes(1, 2) gives (B, H, T, D), the declared shape
+heads.py:17: error: Incompatible return value type (got "ndarray[tuple[B, D], dtype[float64]]", expected "ndarray[tuple[D, B], dtype[float64]]")  [return-value]
+heads.py:17: note: y.swapaxes(0, 1) gives (D, B), the declared shape
+```
+
+The sizes in a `reshape` come from the parameters of the function, with one `-1` at most. When the parameters do not give enough of them, the sizes are written by name (`x.reshape((B, T, H, D))`) and you fill them in. The code uses the words of the library: `permute` and `transpose(0, 1)` for PyTorch.
+
+The shapes prove which size each axis has, not what you meant by it. So there is no note when:
+
+- the shapes do not say which axis goes where, as from `(N, N, M)` to `(N, M, N)`;
+- only a `reshape` that mixes two axes gives the shape, as from `(3, 4)` to `(2, 6)`;
+- a product such as `H*D` would have to be split and the array is not a parameter, or arithmetic on parameters. `x.reshape(b, h * t, d)` has an axis of H rows of T, and its type `(B, H*T, D)` equals `(B, T*H, D)`;
+- a size is `Any`, a plain `int` or a `*Batch` pack;
+- the sizes of one shape have more than eight factors, where the search would take too long. A product that both shapes have counts as one.
+
+A product in the annotation of a parameter is split in the order in which it is written: `H*D` is H rows of D. A literal size is split in the order in which the declared shape lists the factors, and neighbours are merged in the order in which they stand. Check this when your data is laid out the other way. On a line with letters outside ASCII the expression is shown as `(...)`, because the columns of mypy's parser are not exact there.
+
+The note carries the code of the error, so `# type: ignore[return-value]` silences both. To change the source of a whole function, use [`numty_codmod --repairs`](../guide/repairs.md).

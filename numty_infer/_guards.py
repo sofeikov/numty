@@ -129,6 +129,46 @@ class FunctionGuard:
 # Annotation parsing: extract exact declared shapes into Chain.inputs
 # ---------------------------------------------------------------------------
 
+@dataclass(slots=True)
+class LoweringTrace:
+    """What the lowering made of each expression of a function (issue #597).
+
+    `_repair` changes the source where a step came from, so it needs the
+    way back from a step to its expression, and to know what the lowering
+    left out. The lists are filled up to the function's ``return``. A
+    lowering with a trace makes no guard: only the steps are asked for.
+
+    Attributes:
+        scalars: Given: the ids of the expressions that are known to be
+            Python numbers. A product of an array and one of them is the
+            array.
+        nodes: The expression each step was made for.
+        refs: By the id of an expression, the expression and its operand
+            in the chain, None when it has none.
+        steps: The steps.
+        returned: The operand of the returned expression.
+        facts: What the ``assert`` and ``raise`` lines above it say.
+        unread: The tests of those lines that say more than `facts` holds.
+    """
+
+    scalars: set[int] = field(default_factory=set)
+    nodes: list[ast.AST] = field(default_factory=list)
+    refs: dict[int, tuple[ast.AST, Ref | None]] = field(default_factory=dict)
+    steps: list[Step] = field(default_factory=list)
+    returned: Ref | None = None
+    facts: sr.Facts = field(default_factory=sr.Facts)
+    unread: list[ast.expr] = field(default_factory=list)
+
+    def read(self, test: ast.expr, cond: Condition | None, facts: sr.Facts) -> None:
+        """Note a guard line: its test, what it says of the sizes, and the facts after it."""
+        if cond is None or cond.under(facts) is not True:
+            self.unread.append(test)
+
+    def record(self, expr: ast.AST, ref: Ref | None, steps: list[Step]) -> None:
+        self.nodes.extend([expr] * (len(steps) - len(self.nodes)))
+        self.refs[id(expr)] = (expr, ref)
+
+
 def _module_head_libraries(tree: ast.Module) -> dict[str, str]:
     """Map imported local head names / module aliases to ``'numpy' | 'jax' | 'torch'``."""
     libs: dict[str, str] = {}
@@ -683,6 +723,7 @@ def analyze_function_guard(
     param_shapes_override: Mapping[str, Shape] | None = None,
     library_override: str | None = None,
     callee_defs: Mapping[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] | None = None,
+    trace: LoweringTrace | None = None,
 ) -> FunctionGuard | None:
     """Compute the exact ``FunctionGuard`` for an annotated function, or ``None`` if no shaped array params."""
     if _is_overloaded(fn):
@@ -766,6 +807,7 @@ def analyze_function_guard(
         no_copy=no_copy,
         known_callees=known_callees,
         inline_stack=[fn.name],
+        trace=trace,
     )
 
     # Deduplicate reasons preserving order.
@@ -821,6 +863,7 @@ def _eval_block(
     no_copy: bool,
     known_callees: Mapping[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]],
     inline_stack: list[str],
+    trace: LoweringTrace | None = None,
 ) -> tuple[Condition, bool, list[str]]:
     """Lower and evaluate a block of statements, supporting branch-scoped ``if`` facts."""
     is_torch = library == "torch"
@@ -1142,7 +1185,16 @@ def _eval_block(
             return inlined_returns[0]
         return None
 
+    def known_scalar(expr: ast.expr) -> bool:
+        return trace is not None and id(expr) in trace.scalars
+
     def lower_expr(expr: ast.AST) -> Ref | None:
+        ref = lower_node(expr)
+        if trace is not None:
+            trace.record(expr, ref, steps)
+        return ref
+
+    def lower_node(expr: ast.AST) -> Ref | None:
         if isinstance(expr, ast.Name):
             return env.get(expr.id)
 
@@ -1176,11 +1228,13 @@ def _eval_block(
                 if left is not None and (
                     _is_scalar_expr(expr.right, set(env))
                     or (isinstance(expr.right, ast.Name) and expr.right.id not in env)
+                    or known_scalar(expr.right)
                 ):
                     return add_step(Step("like", left)) if no_copy else left
                 if right is not None and (
                     _is_scalar_expr(expr.left, set(env))
                     or (isinstance(expr.left, ast.Name) and expr.left.id not in env)
+                    or known_scalar(expr.left)
                 ):
                     return add_step(Step("like", right)) if no_copy else right
                 return None
@@ -1530,10 +1584,13 @@ def _eval_block(
                 cur_facts = _facts_from_condition(cond, cur_facts)
                 assumed.append(cond)
                 unconditional_assumed.append(cond)
+            if trace is not None:
+                trace.read(stmt.test, cond, cur_facts)
 
         elif isinstance(stmt, ast.Return):
-            if stmt.value is not None:
-                lower_expr(stmt.value)
+            ref = None if stmt.value is None else lower_expr(stmt.value)
+            if trace is not None:
+                trace.returned, trace.steps, trace.facts = ref, steps, cur_facts
             break
 
         elif isinstance(stmt, ast.Raise):
@@ -1550,6 +1607,8 @@ def _eval_block(
                     cur_facts = _facts_from_condition(cond_else, cur_facts)
                     assumed.append(cond_else)
                     unconditional_assumed.append(cond_else)
+                if trace is not None:
+                    trace.read(stmt.test, cond_else, cur_facts)
                 continue
 
             # Flush prefix steps before branching.
@@ -1686,6 +1745,8 @@ def _eval_block(
         elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match)):
             incomplete_reasons.append(f"line {stmt.lineno}: {type(stmt).__name__.lower()} statement")
 
+    if trace is not None:
+        return TRUE, False, incomplete_reasons
     tail_guard, tail_ok, tail_reasons = _eval_chain_steps(
         inputs, steps, cur_facts, assumed, dialect, no_copy=no_copy
     )

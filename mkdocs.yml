@@ -81,6 +81,7 @@ nav:
       - polars and numba: guide/integrations.md
       - Inferring annotations: guide/infer.md
       - Function size guards: guide/guards.md
+      - Repairing a function: guide/repairs.md
       - Coming from jaxtyping: jaxtyping.md
   - Examples:
       - Bug gallery: examples/bug-gallery.md
