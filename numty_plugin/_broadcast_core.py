@@ -15,7 +15,7 @@ from collections.abc import Sequence
 
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BROADCAST, NUMTY_NAMES, _swallowed
-from ._rules import Doubt, Known, Refused, Run, Unknown, _run, _sr
+from ._rules import Doubt, Known, Refused, Run, Unknown, _run, _asked, _sr
 from ._types import (
     _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _names_enabled, _report_mask_names, _report_names,
     _rule_dim, _rule_size,
@@ -339,7 +339,7 @@ def _broadcast_columns(
     """
     from numty_plugin import _fresh_unknown
     held: dict[object, int | Type] = {}
-    answer = _sr.broadcast(*(tuple(_rule_size(d, held) for d in shape) for shape in shapes))
+    answer = _asked(_sr.broadcast, *(tuple(_rule_size(d, held) for d in shape) for shape in shapes))
     listing = ", ".join(_dims_str(shape) for shape in shapes)
 
     def clash(k: int, sizes: tuple[object, ...]) -> None:

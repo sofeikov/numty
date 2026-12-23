@@ -31,8 +31,8 @@ from ._forms import _as_name, _extreme, _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import (
-    _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_provably_ne, _is_unknown_fullname,
-    _linear_coeffs,
+    _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_never_equal, _forms_provably_eq,
+    _forms_provably_ne, _is_unknown_fullname, _linear_coeffs,
 )
 from ._rules import Dim, Run, _compared, _run
 from ._exprs import (
@@ -120,7 +120,8 @@ def _dim_eq(a: int | Type, b: int | Type) -> bool:
     one mask site serves every comprehension element, so sharing ?U0
     would claim false (3, 3) matmuls. The result bails instead.
     Two TypeVars sharing a fullname from distinct function/method scopes
-    never compare equal (#560).
+    never compare equal (#560). Two formulas spelled apart are equal
+    where shaperules proves it: `N//2 + (N+1)//2` is `N` (issue 595).
     """
     from numty_plugin import _resolve_dim
     if isinstance(a, int) and isinstance(b, int):
@@ -137,6 +138,7 @@ def _dim_eq(a: int | Type, b: int | Type) -> bool:
             if _form_has_unknown(fa):
                 return False
             return True
+        return _forms_provably_eq(fa, fb)
     return False
 
 
@@ -145,9 +147,10 @@ def _dims_provably_ne(a: int | Type, b: int | Type, nonzero: bool = False) -> bo
 
     `N` vs `N-1`, `N+1` vs `N`, `M+2` vs `M` can never be equal (the
     equality would require `0 == nonzero`), and neither can
-    `N//2+1` vs `N//2`. Anything else (different vars `N` vs `M`,
-    unknowns, div-vs-linear) might be equal at runtime, so it stays
-    unprovable (issue #56: no false errors). Used by broadcast/matmul/
+    `N//2+1` vs `N//2`, nor `N*N` vs `2*N+1`, which no whole `N` solves
+    (issue 595). Anything else (different vars `N` vs `M`, unknowns)
+    might be equal at runtime, so it stays unprovable (issue #56: no
+    false errors). Used by broadcast/matmul/
     stack to flag real off-by-one bugs from `np.diff` / `N+1` offsets
     (issue #32) instead of bailing to a silent `?U`.
 
@@ -162,7 +165,7 @@ def _dims_provably_ne(a: int | Type, b: int | Type, nonzero: bool = False) -> bo
         return a != b
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
-    return _forms_provably_ne(fa, fb, nonzero)
+    return _forms_provably_ne(fa, fb, nonzero) or _forms_never_equal(fa, fb, nonzero)
 
 
 def _named_sizes_differ(a: int | Type, b: int | Type) -> bool:
@@ -171,18 +174,20 @@ def _named_sizes_differ(a: int | Type, b: int | Type) -> bool:
     `N` against `M`, `N+1` against `M`. A literal, an `int`, an `Any`
     and an unknown (`?U`) never count: nothing is known about them. A
     pair that is provably unequal (`N` against `N-1`) is an error
-    already, under the code of its check.
+    already, under the code of its check. `N*N` against `2*N+1` counts:
+    no `N` makes them equal, but a broadcast takes either one at 1, so
+    it is no error there.
     """
     from numty_plugin import _resolve_dim
     if not isinstance(a, TypeVarType) or not isinstance(b, TypeVarType):
         return False
-    if _dim_eq(a, b) or _dims_provably_ne(a, b):
+    if _dim_eq(a, b):
         return False
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None or _form_has_unknown(fa) or _form_has_unknown(fb):
         return False
-    return True
+    return not _forms_provably_ne(fa, fb)
 
 
 def _named_size(d: int | Type) -> bool:

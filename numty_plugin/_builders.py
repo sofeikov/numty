@@ -33,7 +33,7 @@ from ._dtypes import (
 
 from collections.abc import Sequence
 
-from ._rules import Doubt, Known, Refusal, Refused, _sr
+from ._rules import Doubt, Known, Refusal, Refused, _asked, _sr
 from ._types import _rule_size, _tuple_unpack_dims
 from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
@@ -1687,7 +1687,7 @@ def _concat_merge(
     # first item's ((N, 2), (3, 2), (4, 2) along axis 1).
     held: dict[object, int | Type] = {}
     shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
-    answer = _sr.concatenate(shapes, norm)
+    answer = _asked(_sr.concatenate, shapes, norm)
     if isinstance(answer, Refused):
         clash = _join_clash(op, answer.refusal, shapes, [dims for dims, _ in items])
         if clash is None:

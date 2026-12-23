@@ -17,7 +17,7 @@ from ._exprs import (
 )
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
-from ._forms import _as_name, _extreme, _never_size
+from ._forms import _as_name, _extreme, _joined, _never_size
 from ._state import STATE
 from ._types import (
     INT_FULLNAME, _dim_eq, _dim_str, _dim_value,
@@ -663,7 +663,7 @@ def _fam_expr(
             )
         return _sf.floor_div(left, div)
 
-    form = walk(tree.body)
+    form = _joined(walk(tree.body))
     value = _sf.as_constant(form)
     if value is not None:
         return value

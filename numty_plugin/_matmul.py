@@ -4,7 +4,7 @@ local facade import is used only for a monkeypatch seam (_LAZY_SEAMS).
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 
 from mypy.nodes import ARG_POS, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, OpExpr, TupleExpr, Var
@@ -12,6 +12,9 @@ from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext, Meth
 from mypy.types import (
     AnyType, CallableType, FunctionLike, Type, TypeOfAny, TypeVarType, UnionType, UnpackType, get_proper_type,
 )
+
+from shaperules import Facts
+from shaperules.cases import compare
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _quiet_type, _swallowed
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname
@@ -45,7 +48,7 @@ from ._broadcast_core import (
     _broadcast_clash, _report_run_doubts, _settle_broadcast, _solve_broadcast,
 )
 from ._repairs import _message_count, _operand_exprs, _repair_note
-from ._rules import Doubt, Known, Refusal, Refused, _sr
+from ._rules import AnyDim, Dim, Doubt, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _asked, _sr
 from ._types import _rule_dim, _rule_size, _same_own_size
 from ._reshape import (
     _mixed_result,
@@ -178,11 +181,15 @@ def _matmul_result(
     pair = _contracted_pair(a, b)
     if pair is None:
         return None, None
-    for dims in (a, b):
-        split = _split_flat(dims)
-        if split is not None and len(split[2]) < 2:
-            # Over `*Ts` the operand is a stack of matrices only when its
-            # last two axes come after it.
+    # `(*Ts, K) @ (K,)` and `(*Ts, K) @ (K, M)`: each vector of the left
+    # operand is a row, or the one vector where `*Ts` is empty, so the
+    # answer is `(*Ts,)` or `(*Ts, M)` at every length (issue 595).
+    split_a, split_b = _split_flat(a), _split_flat(b)
+    rows = split_a is not None and len(split_a[2]) == 1 and split_b is None and len(b) <= 2
+    for split in (split_a, split_b):
+        if split is not None and len(split[2]) < 2 and not rows:
+            # Over `*Ts` any other operand is a stack of matrices only
+            # when its last two axes come after it.
             return None, None
     x, y = pair
     if _is_same_unknown(x, y) and not _is_one_size_unknown(x):
@@ -198,13 +205,13 @@ def _matmul_result(
         # A plain `int` (dynamic) inner size is assumed to match: it
         # never reaches the output, and unknown is not an error.
         right[inner] = left[-1]
-    batch_a, batch_b = a[:-2], b[:-2]
+    batch_a, batch_b = a[:-1] if rows else a[:-2], b[:-2]
     for back in range(1, min(len(batch_a), len(batch_b)) + 1):
         if isinstance(batch_a[-back], UnpackType) or isinstance(batch_b[-back], UnpackType):
             break
         if _same_own_size(batch_a[-back], batch_b[-back]):
             right[len(batch_b) - back] = left[len(batch_a) - back]
-    answer = _sr.matmul(tuple(left), tuple(right))
+    answer = _asked(_sr.matmul, tuple(left), tuple(right))
     if isinstance(answer, Known):
         return [_rule_dim(size, held) for size in answer.value], None
     if isinstance(answer, Refused):
@@ -228,12 +235,16 @@ def _matmul_result(
             _report_run_doubts(ctx, batch_doubts, [batch_a, batch_b], held, listing)
         return None, None
     if any(doubt.kind == "matmul-core" for doubt in answer.doubts):
+        never = _batch_never_fits(_sr.matmul, left, right, left[-1], right[inner], answer)
+        if never is not None:
+            return None, _matmul_batch_clash(batch_a, batch_b, _given_inner(batch_a, batch_b, never, x, y))
         _report_contracted(
             ctx, x, y, f"matmul inner dimensions (shapes {_dims_str(a)} vs {_dims_str(b)})"
         )
     # The result is the broadcast of the leading axes, then the row
-    # count and the column count that are not a vector's.
-    tail = int(len(a) > 1) + int(len(b) > 1)
+    # count and the column count that are not a vector's. The rows of
+    # `(*Ts, K)` are the leading axes themselves.
+    tail = int(len(a) > 1 and not rows) + int(len(b) > 1)
     lead = answer.partial[: len(answer.partial) - tail]
     batch, cause = _settle_broadcast(ctx, lead, batch_a, batch_b, held)
     if cause is not None:
@@ -241,6 +252,47 @@ def _matmul_result(
     if batch is None:
         return None, None
     return [*batch, *(_rule_dim(size, held) for size in answer.partial[len(lead):])], None
+
+
+def _batch_never_fits(
+    rule: Callable[..., Outcome[Shape]],
+    left: Sequence[Dim | Run],
+    right: Sequence[Dim | Run],
+    x: Dim | Run,
+    y: Dim | Run,
+    answer: Unknown[Shape],
+) -> Refusal | None:
+    """Why the stacks of a product never broadcast once its inner sizes `x` and `y` are equal (issue 595).
+
+    `(N, 2, N) @ (3, 4, 5)`: the inner sizes make N 4, and a stack of 4
+    does not go with one of 3, so no N runs. Each pair alone fits some
+    N, and the rule answers `Unknown` with the refusal as its likely
+    reading. A likely reading is no proof: it takes no size to be 1, and
+    `(M, M, 2, N) @ (3, 5, 4, 6)` runs at M = 1. So the rule is asked
+    again with the inner sizes equal as a fact, which only a refusal at
+    every size answers with `Refused`.
+    """
+    if all(doubt.kind.endswith("-core") for doubt in answer.doubts):
+        return None
+    if isinstance(x, (Run, AnyDim)) or isinstance(y, (Run, AnyDim)):
+        return None
+    # None where the pair is no plain fact about one name (`N*N` and 4).
+    facts = compare(x, "==", y).as_facts(Facts())
+    if facts is None:
+        return None
+    stated = rule(tuple(left), tuple(right), facts=facts)
+    return stated.refusal if isinstance(stated, Refused) and stated.refusal.kind.endswith("-batch") else None
+
+
+def _given_inner(
+    batch_a: list[int | Type], batch_b: list[int | Type], refusal: Refusal, x: int | Type, y: int | Type
+) -> str:
+    """The cause of a stack mismatch that the inner sizes `x` and `y` settle."""
+    place = "" if refusal.axis is None else (
+        f"broadcast shapes disagree at trailing axis {-refusal.axis - 1}: "
+        f"{_dim_str(batch_a[refusal.axis])} vs {_dim_str(batch_b[refusal.axis])} "
+    )
+    return f"{place}given the inner dimensions {_dim_str(x)} and {_dim_str(y)} are equal"
 
 
 def _matmul_batch_clash(batch_a: list[int | Type], batch_b: list[int | Type], cause: str) -> str:
@@ -507,7 +559,7 @@ def _product_result(
     held: dict[object, int | Type] = {}
     left = tuple(_rule_size(d, held) for d in a)
     right = tuple(_rule_size(d, held) for d in b)
-    answer = getattr(_sr, op)(left, right, *settings)
+    answer = _asked(getattr(_sr, op), left, right, *settings)
     if isinstance(answer, Known):
         return [_rule_dim(size, held) for size in answer.value], None
     if isinstance(answer, Refused):
@@ -524,6 +576,14 @@ def _product_result(
             # The other summed pairs fixed a name (shaperules#79).
             message += f" given the other summed sizes (shapes {_dims_str(a)} vs {_dims_str(b)})"
         return None, message
+    core = next((doubt.sizes for doubt in answer.doubts if doubt.kind == "vecdot-core"), ())
+    if len(core) == 2:
+        # vecdot alone sums one pair and broadcasts the rest, as matmul does.
+        never = _batch_never_fits(getattr(_sr, op), left, right, core[0], core[1], answer)
+        if never is not None:
+            x, y = (_rule_dim(size, held) for size in core)
+            cause = _given_inner(a[:-1], b[:-1], never, x, y)
+            return None, _matmul_batch_clash(a[:-1], b[:-1], cause).replace("matmul", op, 1)
     undecided = False
     for doubt in answer.doubts:
         sizes = [_rule_dim(size, held) for size in doubt.sizes]
