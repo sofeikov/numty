@@ -1220,7 +1220,7 @@ def _eval_block(
         return trace is not None and id(expr) in trace.scalars
 
     def lower_expr(expr: ast.AST) -> Ref | None:
-        if lost and not isinstance(expr, ast.Name):
+        if lost:
             used = sorted({sub.id for sub in ast.walk(expr) if isinstance(sub, ast.Name) and sub.id in lost})
             if used:
                 line = getattr(expr, "lineno", 0)
