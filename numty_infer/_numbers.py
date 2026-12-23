@@ -10,7 +10,7 @@ from collections.abc import Callable, Container, Iterable, Mapping
 
 from ._bindings import bound_names, default_values, in_scope, value_bindings
 from ._dialects import LibAliases, attr_of_dotted, dtype_from_expr
-from ._dtypes import PYTHON_NUMBERS
+from ._dtypes import JAX_FLOAT, PYTHON_NUMBERS
 from ._ir import UNKNOWN_DTYPE
 
 _CONSTANTS = frozenset({"pi", "e", "inf", "nan", "euler_gamma", "tau"})
@@ -25,6 +25,13 @@ _FUNCTIONS = frozenset({
     "arcsin", "arccos", "arctan", "arctan2", "hypot", "cbrt", "deg2rad", "rad2deg", "power", "maximum", "minimum",
     "abs", "floor", "ceil", "square",
 })
+# Functions whose argument is an array in practice.
+_ARRAY_FUNCTIONS = _REDUCTIONS | {
+    "concatenate", "concat", "cat", "stack", "vstack", "hstack", "column_stack", "dot", "matmul", "einsum", "inner",
+    "outer", "tensordot", "sort", "argsort", "cumsum", "cumprod", "diff", "transpose", "reshape", "ravel", "squeeze",
+    "expand_dims", "unsqueeze", "swapaxes", "moveaxis", "tile", "repeat", "take", "diag", "trace", "norm", "asarray",
+    "broadcast_to", "atleast_1d", "atleast_2d", "from_numpy", "as_tensor",
+}
 _MATH_INTS = frozenset({"floor", "ceil", "trunc", "gcd", "lcm", "comb", "perm", "factorial", "isqrt"})
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
 # The names that the annotation of a number can have in it.
@@ -35,15 +42,21 @@ _NUMBER_TYPES = {
 _TYPE_WORDS = frozenset({"Optional", "Union", "Final", "Annotated", "typing", "t", "numbers"})
 
 
-def number_kind(node: ast.AST | None, name_kind: Callable[[str], str | None], aliases: LibAliases) -> str | None:
+def number_kind(
+    node: ast.AST | None,
+    name_kind: Callable[[str], str | None],
+    aliases: LibAliases,
+    reduced_kind: Callable[[str, ast.expr], str] = lambda name, array: UNKNOWN_DTYPE,
+) -> str | None:
     """What number ``node`` is, None when it can be something else.
 
     A kind is the type of a Python number, or the head of a NumPy number.
-    ``name_kind`` gives the kind of a name.
+    With ``|`` it has one of some kinds. ``name_kind`` gives the kind of a
+    name, ``reduced_kind`` the head of ``np.max(x)`` and ``x.max()``.
     """
 
     def kind(node: ast.AST | None) -> str | None:
-        return number_kind(node, name_kind, aliases)
+        return number_kind(node, name_kind, aliases, reduced_kind)
 
     if isinstance(node, ast.Constant):
         name = type(node.value).__name__
@@ -73,12 +86,15 @@ def number_kind(node: ast.AST | None, name_kind: Callable[[str], str | None], al
             return UNKNOWN_DTYPE if called == "finfo" else "int" if called == "iinfo" else None
         return "int" if node.attr in _COUNTS else None
     if isinstance(node, ast.Call):
-        return _call_kind(node, kind, aliases)
+        return _call_kind(node, kind, aliases, reduced_kind)
     return None
 
 
 def _call_kind(
-    call: ast.Call, kind: Callable[[ast.AST | None], str | None], aliases: LibAliases
+    call: ast.Call,
+    kind: Callable[[ast.AST | None], str | None],
+    aliases: LibAliases,
+    reduced_kind: Callable[[str, ast.expr], str],
 ) -> str | None:
     given = [kind(arg) for arg in call.args]
     numbers = bool(given) and None not in given
@@ -107,6 +123,22 @@ def _call_kind(
         return "number" if name == "item" else "int"
     if name == "size" and len(call.args) == 1:
         return "int"
+    if numbers and len(given) == 1 and {kw.arg for kw in call.keywords} <= {"dtype", "device"}:
+        # `xp.asarray(0.0, dtype=d.dtype)` has no axes, whatever type it has.
+        makes_array = [attr_of_dotted(call.func, module) for module in (aliases.xp, aliases.jnp, aliases.torch)]
+        if call.keywords:
+            return UNKNOWN_DTYPE if {"asarray", "array", "tensor"} & set(makes_array) else None
+        if makes_array[-1] == "tensor":
+            return given[0]
+        if makes_array[0] == "asarray":
+            return UNKNOWN_DTYPE
+        jax_function = attr_of_dotted(call.func, aliases.jnp)
+        if jax_function in _FUNCTIONS and given[0] in ("bool", "int", "float"):
+            return JAX_FLOAT if jax_function not in ("abs", "square", "floor", "ceil") else UNKNOWN_DTYPE
+        if jax_function in ("array", "asarray") or (jax_function and dtype_from_expr(call.func, aliases)):
+            return UNKNOWN_DTYPE
+    if name in _REDUCTIONS and not call.args and not call.keywords and not isinstance(call.func.value, ast.Call):
+        return reduced_kind(name, call.func.value)
     if attr_of_dotted(call.func, aliases.np) is None:
         return None
     if name in _FUNCTIONS and numbers and not call.keywords:
@@ -117,7 +149,9 @@ def _call_kind(
     if numbers and len(given) == 1 and (head := dtype_from_expr(call.func, aliases)) is not None:
         return head  # `np.float32(2)`
     only_type = all(keyword.arg == "dtype" for keyword in call.keywords)
-    return UNKNOWN_DTYPE if name in _REDUCTIONS and len(call.args) == 1 and only_type else None
+    if name not in _REDUCTIONS or len(call.args) != 1 or not only_type:
+        return None
+    return UNKNOWN_DTYPE if call.keywords else reduced_kind(name, call.args[0])
 
 
 def _combined(a: str | None, b: str | None) -> str | None:
@@ -138,9 +172,12 @@ def _either(kinds: Iterable[str | None]) -> str | None:
     found = set(kinds)
     if None in found or not found:
         return None
+    found = {part for kind in found if kind is not None for part in kind.split("|")}
     if len(found) == 1:
         return found.pop()
-    return "number" if found <= PYTHON_NUMBERS else UNKNOWN_DTYPE
+    if found <= PYTHON_NUMBERS:
+        return "number"
+    return UNKNOWN_DTYPE if UNKNOWN_DTYPE in found else "|".join(sorted(found))
 
 
 def module_numbers(tree: ast.Module, aliases: LibAliases) -> Mapping[str, str]:
@@ -167,10 +204,17 @@ def module_numbers(tree: ast.Module, aliases: LibAliases) -> Mapping[str, str]:
     return {name: kind for name, kind in found.items() if kind is not None}
 
 
-def number_types(tree: ast.Module) -> Mapping[str, str]:
-    """The module-level names that stand for the type of a number: ``N = TypeVar("N", bound=int)``."""
-    found: dict[str, str] = {}
+def number_types(tree: ast.Module) -> Mapping[str, str | None]:
+    """What number the module-level names stand for as a type: ``N = TypeVar("N", bound=int)``.
+
+    The value is None for a name that stands for something else.
+    """
+    found: dict[str, str | None] = {}
     for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.module not in ("numbers", "typing", "typing_extensions"):
+            found |= dict.fromkeys(alias.asname or alias.name for alias in stmt.names)
+        elif isinstance(stmt, ast.ClassDef):
+            found[stmt.name] = None
         for name, value in value_bindings(stmt) if isinstance(stmt, (ast.Assign, ast.AnnAssign)) else ():
             if isinstance(value, ast.Call):
                 called = value.func.attr if isinstance(value.func, ast.Attribute) else getattr(value.func, "id", None)
@@ -179,11 +223,9 @@ def number_types(tree: ast.Module) -> Mapping[str, str]:
                     bound = value.args[1]
                 value = bound if called in ("TypeVar", "NewType") else None
             kind = None if value is None else _type_kind(value, found)
-            found.pop(name, None)
-            if kind is not None:
-                found[name] = kind
-        if isinstance(stmt, ast.TypeAlias) and (kind := _type_kind(stmt.value, found)) is not None:
-            found[stmt.name.id] = kind
+            found[name] = kind
+        if isinstance(stmt, ast.TypeAlias):
+            found[stmt.name.id] = _type_kind(stmt.value, found)
     return found
 
 
@@ -195,12 +237,9 @@ class Numbers:
         args = fn.args
         self.kinds: dict[str, str] = {}
         self.unknown = {arg.arg for arg in (args.vararg, args.kwarg) if arg is not None}
-        types = dict(aliases.number_types)
+        types: dict[str, str | None] = dict(aliases.number_types)
         for param in getattr(fn, "type_params", ()):
-            kind = _type_kind(getattr(param, "bound", None), types)
-            types.pop(param.name, None)
-            if kind is not None:
-                types[param.name] = kind
+            types[param.name] = _type_kind(getattr(param, "bound", None), types)
         defaults = dict(default_values(fn))
         for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
             if arg.annotation is not None:
@@ -232,7 +271,13 @@ class Numbers:
         else:
             self.kinds[name] = kind
 
-    def kind(self, node: ast.AST | None, arrays: Container[str], sizes: Container[str]) -> str | None:
+    def kind(
+        self,
+        node: ast.AST | None,
+        arrays: Container[str],
+        sizes: Container[str],
+        reduced_kind: Callable[[str, ast.expr], str] = lambda name, array: UNKNOWN_DTYPE,
+    ) -> str | None:
         """What number ``node`` is. ``arrays`` and ``sizes`` are the names known to hold those."""
 
         def name_kind(name: str) -> str | None:
@@ -246,7 +291,7 @@ class Numbers:
                 return self.kinds.get(name)
             return self.aliases.numbers.get(name)
 
-        return number_kind(node, name_kind, self.aliases)
+        return number_kind(node, name_kind, self.aliases, reduced_kind)
 
     def after(self, stmt: ast.stmt, arrays: Container[str], sizes: Container[str]) -> set[str]:
         """Read a statement with blocks in it, and return the names that hold a number whichever way it ran."""
@@ -289,7 +334,7 @@ class _Without:
 
 
 def _type_kind(
-    annotation: ast.expr | None, types: Mapping[str, str], aliases: LibAliases | None = None
+    annotation: ast.expr | None, types: Mapping[str, str | None], aliases: LibAliases | None = None
 ) -> str | None:
     """The kind of number that ``annotation`` stands for, None when it can stand for something else."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
@@ -313,11 +358,14 @@ def _type_kind(
             ) else None
         if name == "Annotated" and isinstance(annotation.slice, ast.Tuple):
             return _type_kind(annotation.slice.elts[0], types, aliases)
-    words = {
-        sub.id if isinstance(sub, ast.Name) else sub.attr
-        for sub in ast.walk(annotation) if isinstance(sub, (ast.Name, ast.Attribute))
-    } - _TYPE_WORDS
-    kinds = [types.get(word) or _NUMBER_TYPES.get(word) for word in words]
+    kinds: list[str | None] = []
+    for sub in ast.walk(annotation):
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            kinds.append(_type_kind(sub, types, aliases))  # `Union[float, "np.ndarray"]`
+        elif isinstance(sub, (ast.Name, ast.Attribute)):
+            word = sub.id if isinstance(sub, ast.Name) else sub.attr
+            if word not in _TYPE_WORDS:
+                kinds.append(types[word] if word in types else _NUMBER_TYPES.get(word))
     return _either(kinds)
 
 
@@ -334,6 +382,16 @@ def _used_as_array(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> boo
             return True
         if isinstance(sub, (ast.For, ast.AsyncFor, ast.comprehension)) and is_it(sub.iter):
             return True
-        if isinstance(sub, ast.Call) and getattr(sub.func, "id", None) == "len" and any(map(is_it, sub.args)):
+        if not isinstance(sub, ast.Call) or not sub.args:
+            continue
+        called = getattr(sub.func, "id", None)
+        if called == "isinstance" and is_it(sub.args[0]):
+            kinds = {part.id for part in ast.walk(sub.args[-1]) if isinstance(part, ast.Name)}
+            if not kinds <= set(_NUMBER_TYPES):
+                return True
+        given = [part for arg in sub.args for part in (arg.elts if isinstance(arg, (ast.List, ast.Tuple)) else [arg])]
+        if called in ("len", "enumerate", "zip", "iter", "list", "sum", "sorted") and any(map(is_it, given)):
+            return True
+        if isinstance(sub.func, ast.Attribute) and sub.func.attr in _ARRAY_FUNCTIONS and any(map(is_it, given)):
             return True
     return False

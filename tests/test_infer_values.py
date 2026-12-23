@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import itertools
 import re
+import warnings
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -63,7 +64,9 @@ _GUARDS = [
     ("return np.percentile(x + 1, 50, axis=1)", True),
     ("return x.reshape(4, -1) / math.sqrt(2)", True),
     ("n = round(x.shape[1] / 2)\nreturn (x * n + y) * np.sqrt(len(x) + 1)", True),
-    ("return x * float(x.max()) + y", False),
+    ("return x * float(x.max()) + y", True),
+    ("m = max(x.max(), 1e-8)\nreturn x / m + y", True),
+    ("return x * float(y) + y", False),
     ("out = np.zeros(x.shape)\nout += x\nreturn out + y", True),
     ("return np.sort(x, axis=None).reshape(4, -1)", True),
     ("return np.diff(x, axis=0, prepend=0) + x", False),
@@ -520,3 +523,122 @@ def test_types_with_python_numbers(expr: str) -> None:
         assert found.returns.head == _head_of(scope["f"](np.ones((2, 3), np.int32)))
     else:
         assert "pow(2" in expr or "prod" in expr or "**" in expr
+
+
+_NP = "import math\nimport contextlib\nimport numpy as np\nimport torch\nimport jax\nfrom numty import F32, F64, I32\n"
+_TORCH = "import math\nimport numpy as np\nimport torch\nfrom numty.torch import F32, F64, I32\n"
+_JAX = "import numpy as np\nimport jax\nimport jax.numpy as jnp\nfrom numty.jax import F32, I32\n"
+_MLX = "import numpy as np\nimport mlx.core as mx\nfrom numty.mlx import F32, I32\n"
+
+# Functions, and whether the annotation and the complete guard are there.
+_FUNCTIONS = [
+    # The arrays choose the library, and not the other parameters.
+    (_NP, 'x: F64["N K"], device: torch.device = None', "x / x.max(axis=0)", True, True),
+    (_NP, 'x: I32["N K"], device: torch.device = None', "np.sqrt(x)", True, True),
+    (_NP, 'x: I32["N K"], key: jax.Array = None', "x / 2", True, True),
+    (_NP, 'x: F32["N K"], model: torch.nn.Module = None', "np.argmax(x, axis=1)", True, True),
+    (_JAX, 'x: F32["N K"]', "np.full((x.shape[0], 3), 0.5)", True, True),
+    (_JAX, 'x: I32["N K"]', "np.sqrt(x)", True, True),
+    (_JAX, 'x: I32["N K"]', "np.clip(x, 0.5, 2)", True, True),
+    (_JAX, 'x: I32["N K"]', "np.divide(x, 2)", True, True),
+    (_MLX, 'x: F32["N K"]', "np.sqrt(x.shape[1] + 1) * x", False, True),
+    (_MLX, 'x: F32["N K"]', "x * np.sqrt(x.shape[1])", True, True),
+    # The conditions of the reductions.
+    (_TORCH, 'x: F32["N K"]', "x.amax(dim=(0, 1))", True, True),
+    (_TORCH, 'x: F32["N K"]', "torch.amin(x, dim=(-2, -1), keepdim=True)", True, True),
+    (_NP, 'x: F64["N K"]', "x - np.nanquantile(x, 0.5, axis=0)", True, True),
+    (_NP, 'x: F64["N K"]', "np.nanpercentile(x, 50, axis=0)", True, True),
+    (_JAX, 'x: F32["N K"]', "jnp.nanmedian(x, axis=0)", True, True),
+    (_NP, 'x: F32["N K"]', "np.average(x, axis=0)", True, True),
+    (_NP, 'x: F32["N K"]', "np.average(x, axis=0, weights=np.ones(x.shape[0]))", True, True),
+    (_NP, 'x: F32["N K"]', "np.quantile(x, 1 - np.exp(-1.0), axis=0)", True, True),
+    # Axes and shapes.
+    (_TORCH, 'x: F32["N K 2"]', "x.flatten(1)", True, True),
+    (_TORCH, 'x: F32["N K 2"]', "torch.flatten(x, start_dim=1)", True, True),
+    (_TORCH, 'x: F32["N K 2"]', "x.permute(dims=(0, 2, 1))", True, True),
+    (_TORCH, 'x: F32["N K 2"]', "x.transpose(dim0=1, dim1=2)", True, True),
+    (_TORCH, 'x: F32["N K 2"]', "x.reshape(shape=(x.shape[0], -1))", True, True),
+    (_TORCH, 'x: F32["N K 2"]', "x.view(size=(-1, 1))", True, True),
+    (_TORCH, 'x: F32["N K 2"]', "x.view(dtype=torch.int32)", False, False),
+    (_NP, 'x: F64["N K"], axis: int | None = None', "np.sort(x, axis=axis)", False, False),
+    (_JAX, 'x: F32["N K"]', "jax.random.truncated_normal(jax.random.key(0), -2, 2, x.shape)", True, True),
+    # Types and numbers.
+    (_TORCH, 'x: I32["N K"]', "torch.where(x > 0, x, x.sum().to(torch.int32))", True, True),
+    (_TORCH, 'x: F32["N K"], y: F64["N"]', "torch.where(torch.isnan(x), y.mean(), x)", True, True),
+    (_JAX, 'x: F32["N K"]', "x * jnp.sqrt(2.0)", True, True),
+    (_JAX, 'x: F32["N K"]', "x / jnp.sqrt(x.shape[1])", True, True),
+    (_TORCH, 'x: F32["N K"]', "x / torch.tensor(2.0)", True, True),
+    (_TORCH, 'x: F32["N K"]', "torch.maximum(x, torch.tensor(0.0, dtype=x.dtype))", False, True),
+    (_JAX, 'x: F32["N K"]', "jnp.maximum(x, jnp.asarray(0.0, dtype=x.dtype))", False, True),
+    (_NP, 'x: F32["N K"]', "n, k = x.shape[:2]\nreturn x * k", True, True),
+    (_NP, 'x: F32["N K"]', "m = max(x.max(), 1e-8)\nreturn x / m", True, True),
+    (_NP, 'x: F64["N K"]', "with contextlib.suppress(ValueError):\n    return x + x.T\nreturn None", False, False),
+    (_NP, 'x: F64["N"]', "t = np.zeros(()) * 2\nt += x\nreturn t", True, True),
+    (_NP, 'x: F64["N"]', "t = -np.zeros(())\nt += x\nreturn t", True, True),
+    (_NP, 'x: F64["N"], y: F64[""]', "t = y * 2\nt += x\nreturn t", True, True),
+]
+
+
+@pytest.mark.parametrize("head, params, body, annotated, complete", _FUNCTIONS)
+def test_functions_in_their_library(head: str, params: str, body: str, annotated: bool, complete: bool) -> None:
+    for module in ("torch", "jax", "mlx.core"):
+        if module.split(".")[0] in head:
+            pytest.importorskip(module)
+    lines = body if "\n" in body else f"return {body}"
+    src = f"{head}\ndef f({params}):\n" + "\n".join("    " + line for line in lines.split("\n")) + "\n"
+    found = next(fn for fn in infer_source(src).functions if fn.name == "f")
+    guard = guard_for_source(src, "f")
+    assert guard is not None
+    assert (found.returns is not None, guard.complete) == (annotated, complete)
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    types = {"F32": np.float32, "F64": np.float64, "I32": np.int32}
+    arrays = re.findall(r'(F32|F64|I32)\["([^"]*)"\]', params)
+    make = scope["torch"].asarray if head is _TORCH else scope["jnp"].asarray if head is _JAX else (
+        scope["mx"].array if head is _MLX else np.asarray
+    )
+    ran = 0
+    for sizes in ({"N": 2, "K": 3}, {"N": 0, "K": 3}, {"N": 2, "K": 0}, {"N": 1, "K": 1}):
+        shapes = [tuple(sizes[size] if size in sizes else int(size) for size in dims.split()) for _, dims in arrays]
+        try:
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                out = scope["f"](*(make(np.ones(shape, types[kind])) for (kind, _), shape in zip(arrays, shapes)))
+        except (ValueError, IndexError, RuntimeError, ZeroDivisionError):
+            continue
+        ran += 1
+        assert not guard.complete or str(guard.guard.substitute(sizes)) != "False"
+        if found.returns is not None:
+            assert found.returns.head == ("Intp" if "argmax" in body else _head_of(out))
+            assert tuple(out.shape) == tuple(eval(size, {}, sizes) for size in found.returns.dims if size != "int") or (
+                "int" in found.returns.dims and len(out.shape) == len(found.returns.dims)
+            )
+    assert ran
+
+
+def test_layers_that_keep_their_sizes() -> None:
+    for line in (
+        "self.fc.weight.requires_grad = False", "self.fc.bias.data[:] = 0", "self.fc.weight.data *= 0.1",
+        "self.fc.bias = None",
+    ):
+        src = (
+            "import torch.nn as nn\nfrom numty.torch import F32\n\nclass Net(nn.Module):\n    def __init__(self):\n"
+            f"        super().__init__()\n        self.fc = nn.Linear(4, 8)\n        {line}\n\n"
+            '    def forward(self, x: F32["N 4"]):\n        return self.fc(x)\n'
+        )
+        found = next(fn for fn in infer_source(src).functions if fn.name.endswith("forward"))
+        assert found.returns is not None and found.returns.dims == ("N", "8"), line
+
+
+@pytest.mark.parametrize("before, param, first", [
+    ("from typing import Union\nNumber = Union[float, np.ndarray]", "s: Number", "pass"),
+    ("from typing import Union", 's: Union[float, "np.ndarray"]', "pass"),
+    ("", "s", "assert isinstance(s, np.ndarray)"),
+    ("", "s", "t = np.concatenate([s, s])"),
+])
+def test_parameters_that_can_be_arrays(before: str, param: str, first: str) -> None:
+    header = f"import numpy as np\nfrom numty import F64\n{before}\n\n"
+    src = f'{header}def f(x: F64["K"], {param}):\n    {first}\n    return x * s\n'
+    assert next(fn for fn in infer_source(src).functions if fn.name == "f").returns is None
+    guard = guard_for_source(src, "f")
+    assert guard is not None and not guard.complete

@@ -437,9 +437,12 @@ _CHANGES_LAYER = frozenset({
 def _set_on_self(node: ast.AST) -> set[str]:
     """The attributes of ``self`` that ``node`` can set, or whose layer it can change."""
     found: set[str] = set()
+    # `self.fc.weight.data *= 0.1` keeps the shape.
+    in_place = {id(sub.target) for sub in ast.walk(node) if isinstance(sub, ast.AugAssign)}
     for sub in ast.walk(node):
         if isinstance(sub, (ast.Attribute, ast.Subscript)) and isinstance(sub.ctx, (ast.Store, ast.Del)):
-            found.add(_self_attribute(sub) or "")
+            if id(sub) not in in_place and not _keeps_layer(sub):
+                found.add(_self_attribute(sub) or "")
         elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in _CHANGES_LAYER:
             if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "self":
                 found.add(_text(sub.args[0]) if sub.args else "")  # `self.add_module("fc", layer)`
@@ -449,6 +452,21 @@ def _set_on_self(node: ast.AST) -> set[str]:
             if len(sub.args) == 3 and isinstance(sub.args[0], ast.Name) and sub.args[0].id == "self":
                 found.add(_text(sub.args[1]))
     return found - {""}
+
+
+def _keeps_layer(target: ast.Attribute | ast.Subscript) -> bool:
+    """Whether a store to ``target`` changes values or flags of a layer, and not its sizes."""
+    if isinstance(target, ast.Attribute):
+        return target.attr in ("requires_grad", "bias", "training", "grad") and not (
+            isinstance(target.value, ast.Name) and target.value.id == "self"
+        )
+    # `self.fc.weight.data[:] = 0`, but not `self.net[0] = layer`.
+    node: ast.expr = target.value
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        if isinstance(node, ast.Attribute) and node.attr in ("weight", "bias", "data"):
+            return True
+        node = node.value
+    return False
 
 
 def _text(node: ast.expr) -> str:

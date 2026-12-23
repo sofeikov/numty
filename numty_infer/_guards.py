@@ -70,9 +70,11 @@ from ._dialects import (
     keepdims_argument,
     module_head_libraries,
     out_argument,
+    random_shape,
     reduction_arguments,
-    sorts_all,
+    sort_rule,
     torch_gives_pair,
+    with_positional,
 )
 from ._ir import VALID_DTYPES
 from ._numbers import Numbers
@@ -715,12 +717,21 @@ def _expr_references_tracked(node: ast.AST, tracked_names: set[str]) -> bool:
     return False
 
 
+def _catches(manager: ast.expr) -> bool:
+    """Whether the context manager keeps an exception from the caller: ``contextlib.suppress``."""
+    called = manager.func if isinstance(manager, ast.Call) else manager
+    return ast.unparse(called).rsplit(".", 1)[-1] in ("suppress", "raises", "assertRaises")
+
+
 def _without_with(stmts: list[ast.stmt]) -> list[ast.stmt]:
     """``stmts`` with the body of each ``with`` in its place, where it runs."""
     out: list[ast.stmt] = []
     for stmt in stmts:
         if not isinstance(stmt, (ast.With, ast.AsyncWith)):
             out.append(stmt)
+            continue
+        if any(_catches(item.context_expr) for item in stmt.items):
+            out.append(ast.copy_location(ast.Try(body=stmt.body, handlers=[], orelse=[], finalbody=[]), stmt))
             continue
         for item in stmt.items:
             out.append(ast.copy_location(ast.Expr(item.context_expr), stmt))
@@ -932,6 +943,12 @@ def _eval_block(
         known = trace is not None and id(node) in trace.scalars
         return known or numbers.kind(node, env, dim_env) is not None
 
+    def computed(array: Ref) -> Ref:
+        """The result of arithmetic on ``array``, which has the same shape."""
+        if no_copy or (library == "numpy" and is_written(array)):
+            return add_step(Step("like", array))
+        return array
+
     def combine(left: Ref | None, right: Ref | None, left_node: ast.expr, right_node: ast.expr) -> Ref | None:
         """An elementwise function of two operands. One of them can be a number."""
         if left is not None and right is not None:
@@ -940,7 +957,7 @@ def _eval_block(
         if array is None:
             return None
         if number(other):
-            return add_step(Step("like", array)) if no_copy else array
+            return computed(array)
         incomplete_reasons.append(f"line {other.lineno}: the shape of `{ast.unparse(other)}` is not known")
         return None
 
@@ -961,7 +978,7 @@ def _eval_block(
 
     def is_written(ref: Ref) -> bool:
         """Whether ``x += y`` writes into the array with no axes ``ref``: `x[0]` and `x.sum()` give NumPy numbers."""
-        return isinstance(ref.to, str) or steps[ref.to] == Step("like", ())
+        return inputs.get(ref.to) == () if isinstance(ref.to, str) else steps[ref.to] == Step("like", ())
 
     def shape_of(node: ast.AST) -> Shape | None:
         """The shape of the array that the name ``node`` holds now, None when it is not known."""
@@ -1088,7 +1105,13 @@ def _eval_block(
         e = end_dim + rank if end_dim < 0 else end_dim
         if not (0 <= s <= e < rank):
             return None
-        target: tuple[Any, ...] = (*shape[:s], -1, *shape[e + 1 :])
+        # Not -1, which `reshape` does not take next to a size of 0.
+        joined: Any = 1
+        for size in shape[s : e + 1]:
+            joined = None if joined is None or isinstance(size, Run) else _dim_mul(joined, size)
+        if joined is None:
+            return None
+        target: tuple[Any, ...] = (*shape[:s], joined, *shape[e + 1 :])
         return add_step(Step("reshape", recv, target))
 
     def lower_reduction(name: str, operand: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
@@ -1108,8 +1131,7 @@ def _eval_block(
         kd = False if kd_node is None else _bool_literal(kd_node)
         if kd is None:
             return None
-        rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
-        return add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd))
+        return add_step(Step("reduce_shape", op_name, operand, axis=ax, keepdims=kd))
 
     def lower_arg_reduce(operand: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
@@ -1263,7 +1285,8 @@ def _eval_block(
             return None if base is None else add_step(Step("moveaxis", base, -1, -2))
 
         if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
-            return lower_expr(expr.operand)
+            ref = lower_expr(expr.operand)
+            return None if ref is None else computed(ref)
 
         if isinstance(expr, ast.BinOp):
             left = lower_expr(expr.left)
@@ -1325,6 +1348,14 @@ def _eval_block(
         # Builtin `len(x)` / `print(...)` / `x.size(...)` don't raise shape errors on arrays.
         if isinstance(call.func, ast.Name) and call.func.id in ("len", "print", "type", "id", "repr", "str"):
             return None
+        if isinstance(call.func, ast.Name) and call.func.id == "reveal_type" and len(call.args) == 1:
+            return lower_expr(call.args[0])
+        if isinstance(call.func, ast.Name) and call.func.id in ("max", "min", "abs", "float", "int", "round"):
+            # `max(x.max(), 1e-8)` is a number, and `x.max()` has its own guard.
+            if call.args and not call.keywords and number(call) and all(number(arg) for arg in call.args):
+                for arg in call.args:
+                    lower_expr(arg)
+                return None
         if is_namespace_call(call):
             return None  # `xp = x.__array_namespace__()`
         if _reads_only_sizes(call, set(env)) and numbers.kind(call, env, dim_env) is not None:
@@ -1352,6 +1383,12 @@ def _eval_block(
                     return res
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
                 return None
+            if is_torch:
+                named = with_positional(call, m)
+                if named is None:
+                    incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
+                    return None
+                call = named
             if m == "reshape" or (m == "view" and is_torch):
                 shape = resolve_shape_arg(list(call.args))
                 if shape is None:
@@ -1494,8 +1531,8 @@ def _eval_block(
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
                 return None
             if is_dotted_attr(call.func.value, cur_aliases.jax, "random"):
-                if call.func.attr in ("normal", "uniform", "truncated_normal", "bernoulli") and len(call.args) >= 2:
-                    shape = resolve_shape_arg([call.args[1]])
+                if (given := random_shape(call)) is not None:
+                    shape = resolve_shape_arg([given])
                     if shape is not None:
                         return add_step(Step("like", shape))
                 return None
@@ -1583,7 +1620,9 @@ def _eval_block(
     def assign(targets: list[ast.expr], value: ast.expr) -> None:
         """Bind what ``targets`` get from ``value``, and forget the names that get something unknown."""
         nonlocal lost
-        owner = shape_owner(value)
+        owner, part_of_shape = shape_owner(value), slice(None)
+        if isinstance(value, ast.Subscript) and isinstance(found_slice := resolve_index_item(value.slice), slice):
+            owner, part_of_shape = shape_owner(value.value), found_slice  # `x.shape[:2]`
         values: dict[int, tuple[Dim | None, Ref | None, str | None]] = {}
 
         def evaluate(expr: ast.expr) -> tuple[Dim | None, Ref | None, str | None]:
@@ -1601,6 +1640,7 @@ def _eval_block(
             sizes = None if shape is None else [_axis(shape, i) for i in range(len(shape))]
             if shape is not None and any(isinstance(d, Run) for d in shape):
                 sizes = None
+            sizes = None if sizes is None else sizes[part_of_shape]
             for target in targets:
                 found += [
                     (part.id, (size, None, "int")) for part, size in unpack(target, sizes)
@@ -2035,8 +2075,8 @@ def _lower_np_call(
 ) -> Any:
     if fn_name in _UNARY_SHAPE_PRESERVING_NP and call.args:
         arg = lower_expr(call.args[0])
-        rule = "ravel" if fn_name == "sort" and sorts_all(call) else "like"
-        return add_step(Step(rule, arg)) if arg is not None else _UNRESOLVED
+        rule = sort_rule(call) if fn_name == "sort" else "like"
+        return add_step(Step(rule, arg)) if arg is not None and rule is not None else _UNRESOLVED
     if fn_name == "clip" and call.args:
         arg = lower_expr(call.args[0])
         if arg is not None:

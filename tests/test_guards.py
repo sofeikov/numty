@@ -754,6 +754,29 @@ reveal_guard(sq_jax)
     assert "note: guard for sq_jax: b == 1" in res.stdout
 
 
+def test_mypy_reveal_guard_leaves_out_a_decorated_helper(tmp_path: Path) -> None:
+    """The arrays that `jax.vmap` gives to `dot` have one axis fewer."""
+    code = """\
+import jax
+from numty.jax import F32, reveal_guard
+
+
+@jax.vmap
+def dot(a: jax.Array, b: jax.Array) -> jax.Array:
+    return a @ b
+
+
+def f(x: F32["n k"], y: F32["m k"]) -> jax.Array:
+    return dot(x, y)
+
+
+reveal_guard(f)
+"""
+    res = _run_mypy(tmp_path, code)
+    assert "note: guard for f: incomplete (line 11: dot)" in res.stdout, res.stdout + res.stderr
+    assert "k == m" not in res.stdout
+
+
 # ---------------------------------------------------------------------------
 # numty_codmod CLI & formatting edge cases
 # ---------------------------------------------------------------------------

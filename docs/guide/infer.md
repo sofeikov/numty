@@ -92,7 +92,7 @@ Already have bare `np.ndarray`, `npt.NDArray[np.float32]`, `jax.Array`, or `torc
 
 ## NumPy, JAX, PyTorch and MLX
 
-`numty_infer` detects each function's library automatically and runs `shaperules` in that library's dialect:
+`numty_infer` detects each function's library automatically and runs `shaperules` in that library's dialect. The array annotations of the parameters decide first (`x: torch.Tensor`, or `F32` from `numty.torch`), then the call sites, then the calls in the body. An annotation such as `device: torch.device` does not count:
 
 | | NumPy | JAX | PyTorch | MLX |
 | --- | --- | --- | --- | --- |

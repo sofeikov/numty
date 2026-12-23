@@ -19,6 +19,8 @@ _WIDE = frozenset({"F64", "I64", "U64", "Intp", "C128"})
 _NARROW = {"F64": "F32", "I64": "I32", "U64": "U32"}
 
 # Types of a Python number. "number" is one of these, and it is not known which.
+# `jnp.sqrt(2.0)`: in JAX it does not widen a float type, as a Python float does not.
+JAX_FLOAT = "jax float"
 PYTHON_NUMBERS = frozenset({"bool", "int", "float", "complex", "number"})
 
 _TO_FLOAT = frozenset({
@@ -81,7 +83,7 @@ def filled(kind: str | None, library: str, *, x64: bool = False) -> str | None:
         return "I64" if library == "numpy" or (library == "jax" and x64) else "I32"
     if kind == "float" and library in ("numpy", "jax", "mlx"):
         return "F64" if library == "numpy" or (library == "jax" and x64) else "F32"
-    return kind if kind is not None and kind not in PYTHON_NUMBERS and library == "numpy" else UNKNOWN_DTYPE
+    return kind if kind in _BITS and library == "numpy" else UNKNOWN_DTYPE
 
 
 def _float_and_integer(float_: str, integer: str, library: str) -> str:
@@ -151,6 +153,13 @@ def with_number(
     """
     if head is None or head == UNKNOWN_DTYPE:
         return head
+    if "|" in number:
+        found = {with_number(head, part, library, x64=x64, divide=divide) for part in number.split("|")}
+        return found.pop() if len(found) == 1 else UNKNOWN_DTYPE
+    if number == JAX_FLOAT:
+        if library != "jax":
+            return UNKNOWN_DTYPE
+        number = "float"
     if number == "F64" and library in ("torch", "mlx"):
         number = "float"  # `np.float64` is a subclass of `float`
     if number not in PYTHON_NUMBERS:

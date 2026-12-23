@@ -52,6 +52,7 @@ from ._dialects import (
     adds_initial,
     array_api_function,
     attr_of_dotted,
+    average_weights,
     detect_function_library,
     dtype_argument,
     dtype_from_expr,
@@ -60,13 +61,24 @@ from ._dialects import (
     jax_x64_enabled,
     keepdims_argument,
     out_argument,
+    random_shape,
     reduction_arguments,
-    sorts_all,
+    sort_rule,
     stated_head,
-    torch_gives_pair,
     torch_cast_head,
+    torch_gives_pair,
+    with_positional,
 )
-from ._dtypes import elementwise, elementwise_of_two, filled, promote, reduced, with_number, with_zero_axes
+from ._dtypes import (
+    PYTHON_NUMBERS,
+    elementwise,
+    elementwise_of_two,
+    filled,
+    promote,
+    reduced,
+    with_number,
+    with_zero_axes,
+)
 from ._ir import UNKNOWN_DTYPE, VALID_DTYPES, join_dtype_heads
 from ._layers import (
     ChannelNormLayer,
@@ -324,9 +336,7 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
         and is_dotted_attr(call.func.value, aliases.jax, "random")
         and call.func.attr in ("normal", "uniform", "truncated_normal", "bernoulli")
     ):
-        shape_node = _kwarg(call, "shape")
-        if shape_node is None and len(call.args) >= 2:
-            shape_node = call.args[1]
+        shape_node = random_shape(call)
         if shape_node is not None:
             shape = _parse_constructor_shape(shape_node)
             if shape is not None:
@@ -575,7 +585,7 @@ def collect_same_file_callsites(
                 or attr_of_dotted(expr.func, aliases.jnp)
                 or attr_of_dotted(expr.func, aliases.mx)
             )
-            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args and not (fn_np == "sort" and sorts_all(expr)):
+            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args and (fn_np != "sort" or sort_rule(expr) == "like"):
                 return after_function(fn_np, eval_obs(expr.args[0], env))
             if attr_of_dotted(expr.func, aliases.mx) in MLX_SHAPE_PRESERVING and expr.args:
                 return eval_obs(expr.args[0], env)
@@ -1216,7 +1226,14 @@ def lower_function(
 
     def number(node: ast.AST | None) -> str | None:
         """What number ``node`` is, None when it can be something else."""
-        return numbers.kind(node, env, dim_env)
+        return numbers.kind(node, env, dim_env, reduced_kind)
+
+    def reduced_kind(name: str, array: ast.expr) -> str:
+        """The type of the number ``np.max(x)`` or ``x.max()``."""
+        held = env.get(array.id) if isinstance(array, ast.Name) else None
+        if held is None or library != "numpy" or name in ("argmax", "argmin"):
+            return UNKNOWN_DTYPE
+        return reduced(name, dtype_of(held), "numpy") or UNKNOWN_DTYPE
 
     def typed(ref: Ref | tuple[Any, ...], head: str | None) -> Ref | tuple[Any, ...]:
         """``ref`` with the element type ``head``."""
@@ -1238,6 +1255,8 @@ def lower_function(
     def joined(left: Any, right: Any) -> tuple[str | None, str | None]:
         """The types of two operands. In PyTorch one with no axes does not widen the type of the other."""
         a, b = dtype_of(left), dtype_of(right)
+        if is_jax and not x64() and a != b and {"F64", "I64", "U64"} & {a, b}:
+            return UNKNOWN_DTYPE, UNKNOWN_DTYPE  # one is from NumPy, and JAX narrows it
         if not is_torch or a == b:
             return a, b
         counts = axes_counts(left), axes_counts(right)
@@ -1249,9 +1268,12 @@ def lower_function(
         return UNKNOWN_DTYPE, UNKNOWN_DTYPE
 
     def combine(
-        name: str, left: Any, right: Any, left_node: ast.expr, right_node: ast.expr
+        name: str, left: Any, right: Any, left_node: ast.expr, right_node: ast.expr, library: str = library
     ) -> Ref | tuple[Any, ...] | None:
-        """The function ``name`` of two operands. One of them can be a number."""
+        """The function ``name`` of two operands. One of them can be a number.
+
+        ``library`` is the one of the function: ``np.add`` of JAX arrays gives a NumPy array.
+        """
         if left is not None and right is not None:
             head = elementwise_of_two(name, *joined(left, right), library, x64=x64())
             return add_step(Step("broadcast", left, right), "Bool" if name in _BOOL_RESULTS else head)
@@ -1267,6 +1289,12 @@ def lower_function(
             head = UNKNOWN_DTYPE if dtype_of(array) == "Bool" and name not in ("add", "multiply", "mul") else (
                 elementwise_of_two(name, head, head, library, x64=x64())
             )
+        return computed(array, head)
+
+    def computed(array: Ref | tuple[Any, ...], head: str | None) -> Ref | tuple[Any, ...]:
+        """The result of arithmetic on ``array``. NumPy gives a number for an array with no axes."""
+        if library == "numpy" and isinstance(array, Ref) and isinstance(array.to, str) and not inputs[array.to]:
+            return add_step(Step("like", array), head)
         return typed(array, head)
 
     def dtype_of(val: Ref | tuple[Any, ...] | None) -> str | None:
@@ -1340,7 +1368,9 @@ def lower_function(
 
     def assign(targets: list[ast.expr], value: ast.expr) -> None:
         """Bind what ``targets`` get from ``value``, and forget the names that get something unknown."""
-        owner = shape_owner(value)
+        owner, part_of_shape = shape_owner(value), slice(None)
+        if isinstance(value, ast.Subscript) and isinstance(found_slice := resolve_index_item(value.slice), slice):
+            owner, part_of_shape = shape_owner(value.value), found_slice  # `x.shape[:2]`
         values: dict[int, tuple[Any, Any, str | None]] = {}
 
         def evaluate(expr: ast.expr) -> tuple[Any, Any, str | None]:
@@ -1354,6 +1384,7 @@ def lower_function(
         found: list[tuple[str, tuple[Any, Any, str | None]]] = []
         if owner is not None:
             axes = axes_of(owner)
+            axes = None if axes is None else axes[part_of_shape]
             for target in targets:
                 if isinstance(target, (ast.Tuple, ast.List)):
                     found += [
@@ -1451,7 +1482,8 @@ def lower_function(
             return None
 
         if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
-            return lower_expr(expr.operand)
+            ref = lower_expr(expr.operand)
+            return None if ref is None else computed(ref, dtype_of(ref))
 
         if isinstance(expr, ast.BinOp):
             left = lower_expr(expr.left)
@@ -1468,6 +1500,8 @@ def lower_function(
                     ast.Mod, ast.Pow, ast.BitAnd, ast.BitOr, ast.BitXor,
                 ),
             ):
+                if is_mlx and left is None and number(expr.left) not in {*PYTHON_NUMBERS, None} and right is not None:
+                    return typed(right, UNKNOWN_DTYPE)  # a NumPy number on the left gives a NumPy array
                 return combine(_OPERATORS.get(type(expr.op), "other"), left, right, expr.left, expr.right)
 
         if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], _COMPARISONS):
@@ -1746,6 +1780,11 @@ def lower_function(
                 elif m not in _SHAPE_PRESERVING_METHODS and m not in _SAME_TYPE_METHODS:
                     dt = elementwise(m, dt, library)
                 return add_step(Step("like", recv), dt)
+            if is_torch:
+                named = with_positional(call, m)
+                if named is None:
+                    return None
+                call = named
             if m == "reshape" or (m == "view" and is_torch):
                 shape = resolve_shape_arg(list(call.args))
                 if shape is None:
@@ -1876,8 +1915,8 @@ def lower_function(
                         return add_step(Step("like", arg), head)
                 return None
             if is_dotted_attr(call.func.value, cur_aliases.jax, "random"):
-                if call.func.attr in ("normal", "uniform", "truncated_normal", "bernoulli") and len(call.args) >= 2:
-                    shape = resolve_shape_arg([call.args[1]])
+                if (given := random_shape(call)) is not None:
+                    shape = resolve_shape_arg([given])
                     if shape is not None:
                         default_dt = (
                             "Bool" if call.func.attr == "bernoulli" else ("F64" if x64() else "F32")
@@ -1905,7 +1944,7 @@ def lower_function(
             if torch_fn == "where" and len(call.args) == 3:
                 c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
                 if c is not None and a is not None and b is not None:
-                    return add_step(Step("where", c, a, b), promote_two(dtype_of(a), dtype_of(b)))
+                    return add_step(Step("where", c, a, b), promote_two(*joined(a, b)))
                 return None
             if torch_fn in ("matmul", "mm", "bmm", "dot", "inner", "outer") and len(call.args) >= 2:
                 a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
@@ -2074,6 +2113,9 @@ def lower_function(
         if fn_name is None:
             fn_name = array_api_function(call.func, cur_aliases)
             is_xp_call = fn_name is not None
+        # `np.sqrt(x)` of a JAX array or a tensor follows the rules of NumPy.
+        by_numpy = not (is_jnp_call or is_mx_call or is_xp_call) and library in ("jax", "torch", "mlx")
+        rules = "numpy" if by_numpy else library
         if is_xp_call and fn_name in ("astype", "matrix_transpose") and call.args:
             arg = lower_expr(call.args[0])
             if arg is None:
@@ -2098,14 +2140,16 @@ def lower_function(
             if arg is None:
                 return None
             if fn_name == "clip":
-                return lower_clip(arg, call.args[1:], call.keywords)
-            head = elementwise(fn_name, dtype_of(arg), library, x64=x64())
-            rule = "ravel" if fn_name == "sort" and sorts_all(call) else "like"
+                return lower_clip(arg, call.args[1:], call.keywords, rules)
+            head = elementwise(fn_name, dtype_of(arg), rules, x64=x64())
+            rule = sort_rule(call) if fn_name == "sort" else "like"
+            if rule is None:
+                return None
             return add_step(Step(rule, arg), "Bool" if fn_name in _BOOL_RESULTS else head)
 
         if fn_name in _BINARY_BROADCAST_NP_FUNCS and len(call.args) >= 2:
             a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
-            return combine(fn_name, a, b, call.args[0], call.args[1])
+            return combine(fn_name, a, b, call.args[0], call.args[1], rules)
 
         if fn_name == "where" and len(call.args) == 3:
             c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
@@ -2144,13 +2188,14 @@ def lower_function(
             arg = lower_expr(call.args[0])
             if arg is None:
                 return None
-            return lower_reduction(fn_name, arg, call.args[1:], call.keywords, dtype_of(arg))
+            return lower_reduction(fn_name, arg, call.args[1:], call.keywords, dtype_of(arg), rules)
 
         if fn_name in ("argmax", "argmin") and call.args:
             arg = lower_expr(call.args[0])
             if arg is None:
                 return None
-            return lower_arg_reduce(arg, call.args[1:], call.keywords)
+            ref = lower_arg_reduce(arg, call.args[1:], call.keywords)
+            return typed(ref, "Intp") if by_numpy and ref is not None else ref
 
         if fn_name in ("cumsum", "cumprod") and call.args:
             arg = lower_expr(call.args[0])
@@ -2160,7 +2205,7 @@ def lower_function(
             ax = None if ax_node is None else _int_literal(ax_node)
             if ax_node is not None and ax is None:
                 return None
-            return add_step(Step("cumulative", arg, axis=ax), reduced(fn_name, dtype_of(arg), library, x64=x64()))
+            return add_step(Step("cumulative", arg, axis=ax), reduced(fn_name, dtype_of(arg), rules, x64=x64()))
 
         if fn_name == "reshape" and len(call.args) >= 2:
             arg = lower_expr(call.args[0])
@@ -2297,7 +2342,7 @@ def lower_function(
                     if held is not None:
                         default_dt = dtype_of(held)
                     elif not (is_xp_call and number(fill) == "float"):
-                        default_dt = filled(number(fill), library, x64=x64())
+                        default_dt = filled(number(fill), rules, x64=x64())
                 return add_step(Step("like", shape), default_dt)
             return None
 
@@ -2369,7 +2414,7 @@ def lower_function(
         return None
 
     def lower_clip(
-        array: Ref | tuple[Any, ...], pos_args: list[ast.expr], keywords: list[ast.keyword]
+        array: Ref | tuple[Any, ...], pos_args: list[ast.expr], keywords: list[ast.keyword], library: str = library
     ) -> Ref | tuple[Any, ...] | None:
         """``clip`` between numbers or arrays. A bound that is an array can give the result more axes."""
         given = {kw.arg: kw.value for kw in keywords}
@@ -2402,6 +2447,7 @@ def lower_function(
         pos_args: list[ast.expr],
         keywords: list[ast.keyword],
         dt: str | None,
+        library: str = library,
     ) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
         op_name, pos_args, q = reduction_arguments(name, pos_args, keywords, library)
@@ -2419,11 +2465,16 @@ def lower_function(
         kd = False if kd_node is None else _bool_literal(kd_node)
         if kd is None:
             return None
-        rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
         out_dt = reduced(name, dt, library, x64=x64())
+        if q is not None and (kind := number(q)) not in ("bool", "int", "float", "number", None):
+            out_dt = with_number(out_dt, kind, library) if library == "numpy" else UNKNOWN_DTYPE
+        weights = average_weights(pos_args, keywords) if name == "average" else None
+        if weights is not None:
+            held = lower_expr(weights)
+            out_dt = UNKNOWN_DTYPE if held is None else promote(out_dt, dtype_of(held), library, x64=x64())
         if is_strict and out_dt == UNKNOWN_DTYPE:
             return None  # the standard has no mean of an integer array
-        ref = add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd), out_dt)
+        ref = add_step(Step("reduce_shape", op_name, operand, axis=ax, keepdims=kd), out_dt)
         if ax is None and not kd and library == "numpy" and isinstance(ref.to, int):
             number_steps.add(ref.to)
         return ref
