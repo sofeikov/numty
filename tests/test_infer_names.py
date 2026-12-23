@@ -148,13 +148,15 @@ _GUARDS = [
     ("def go():\n    nonlocal x\n    x = x.T\ngo()\nreturn x @ y", None),
     ("if len(x) > 2:\n    x = x.T\nelse:\n    raise TypeError\nreturn x @ y", None),
     ("if len(x) > 2:\n    x = x.T\nz = x\nreturn z @ y", None),
+    # `flag` is not a test of sizes: what the branch needs is not needed by each call.
+    ("if flag:\n    x = x + y\nreturn x", None),
 ]
 
 
 @pytest.mark.parametrize("body, expected", _GUARDS)
 def test_guard_is_about_the_array_a_name_holds(body: str, expected: str | None) -> None:
     """A guard on the wrong size raises for calls that are right."""
-    src = _source(_AXES, body)
+    src = _source(f"{_AXES}, flag: bool = False", body)
     guard = guard_for_source(src, "f")
     assert guard is not None
     assert guard.complete == (expected is not None)
