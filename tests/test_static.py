@@ -10680,14 +10680,15 @@ def test_polars_to_numpy_cast_chain() -> None:
 def test_bad_inplace_symbolic_fit() -> None:
     # A size over names that grows a literal-1 axis fits only at size 1,
     # as `4` into `1` does not; literal value sizes that set one target
-    # size to two values fit no size. An `int` target axis keeps the
-    # other axes checked.
+    # size to two values fit no size, and `(3, 3)` does not even
+    # broadcast with `(N, N+1)`. An `int` target axis keeps the other
+    # axes checked.
     result = run_mypy(FIXTURES / "bad_inplace_symbolic_fit.py")
     errors = _errors_by_line(result)
     assert sorted(errors) == [15, 19, 23, 28], result.stdout
     assert "in-place result (N, N, M) does not fit target (N, 1, M)" in errors[15][0], result.stdout
     assert "in-place result (2, 3) does not fit target (d, d)" in errors[19][0], result.stdout
-    assert "in-place result (3, 3) does not fit target (N, N+1)" in errors[23][0], result.stdout
+    assert "N+1 vs 3 given the other axes (shapes (N, N+1) vs (3, 3))" in errors[23][0], result.stdout
     assert "N vs N+1" in errors[28][0], result.stdout
     for line in errors:
         assert errors[line][0].endswith("[numty-broadcast]"), result.stdout

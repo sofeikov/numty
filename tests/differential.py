@@ -106,8 +106,8 @@ KNOWN_GAPS: tuple[tuple[str, str, str], ...] = (
 NAMED_ONE = "known gap: squeeze keeps a named size that is 1"
 
 # A rejection under every size from `_PROBE_SIZES` that some named size of
-# 0 lifts (`U8[M, P, P].reshape((3 * M,))` needs P*P to be 3, or M to be
-# 0). numty takes a named size to be 0 or more, so it cannot call the
+# 0 lifts (`U8[M, P, P].reshape((3 * M * K * K,))` needs P*P to be 3*K*K,
+# or a size to be 0). numty takes a named size to be 0 or more, so it cannot call the
 # line an error, and a proof for sizes of 1 or more is number theory
 # neither numty nor shaperules has. Counted under this key, not failed.
 ZERO_FIT = "known gap: fits only when a named size is 0"

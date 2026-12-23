@@ -103,7 +103,7 @@ What it does not cover: named sizes (the torch fixtures pin a few annotated func
 - MLX rejects an expression numty gave a type with no diagnostic, or
 - numty reports an error on an expression MLX accepts.
 
-On the latest run (MLX 0.32.5, shaperules 0.19.0) there were **no disagreements**: 224 types matched MLX's, the 45 expressions MLX rejects were all reported, and for 4 (`mx.where(m, a, 0.0)`, `mx.clip(a, 0, 1)`, and non-float32 inputs to `nn.Linear`) numty conservatively left the dtype or type unclaimed.
+On the latest run (MLX 0.32.5, shaperules 0.20.1) there were **no disagreements**: 224 types matched MLX's, the 45 expressions MLX rejects were all reported, and for 4 (`mx.where(m, a, 0.0)`, `mx.clip(a, 0, 1)`, and non-float32 inputs to `nn.Linear`) numty conservatively left the dtype or type unclaimed.
 
 ```bash
 uv run --extra mlx pytest tests/test_mlx.py

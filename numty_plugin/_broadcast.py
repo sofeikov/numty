@@ -31,7 +31,7 @@ from ._reshape import (
     _scalar_key, _weak_name,
 )
 from ._builders import (
-    _apply_out_dtype, _default_dtype, _fold_single, _scalar_spec,
+    _apply_out_dtype, _default_dtype, _fold_single, _given_other_axes, _scalar_spec,
 )
 from ._linalg import (
     _linalg_tuple,
@@ -940,7 +940,7 @@ def _broadcast_to_clash(
     where = "before the *Ts" if axis is None else f"at trailing axis {axis}"
     return (
         f"broadcast_to of shape {_dims_str(arr_dims)} is incompatible with target shape "
-        f"{_dims_str(dims)}: {_dim_str(s)} vs {_dim_str(t)} {where}"
+        f"{_dims_str(dims)}: {_dim_str(s)} vs {_dim_str(t)} {where}{_given_other_axes(s, t)}"
     )
 
 
