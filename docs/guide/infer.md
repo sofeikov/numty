@@ -117,6 +117,10 @@ If a single file mixes libraries (for example a NumPy helper and a `@jax.jit` fu
 - **Dtypes** come from call sites when present (mixed float dtypes widen to `Floating`, mixed integer dtypes to `Integer`), or from `--default-dtype HEAD` (for example `--default-dtype F64` or `--default-dtype F32`). Functions whose dtype is still unknown are skipped rather than guessed.
 - **Relationships and return shapes** come from lowering the straight-line body (including `matmul`/`@`, broadcasting, slicing, `reshape`/`view`, `flatten(start_dim)`, `transpose`/`permute`/`swapaxes`/`moveaxis`, `squeeze`/`unsqueeze`/`expand_dims`, `concatenate`/`cat`/`stack`, `diff`, `pad`, `tile`, `repeat`/`repeat_interleave`, `vecdot`, `where`, reductions, `cumsum`/`cumprod`, `jax.nn.*` / `F.*` activations, and `assert` / `if ... raise` guards) into a `shaperules.chains.Chain` and solving `sr.library(lib).requires(chain).parts(generic=True)`: shared axes unify, linear equalities become formulas (`"b+1"`, `"t-1"`, `"2*m"`), and non-linear dims (such as `d // 4` or `c*h*w`) degrade honestly to `int`.
 
+A name has the shape of the value it holds at that line. `a, b = b.T, a.T` and `a, *rest = (b.T, 1)` are followed. After a loop, a branch, `with ... as x`, `:=` or a nested function that gives `x` another value, the shape of `x` is not known, and nothing is inferred from it. A function that can return from inside a block gets no return annotation.
+
+The sizes that your annotations state are used as they are: `x: F64["N 4"]` with `return x.T` gives `F64["4 N"]`. A return annotation is written only when it is right for every call that the annotations allow. With `a: F64["N"]` and `b: F64["M"]`, `a + b` has size `N` except when `N` is 1, so it gets none. `assert a.shape == b.shape` in the body settles it.
+
 Existing user-written annotations on parameters or returns are never overwritten (unless `--refine` is passed for bare unshaped array annotations).
 
 ## CLI options
