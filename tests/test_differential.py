@@ -219,6 +219,29 @@ def test_symbolic_claims_are_checked_at_every_size(tmp_path: Path) -> None:
     assert "numpy with N=0" in str(wrong)
 
 
+def test_sizes_with_parentheses_are_read_whole() -> None:
+    assert d._split_top("max(L+1, N), K", ", ") == ["max(L+1, N)", "K"]
+    assert d._split_top("tuple[max(L+1, N), K], int", ", ") == ["tuple[max(L+1, N), K]", "int"]
+    shape = d.parse_type("ndarray[tuple[max(L+1, min(N, 3)), K], dtype[float64]]").args[0]
+    assert [size.name for size in shape.args] == ["max(L+1, min(N, 3))", "K"]
+
+    assert list(d._formulas("shapes (max(N-2, 0)+1, M) vs (N-1,)")) == ["max(N-2, 0)+1", "M", "N-1"]
+    assert list(d._formulas("shape N-1 M -> 2*(N - 1)")) == ["N-1", "M", "2*(N - 1)"]
+    for text, sizes, negative in [
+        ("max(N-2, 0)", {"N": 1}, False),
+        ("max(N-2, 0)-1", {"N": 1}, True),
+        ("F64[max(N-2, 0), M-1]", {"N": 1, "M": 0}, True),
+        ("F64[max(N-2, 0), M-1]", {"N": 1, "M": 1}, False),
+        ("2-max(M, N)", {"M": 1, "N": 3}, True),
+        ("min(N-2, 0)", {"N": 1}, True),
+        ("(N-1)//2", {"N": 0}, True),
+        ("(N-2)*(N-2)", {"N": 0}, False),
+        ("N-1 -> N", {"N": 0}, True),
+        ("shapes (N, M-1) differ", {"N": 1, "M": 0}, True),
+    ]:
+        assert d._negative_dim(text, sizes) == negative, (text, sizes)
+
+
 def test_generic_call_reference() -> None:
     # The oracle's own reading of a signature with formula dims: bind
     # the names from the argument shapes, then build what the return
