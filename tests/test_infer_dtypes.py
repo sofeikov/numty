@@ -15,7 +15,7 @@ from numty_infer import infer_source
 
 _HEADS = {
     "F16": "float16", "F32": "float32", "F64": "float64", "I32": "int32", "I64": "int64", "Bool": "bool",
-    "C64": "complex64",
+    "C64": "complex64", "C128": "complex128",
 }
 _UNKNOWN = "no annotation"
 
@@ -69,6 +69,11 @@ _NUMPY = [
     ("np.exp(x.astype(DT))", _UNKNOWN),
     ("np.sum(x, axis=0, dtype=np.longdouble)", _UNKNOWN),
     ("np.std(x, axis=0, dtype=np.complex64)", _UNKNOWN),
+    # `numty` has no complex heads.
+    ("x.astype(complex)", _UNKNOWN),
+    ("x.astype('complex64')", _UNKNOWN),
+    ("np.abs(x.astype(np.complex64))", _UNKNOWN),
+    ("x.astype(np.complex64) * x", _UNKNOWN),
 ]
 
 
@@ -97,7 +102,25 @@ _TORCH = [
     ("x.to('cpu')", "F32"),
     ("x.to(x.device)", "F32"),
     ("x.to(torch.device('cpu'))", "F32"),
+    ("x.to('cpu', torch.float64)", "F64"),
+    ("x.to(x.device, torch.float64)", "F64"),
+    ("x.to(torch.float64, True)", "F64"),
+    ("x.to(torch.zeros(3, dtype=torch.float64))", _UNKNOWN),
+    ("torch.softmax(x, -1, torch.float64)", "F64"),
+    ("torch.log_softmax(x, -1, torch.float64)", "F64"),
+    ("x.softmax(-1, torch.float64)", "F64"),
+    ("F.softmax(x, -1, 3, torch.float64)", "F64"),
+    ("F.softmax(x, -1)", "F32"),
+    ("x.to(torch.cfloat)", "C64"),
+    ("x.to(torch.cfloat).abs()", "F32"),
+    ("torch.abs(x.to(torch.cfloat))", "F32"),
+    ("x.to(torch.cfloat).std(0)", "F32"),
+    ("x.to(torch.cfloat) * x.float()", "C64"),
+    ("x.to(torch.cfloat) * 2", "C64"),
+    ("x.to(torch.cfloat) / 2", "C64"),
+    ("x.to(torch.cfloat) * x.to(torch.cdouble)", "C128"),
     ("x.to(DT)", _UNKNOWN),
+    ("x.to('cpu', DT)", _UNKNOWN),
     ("x.to(dtype=DT)", _UNKNOWN),
     ("x.sum(dim=0, dtype=DT)", _UNKNOWN),
 ]
@@ -105,19 +128,22 @@ _JAX = [
     ("x.sum(0, jnp.float16)", "F16"),
     ("jnp.zeros((n, k), jnp.int32)", "I32"),
     ("x.astype(x.dtype) + jnp.zeros((n, k), x.dtype)", "F32"),
-    # 32 bits, unless `JAX_ENABLE_X64` is set.
-    ("x.sum(0, jnp.float64)", "F32"),
-    ("jnp.zeros((n, k), dtype=jnp.int64)", "I32"),
+    # 32 bits, unless a setting that can be in another file says 64.
+    ("x.sum(0, jnp.float64)", _UNKNOWN),
+    ("jnp.zeros((n, k), dtype=jnp.int64)", _UNKNOWN),
+    ("x.astype(jnp.complex64)", _UNKNOWN),
     ("x.astype(jnp.bfloat16)", _UNKNOWN),
 ]
 _MLX = [
     ("mx.zeros((n, k), mx.int32)", "I32"),
     ("x.astype(mx.float16)", "F16"),
     ("mx.sum(x, 0, True)", "F32"),
+    ("mx.abs(x.astype(mx.complex64))", "F32"),
+    ("x.astype(mx.complex64) * x.astype(mx.float32)", "C64"),
     ("x.astype(DT)", _UNKNOWN),
 ]
 _IMPORTS = {
-    "torch": "import torch\nDT = torch.float64\n",
+    "torch": "import torch\nimport torch.nn.functional as F\nDT = torch.float64\n",
     "jax": "import jax.numpy as jnp\n",
     "mlx.core": "import mlx.core as mx\nDT = mx.float16\n",
 }
@@ -158,6 +184,9 @@ def test_other_libraries(library: str, expr: str, expected: str, monkeypatch: py
         ("np.full(3, 1.0, np.float32)", "F32"),
         ("np.arange(3, dtype=np.int32)", "I32"),
         ("np.zeros(3).astype('f4')", "F32"),
+        ("np.zeros(3).astype(dtype=np.float32)", "F32"),
+        ("np.linspace(0, 1, 5, True, False, np.float32)", "F32"),
+        ("np.zeros(3, dtype=complex)", None),
         ("np.zeros(3, dtype=DT)", None),
         ("np.zeros(3, DT)", None),
         ("np.zeros(3).astype(DT)", None),
@@ -168,3 +197,42 @@ def test_call_sites(argument: str, expected: str | None) -> None:
     src = f"import numpy as np\nDT = np.float32\n\ndef f(q):\n    return q * 2\n\nf({argument})\n"
     found = _function(src, None)
     assert (None if found is None or "q" not in found.params else found.params["q"].head) == expected
+
+
+@pytest.mark.parametrize("cast, expected", [
+    ("to(torch.float64)", "F64"),
+    ("to('cpu', torch.float64)", "F64"),
+    ("to(dtype=torch.float64)", "F64"),
+    ("type(torch.float64)", "F64"),
+    ("to('cpu')", "F32"),
+    ("to(DT)", None),
+])
+def test_call_sites_with_a_torch_cast(cast: str, expected: str | None) -> None:
+    src = f"import torch\nDT = torch.float64\n\ndef f(q):\n    return q * 2\n\nf(torch.zeros(3).{cast})\n"
+    found = _function(src, None)
+    assert (None if found is None or "q" not in found.params else found.params["q"].head) == expected
+
+
+@pytest.mark.parametrize("setting", [
+    "from numty.jax import F64",
+    "import jax\njax.config.update('jax_enable_x64', True)",
+])
+def test_jax_with_64_bits(setting: str) -> None:
+    src = f"{setting}\nimport jax.numpy as jnp\n\ndef f(x):\n    n, k = x.shape\n    return x.sum(0, jnp.float64)\n"
+    assert _head(src, "F64") == "F64"
+
+
+@pytest.mark.parametrize("layer, expected", [
+    ("Linear(4, 5)", "F32"),
+    ("Linear(4, 5, dtype=torch.float64)", "F64"),
+    ("Linear(4, 5, True, None, torch.float64)", "F64"),
+    ("Linear(4, 5, True, None, None)", "F32"),
+])
+def test_layers(layer: str, expected: str) -> None:
+    src = (
+        "import torch\nfrom torch import nn\nfrom numty.torch import F32, F64\n\n"
+        f"class A(nn.Module):\n    def __init__(self):\n        super().__init__()\n        self.l = nn.{layer}\n\n"
+        f"    def forward(self, x: {expected}['N 4']):\n        return self.l(x)\n"
+    )
+    found = _function(src, None, "forward")
+    assert found.returns.head == expected

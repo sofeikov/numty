@@ -55,6 +55,7 @@ from ._dialects import (
     is_dotted_attr,
     jax_x64_enabled,
     stated_head,
+    torch_cast_head,
 )
 from ._ir import UNKNOWN_DTYPE, VALID_DTYPES, join_dtype_heads
 from ._layers import (
@@ -107,6 +108,7 @@ _BOOL_RESULTS = frozenset({
     "isfinite", "isinf", "isnan", "logical_not", "logical_and", "logical_or", "logical_xor", "equal", "not_equal",
     "less", "less_equal", "greater", "greater_equal", "any", "all",
 })
+_COMPLEX_HEADS = frozenset({"C64", "C128"})
 # Functions that give real numbers for complex ones.
 _REAL_RESULTS = frozenset({"abs", "absolute", "std", "var", "nanstd", "nanvar", "real", "imag"})
 
@@ -534,8 +536,14 @@ def collect_same_file_callsites(
                             return ObservedArray(rank=len(raw.elts), dtype=base.dtype, library=base.library)
                         if expr.args and not any(isinstance(a, ast.Starred) for a in expr.args):
                             return ObservedArray(rank=len(expr.args), dtype=base.dtype, library=base.library)
-                    elif m == "astype" and expr.args:
-                        dt = stated_head(expr.args[0], aliases, base.dtype, jax=base.library == "jax")
+                    elif m == "astype" or (m in ("to", "type", "type_as") and base.library == "torch"):
+                        if m == "astype":
+                            stated = dtype_argument(expr, aliases, method_of=base.library)
+                            dt = stated_head(stated, aliases, base.dtype, jax=base.library == "jax")
+                        else:
+                            dt = torch_cast_head(
+                                expr, aliases, lambda node: stated_head(node, aliases, None), base.dtype
+                            )
                         return ObservedArray(
                             rank=base.rank, dtype=dt, shape=base.shape, library=base.library
                         )
@@ -1574,33 +1582,24 @@ def lower_function(
         of_module = _is_module_call(call.func)
         if not of_module and layer_called(call.func) is not None:
             return ref
-        node = dtype_argument(call, cur_aliases, method_of=None if of_module else library)
-        if node is None:
-            return ref
-        head = head_of(node)
         name = call.func.attr
         if name in _BOOL_RESULTS:
             return ref
-        if head in ("C64", "C128", UNKNOWN_DTYPE) and name in _REAL_RESULTS:
-            head = UNKNOWN_DTYPE  # the standard deviation of complex numbers is a real number
+        node = dtype_argument(call, cur_aliases, method_of=None if of_module else library)
+        head = dtype_of(ref) if node is None else head_of(node)
+        if name in _REAL_RESULTS:
+            head = {"C64": "F32", "C128": "F64"}.get(head or "", head)
+        if node is None and head == dtype_of(ref):
+            return ref
         if isinstance(ref.to, int) and ref.to >= before:
             step_dtypes[ref.to] = head
             return ref
         return add_step(Step("like", ref), head)
 
-    def head_after_to(node: ast.expr, dt: str | None) -> str | None:
-        """The head of ``x.to(node)``, where ``node`` is an element type, a device or another tensor."""
-        if isinstance(node, ast.Name) and isinstance(env.get(node.id), Ref):
-            return dtype_of(env[node.id])
-        head = head_of(node)
-        if head != UNKNOWN_DTYPE:
-            return head
-        name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
-        is_device = "dev" in name.lower() or attr_of_dotted(getattr(node, "func", node), cur_aliases.torch) == "device"
-        return dt if is_device or isinstance(node, ast.Constant) else UNKNOWN_DTYPE
-
     def head_of(node: ast.expr) -> str | None:
-        """The head for the element type ``node``, which can be ``y.dtype``. None when `--default-dtype` decides."""
+        """The head for ``node``: an element type, ``y.dtype`` or a tensor. None when `--default-dtype` decides."""
+        if is_torch and isinstance(node, ast.Name) and isinstance(env.get(node.id), Ref):
+            return dtype_of(env[node.id])
         if isinstance(node, ast.Attribute) and node.attr == "dtype" and isinstance(node.value, ast.Name):
             owner = env.get(node.value.id)
             return dtype_of(owner) if isinstance(owner, Ref) else UNKNOWN_DTYPE
@@ -1644,8 +1643,8 @@ def lower_function(
             if m in TORCH_CAST_METHODS and is_torch:
                 return add_step(Step("like", recv), TORCH_CAST_METHODS[m])
             if m in _SHAPE_PRESERVING_METHODS or (is_torch and m in TORCH_SHAPE_PRESERVING_METHODS):
-                if is_torch and m in ("to", "type", "type_as") and call.args:
-                    dt = head_after_to(call.args[0], dt)
+                if is_torch and m in ("to", "type", "type_as"):
+                    dt = torch_cast_head(call, cur_aliases, head_of, dt)
                 return add_step(Step("like", recv), dt)
             if m == "reshape" or (m == "view" and is_torch):
                 shape = resolve_shape_arg(list(call.args))
@@ -2466,6 +2465,11 @@ def _parse_pad_width(node: ast.AST) -> Any:
 def _promote_simple_dtypes(a: str | None, b: str | None, *, is_truediv: bool = False) -> str | None:
     if UNKNOWN_DTYPE in (a, b):
         return UNKNOWN_DTYPE
+    if a in _COMPLEX_HEADS or b in _COMPLEX_HEADS:
+        if "C128" in (a, b) or a == b:
+            return "C128" if "C128" in (a, b) else a
+        real = b if a in _COMPLEX_HEADS else a
+        return UNKNOWN_DTYPE if real in (None, "F64", "Floating") else "C64"
     if is_truediv:
         if a in ("F32", "F16") and b in ("F32", "F16"):
             return "F32"

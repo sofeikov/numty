@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from _numty_source import (
@@ -44,6 +45,7 @@ class LibAliases:
     mlx_nn: str | None = None
     xp: str | None = None
     namespaces: frozenset[str] = frozenset()
+    jax_x64: bool = False
 
     def default_library(self) -> str:
         """Primary library when only one array library is imported in the file."""
@@ -74,7 +76,24 @@ def aliases_of_module(tree: ast.Module) -> LibAliases:
         mlx_nn=mlx_nn_alias(tree),
         xp=array_api_strict_alias(tree),
         namespaces=array_api_namespace_names(tree),
+        jax_x64=_uses_jax_x64(tree),
     )
+
+
+def _uses_jax_x64(tree: ast.Module) -> bool:
+    """Whether a file has 64-bit JAX arrays: it turns them on, or imports a 64-bit head of ``numty.jax``."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "numty.jax":
+            if any(alias.name in _JAX_64 for alias in node.names):
+                return True
+        elif isinstance(node, ast.Call) and len(node.args) == 2:
+            name, value = node.args
+            if (
+                isinstance(name, ast.Constant) and name.value == "jax_enable_x64"
+                and isinstance(value, ast.Constant) and value.value is True
+            ):
+                return True
+    return False
 
 
 # shaperules' name of the Array API standard's rules.
@@ -171,7 +190,6 @@ def dtype_from_expr(node: ast.AST | None, aliases: LibAliases) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return (
             NUMPY_DTYPE_TO_HEAD.get(node.value)
-            or TORCH_DTYPE_TO_HEAD.get(node.value)
             or NUMPY_CODE_TO_HEAD.get(node.value.lstrip("<="))
         )
     if isinstance(node, ast.Call) and attr_of_dotted(node.func, aliases.np) == "dtype" and len(node.args) == 1:
@@ -195,18 +213,22 @@ _REDUCTIONS_WITH_DTYPE = (
     "sum", "prod", "mean", "std", "var", "cumsum", "cumprod",
     "nansum", "nanprod", "nanmean", "nanstd", "nanvar", "nancumsum", "nancumprod",
 )
-# Where a call takes its dtype by position. PyTorch and the Array API take it by name only.
+# Where a call takes its dtype by position. The Array API takes it by name only.
 _NUMPY_DTYPE_AT: dict[str, int] = {
     "zeros": 1, "ones": 1, "empty": 1, "full": 2, "zeros_like": 1, "ones_like": 1, "empty_like": 1, "full_like": 2,
     "array": 1, "asarray": 1, "asanyarray": 1, "ascontiguousarray": 1, "asfortranarray": 1,
-    "arange": 3, "eye": 3, "identity": 1,
+    "arange": 3, "eye": 3, "identity": 1, "linspace": 5,
     **dict.fromkeys(_REDUCTIONS_WITH_DTYPE, 2),
 }
 _MLX_DTYPE_AT: dict[str, int] = {
     "zeros": 1, "ones": 1, "full": 2, "array": 1, "arange": 3, "eye": 3, "identity": 1, "linspace": 3,
 }
 _METHOD_DTYPE_AT: dict[str, int] = {"astype": 0, **dict.fromkeys(_REDUCTIONS_WITH_DTYPE[:7], 1)}
-_JAX_NARROW: dict[str, str] = {"F64": "F32", "I64": "I32", "U64": "U32", "C128": "C64"}
+# PyTorch takes it by name only, except here: `torch.<f>`, `F.<f>` and `x.<f>`.
+_TORCH_DTYPE_AT: dict[str, int] = {"softmax": 2, "log_softmax": 2}
+_TORCH_F_DTYPE_AT: dict[str, int] = {"softmax": 3, "log_softmax": 3, "softmin": 3}
+_TORCH_METHOD_DTYPE_AT: dict[str, int] = {"softmax": 1, "log_softmax": 1}
+_JAX_64 = frozenset({"F64", "I64", "U64"})
 
 
 def dtype_argument(call: ast.Call, aliases: LibAliases, *, method_of: str | None = None) -> ast.expr | None:
@@ -219,7 +241,14 @@ def dtype_argument(call: ast.Call, aliases: LibAliases, *, method_of: str | None
         name = call.func.attr
         at: int | None = None
         if method_of is not None:
-            at = _METHOD_DTYPE_AT.get(name) if method_of in ("numpy", "jax") or name == "astype" else None
+            if method_of == "torch":
+                at = _TORCH_METHOD_DTYPE_AT.get(name)
+            elif method_of in ("numpy", "jax") or name == "astype":
+                at = _METHOD_DTYPE_AT.get(name)
+        elif attr_of_dotted(call.func, aliases.torch_f):
+            at = _TORCH_F_DTYPE_AT.get(name)
+        elif attr_of_dotted(call.func, aliases.torch):
+            at = _TORCH_DTYPE_AT.get(name)
         elif attr_of_dotted(call.func, aliases.np) or attr_of_dotted(call.func, aliases.jnp):
             at = _NUMPY_DTYPE_AT.get(name)
         elif attr_of_dotted(call.func, aliases.mx):
@@ -240,8 +269,32 @@ def stated_head(node: ast.expr | None, aliases: LibAliases, default: str | None,
     if node is None:
         return default
     head = dtype_from_expr(node, aliases) or UNKNOWN_DTYPE
-    # JAX makes 32-bit arrays of 64-bit types unless `JAX_ENABLE_X64` is set.
-    return _JAX_NARROW.get(head, head) if jax and not jax_x64_enabled() else head
+    # JAX makes 32-bit arrays of 64-bit types unless a setting, which can be in another file, turns them on.
+    unsure = jax and head in _JAX_64 and not (aliases.jax_x64 or jax_x64_enabled())
+    return UNKNOWN_DTYPE if unsure else head
+
+
+def torch_cast_head(
+    call: ast.Call, aliases: LibAliases, head_of: Callable[[ast.expr], str | None], before: str | None
+) -> str | None:
+    """The head of ``x.to(...)``, ``x.type(...)`` or ``x.type_as(...)``, where ``x`` has the head ``before``.
+
+    ``to`` takes an element type, a device, a device and an element type, or another tensor.
+    """
+    stated = next((kw.value for kw in call.keywords if kw.arg == "dtype"), None)
+    if stated is not None:
+        return head_of(stated)
+    if not call.args:
+        return before if all(kw.arg != "other" for kw in call.keywords) else UNKNOWN_DTYPE
+    if len(call.args) > 1 and not isinstance(call.args[1], ast.Constant):
+        return head_of(call.args[1])
+    node = call.args[0]
+    head = head_of(node)
+    if head != UNKNOWN_DTYPE:
+        return head
+    name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
+    is_device = "dev" in name.lower() or attr_of_dotted(getattr(node, "func", node), aliases.torch) == "device"
+    return before if is_device or isinstance(node, ast.Constant) else UNKNOWN_DTYPE
 
 
 # Shape-preserving JAX neural-network activations (`jax.nn.<op>`).

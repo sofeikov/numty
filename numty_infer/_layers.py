@@ -10,7 +10,7 @@ import ast
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from ._dialects import LibAliases, attr_of_dotted, dtype_argument, is_dotted_attr, stated_head
+from ._dialects import LibAliases, attr_of_dotted, is_dotted_attr, stated_head
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +156,14 @@ def _mlx_layer_name(func: ast.AST, mlx: MlxNames) -> str | None:
 
 def _arg(call: ast.Call, position: int, name: str) -> ast.expr | None:
     return call.args[position] if len(call.args) > position else _kwarg(call, name)
+
+
+def _layer_head(call: ast.Call, aliases: LibAliases, at: int) -> str:
+    """The head of a layer's weights: the ``dtype`` stated by name or as argument ``at``, else ``F32``."""
+    node = _kwarg(call, "dtype") or (call.args[at] if len(call.args) > at else None)
+    if isinstance(node, ast.Constant) and node.value is None:
+        node = None
+    return stated_head(node, aliases, "F32") or "F32"
 
 
 def _parse_mlx_layer(call: ast.Call, name: str, mlx: MlxNames, consts: Mapping[str, int]) -> LayerSpec | None:
@@ -337,12 +345,11 @@ def _parse_layer_call(
         in_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "in_features")
         out_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "out_features")
         bias_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "bias")
-        dtype_node = _kwarg(call, "dtype")
         in_f = _eval_int(in_node, consts)
         out_f = _eval_int(out_node, consts)
         if (in_f is not None and in_f < 0) or (out_f is not None and out_f < 0):
             return None
-        dtype = stated_head(dtype_node, aliases, "F32") or "F32"
+        dtype = _layer_head(call, aliases, 4)
         bias = True if bias_node is None else _eval_bool(bias_node)
         return LinearLayer(in_features=in_f, out_features=out_f, dtype=dtype, bias=bias)
     if layer_name == "Embedding":
@@ -352,11 +359,11 @@ def _parse_layer_call(
         emb_d = _eval_int(d_node, consts)
         if (num_e is not None and num_e < 0) or (emb_d is not None and emb_d < 0):
             return None
-        dtype = stated_head(dtype_argument(call, aliases), aliases, "F32") or "F32"
+        dtype = _layer_head(call, aliases, 10)
         return EmbeddingLayer(num_embeddings=num_e, embedding_dim=emb_d, dtype=dtype)
     if layer_name == "LayerNorm":
         ns_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "normalized_shape")
-        dtype = stated_head(dtype_argument(call, aliases), aliases, "F32") or "F32"
+        dtype = _layer_head(call, aliases, 5)
         norm_shape: tuple[int, ...] | None = None
         if isinstance(ns_node, (ast.Tuple, ast.List)):
             vals = [_eval_int(e, consts) for e in ns_node.elts]
@@ -370,12 +377,12 @@ def _parse_layer_call(
     if layer_name in ("BatchNorm1d", "BatchNorm2d", "BatchNorm3d"):
         c_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "num_features")
         c = _eval_int(c_node, consts)
-        dtype = stated_head(dtype_argument(call, aliases), aliases, "F32") or "F32"
+        dtype = _layer_head(call, aliases, 6)
         return ChannelNormLayer(num_channels=c if c is not None and c >= 0 else None, dtype=dtype)
     if layer_name == "GroupNorm":
         c_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "num_channels")
         c = _eval_int(c_node, consts)
-        dtype = stated_head(dtype_argument(call, aliases), aliases, "F32") or "F32"
+        dtype = _layer_head(call, aliases, 5)
         return ChannelNormLayer(num_channels=c if c is not None and c >= 0 else None, dtype=dtype)
     if layer_name == "Flatten":
         s_node = call.args[0] if len(call.args) >= 1 else _kwarg(call, "start_dim")
@@ -405,7 +412,7 @@ def _parse_layer_call(
             if stride == 1 and dil is not None and k is not None and pad is not None and 2 * pad == dil * (k - 1):
                 same_spatial = True
         if same_spatial and in_c is not None and out_c is not None and in_c > 0 and out_c > 0:
-            dtype = stated_head(dtype_argument(call, aliases), aliases, "F32") or "F32"
+            dtype = _layer_head(call, aliases, 10)
             return ConvSameSpatialLayer(in_channels=in_c, out_channels=out_c, dtype=dtype)
         return None
     if layer_name == "Sequential":
