@@ -50,7 +50,7 @@ import shutil
 import subprocess
 import sys
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -1795,13 +1795,14 @@ class Node:
 
 
 def _split_top(text: str, sep: str) -> list[str]:
+    """Split `text` at each `sep` that is outside all brackets and parentheses."""
     parts, depth, start = [], 0, 0
     i = 0
     while i < len(text):
         ch = text[i]
-        if ch == "[":
+        if ch in "[(":
             depth += 1
-        elif ch == "]":
+        elif ch in "])":
             depth -= 1
         elif depth == 0 and text.startswith(sep, i):
             parts.append(text[start:i])
@@ -1892,13 +1893,55 @@ def _eval_dim(text: str, sizes: dict[str, int] = SYMBOL_SIZES) -> int | None:
     return value if isinstance(value, int) else None
 
 
+_CALL = re.compile(r"(?:max|min)\(")
+# The rest of a formula: names, numbers, and an operator before one of them or a parenthesis.
+_FORMULA_PART = re.compile(r"[A-Z0-9_]+|\s*(?://|[+*-])\s*(?=[A-Z0-9(-]|max\(|min\()")
+
+
+def _closing(text: str, start: int) -> int | None:
+    """The index after the parenthesis that closes the one at `start`."""
+    depth = 0
+    for i in range(start, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if depth == 0:
+            return i + 1
+    return None
+
+
+def _formulas(text: str) -> Iterator[str]:
+    """The size formulas in `text`, each one whole: `max(N-2, 0)+1` is one, `(N-1, M)` has two."""
+    names = dict.fromkeys(re.findall(r"[A-Z][A-Z0-9_]*", text), 1)
+    i = 0
+    while i < len(text):
+        start = i
+        while i < len(text):
+            call = _CALL.match(text, i)
+            end = None
+            if call is not None:
+                end = _closing(text, call.end() - 1)
+            elif text[i] == "(":
+                end = _closing(text, i)
+                # `(N+1)*2` is a formula, `(N, M)` and `(N,)` are shapes.
+                if end is not None and _eval_dim(text[i:end], names) is None:
+                    end = None
+            elif (part := _FORMULA_PART.match(text, i)) is not None:
+                end = part.end()
+            if end is None:
+                break
+            i = end
+        if i > start:
+            yield text[start:i].strip(" +*/")
+        else:
+            i += 1
+
+
 def _negative_dim(text: str, sizes: dict[str, int]) -> bool:
     """Whether a dim formula spelled in `text` is negative under `sizes`."""
-    for token in re.findall(r"[A-Z0-9+*/-]+", text):
+    for formula in _formulas(text):
         # Only formulas over a size name: a bare `-1` is an axis.
-        if not any(name in token for name in sizes):
+        if not any(name in formula for name in sizes):
             continue
-        value = _eval_dim(token.strip("+*/"), sizes)
+        value = _eval_dim(formula, sizes)
         if value is not None and value < 0:
             return True
     return False
