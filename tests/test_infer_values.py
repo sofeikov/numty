@@ -1,0 +1,379 @@
+"""numty_infer and the guards read what a name holds, which helper a call runs, and what code runs after a `return`.
+
+Each function also runs in NumPy, and must return the inferred shape, or
+raise where the guard says that it does.
+"""
+from __future__ import annotations
+
+import importlib
+import itertools
+import re
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import numpy as np
+import pytest
+
+from numty_infer import _dtypes, infer_source
+from numty_infer._guards import guard_for_source
+
+_HEADER = "import functools\nimport math\nimport numpy as np\nfrom numty import F64\n\n"
+_XY = 'x: F64["N K"], y: F64["M K"]'
+
+
+def _source(params: str, body: str, before: str = "") -> str:
+    lines = "".join(f"    {line}\n" for line in body.split("\n"))
+    return f"{_HEADER}{before}\n\ndef f({params}):\n{lines}"
+
+
+def _calls(src: str, params: str) -> list[tuple[dict[str, int], Any]]:
+    """What ``f`` returns for each choice of sizes, and the exception where it raises one about shapes."""
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    shapes = [spec.split() for spec in re.findall(r'F64\["([^"]*)"\]', params)]
+    names = sorted({name for shape in shapes for size in shape for name in re.findall(r"[A-Z]", size)})
+    out: list[tuple[dict[str, int], Any]] = []
+    for values in itertools.product((0, 1, 2, 3, 4), repeat=len(names)):
+        sizes = dict(zip(names, values))
+        try:
+            out.append((sizes, scope["f"](*(np.ones([eval(size, {}, sizes) for size in shape]) for shape in shapes))))
+        except (ValueError, IndexError) as error:
+            out.append((sizes, error))
+        except TypeError:
+            continue  # the function raises it itself
+    return out
+
+
+# --- What runs after a branch that returns ------------------------------------------------
+
+_GUARDS = [
+    # Two empty arrays never reach `x + y`.
+    ("if x.shape[0] == 0 or y.shape[0] == 0:\n    return None\nreturn x + y", True),
+    ("if x.shape[0] % 2 == 1:\n    return x\nreturn x.reshape(2, -1, x.shape[1])", True),
+    ("if x.shape[0] == 1:\n    return x\nelif y.shape[0] == 1:\n    return y\nreturn x + y", True),
+    ("if x.shape[0] >= 2:\n    if y.shape[0] >= 2:\n        return x + y\nreturn x @ y.T", True),
+    ("if x.shape[0] >= 2:\n    if y.shape[0] >= 2:\n        return x\n    x = x[:1]\nreturn x + y", True),
+    ("if x.shape[0] == 1:\n    z = x[0]\nelse:\n    return x\nreturn z + y", True),
+    ("if x.shape[0] == 1:\n    return x + y\nelse:\n    x = x.T\nreturn x @ x.T", True),
+    ("if x.shape[0] < 2:\n    x = x * 2\n    raise TypeError(x)\nreturn x @ y.T", True),
+    ("if flag:\n    return x + y\nreturn x + y", True),
+    # What a call needs depends on `flag`, which a guard cannot read.
+    ("if flag:\n    return x\nreturn x + y", False),
+    ("if flag:\n    return x + y\nreturn x", False),
+    ("if flag:\n    x + y\nreturn x", False),
+    ("if flag:\n    if x.shape[0] == 1:\n        return x\nreturn x + y", False),
+]
+
+
+@pytest.mark.parametrize("body, complete", _GUARDS)
+def test_guard_after_a_return(body: str, complete: bool) -> None:
+    src = _source(f"{_XY}, flag=False", body)
+    guard = guard_for_source(src, "f")
+    assert guard is not None
+    assert guard.complete == complete
+    if complete:
+        for sizes, out in _calls(src, _XY):
+            assert isinstance(out, Exception) == (str(guard.guard.substitute(sizes)) == "False"), sizes
+
+
+def test_many_returns_give_an_incomplete_guard() -> None:
+    body = "".join(f"if x.shape[0] == {n}:\n    return x\n" for n in range(12)) + "return x + y"
+    guard = guard_for_source(_source(_XY, body), "f")
+    assert guard is not None
+    assert not guard.complete
+
+
+# --- Names, helpers and calls -------------------------------------------------------------
+
+_HELPERS = """
+TABLE = np.ones((3, 1, 1))
+SCALE = 2.5
+LIMIT = SCALE * 2
+
+def first(p):
+    return p[0]
+
+def turned(p):
+    return p
+
+def turned(p):
+    return p.T
+
+@functools.cache
+def scale():
+    return 2.0
+
+@functools.partial(np.vectorize, signature="(n)->()")
+def total(p):
+    return np.sum(p)
+
+def less(p, q=1.0):
+    return p - q
+"""
+_X = 'x: F64["N 3"]'
+_RETURNS = [
+    # A name that holds a number leaves the shape as it is.
+    ("eps = 1.0\nreturn x + eps", ("N", "3")),
+    ("d = x.shape[1]\nreturn x / np.sqrt(d)", ("N", "3")),
+    ("n = len(x) * 0.5\nreturn x * n", ("N", "3")),
+    ("s = math.sqrt(3)\ns *= 2\nreturn x * s", ("N", "3")),
+    ("if flag:\n    s = 1\nelse:\n    s = 2.0\nreturn x * s", ("N", "3")),
+    ("t = 0.0\nfor i in range(3):\n    t += i\nreturn x * t", ("N", "3")),
+    ("t = x.sum()\nreturn x - t", ("N", "3")),
+    ("t = 2 if flag else 1.0\nreturn x / t", ("N", "3")),
+    ("return x * SCALE", ("N", "3")),
+    ("return x * LIMIT", ("N", "3")),
+    ("return x * flag", ("N", "3")),
+    # A name whose value is not followed can hold an array.
+    ("idx = np.array([0, 0])\npicked = x.T[idx]\nreturn x[0] - picked[:, :1]", None),
+    ("w = x if flag else x[0]\nreturn x[0] + w", None),
+    ("w = x[0] if flag else x\nreturn x[0] + w", None),
+    ("w = np.array([[1.], [2.]])\nreturn x[0] * w", None),
+    ("w = np.linalg.norm(x, axis=1, keepdims=True)\nreturn x[0] / w", None),
+    ("w = SimpleNamespace(a=x)\nreturn x[0] * w.a", None),
+    ("if flag:\n    w = 1.0\nelse:\n    w = np.array([[1.], [2.]])\nreturn x[0] * w", None),
+    ("t = 0.0\nfor row in list(x):\n    t = t + row[:, None]\nreturn x[0] + t", None),
+    ("return x + TABLE", None),
+    ("return np.add(x, TABLE)", None),
+    ("return np.clip(x, TABLE, None)", None),
+    ("return np.where(x > 0, x, TABLE)", None),
+    ("return x > TABLE", None),
+    ("return less(x, TABLE)", None),
+    ("return less(x)", ("N", "3")),
+    ("return less(x, 2)", ("N", "3")),
+    # The helper that the call runs.
+    ("return first(x)", ("3",)),
+    ("return turned(x)", ("3", "N")),
+    ("return x * scale()", None),
+    ("return total(x)", None),
+    ("def first(p):\n    return p.T\nreturn first(x)", None),
+    ("first = lambda p: p.T\nreturn first(x)", None),
+    ("return (lambda first: first(x))(np.transpose)", None),
+    # Only a comparison gives an array.
+    ("return x is None", None),
+    ("return 0.0 in x", None),
+    ("return x > 1", ("N", "3")),
+    ("return x == x", ("N", "3")),
+    # `keepdims` by position, and `out`.
+    ("return np.sum(x, 1, None, None, True)", ("N", "1")),
+    ("return np.max(x, 0, None, True)", ("1", "3")),
+    ("return x.sum(1, None, None, True)", ("N", "1")),
+    ("return x.max(1, None, True)", ("N", "1")),
+    ("buf = np.zeros((2, 3))\nreturn np.add(x[0], 1, out=buf)", ("2", "3")),
+    ("buf = np.zeros((2, 3))\nreturn np.exp(x[0], buf)", ("2", "3")),
+    ("return np.add(x[0], 1, out=TABLE[0] * np.ones((2, 3)))", None),
+    # NumPy writes into the array on the left.
+    ("y = np.zeros((4, 3))\ny += x[0]\nreturn y", ("4", "3")),
+]
+
+
+@pytest.mark.parametrize("body, expected", _RETURNS)
+def test_return_shape(body: str, expected: tuple[str, ...] | None) -> None:
+    src = _source(f"{_X}, flag=False", body, "from types import SimpleNamespace\n" + _HELPERS)
+    found = next(fn for fn in infer_source(src, default_dtype="F64").functions if fn.name == "f")
+    assert (None if found.returns is None else found.returns.dims) == expected
+    returned = [(sizes, out) for sizes, out in _calls(src, _X) if not isinstance(out, Exception)]
+    assert returned
+    if expected is not None:
+        for sizes, out in returned:
+            assert out.shape == tuple(eval(size, {}, sizes) for size in expected)
+
+
+@pytest.mark.parametrize("body, _expected", [case for case in _RETURNS if case[1] is None and "y" not in case[0]])
+def test_guard_does_not_reject_a_call_that_runs(body: str, _expected: None) -> None:
+    src = _source(f"{_X}, flag=False", body, "from types import SimpleNamespace\n" + _HELPERS)
+    guard = guard_for_source(src, "f")
+    assert guard is not None
+    for sizes, out in _calls(src, _X):
+        if guard.complete and not isinstance(out, Exception):
+            assert str(guard.guard.substitute(sizes)) == "True", sizes
+
+
+@pytest.mark.parametrize("body", [
+    "x += y\nreturn x",
+    "t = 0\nt += x + y\nreturn t",
+    "t = 0.0\nt += x\nt = t + y\nreturn t",
+    "np.sum(x, axis=0, keepdims=True) + y\nreturn x + y",
+])
+def test_guard_of_each_operation(body: str) -> None:
+    src = _source(_XY, body)
+    guard = guard_for_source(src, "f")
+    assert guard is not None
+    assert guard.complete
+    for sizes, out in _calls(src, _XY):
+        assert isinstance(out, Exception) == (str(guard.guard.substitute(sizes)) == "False"), sizes
+
+
+@pytest.mark.parametrize("calls, expected", [
+    ("[g(x) for x in x]", None),
+    ("[g(x) for y in x]", ("3", "4")),
+    ("def h():\n    g = len\n    return g(np.zeros((3, 4)))", None),
+    ("def h(g):\n    return g(np.zeros((3, 4)))", None),
+])
+def test_call_sites(calls: str, expected: tuple[str, ...] | None) -> None:
+    src = f"import numpy as np\n\ndef g(q):\n    return q * 2\n\nx = np.zeros((3, 4))\n{calls}\n"
+    found = next((fn for fn in infer_source(src).functions if fn.name == "g"), None)
+    assert (None if found is None or "q" not in found.params else len(found.params["q"].dims)) == (
+        None if expected is None else len(expected)
+    )
+
+
+def test_a_call_of_a_decorated_function_does_not_say_what_its_body_gets() -> None:
+    src = (
+        "import jax\nimport jax.numpy as jnp\n\n@{}\ndef g(q):\n    return q * 2\n\n"
+        "g(jnp.zeros((3, 4)))\n"
+    )
+    assert len(infer_source(src.format("jax.jit")).functions[0].params["q"].dims) == 2
+    assert not any(fn.params for fn in infer_source(src.format("jax.vmap")).functions)
+
+
+@pytest.mark.parametrize("setup, expected", [
+    ("self.fc = nn.Linear(4, 8)", "8"),
+    ("width = 8\n        self.fc = nn.Linear(4, width)", "8"),
+    ("self.fc = nn.Linear(4, 8)\n        if wide:\n            self.fc = nn.Linear(4, 16)", None),
+    ("width = 8\n        if wide:\n            width = 16\n        self.fc = nn.Linear(4, width)", None),
+    ("self.fc = nn.Linear(4, 8)\n        self.fc = make(wide)", None),
+    ("self.fc = nn.Linear(4, 8)\n        self.fc, self.n = make(wide), 1", None),
+    ("self.fc = nn.Linear(4, 8)\n\n    def widen(self):\n        self.fc = nn.Linear(4, 16)", None),
+])
+def test_layers(setup: str, expected: str | None) -> None:
+    src = f"""
+import torch.nn as nn
+
+class Net(nn.Module):
+    def __init__(self, wide):
+        super().__init__()
+        {setup}
+
+    def forward(self, x):
+        assert x.ndim == 2
+        return self.fc(x)
+"""
+    found = next(fn for fn in infer_source(src).functions if fn.name == "forward")
+    assert (None if found.returns is None else found.returns.dims[-1]) == expected
+
+
+# --- The element type of a result ----------------------------------------------------------
+
+_HEADS = ("Bool", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F16", "F32", "F64")
+_NAMES = {
+    "Bool": "bool", "I": "int", "U": "uint", "F": "float",
+}
+_UNARY = (
+    "exp", "sqrt", "sin", "tanh", "log1p", "abs", "floor", "round", "rint", "sign", "square", "reciprocal",
+    "negative", "deg2rad", "nan_to_num",
+)
+_BINARY = ("add", "multiply", "subtract", "divide", "maximum", "floor_divide", "arctan2")
+_REDUCTIONS = ("sum", "prod", "mean", "std", "var", "max", "any", "cumsum", "cumprod")
+_PYTHON = {"bool": True, "int": 2, "float": 2.5}
+
+
+@pytest.fixture
+def jax_config() -> Iterator[Callable[[bool], Any]]:
+    """Gives ``jax.numpy`` with 64-bit types on or off, and puts the setting back."""
+    jax = pytest.importorskip("jax")
+    before = jax.config.jax_enable_x64
+
+    def numpy_of_jax(x64: bool) -> Any:
+        jax.config.update("jax_enable_x64", x64)
+        return importlib.import_module("jax.numpy")
+
+    yield numpy_of_jax
+    jax.config.update("jax_enable_x64", before)
+
+
+def _library(name: str, request: pytest.FixtureRequest) -> tuple[Any, str, bool]:
+    """A namespace of functions, with the name that numty has for the library."""
+    if name == "numpy":
+        return np, "numpy", False
+    if name == "mlx":
+        return pytest.importorskip("mlx.core"), "mlx", False
+    if name == "array-api-strict":
+        return pytest.importorskip("array_api_strict"), name, False
+    if name == "torch":
+        return pytest.importorskip("torch"), "torch", False
+    x64 = name == "jax64"
+    return request.getfixturevalue("jax_config")(x64), "jax", x64
+
+
+def _head_of(array: Any) -> str:
+    name = str(array.dtype).rsplit(".", 1)[-1].rstrip("_")
+    if name == "bool":
+        return "Bool"
+    kind = {"int": "I", "uint": "U", "float": "F", "complex": "C"}[re.sub(r"\d+", "", name)]
+    return kind + re.sub(r"\D+", "", name)
+
+
+@pytest.mark.parametrize("name", ["numpy", "jax32", "jax64", "mlx", "torch", "array-api-strict"])
+def test_result_types(name: str, request: pytest.FixtureRequest) -> None:
+    """Each rule of `_dtypes` gives what the library gives, or says that it does not know."""
+    xp, library, x64 = _library(name, request)
+    wrong: list[str] = []
+    known = 0
+
+    def check(what: str, run: Any, *heads: str | None) -> None:
+        nonlocal known
+        try:
+            with np.errstate(all="ignore"):
+                actual = _head_of(run())
+        except Exception:
+            return  # the library has no such function for this type
+        for head in heads:
+            head = "I64" if head == "Intp" else head
+            known += head != _dtypes.UNKNOWN_DTYPE
+            if head not in (actual, _dtypes.UNKNOWN_DTYPE, "Integer" if actual[0] in "IU" else actual):
+                wrong.append(f"{what}: {head}, not {actual}")
+
+    arrays: dict[str, Any] = {}
+    for head in _HEADS:
+        if name in ("jax32", "mlx") and head == "F64" or name == "jax32" and head in ("I64", "U64"):
+            continue  # the library has no array of this type
+        dtype = "bool" if head == "Bool" else _NAMES[head[0]] + head[1:]
+        dtype = "bool_" if head == "Bool" and not hasattr(xp, "bool") else dtype
+        if hasattr(xp, dtype):
+            arrays[head] = xp.ones((2, 2), dtype=getattr(xp, dtype))
+    for head, x in arrays.items():
+        for fn in _UNARY:
+            rule = _dtypes.elementwise(fn, head, library, x64=x64)
+            check(f"{fn}({head})", lambda: getattr(xp, fn)(x), rule)
+        for fn in _REDUCTIONS:
+            rule = _dtypes.reduced(fn, head, library, x64=x64)
+            check(f"{fn}({head})", lambda: getattr(xp, fn)(x, 0), rule)
+        for kind, number in _PYTHON.items():
+            plus = [_dtypes.with_number(head, k, library, x64=x64) for k in (kind, "number")]
+            over = [_dtypes.with_number(head, k, library, x64=x64, divide=True) for k in (kind, "number")]
+            check(f"{head} + {kind}", lambda: x + number, *plus)
+            if not (name == "jax64" and head == "Bool"):
+                check(f"{head} / {kind}", lambda: x / number, *over)
+        if library in ("numpy", "jax"):
+            rule = _dtypes.with_number(head, "F64", library, x64=x64)
+            check(f"{head} * np.float64", lambda: x * np.float64(2), rule)
+        for other, y in arrays.items():
+            for fn in _BINARY:
+                rule = _dtypes.elementwise_of_two(fn, head, other, library, x64=x64)
+                check(f"{fn}({head}, {other})", lambda: getattr(xp, fn)(x, y), rule)
+    assert not wrong
+    assert known > 150
+
+
+@pytest.mark.parametrize("expr, expected", [
+    ("x + i", "F64"), ("i.mean(axis=0)", "F64"), ("np.exp(i)", "F64"), ("b.sum(axis=0)", "I64"),
+    ("i / 2", "F64"), ("i * 2", "I32"), ("i * 2.0", "F64"), ("x * 2.0", "F32"), ("x * np.sqrt(2)", "F64"),
+    ("x * np.float32(2)", "F32"), ("i / i", "F64"), ("i > 0", "Bool"), ("np.cumsum(i, axis=0)", "I64"),
+    ("np.isnan(x)", "Bool"), ("np.add(i, i)", "I32"), ("np.true_divide(i, i)", "F64"), ("inplace(x, i)", "F32"),
+    ("np.where(b, x, 0.0)", "F32"), ("np.clip(x, 0, 1)", "F32"),
+])
+def test_numpy_types_of_a_function(expr: str, expected: str) -> None:
+    src = (
+        "import numpy as np\nfrom numty import Bool, F32, I32\n\n"
+        "def inplace(p, q):\n    p *= 2\n    return p\n\n"
+        f'def f(x: F32["N K"], i: I32["N K"], b: Bool["N K"]):\n    return {expr}\n'
+    )
+    found = next(fn for fn in infer_source(src).functions if fn.name == "f")
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    ones = [np.ones((2, 3), kind) for kind in (np.float32, np.int32, np.bool_)]
+    assert _head_of(scope["f"](*ones)) == expected
+    if "inplace" not in expr:  # a helper with `*=` is not followed
+        assert found.returns is not None
+        assert found.returns.head == expected

@@ -26,8 +26,11 @@ from shaperules.forms import PolyForm
 from ._bindings import (
     assigned,
     bound_names,
+    default_values,
     literal_items,
+    module_functions,
     nonlocal_names,
+    returns_inside,
     unpack,
     walrus_names,
 )
@@ -41,7 +44,6 @@ from ._chains import (
     _int_literal,
     _is_newaxis,
     _is_overloaded,
-    _is_scalar_expr,
     _kwarg,
     _parse_int_or_tuple,
     _parse_pad_width,
@@ -64,8 +66,11 @@ from ._dialects import (
     function_aliases,
     is_dotted_attr,
     is_namespace_call,
+    keepdims_argument,
+    out_argument,
 )
 from ._ir import VALID_DTYPES
+from ._numbers import Numbers
 
 # Unary shape-preserving functions excluding `clip` (which has its own broadcast rule).
 _UNARY_SHAPE_PRESERVING_NP = _SHAPE_PRESERVING_NP_FUNCS - frozenset({"clip"})
@@ -74,6 +79,9 @@ _UNARY_SHAPE_PRESERVING_TORCH = TORCH_SHAPE_PRESERVING_FUNCS - frozenset({"clip"
 _UNARY_SHAPE_PRESERVING_TORCH_METHODS = TORCH_SHAPE_PRESERVING_METHODS - frozenset({"clip", "clamp"})
 
 _EXITS = (ast.Raise, ast.Return, ast.Continue, ast.Break)
+_COMPARISONS = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+# How many branches that return may follow one another. Each doubles the paths to read.
+_MAX_SPLITS = 5
 _UNRESOLVED = object()
 
 
@@ -485,6 +493,11 @@ def _block_exits(stmts: list[ast.stmt]) -> bool:
     return bool(stmts) and isinstance(stmts[-1], _EXITS)
 
 
+def _always_raises(stmts: list[ast.stmt]) -> bool:
+    """Whether running ``stmts`` can only end in an exception."""
+    return bool(stmts) and isinstance(stmts[-1], ast.Raise) and not any(returns_inside(stmt) for stmt in stmts)
+
+
 def _is_pure_raise_block(stmts: list[ast.stmt]) -> bool:
     return len(stmts) == 1 and isinstance(stmts[0], ast.Raise)
 
@@ -555,18 +568,19 @@ def _parse_condition(
         op = test.ops[0]
         left_node, right_node = test.left, test.comparators[0]
 
-        # Divisibility: `expr % k == 0` / `expr % k != 0`
+        # Divisibility: `expr % k == 0` / `expr % k != 0`, and `expr % 2 == 1`
         if (
             isinstance(op, (ast.Eq, ast.NotEq))
             and isinstance(left_node, ast.BinOp)
             and isinstance(left_node.op, ast.Mod)
-            and _int_literal(right_node) == 0
+            and (rest := _int_literal(right_node)) in (0, 1)
+            and (rest == 0 or _int_literal(left_node.right) == 2)
         ):
             divisor = _int_literal(left_node.right)
             lhs_dim = resolve_dim(left_node.left)
             if divisor is not None and divisor > 0 and lhs_dim is not None and not isinstance(lhs_dim, AnyDim):
                 cond = divides(lhs_dim, divisor)
-                want_div = isinstance(op, ast.Eq)
+                want_div = isinstance(op, ast.Eq) == (rest == 0)
                 if not holds:
                     want_div = not want_div
                 return cond if want_div else negate(cond)
@@ -728,6 +742,7 @@ def _without_with(stmts: list[ast.stmt]) -> list[ast.stmt]:
             out.append(stmt)
             continue
         for item in stmt.items:
+            out.append(ast.copy_location(ast.Expr(item.context_expr), stmt))
             if item.optional_vars is not None:
                 # What the context manager gives is not known.
                 nothing = ast.copy_location(ast.Constant(None), item.optional_vars)
@@ -838,6 +853,7 @@ def analyze_function_guard(
         known_callees=known_callees,
         inline_stack=[fn.name],
         trace=trace,
+        numbers=Numbers(fn, aliases),
     )
 
     # Deduplicate reasons preserving order.
@@ -896,16 +912,20 @@ def _eval_block(
     shared: frozenset[str] = frozenset(),
     unclear: frozenset[str] = frozenset(),
     trace: LoweringTrace | None = None,
+    numbers: Numbers,
+    splits: int = 0,
 ) -> tuple[Condition, bool, list[str]]:
     """Lower and evaluate a block of statements, supporting branch-scoped ``if`` facts.
 
     ``shared`` are the names a nested function can give another value at any
     call. ``unclear`` are the names that held an array or a size, and now
-    hold something the lowering did not follow.
+    hold something the lowering did not follow. ``numbers`` are the names
+    that hold a number. ``splits`` counts the branches with a ``return`` in
+    them above this block.
     """
     stmts = _without_with(stmts)
+    numbers = numbers.copy()
     is_torch = library == "torch"
-    is_jax = library == "jax"
     is_strict = library == ARRAY_API
 
     steps = list(steps)
@@ -924,6 +944,23 @@ def _eval_block(
         idx = len(steps)
         steps.append(step)
         return Ref(idx)
+
+    def number(node: ast.AST | None) -> bool:
+        """Whether ``node`` is a number, which leaves the shape of the other operand as it is."""
+        known = trace is not None and id(node) in trace.scalars
+        return known or numbers.kind(node, env, dim_env) is not None
+
+    def combine(left: Ref | None, right: Ref | None, left_node: ast.expr, right_node: ast.expr) -> Ref | None:
+        """An elementwise function of two operands. One of them can be a number."""
+        if left is not None and right is not None:
+            return add_step(Step("broadcast", left, right))
+        array, other = (left, right_node) if left is not None else (right, left_node)
+        if array is None:
+            return None
+        if number(other):
+            return add_step(Step("like", array)) if no_copy else array
+        incomplete_reasons.append(f"line {other.lineno}: the shape of `{ast.unparse(other)}` is not known")
+        return None
 
     def _origin_input_shape(val: Ref) -> Shape | None:
         seen: set[int] = set()
@@ -1068,7 +1105,7 @@ def _eval_block(
     def lower_reduction(name: str, operand: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
         ax_node = pos_args[0] if pos_args else (kw_map.get("axis") or kw_map.get("dim"))
-        kd_node = kw_map.get("keepdims") or kw_map.get("keepdim")
+        kd_node = keepdims_argument(name, pos_args, kw_map, library)
         ax: int | tuple[int, ...] | None
         if ax_node is None or (isinstance(ax_node, ast.Constant) and ax_node.value is None):
             ax = None
@@ -1083,15 +1120,12 @@ def _eval_block(
         if op_name in ("amin", "amax"):
             op_name = op_name[1:]
         rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
-        ref = add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd))
-        if ax is None and not kd and not (is_jax or is_torch or is_strict):
-            return None
-        return ref
+        return add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd))
 
     def lower_arg_reduce(operand: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
         ax_node = pos_args[0] if pos_args else (kw_map.get("axis") or kw_map.get("dim"))
-        kd_node = kw_map.get("keepdims") or kw_map.get("keepdim")
+        kd_node = keepdims_argument("argmax", pos_args, kw_map, library)
         ax: int | None
         if ax_node is None or (isinstance(ax_node, ast.Constant) and ax_node.value is None):
             ax = None
@@ -1102,10 +1136,7 @@ def _eval_block(
         kd = False if kd_node is None else _bool_literal(kd_node)
         if kd is None:
             return None
-        ref = add_step(Step("arg_reduce", operand, axis=ax, keepdims=kd))
-        if ax is None and not kd and not (is_jax or is_torch or is_strict):
-            return None
-        return ref
+        return add_step(Step("arg_reduce", operand, axis=ax, keepdims=kd))
 
     def lower_clip(recv: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
@@ -1118,7 +1149,7 @@ def _eval_block(
             r = lower_expr(node)
             if r is not None:
                 return r
-            if _is_scalar_expr(node, set(env)) or (isinstance(node, ast.Name) and node.id not in env):
+            if number(node):
                 return ()
             return None
 
@@ -1153,39 +1184,39 @@ def _eval_block(
         return add_step(Step(rule, operand, kth, axis=ax))
 
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | None:
-        nonlocal env, dim_env, cur_aliases, lost
+        nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers
         callee_fn, callee_aliases = known_callees[callee_name]
         pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
         bound_env: dict[str, Ref] = {}
         bound_dims: dict[str, Dim] = {}
+        inside = function_aliases(callee_fn, callee_aliases)
+        callee_numbers = Numbers(callee_fn, inside)
+        for name, default in default_values(callee_fn):
+            callee_numbers.bind(name, callee_numbers.kind(default, (), ()))
+        given: list[tuple[str, ast.expr]] = []
         for i, arg in enumerate(call.args):
             if isinstance(arg, ast.Starred) or i >= len(pos_params):
                 return None
-            val = lower_expr(arg)
-            if val is not None:
-                bound_env[pos_params[i]] = val
-            else:
-                dv = resolve_dim_expr(arg)
-                if dv is not None:
-                    bound_dims[pos_params[i]] = dv
+            given.append((pos_params[i], arg))
         for kw in call.keywords:
             if kw.arg is None:
                 return None
-            val = lower_expr(kw.value)
+            given.append((kw.arg, kw.value))
+        for name, arg in given:
+            val = lower_expr(arg)
             if val is not None:
-                bound_env[kw.arg] = val
-            else:
-                dv = resolve_dim_expr(kw.value)
-                if dv is not None:
-                    bound_dims[kw.arg] = dv
+                bound_env[name] = val
+            elif (dv := resolve_dim_expr(arg)) is not None:
+                bound_dims[name] = dv
+            callee_numbers.bind(name, "number" if number(arg) else None)
         if not bound_env:
             return None
 
-        saved_env, saved_dims, saved_aliases, saved_lost = env, dim_env, cur_aliases, lost
-        lost = set()
+        saved_env, saved_dims, saved_aliases, saved_names = env, dim_env, cur_aliases, (lost, shared_here, numbers)
+        lost, shared_here, numbers = set(), set(), callee_numbers
         env = bound_env
         dim_env = bound_dims
-        cur_aliases = function_aliases(callee_fn, callee_aliases)
+        cur_aliases = inside
         inline_stack.append(callee_name)
         inlined_returns: list[Ref | None] = []
         ok = True
@@ -1211,13 +1242,10 @@ def _eval_block(
                     break
         finally:
             inline_stack.pop()
-            env, dim_env, cur_aliases, lost = saved_env, saved_dims, saved_aliases, saved_lost
+            env, dim_env, cur_aliases, (lost, shared_here, numbers) = saved_env, saved_dims, saved_aliases, saved_names
         if ok and len(inlined_returns) == 1:
             return inlined_returns[0]
         return None
-
-    def known_scalar(expr: ast.expr) -> bool:
-        return trace is not None and id(expr) in trace.scalars
 
     def lower_expr(expr: ast.AST) -> Ref | None:
         if lost:
@@ -1264,32 +1292,13 @@ def _eval_block(
                     ast.Mod, ast.Pow, ast.BitAnd, ast.BitOr, ast.BitXor,
                 ),
             ):
-                if left is not None and right is not None:
-                    return add_step(Step("broadcast", left, right))
-                if left is not None and (
-                    _is_scalar_expr(expr.right, set(env))
-                    or (isinstance(expr.right, ast.Name) and expr.right.id not in env)
-                    or known_scalar(expr.right)
-                ):
-                    return add_step(Step("like", left)) if no_copy else left
-                if right is not None and (
-                    _is_scalar_expr(expr.left, set(env))
-                    or (isinstance(expr.left, ast.Name) and expr.left.id not in env)
-                    or known_scalar(expr.left)
-                ):
-                    return add_step(Step("like", right)) if no_copy else right
-                return None
+                return combine(left, right, expr.left, expr.right)
 
         if isinstance(expr, ast.Compare) and len(expr.ops) == 1:
-            left = lower_expr(expr.left)
-            right = lower_expr(expr.comparators[0])
-            if left is not None and right is not None:
-                return add_step(Step("broadcast", left, right))
-            if left is not None:
-                return add_step(Step("like", left))
-            if right is not None:
-                return add_step(Step("like", right))
-            return None
+            other = expr.comparators[0]
+            left, right = lower_expr(expr.left), lower_expr(other)
+            # `x is None` and `0 in x` are plain bools.
+            return combine(left, right, expr.left, other) if isinstance(expr.ops[0], _COMPARISONS) else None
 
         if isinstance(expr, ast.Subscript):
             base = lower_expr(expr.value)
@@ -1311,7 +1320,14 @@ def _eval_block(
             return add_step(Step("index", base, key))
 
         if isinstance(expr, ast.Call):
-            return lower_call(expr)
+            ref = lower_call(expr)
+            if library in ("numpy", "torch") and isinstance(expr.func, ast.Attribute):
+                of_module = _is_module_call(expr.func)
+                out = out_argument(expr, cur_aliases, method_of=None if of_module else library)
+                if out is not None:
+                    incomplete_reasons.append(f"line {expr.lineno}: `out` must have the shape of the result")
+                    return env.get(out.id) if isinstance(out, ast.Name) else None
+            return ref
 
         return None
 
@@ -1467,7 +1483,7 @@ def _eval_block(
                 vals = lower_expr(call.args[0])
                 if vals is not None:
                     return add_step(Step("searchsorted", recv, vals))
-                if _is_scalar_expr(call.args[0], set(env)):
+                if number(call.args[0]):
                     return add_step(Step("searchsorted", recv, ()))
             incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
             return None
@@ -1501,6 +1517,7 @@ def _eval_block(
                 lower_reduction=lower_reduction,
                 lower_arg_reduce=lower_arg_reduce,
                 lower_clip=lower_clip,
+                combine=combine,
                 steps=steps,
             )
             if res is not _UNRESOLVED:
@@ -1529,8 +1546,9 @@ def _eval_block(
                 lower_arg_reduce=lower_arg_reduce,
                 lower_clip=lower_clip,
                 lower_partition=lower_partition,
+                combine=combine,
+                number=number,
                 steps=steps,
-                env=env,
             )
             if res is not _UNRESOLVED:
                 return res  # type: ignore[return-value]
@@ -1542,6 +1560,7 @@ def _eval_block(
         if (
             isinstance(call.func, ast.Name)
             and call.func.id in known_callees
+            and call.func.id not in numbers.local
             and call.func.id not in inline_stack
             and len(inline_stack) < 4
         ):
@@ -1563,22 +1582,24 @@ def _eval_block(
                 lost.add(name)
             env.pop(name, None)
             dim_env.pop(name, None)
+            numbers.bind(name, None)
 
     def assign(targets: list[ast.expr], value: ast.expr) -> None:
         """Bind what ``targets`` get from ``value``, and forget the names that get something unknown."""
         nonlocal lost
         owner = shape_owner(value)
-        values: dict[int, tuple[Dim | None, Ref | None]] = {}
+        values: dict[int, tuple[Dim | None, Ref | None, str | None]] = {}
 
-        def evaluate(expr: ast.expr) -> tuple[Dim | None, Ref | None]:
-            """The size or the array that ``expr`` is."""
+        def evaluate(expr: ast.expr) -> tuple[Dim | None, Ref | None, str | None]:
+            """The size, the array or the number that ``expr`` is."""
             if id(expr) not in values:
                 dim = resolve_dim_expr(expr)
-                values[id(expr)] = (dim, None if dim is not None else lower_expr(expr))
+                ref = None if dim is not None else lower_expr(expr)
+                values[id(expr)] = (dim, ref, "number" if ref is None and number(expr) else None)
             return values[id(expr)]
 
         copied: set[str] = set()  # names that get the value of one of `lost`
-        found: list[tuple[str, tuple[Dim | None, Ref | None]]] = []
+        found: list[tuple[str, tuple[Dim | None, Ref | None, str | None]]] = []
         if owner is not None:
             shape = shape_of(owner)
             sizes = None if shape is None else [_axis(shape, i) for i in range(len(shape))]
@@ -1586,8 +1607,8 @@ def _eval_block(
                 sizes = None
             for target in targets:
                 found += [
-                    (part.id, (size, None)) for part, size in unpack(target, sizes)
-                    if isinstance(part, ast.Name) and size is not None
+                    (part.id, (size, None, "int")) for part, size in unpack(target, sizes)
+                    if isinstance(part, ast.Name)
                 ]
         else:
             for item in literal_items(value) or [value]:
@@ -1601,19 +1622,20 @@ def _eval_block(
         for target in targets:
             lose(bound_names(target))
         lost |= copied
-        for name, (dim, ref) in found:
+        for name, (dim, ref, kind) in found:
             env.pop(name, None)
             dim_env.pop(name, None)
             if name in shared_here:
                 continue
             lost.discard(name)
+            numbers.bind(name, kind)
             if dim is not None:
                 dim_env[name] = dim
             elif ref is not None:
                 env[name] = ref
 
     # Walk statements sequentially; handle `if` branches by splitting facts.
-    for stmt in stmts:
+    for at, stmt in enumerate(stmts):
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
             continue  # docstring
 
@@ -1627,21 +1649,35 @@ def _eval_block(
 
         elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
             name = stmt.target.id
-            binop = ast.BinOp(left=ast.Name(id=name, ctx=ast.Load()), op=stmt.op, right=stmt.value)
-            ast.copy_location(binop, stmt)
-            if name in dim_env:
-                size = resolve_dim_expr(binop)
-                if size is None:
-                    lose([name])
+            held = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), stmt)
+            binop = ast.copy_location(ast.BinOp(left=held, op=stmt.op, right=stmt.value), stmt)
+            size = resolve_dim_expr(binop)
+            if name in dim_env and size is not None:
+                dim_env[name] = size
+            elif name in env and not isinstance(stmt.op, ast.MatMult) and library in ("numpy", "torch"):
+                # They write into the array, which keeps its shape.
+                target, value = shape_of(held), lower_expr(stmt.value)
+                if value is None:
+                    if not number(stmt.value):
+                        incomplete_reasons.append(
+                            f"line {stmt.lineno}: the shape of `{ast.unparse(stmt.value)}` is not known"
+                        )
+                elif target is None or any(isinstance(size, (Run, AnyDim)) for size in target):
+                    incomplete_reasons.append(f"line {stmt.lineno}: the shape of `{name}` is not known")
                 else:
-                    dim_env[name] = size
+                    add_step(Step("broadcast_to", value, target))
             elif name in env:
                 ref = lower_expr(binop)
-                if ref is not None:
-                    env[name] = ref
-                elif isinstance(stmt.op, ast.MatMult) or library not in ("numpy", "torch"):
-                    # NumPy and PyTorch write into the array, which keeps its shape.
+                if ref is None:
                     lose([name])
+                else:
+                    env[name] = ref
+            else:
+                kind, ref = numbers.kind(binop, env, dim_env), lower_expr(binop)
+                dim_env.pop(name, None)
+                numbers.bind(name, kind)
+                if ref is not None and name not in shared_here:
+                    env[name] = ref
 
         elif isinstance(stmt, ast.Expr):
             lower_expr(stmt.value)
@@ -1679,6 +1715,10 @@ def _eval_block(
                     trace.read(stmt.test, cond_else, cur_facts)
                 continue
 
+            # A branch that returns is read with the code after the `if` behind the other branch only.
+            split = trace is None and returns_inside(stmt) and splits < _MAX_SPLITS
+            rest = stmts[at + 1 :] if split else []
+
             # Flush prefix steps before branching.
             prefix_guard, prefix_ok, prefix_reasons = _eval_chain_steps(
                 inputs, steps, cur_facts, assumed, dialect, no_copy=no_copy
@@ -1703,41 +1743,18 @@ def _eval_block(
             assumed_then = [*base_assumed, cond_then] if cond_then is not None else list(base_assumed)
             assumed_else = [*base_assumed, cond_else] if cond_else is not None else list(base_assumed)
 
-            then_guard, then_ok, then_reasons = _eval_block(
-                list(stmt.body),
-                inputs=inputs,
-                steps=steps,
-                env=env,
-                dim_env=dim_env,
-                facts=facts_then,
-                assumed=assumed_then,
-                library=library,
-                dialect=dialect,
-                aliases=cur_aliases,
-                no_copy=no_copy,
-                known_callees=known_callees,
-                inline_stack=inline_stack,
-                shared=frozenset(shared_here),
-                unclear=frozenset(lost),
-            )
-            if not then_ok:
-                incomplete_reasons.extend(then_reasons)
-
-            if cond_then is not None and cond_else is not None:
-                if then_guard != TRUE:
-                    branch_guards.append(any_of(cond_else, then_guard))
-            elif then_guard != TRUE:
-                branch_guards.append(then_guard)
-
-            if stmt.orelse:
-                else_guard, else_ok, else_reasons = _eval_block(
-                    list(stmt.orelse),
+            def branch(block: list[ast.stmt], facts: sr.Facts, assumed: list[Condition]) -> tuple[Condition, list[str]]:
+                """What ``block`` needs, and the code after the ``if`` when it is read with it."""
+                if _always_raises(block):
+                    return TRUE, []
+                guard, ok, reasons = _eval_block(
+                    [*block, *rest],
                     inputs=inputs,
                     steps=steps,
                     env=env,
                     dim_env=dim_env,
-                    facts=facts_else,
-                    assumed=assumed_else,
+                    facts=facts,
+                    assumed=assumed,
                     library=library,
                     dialect=dialect,
                     aliases=cur_aliases,
@@ -1746,14 +1763,27 @@ def _eval_block(
                     inline_stack=inline_stack,
                     shared=frozenset(shared_here),
                     unclear=frozenset(lost),
+                    numbers=numbers,
+                    splits=splits + 1,
                 )
-                if not else_ok:
-                    incomplete_reasons.extend(else_reasons)
-                if cond_then is not None:
-                    if else_guard != TRUE:
-                        branch_guards.append(any_of(cond_then, else_guard))
-                elif else_guard != TRUE:
-                    branch_guards.append(else_guard)
+                return guard, [] if ok else reasons
+
+            then_guard, then_reasons = branch(stmt.body, facts_then, assumed_then)
+            else_guard, else_reasons = branch(stmt.orelse, facts_else, assumed_else)
+            incomplete_reasons += then_reasons + else_reasons
+            if cond_then is not None and cond_else is not None:
+                branch_guards.append(any_of(cond_else, then_guard))
+                branch_guards.append(any_of(cond_then, else_guard))
+            else:
+                branch_guards += [then_guard, else_guard]
+                if then_guard != else_guard:
+                    # Each guard is needed for one value of the test only.
+                    incomplete_reasons.append(f"line {stmt.lineno}: the test of `if` is not about sizes")
+            if split:
+                combined = _simplify_guard_under_conds(all_of(*branch_guards), unconditional_assumed)
+                return combined, not incomplete_reasons, incomplete_reasons
+            if trace is None and returns_inside(stmt):
+                incomplete_reasons.append(f"line {stmt.lineno}: too many branches that return")
 
             body_exits = _block_exits(stmt.body)
             else_exits = _block_exits(stmt.orelse)
@@ -1819,6 +1849,7 @@ def _lower_torch_call(
     lower_reduction: Any,
     lower_arg_reduce: Any,
     lower_clip: Any,
+    combine: Any,
     steps: list[Step],
 ) -> Any:
     if torch_fn in _UNARY_SHAPE_PRESERVING_TORCH and call.args:
@@ -1833,13 +1864,7 @@ def _lower_torch_call(
         return _UNRESOLVED
     if torch_fn in TORCH_BINARY_BROADCAST_FUNCS and len(call.args) >= 2:
         a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
-        if a is not None and b is not None:
-            return add_step(Step("broadcast", a, b))
-        if a is not None:
-            return a
-        if b is not None:
-            return b
-        return _UNRESOLVED
+        return combine(a, b, call.args[0], call.args[1])
     if torch_fn == "where" and len(call.args) == 3:
         c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
         if c is not None and a is not None and b is not None:
@@ -2002,8 +2027,9 @@ def _lower_np_call(
     lower_arg_reduce: Any,
     lower_clip: Any,
     lower_partition: Any,
+    combine: Any,
+    number: Any,
     steps: list[Step],
-    env: Mapping[str, Ref],
 ) -> Any:
     if fn_name in _UNARY_SHAPE_PRESERVING_NP and call.args:
         arg = lower_expr(call.args[0])
@@ -2017,13 +2043,7 @@ def _lower_np_call(
         return _UNRESOLVED
     if fn_name in _BINARY_BROADCAST_NP_FUNCS and len(call.args) >= 2:
         a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
-        if a is not None and b is not None:
-            return add_step(Step("broadcast", a, b))
-        if a is not None:
-            return a
-        if b is not None:
-            return b
-        return _UNRESOLVED
+        return combine(a, b, call.args[0], call.args[1])
     if fn_name == "broadcast_arrays" and call.args:
         ops = [lower_expr(a) for a in call.args]
         if all(o is not None for o in ops):
@@ -2033,10 +2053,9 @@ def _lower_np_call(
         c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
         if c is not None and a is not None and b is not None:
             return add_step(Step("where", c, a, b))
-        if c is not None and a is not None:
-            return add_step(Step("broadcast", c, a))
-        if c is not None and b is not None:
-            return add_step(Step("broadcast", c, b))
+        array, other = (a, call.args[2]) if a is not None else (b, call.args[1])
+        if c is not None and array is not None and number(other):
+            return add_step(Step("broadcast", c, array))
         return _UNRESOLVED
     if fn_name in ("matmul", "dot", "inner", "outer") and len(call.args) >= 2:
         a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
@@ -2196,7 +2215,7 @@ def _lower_np_call(
             v = lower_expr(call.args[1])
             if v is not None:
                 return add_step(Step("searchsorted", a, v))
-            if _is_scalar_expr(call.args[1], set(env)):
+            if number(call.args[1]):
                 return add_step(Step("searchsorted", a, ()))
         return _UNRESOLVED
     if fn_name in ("argwhere", "flatnonzero") and call.args:
@@ -2235,9 +2254,7 @@ def guards_for_module(
     aliases = aliases_of_module(tree)
     head_libs = _module_head_libraries(tree)
     callees: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] = {
-        stmt.name: (stmt, aliases)
-        for stmt in tree.body
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+        name: (fn, aliases) for name, fn in module_functions(tree).items()
     }
 
     found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, FunctionGuard]] = []

@@ -10,6 +10,7 @@ import ast
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from ._bindings import bound_names
 from ._dialects import LibAliases, attr_of_dotted, is_dotted_attr, stated_head
 
 
@@ -428,6 +429,17 @@ def _parse_layer_call(
     return None
 
 
+def _set_on_self(node: ast.AST) -> set[str]:
+    """The attributes of ``self`` that ``node`` can set."""
+    return {
+        sub.attr for sub in ast.walk(node)
+        if isinstance(sub, ast.Attribute)
+        and isinstance(sub.ctx, (ast.Store, ast.Del))
+        and isinstance(sub.value, ast.Name)
+        and sub.value.id == "self"
+    }
+
+
 def extract_class_layers(
     cls: ast.ClassDef,
     aliases: LibAliases,
@@ -462,7 +474,17 @@ def extract_class_layers(
     for arg in all_init_args:
         local_consts.pop(arg.arg, None)
 
+    # A layer that another method can replace is not known.
+    set_elsewhere = {attr for stmt in cls.body if stmt is not init_fn for attr in _set_on_self(stmt)}
     layers: dict[str, LayerSpec] = {}
+
+    def forget(stmt: ast.AST) -> None:
+        """Drop what ``stmt`` can give another value."""
+        for name in bound_names(stmt):
+            local_consts.pop(name, None)
+        for attr in _set_on_self(stmt):
+            layers.pop(attr, None)
+
     for stmt in init_fn.body:
         target: ast.AST | None = None
         value: ast.AST | None = None
@@ -471,6 +493,7 @@ def extract_class_layers(
         elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
             target, value = stmt.target, stmt.value
         else:
+            forget(stmt)
             continue
         if isinstance(target, ast.Name):
             val = _eval_int(value, local_consts)
@@ -483,6 +506,7 @@ def extract_class_layers(
             and isinstance(target.value, ast.Name)
             and target.value.id == "self"
             and isinstance(value, ast.Call)
+            and target.attr not in set_elsewhere
         ):
             spec = None if mlx is None else _parse_mlx_call(value, mlx, local_consts)
             if spec is None:
@@ -491,4 +515,6 @@ def extract_class_layers(
                 layers[target.attr] = spec
             else:
                 layers.pop(target.attr, None)
+        else:
+            forget(stmt)
     return layers

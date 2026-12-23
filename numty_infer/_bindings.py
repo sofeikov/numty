@@ -7,7 +7,7 @@ older value: after ``a, *rest = f(a)`` nothing is known about ``a``.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import TypeVar
 
 _T = TypeVar("_T")
@@ -72,28 +72,6 @@ def nonlocal_names(node: ast.AST) -> set[str]:
     return {name for sub in ast.walk(node) if isinstance(sub, ast.Nonlocal) for name in sub.names}
 
 
-def made_from(stmt: ast.AST, names: set[str]) -> set[str]:
-    """The names that ``stmt`` can bind to a value made from one of ``names``."""
-    pairs: list[tuple[set[str], set[str]]] = []
-    for sub in in_scope(stmt):
-        if isinstance(sub, ast.Assign):
-            targets, value = list(sub.targets), sub.value
-        elif isinstance(sub, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and sub.value is not None:
-            targets, value = [sub.target], sub.value
-        elif isinstance(sub, (ast.For, ast.AsyncFor)):
-            targets, value = [sub.target], sub.iter
-        elif isinstance(sub, ast.withitem) and sub.optional_vars is not None:
-            targets, value = [sub.optional_vars], sub.context_expr
-        else:
-            continue
-        read = {name.id for name in ast.walk(value) if isinstance(name, ast.Name)}
-        pairs.append(({name for target in targets for name in bound_names(target)}, read))
-    found: set[str] = set()
-    while more := {name for bound, read in pairs if read & (names | found) for name in bound} - found:
-        found |= more
-    return found
-
-
 def returns_inside(node: ast.AST) -> bool:
     """Whether a function can return from inside ``node``."""
     return any(isinstance(sub, ast.Return) for sub in in_scope(node))
@@ -154,3 +132,110 @@ def child_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
     for part in (*getattr(stmt, "handlers", ()), *getattr(stmt, "cases", ())):
         blocks.append(part.body)
     return blocks
+
+
+def value_bindings(node: ast.AST) -> list[tuple[str, ast.expr | None]]:
+    """Each name that running ``node`` can bind, with the value it gets, None when no expression gives it.
+
+    Imports are left out: they bind modules and functions.
+    """
+    found: list[tuple[str, ast.expr | None]] = []
+    seen: set[int] = set()
+    for sub in in_scope(node):
+        if isinstance(sub, ast.Assign):
+            pairs = [(target, sub.value) for target in sub.targets]
+        elif isinstance(sub, (ast.AnnAssign, ast.NamedExpr)) and sub.value is not None:
+            pairs = [(sub.target, sub.value)]
+        elif isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Name):
+            name = ast.copy_location(ast.Name(id=sub.target.id, ctx=ast.Load()), sub)
+            pairs = [(sub.target, ast.copy_location(ast.BinOp(left=name, op=sub.op, right=sub.value), sub))]
+        elif isinstance(sub, (ast.For, ast.AsyncFor)) and _is_range(sub.iter):
+            pairs = [(sub.target, ast.Constant(value=0))]
+        elif isinstance(sub, ast.AnnAssign):
+            seen |= {id(part) for part in ast.walk(sub.target)}
+            continue
+        else:
+            continue
+        for target, value in pairs:
+            found += assigned(target, value)
+            seen |= {id(part) for part in ast.walk(target)}
+    found += [
+        (name, None) for name, part in bindings(node)
+        if id(part) not in seen and not isinstance(part, (ast.Import, ast.ImportFrom))
+    ]
+    return found
+
+
+def _is_range(node: ast.expr) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "range"
+
+
+def comprehension_names(nodes: Iterable[ast.AST]) -> dict[int, frozenset[str]]:
+    """The names that comprehensions bind around each call in ``nodes``, by the id of the call."""
+    found: dict[int, frozenset[str]] = {}
+    for comp in nodes:
+        if isinstance(comp, _COMPREHENSIONS):
+            names = {
+                sub.id for generator in comp.generators for sub in ast.walk(generator.target)
+                if isinstance(sub, ast.Name)
+            }
+            for sub in ast.walk(comp):
+                if isinstance(sub, ast.Call):
+                    found[id(sub)] = found.get(id(sub), frozenset()) | names
+    return found
+
+
+def default_values(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[str, ast.expr]]:
+    """The parameters of ``fn`` that have a default, with it."""
+    positional = [*fn.args.posonlyargs, *fn.args.args]
+    pairs = list(zip(positional[len(positional) - len(fn.args.defaults) :], fn.args.defaults))
+    pairs += [(arg, value) for arg, value in zip(fn.args.kwonlyargs, fn.args.kw_defaults) if value is not None]
+    return [(arg.arg, value) for arg, value in pairs]
+
+
+# Decorators after which a call gives the shape that the body gives.
+_SAME_CALL = frozenset({
+    "jit", "njit", "filter_jit", "compile", "script", "checkpoint", "remat", "cache", "lru_cache", "wraps",
+    "no_grad", "inference_mode", "enable_grad", "staticmethod", "classmethod", "override", "final", "no_type_check",
+    "typechecked", "beartype", "jaxtyped", "reveal_guard", "custom_jvp", "custom_vjp", "errstate", "deprecated",
+})
+
+
+def keeps_calls(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a call of ``fn`` runs its body on the arguments as they are: ``@jax.vmap`` does not."""
+    return all(_keeps_calls(decorator) for decorator in fn.decorator_list)
+
+
+def _keeps_calls(decorator: ast.expr) -> bool:
+    if isinstance(decorator, ast.Call):
+        name = _last_name(decorator.func)
+        if name == "partial":
+            return bool(decorator.args) and _keeps_calls(decorator.args[0])
+        return name in _SAME_CALL
+    return _last_name(decorator) in _SAME_CALL
+
+
+def _last_name(node: ast.expr) -> str | None:
+    return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
+
+
+def module_functions(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The functions that a call of a module-level name runs, one for each name.
+
+    The last definition counts. A name that something else rebinds is left out,
+    except ``f = jax.jit(f)``.
+    """
+    found: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found[stmt.name] = stmt
+            continue
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call) and _keeps_calls(stmt.value):
+            if len(stmt.value.args) == 1 and isinstance(stmt.value.args[0], ast.Name):
+                same = {stmt.value.args[0].id}
+                for name in bound_names(stmt) - same:
+                    found.pop(name, None)
+                continue
+        for name in bound_names(stmt):
+            found.pop(name, None)
+    return {name: fn for name, fn in found.items() if keeps_calls(fn)}

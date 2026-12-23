@@ -457,7 +457,9 @@ def branchy(x: F64["a b"], flag: bool):
 """
     fg = guard_for_source(src, "branchy")
     assert fg is not None
-    assert fg.complete is True
+    # Each part is needed for one value of `flag` only, so `--guards` must not insert it.
+    assert fg.complete is False
+    assert fg.incomplete_reasons == ("line 6: the test of `if` is not about sizes",)
     assert fg.guard_str == "a >= 1 and b >= 1"
 
 

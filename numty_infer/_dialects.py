@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import ast
 import os
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
 from _numty_source import (
     array_api_namespace_names,
@@ -46,6 +46,8 @@ class LibAliases:
     xp: str | None = None
     namespaces: frozenset[str] = frozenset()
     jax_x64: bool = False
+    # The module's names that hold a number, with its kind (see `_numbers`).
+    numbers: Mapping[str, str] = field(default_factory=dict, hash=False)
 
     def default_library(self) -> str:
         """Primary library when only one array library is imported in the file."""
@@ -66,7 +68,9 @@ class LibAliases:
 
 
 def aliases_of_module(tree: ast.Module) -> LibAliases:
-    return LibAliases(
+    from ._numbers import module_numbers  # it needs the aliases itself
+
+    aliases = LibAliases(
         np=numpy_alias(tree),
         jnp=jax_numpy_alias(tree),
         jax=jax_alias(tree),
@@ -78,6 +82,7 @@ def aliases_of_module(tree: ast.Module) -> LibAliases:
         namespaces=array_api_namespace_names(tree),
         jax_x64=_uses_jax_x64(tree),
     )
+    return replace(aliases, numbers=module_numbers(tree, aliases))
 
 
 def _uses_jax_x64(tree: ast.Module) -> bool:
@@ -264,6 +269,66 @@ def dtype_argument(call: ast.Call, aliases: LibAliases, *, method_of: str | None
     return stated
 
 
+_OUT_AT: dict[str, int] = {
+    **dict.fromkeys(("sum", "prod", "mean", "std", "var", "cumsum", "cumprod", "clip"), 3),
+    **dict.fromkeys(("nansum", "nanprod", "nanmean", "nanstd", "nanvar", "nancumsum", "nancumprod"), 3),
+    **dict.fromkeys(("max", "min", "amax", "amin", "any", "all", "ptp", "nanmax", "nanmin", "argmax", "argmin"), 2),
+    **dict.fromkeys(("median", "nanmedian", "round", "matmul", "dot", "vecdot"), 2),
+}
+_ONE_ARRAY = frozenset({
+    "abs", "absolute", "arccos", "arccosh", "arcsin", "arcsinh", "arctan", "arctanh", "ceil", "conj", "conjugate",
+    "cos", "cosh", "deg2rad", "degrees", "exp", "exp2", "expm1", "fabs", "floor", "isfinite", "isinf", "isnan", "log",
+    "log10", "log1p", "log2", "logical_not", "negative", "positive", "rad2deg", "radians", "reciprocal", "rint",
+    "sign", "sin", "sinh", "sqrt", "square", "tan", "tanh", "trunc",
+})
+_TWO_ARRAYS = frozenset({
+    "add", "arctan2", "bitwise_and", "bitwise_or", "bitwise_xor", "copysign", "divide", "equal", "float_power",
+    "floor_divide", "fmax", "fmin", "fmod", "greater", "greater_equal", "hypot", "less", "less_equal", "logical_and",
+    "logical_or", "logical_xor", "maximum", "minimum", "mod", "multiply", "not_equal", "power", "remainder",
+    "subtract", "true_divide",
+})
+_OUT_AT |= dict.fromkeys(_ONE_ARRAY, 1) | dict.fromkeys(_TWO_ARRAYS, 2)
+
+
+def out_argument(call: ast.Call, aliases: LibAliases, *, method_of: str | None = None) -> ast.expr | None:
+    """The array that ``call`` writes its result into and returns: ``out=buf``, or NumPy's argument by position."""
+    given = next((kw.value for kw in call.keywords if kw.arg == "out"), None)
+    if given is None and isinstance(call.func, ast.Attribute):
+        at = _OUT_AT.get(call.func.attr)
+        if at is not None and method_of == "numpy":
+            at -= 1
+        elif at is not None and (method_of is not None or attr_of_dotted(call.func, aliases.np) is None):
+            at = None
+        if at is not None and len(call.args) > at:
+            given = call.args[at]
+    if isinstance(given, ast.Tuple) and len(given.elts) == 1:
+        given = given.elts[0]
+    return None if isinstance(given, ast.Constant) and given.value is None else given
+
+
+def keepdims_argument(
+    name: str, args: Sequence[ast.expr], keywords: Mapping[str, ast.expr], library: str
+) -> ast.expr | None:
+    """The ``keepdims`` of the reduction ``name``, where ``args`` are its arguments after the array."""
+    if (given := keywords.get("keepdims") or keywords.get("keepdim")) is not None:
+        return given
+    spread = name in ("std", "var", "nanstd", "nanvar")
+    if library in ("numpy", "jax"):
+        if name in ("sum", "prod", "mean", "nansum", "nanprod", "nanmean", "median", "nanmedian"):
+            at = 3
+        elif name in ("argmax", "argmin") and library == "numpy":
+            return None
+        else:
+            at = 4 if spread else 2
+    elif library == "torch":
+        at = 2 if spread else 1
+    elif library == "mlx":
+        at = 1
+    else:
+        return None
+    return args[at] if len(args) > at else None
+
+
 def stated_head(node: ast.expr | None, aliases: LibAliases, default: str | None, *, jax: bool = False) -> str | None:
     """The head for the element type ``node``: ``default`` when none is stated, unknown when it cannot be read."""
     if node is None:
@@ -299,7 +364,7 @@ def torch_cast_head(
 
 # Shape-preserving JAX neural-network activations (`jax.nn.<op>`).
 JAX_NN_SHAPE_PRESERVING = frozenset({
-    "celu", "elu", "gelu", "glu", "hard_sigmoid", "hard_silu", "hard_swish",
+    "celu", "elu", "gelu", "hard_sigmoid", "hard_silu", "hard_swish",
     "hard_tanh", "leaky_relu", "log_sigmoid", "log_softmax", "relu", "relu6",
     "selu", "sigmoid", "silu", "softmax", "softplus", "soft_sign", "swish", "tanh",
 })
@@ -322,7 +387,7 @@ TORCH_SHAPE_PRESERVING_FUNCS = frozenset({
     "leaky_relu", "log", "log10", "log1p", "log2", "log_softmax", "logical_not",
     "mish", "nan_to_num", "neg", "negative", "positive", "rad2deg", "reciprocal",
     "relu", "relu6", "round", "rsqrt", "selu", "sigmoid", "sign", "silu",
-    "sin", "sinh", "softmax", "softplus", "softsign", "sort", "sqrt", "square",
+    "sin", "sinh", "softmax", "softplus", "softsign", "sqrt", "square",
     "tan", "tanh", "trunc",
 })
 
