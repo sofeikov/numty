@@ -8,10 +8,10 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Container, Iterable, Mapping
 
-from ._bindings import bound_names, value_bindings
+from ._bindings import bound_names, default_values, in_scope, value_bindings
 from ._dialects import LibAliases, attr_of_dotted, dtype_from_expr
 from ._dtypes import PYTHON_NUMBERS
-from ._ir import UNKNOWN_DTYPE, VALID_DTYPES
+from ._ir import UNKNOWN_DTYPE
 
 _CONSTANTS = frozenset({"pi", "e", "inf", "nan", "euler_gamma", "tau"})
 _BUILTINS = {"float": "float", "int": "int", "bool": "bool", "len": "int", "complex": "complex"}
@@ -25,12 +25,14 @@ _FUNCTIONS = frozenset({
     "arcsin", "arccos", "arctan", "arctan2", "hypot", "cbrt", "deg2rad", "rad2deg", "power", "maximum", "minimum",
     "abs", "floor", "ceil", "square",
 })
+_MATH_INTS = frozenset({"floor", "ceil", "trunc", "gcd", "lcm", "comb", "perm", "factorial", "isqrt"})
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
-# Annotations of parameters that hold something else than one number.
-_NOT_NUMBERS = frozenset({
-    "ndarray", "NDArray", "Array", "ArrayLike", "Tensor", "LooseArray", "array", "list", "List", "tuple", "Tuple",
-    "Sequence", "Iterable", "Collection", "dict", "Dict", "Mapping", "set", "Set", "str", "bytes", "Callable",
-})
+# The names that the annotation of a number can have in it.
+_NUMBER_TYPES = {
+    "int": "int", "float": "float", "bool": "bool", "complex": "complex", "Integral": "int", "Real": "number",
+    "Number": "number", "SupportsFloat": "number", "SupportsInt": "number", "SupportsIndex": "int",
+}
+_TYPE_WORDS = frozenset({"Optional", "Union", "Final", "Annotated", "typing", "t", "numbers"})
 
 
 def number_kind(node: ast.AST | None, name_kind: Callable[[str], str | None], aliases: LibAliases) -> str | None:
@@ -84,14 +86,23 @@ def _call_kind(
         name = call.func.id
         if name in _BUILTINS:
             return _BUILTINS[name]
-        if name in ("abs", "min", "max", "round", "pow") and numbers and not call.keywords:
-            return _either(given)
-        return None
+        if not numbers or call.keywords:
+            return None
+        if name == "round" and len(given) == 1:
+            return "int"
+        if name == "pow":
+            found = _combined(given[0], given[1]) if len(given) == 2 else "int"
+            return "number" if found == "int" and len(given) == 2 else found
+        return _either(given) if name in ("abs", "min", "max", "round") else None
     if not isinstance(call.func, ast.Attribute):
         return None
     name = call.func.attr
     if isinstance(call.func.value, ast.Name) and call.func.value.id == "math":
-        return "int" if name in ("floor", "ceil", "gcd", "prod", "comb", "isqrt") else "float"
+        if name in ("prod", "sumprod"):
+            return "number"
+        if name in ("frexp", "modf"):
+            return None  # a tuple
+        return "int" if name in _MATH_INTS else "bool" if name.startswith("is") else "float"
     if name in ("item", "numel", "dim") and not call.args:
         return "number" if name == "item" else "int"
     if name == "size" and len(call.args) == 1:
@@ -136,12 +147,44 @@ def module_numbers(tree: ast.Module, aliases: LibAliases) -> Mapping[str, str]:
     """The module-level names that hold a number, whichever statement binds them."""
     found: dict[str, str | None] = {}
     for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import)):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
-        for name, value in value_bindings(stmt):
-            kind = number_kind(value, found.get, aliases)
+        values = [(name, number_kind(value, found.get, aliases)) for name, value in value_bindings(stmt)]
+        for sub in in_scope(stmt):
+            if isinstance(sub, ast.Import):
+                values += [(alias.asname or alias.name.split(".")[0], None) for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom):
+                known = sub.level == 0 and sub.module in ("math", "numpy")
+                values += [
+                    (alias.asname or alias.name, "float" if known and alias.name in _CONSTANTS else None)
+                    for alias in sub.names
+                ]
+        for name, kind in values:
             found[name] = _either([kind, found[name]]) if name in found else kind
+    for sub in ast.walk(tree):
+        if isinstance(sub, ast.Global):
+            found |= dict.fromkeys(sub.names)  # a function can give it another value
     return {name: kind for name, kind in found.items() if kind is not None}
+
+
+def number_types(tree: ast.Module) -> Mapping[str, str]:
+    """The module-level names that stand for the type of a number: ``N = TypeVar("N", bound=int)``."""
+    found: dict[str, str] = {}
+    for stmt in tree.body:
+        for name, value in value_bindings(stmt) if isinstance(stmt, (ast.Assign, ast.AnnAssign)) else ():
+            if isinstance(value, ast.Call):
+                called = value.func.attr if isinstance(value.func, ast.Attribute) else getattr(value.func, "id", None)
+                bound = next((kw.value for kw in value.keywords if kw.arg == "bound"), None)
+                if called == "NewType" and len(value.args) == 2:
+                    bound = value.args[1]
+                value = bound if called in ("TypeVar", "NewType") else None
+            kind = None if value is None else _type_kind(value, found)
+            found.pop(name, None)
+            if kind is not None:
+                found[name] = kind
+        if isinstance(stmt, ast.TypeAlias) and (kind := _type_kind(stmt.value, found)) is not None:
+            found[stmt.name.id] = kind
+    return found
 
 
 class Numbers:
@@ -152,8 +195,20 @@ class Numbers:
         args = fn.args
         self.kinds: dict[str, str] = {}
         self.unknown = {arg.arg for arg in (args.vararg, args.kwarg) if arg is not None}
+        types = dict(aliases.number_types)
+        for param in getattr(fn, "type_params", ()):
+            kind = _type_kind(getattr(param, "bound", None), types)
+            types.pop(param.name, None)
+            if kind is not None:
+                types[param.name] = kind
+        defaults = dict(default_values(fn))
         for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-            kind = _parameter_kind(arg.annotation)
+            if arg.annotation is not None:
+                kind = _type_kind(arg.annotation, types, aliases)
+            elif arg.arg in defaults and number_kind(defaults[arg.arg], aliases.numbers.get, aliases) is None:
+                kind = None  # `w=np.ones(3)`, and `w=None` for an optional array
+            else:
+                kind = None if _used_as_array(fn, arg.arg) else "number"
             if kind is None:
                 self.unknown.add(arg.arg)
             else:
@@ -207,8 +262,9 @@ class Numbers:
                     self.bind(name, found[name])
                 else:
                     self.bind(name, None)
-            others = _Without(arrays, names)
-            kinds = [(name, self.kind(value, others, sizes)) for name, value in values]
+            # The names also held something before, which a later round of a loop does not see.
+            arrays_left, sizes_left = _Without(arrays, names), _Without(sizes, names)
+            kinds = [(name, self.kind(value, arrays_left, sizes_left)) for name, value in values]
             bad = {name for name, kind in kinds if kind is None} & set(found)
             if not bad:
                 break
@@ -232,19 +288,52 @@ class _Without:
         return isinstance(name, str) and name in self.names and name not in self.other
 
 
-def _parameter_kind(annotation: ast.expr | None) -> str | None:
-    """The kind of number a parameter is taken for, None when its annotation says that it is something else."""
-    if annotation is None:
-        return "number"
+def _type_kind(
+    annotation: ast.expr | None, types: Mapping[str, str], aliases: LibAliases | None = None
+) -> str | None:
+    """The kind of number that ``annotation`` stands for, None when it can stand for something else."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
         try:
             annotation = ast.parse(annotation.value, mode="eval").body
         except SyntaxError:
-            return "number"
-    if isinstance(annotation, ast.Name) and annotation.id in ("int", "float", "bool", "complex"):
-        return "number" if annotation.id == "complex" else annotation.id
-    names = {
+            return None
+    if annotation is None:
+        return None
+    if isinstance(annotation, ast.Attribute) and aliases is not None:
+        if (head := dtype_from_expr(annotation, aliases)) is not None:
+            return head  # `np.float32`
+        if attr_of_dotted(annotation, aliases.np) in ("floating", "integer", "number"):
+            return UNKNOWN_DTYPE
+    if isinstance(annotation, ast.Subscript):
+        name = getattr(annotation.value, "id", None) or getattr(annotation.value, "attr", None)
+        if name == "Literal":
+            values = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
+            return _either(type(getattr(value, "value", None)).__name__ for value in values) if all(
+                isinstance(value, ast.Constant) and type(value.value).__name__ in PYTHON_NUMBERS for value in values
+            ) else None
+        if name == "Annotated" and isinstance(annotation.slice, ast.Tuple):
+            return _type_kind(annotation.slice.elts[0], types, aliases)
+    words = {
         sub.id if isinstance(sub, ast.Name) else sub.attr
         for sub in ast.walk(annotation) if isinstance(sub, (ast.Name, ast.Attribute))
-    }
-    return None if names & (_NOT_NUMBERS | VALID_DTYPES) else "number"
+    } - _TYPE_WORDS
+    kinds = [types.get(word) or _NUMBER_TYPES.get(word) for word in words]
+    return _either(kinds)
+
+
+def _used_as_array(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
+    """Whether ``fn`` does something with its parameter ``name`` that a number does not take."""
+
+    def is_it(node: ast.AST) -> bool:
+        return isinstance(node, ast.Name) and node.id == name
+
+    for sub in ast.walk(fn):
+        if isinstance(sub, (ast.Attribute, ast.Subscript)) and is_it(sub.value):
+            return True
+        if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.MatMult) and (is_it(sub.left) or is_it(sub.right)):
+            return True
+        if isinstance(sub, (ast.For, ast.AsyncFor, ast.comprehension)) and is_it(sub.iter):
+            return True
+        if isinstance(sub, ast.Call) and getattr(sub.func, "id", None) == "len" and any(map(is_it, sub.args)):
+            return True
+    return False

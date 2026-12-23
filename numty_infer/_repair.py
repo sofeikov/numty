@@ -59,7 +59,7 @@ from ._dialects import (
     ARRAY_API, TORCH_REDUCTION_NAMES, LibAliases, aliases_of_module, attr_of_dotted, function_aliases,
 )
 from ._guards import (
-    FunctionGuard, LoweringTrace, _is_nn_module_class, _is_pure_raise_block, _module_head_libraries,
+    FunctionGuard, LoweringTrace, _is_nn_module_class, _is_pure_raise_block, module_head_libraries,
     analyze_function_guard, parse_param_annotation,
 )
 
@@ -169,7 +169,7 @@ def repairs_for_source(text: str) -> list[FunctionRepair]:
 def _lowered_functions(text: str) -> Iterator[tuple[str, _Lowered]]:
     tree = ast.parse(text)
     aliases = aliases_of_module(tree)
-    head_libs = _module_head_libraries(tree)
+    head_libs = module_head_libraries(tree)
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef):
             found = _lower(stmt, stmt.name, aliases, head_libs)

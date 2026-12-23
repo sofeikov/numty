@@ -58,6 +58,7 @@ from ._dialects import (
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
+    adds_ends,
     adds_initial,
     aliases_of_module,
     array_api_function,
@@ -67,7 +68,11 @@ from ._dialects import (
     is_dotted_attr,
     is_namespace_call,
     keepdims_argument,
+    module_head_libraries,
     out_argument,
+    reduction_arguments,
+    sorts_all,
+    torch_gives_pair,
 )
 from ._ir import VALID_DTYPES
 from ._numbers import Numbers
@@ -189,41 +194,6 @@ class LoweringTrace:
     def record(self, expr: ast.AST, ref: Ref | None, steps: list[Step]) -> None:
         self.nodes.extend([expr] * (len(steps) - len(self.nodes)))
         self.refs[id(expr)] = (expr, ref)
-
-
-def _module_head_libraries(tree: ast.Module) -> dict[str, str]:
-    """Map imported local head names / module aliases to ``'numpy' | 'jax' | 'torch' | 'mlx' | 'array-api-strict'``."""
-    libs: dict[str, str] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module:
-            if stmt.module == "numty.jax":
-                for a in stmt.names:
-                    libs[a.asname or a.name] = "jax"
-            elif stmt.module == "numty.torch":
-                for a in stmt.names:
-                    libs[a.asname or a.name] = "torch"
-            elif stmt.module == "numty.mlx":
-                for a in stmt.names:
-                    libs[a.asname or a.name] = "mlx"
-            elif stmt.module == "numty.array_api":
-                for a in stmt.names:
-                    libs[a.asname or a.name] = ARRAY_API
-            elif stmt.module == "numty":
-                for a in stmt.names:
-                    libs[a.asname or a.name] = "numpy"
-        elif isinstance(stmt, ast.Import):
-            for a in stmt.names:
-                if a.name == "numty.jax":
-                    libs[a.asname or "numty.jax"] = "jax"
-                elif a.name == "numty.torch":
-                    libs[a.asname or "numty.torch"] = "torch"
-                elif a.name == "numty.mlx":
-                    libs[a.asname or "numty.mlx"] = "mlx"
-                elif a.name == "numty.array_api":
-                    libs[a.asname or "numty.array_api"] = ARRAY_API
-                elif a.name == "numty":
-                    libs[a.asname or "numty"] = "numpy"
-    return libs
 
 
 def _parse_dim_token(tok: str) -> Dim | Run | None:
@@ -726,6 +696,17 @@ def _simplify_guard_under_conds(guard: Condition, assumed: list[Condition]) -> C
 # Core lowering & evaluation for one function
 # ---------------------------------------------------------------------------
 
+def _reads_only_sizes(node: ast.AST, tracked: set[str]) -> bool:
+    """Whether ``node`` uses the arrays ``tracked`` only as in ``x.shape``, ``x.ndim`` and ``len(x)``."""
+    if isinstance(node, ast.Name):
+        return node.id not in tracked
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.attr in ("shape", "ndim", "size"):
+        return True
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len":
+        return all(isinstance(arg, ast.Name) for arg in node.args)
+    return all(_reads_only_sizes(child, tracked) for child in ast.iter_child_nodes(node))
+
+
 def _expr_references_tracked(node: ast.AST, tracked_names: set[str]) -> bool:
     """Whether ``node`` loads any variable currently holding a tracked array."""
     for sub in ast.walk(node):
@@ -939,6 +920,7 @@ def _eval_block(
     cur_facts = facts
     shared_here = set(shared)
     lost = set(unclear)
+    on_arrays: set[int] = set()  # the method calls whose object is a tracked array
 
     def add_step(step: Step) -> Ref:
         idx = len(steps)
@@ -976,6 +958,10 @@ def _eval_block(
                 cur = st.args[0]
             else:
                 return None
+
+    def is_written(ref: Ref) -> bool:
+        """Whether ``x += y`` writes into the array with no axes ``ref``: `x[0]` and `x.sum()` give NumPy numbers."""
+        return isinstance(ref.to, str) or steps[ref.to] == Step("like", ())
 
     def shape_of(node: ast.AST) -> Shape | None:
         """The shape of the array that the name ``node`` holds now, None when it is not known."""
@@ -1033,6 +1019,9 @@ def _eval_block(
         return None
 
     def resolve_shape_arg(args: list[ast.expr]) -> tuple[Dim, ...] | None:
+        if len(args) == 1 and (owner := shape_owner(args[0])) is not None:
+            sizes = [size for size in shape_of(owner) or (sr.ANY,) if not isinstance(size, Run)]
+            return None if any(isinstance(size, AnyDim) for size in sizes) else tuple(sizes)
         elts = args[0].elts if len(args) == 1 and isinstance(args[0], (ast.Tuple, ast.List)) else args
         if not elts:
             return ()
@@ -1104,6 +1093,9 @@ def _eval_block(
 
     def lower_reduction(name: str, operand: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
+        op_name, pos_args, q = reduction_arguments(name, pos_args, keywords, library)
+        if (q is not None and not number(q)) or "returned" in kw_map:
+            return None  # an array of `q` gives one more axis, `returned` a pair
         ax_node = pos_args[0] if pos_args else (kw_map.get("axis") or kw_map.get("dim"))
         kd_node = keepdims_argument(name, pos_args, kw_map, library)
         ax: int | tuple[int, ...] | None
@@ -1116,9 +1108,6 @@ def _eval_block(
         kd = False if kd_node is None else _bool_literal(kd_node)
         if kd is None:
             return None
-        op_name = name.removeprefix("nan") if name.startswith("nan") else name
-        if op_name in ("amin", "amax"):
-            op_name = op_name[1:]
         rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
         return add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd))
 
@@ -1323,7 +1312,8 @@ def _eval_block(
             ref = lower_call(expr)
             if library in ("numpy", "torch") and isinstance(expr.func, ast.Attribute):
                 of_module = _is_module_call(expr.func)
-                out = out_argument(expr, cur_aliases, method_of=None if of_module else library)
+                known = of_module or id(expr) in on_arrays
+                out = out_argument(expr, cur_aliases, method_of=None if of_module else library) if known else None
                 if out is not None:
                     incomplete_reasons.append(f"line {expr.lineno}: `out` must have the shape of the result")
                     return env.get(out.id) if isinstance(out, ast.Name) else None
@@ -1337,6 +1327,8 @@ def _eval_block(
             return None
         if is_namespace_call(call):
             return None  # `xp = x.__array_namespace__()`
+        if _reads_only_sizes(call, set(env)) and numbers.kind(call, env, dim_env) is not None:
+            return None  # `round(x.shape[0] / 2)`
 
         # 1. Method calls on a tracked array/tensor
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):
@@ -1349,6 +1341,7 @@ def _eval_block(
                     incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
                 return None
             m = call.func.attr
+            on_arrays.add(id(call))
             if m in TORCH_CAST_METHODS and is_torch:
                 return add_step(Step("like", recv))
             if m in _UNARY_SHAPE_PRESERVING_METHODS or (is_torch and m in _UNARY_SHAPE_PRESERVING_TORCH_METHODS):
@@ -1447,6 +1440,9 @@ def _eval_block(
                 ax = None if ax_node is None else _int_literal(ax_node)
                 if rep_n is not None and (ax_node is None or ax is not None):
                     return add_step(Step("repeat", recv, rep_n, axis=ax))
+                incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
+                return None
+            if is_torch and torch_gives_pair(m, call):
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
                 return None
             if m in _REDUCTION_NAMES or (is_torch and m in TORCH_REDUCTION_NAMES):
@@ -1657,7 +1653,13 @@ def _eval_block(
             elif name in env and not isinstance(stmt.op, ast.MatMult) and library in ("numpy", "torch"):
                 # They write into the array, which keeps its shape.
                 target, value = shape_of(held), lower_expr(stmt.value)
-                if value is None:
+                if target == () and library == "numpy" and not is_written(env[name]):
+                    ref = combine(env[name], value, held, stmt.value)
+                    if ref is None:
+                        lose([name])
+                    else:
+                        env[name] = ref
+                elif value is None:
                     if not number(stmt.value):
                         incomplete_reasons.append(
                             f"line {stmt.lineno}: the shape of `{ast.unparse(stmt.value)}` is not known"
@@ -1975,7 +1977,7 @@ def _lower_torch_call(
         return _UNRESOLVED
     if torch_fn == "diff" and call.args:
         arg = lower_expr(call.args[0])
-        if arg is None:
+        if arg is None or adds_ends(call):
             return _UNRESOLVED
         n_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "n")
         ax_node = call.args[2] if len(call.args) >= 3 else (_kwarg(call, "dim") or _kwarg(call, "axis"))
@@ -2033,7 +2035,8 @@ def _lower_np_call(
 ) -> Any:
     if fn_name in _UNARY_SHAPE_PRESERVING_NP and call.args:
         arg = lower_expr(call.args[0])
-        return add_step(Step("like", arg)) if arg is not None else _UNRESOLVED
+        rule = "ravel" if fn_name == "sort" and sorts_all(call) else "like"
+        return add_step(Step(rule, arg)) if arg is not None else _UNRESOLVED
     if fn_name == "clip" and call.args:
         arg = lower_expr(call.args[0])
         if arg is not None:
@@ -2167,7 +2170,7 @@ def _lower_np_call(
         return add_step(Step(fn_name, items))
     if fn_name == "diff" and call.args:
         arg = lower_expr(call.args[0])
-        if arg is None:
+        if arg is None or adds_ends(call):
             return _UNRESOLVED
         n_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "n")
         ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
@@ -2252,7 +2255,7 @@ def guards_for_module(
 ) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, FunctionGuard]]:
     """Compute ``(fn_node, FunctionGuard)`` for every top-level function and method in ``tree``."""
     aliases = aliases_of_module(tree)
-    head_libs = _module_head_libraries(tree)
+    head_libs = module_head_libraries(tree)
     callees: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] = {
         name: (fn, aliases) for name, fn in module_functions(tree).items()
     }

@@ -22,7 +22,7 @@ from shaperules import Dim, Run, Shape
 from shaperules.forms import Floor, PolyForm
 
 from numty_infer._dialects import aliases_of_module
-from numty_infer._guards import _module_head_libraries, analyze_function_guard
+from numty_infer._guards import module_head_libraries, analyze_function_guard
 
 from ._errors import _swallowed
 from ._exprs import _short_var
@@ -205,7 +205,7 @@ def reveal_guard_hook(ctx: FunctionContext) -> Type:
         fn_node, qualname, is_method, is_nn_mod = found
 
         aliases = aliases_of_module(mod)
-        head_libs = _module_head_libraries(mod)
+        head_libs = module_head_libraries(mod)
         callees = {
             s.name: (s, aliases)
             for s in mod.body

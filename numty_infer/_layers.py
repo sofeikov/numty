@@ -429,15 +429,39 @@ def _parse_layer_call(
     return None
 
 
+_CHANGES_LAYER = frozenset({
+    "append", "insert", "extend", "pop", "add_module", "register_module", "register_parameter", "__setitem__", "update",
+})
+
+
 def _set_on_self(node: ast.AST) -> set[str]:
-    """The attributes of ``self`` that ``node`` can set."""
-    return {
-        sub.attr for sub in ast.walk(node)
-        if isinstance(sub, ast.Attribute)
-        and isinstance(sub.ctx, (ast.Store, ast.Del))
-        and isinstance(sub.value, ast.Name)
-        and sub.value.id == "self"
-    }
+    """The attributes of ``self`` that ``node`` can set, or whose layer it can change."""
+    found: set[str] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, (ast.Attribute, ast.Subscript)) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+            found.add(_self_attribute(sub) or "")
+        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in _CHANGES_LAYER:
+            if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "self":
+                found.add(_text(sub.args[0]) if sub.args else "")  # `self.add_module("fc", layer)`
+            else:
+                found.add(_self_attribute(sub.func) or "")
+        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "setattr":
+            if len(sub.args) == 3 and isinstance(sub.args[0], ast.Name) and sub.args[0].id == "self":
+                found.add(_text(sub.args[1]))
+    return found - {""}
+
+
+def _text(node: ast.expr) -> str:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+
+
+def _self_attribute(node: ast.expr) -> str | None:
+    """The ``net`` in ``self.net``, ``self.net[0]`` and ``self.net.weight``."""
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+            return node.attr
+        node = node.value
+    return None
 
 
 def extract_class_layers(
@@ -515,6 +539,20 @@ def extract_class_layers(
                 layers[target.attr] = spec
             else:
                 layers.pop(target.attr, None)
-        else:
+        elif not _ties_weight(target, value, layers):
             forget(stmt)
     return layers
+
+
+def _ties_weight(target: ast.AST | None, value: ast.AST | None, layers: Mapping[str, LayerSpec]) -> bool:
+    """``self.head.weight = self.embed.weight``, where both have the same shape."""
+    if not (isinstance(target, ast.Attribute) and isinstance(value, ast.Attribute)):
+        return False
+    shapes = []
+    for node in (target, value):
+        layer = layers.get(_self_attribute(node) or "") if node.attr == "weight" else None
+        if isinstance(layer, LinearLayer):
+            shapes.append((layer.out_features, layer.in_features))
+        elif isinstance(layer, EmbeddingLayer):
+            shapes.append((layer.num_embeddings, layer.embedding_dim))
+    return len(shapes) == 2 and shapes[0] == shapes[1] and None not in shapes[0]

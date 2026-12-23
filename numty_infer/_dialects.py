@@ -48,6 +48,10 @@ class LibAliases:
     jax_x64: bool = False
     # The module's names that hold a number, with its kind (see `_numbers`).
     numbers: Mapping[str, str] = field(default_factory=dict, hash=False)
+    # The module's names that stand for the type of a number.
+    number_types: Mapping[str, str] = field(default_factory=dict, hash=False)
+    # The library of the array types that the module imports: `from numty.torch import F32`.
+    array_types: Mapping[str, str] = field(default_factory=dict, hash=False)
 
     def default_library(self) -> str:
         """Primary library when only one array library is imported in the file."""
@@ -67,8 +71,64 @@ class LibAliases:
         return "numpy"
 
 
+def module_head_libraries(tree: ast.Module) -> dict[str, str]:
+    """Map imported local head names / module aliases to ``'numpy' | 'jax' | 'torch' | 'mlx' | 'array-api-strict'``."""
+    libs: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module:
+            if stmt.module == "numty.jax":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "jax"
+            elif stmt.module == "numty.torch":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "torch"
+            elif stmt.module == "numty.mlx":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "mlx"
+            elif stmt.module == "numty.array_api":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = ARRAY_API
+            elif stmt.module == "numty":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "numpy"
+            elif stmt.module in ("torch", "jax"):
+                for a in stmt.names:
+                    if a.name in ("Tensor", "Array"):
+                        libs[a.asname or a.name] = stmt.module
+        elif isinstance(stmt, ast.Import):
+            for a in stmt.names:
+                if a.name == "numty.jax":
+                    libs[a.asname or "numty.jax"] = "jax"
+                elif a.name == "numty.torch":
+                    libs[a.asname or "numty.torch"] = "torch"
+                elif a.name == "numty.mlx":
+                    libs[a.asname or "numty.mlx"] = "mlx"
+                elif a.name == "numty.array_api":
+                    libs[a.asname or "numty.array_api"] = ARRAY_API
+                elif a.name == "numty":
+                    libs[a.asname or "numty"] = "numpy"
+    return libs
+
+
+def _annotated_library(fn: ast.FunctionDef | ast.AsyncFunctionDef, aliases: LibAliases) -> str | None:
+    """The library, other than NumPy, whose arrays the parameters of ``fn`` are annotated with."""
+    found: set[str] = set()
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+        annotation: ast.expr | None = arg.annotation
+        if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+            try:
+                annotation = ast.parse(annotation.value, mode="eval").body
+            except SyntaxError:
+                continue
+        for sub in () if annotation is None else ast.walk(annotation):
+            if isinstance(sub, ast.Name) and sub.id in aliases.array_types:
+                found.add(aliases.array_types[sub.id])
+    found.discard("numpy")
+    return found.pop() if len(found) == 1 else None
+
+
 def aliases_of_module(tree: ast.Module) -> LibAliases:
-    from ._numbers import module_numbers  # it needs the aliases itself
+    from ._numbers import module_numbers, number_types  # they need the aliases
 
     aliases = LibAliases(
         np=numpy_alias(tree),
@@ -82,7 +142,14 @@ def aliases_of_module(tree: ast.Module) -> LibAliases:
         namespaces=array_api_namespace_names(tree),
         jax_x64=_uses_jax_x64(tree),
     )
-    return replace(aliases, numbers=module_numbers(tree, aliases))
+    types = {"torch": aliases.torch, "jax": aliases.jax, "mlx": aliases.mx}
+    return replace(
+        aliases,
+        numbers=module_numbers(tree, aliases),
+        number_types=number_types(tree),
+        array_types=module_head_libraries(tree) | {name: lib for lib, name in types.items() if name is not None}
+        | ({} if aliases.jnp is None else {aliases.jnp: "jax"}),
+    )
 
 
 def _uses_jax_x64(tree: ast.Module) -> bool:
@@ -117,6 +184,17 @@ def array_api_function(node: ast.AST, aliases: LibAliases) -> str | None:
     """The NumPy name of a function of the Array API namespace: ``concatenate`` for ``xp.concat``."""
     name = attr_of_dotted(node, aliases.xp)
     return None if name is None else _ARRAY_API_TO_NUMPY.get(name, name)
+
+
+def adds_ends(call: ast.Call) -> bool:
+    """Whether ``diff`` gets rows to put before or after the array."""
+    return len(call.args) > 3 or any(kw.arg in ("prepend", "append") for kw in call.keywords)
+
+
+def sorts_all(call: ast.Call) -> bool:
+    """Whether ``sort`` gets ``axis=None``, and gives all the elements in one axis."""
+    axis = call.args[1] if len(call.args) > 1 else next((kw.value for kw in call.keywords if kw.arg == "axis"), None)
+    return isinstance(axis, ast.Constant) and axis.value is None
 
 
 def adds_initial(call: ast.Call) -> bool:
@@ -306,6 +384,33 @@ def out_argument(call: ast.Call, aliases: LibAliases, *, method_of: str | None =
     return None if isinstance(given, ast.Constant) and given.value is None else given
 
 
+_KEEPDIMS_BY_NAME = frozenset({
+    "percentile", "quantile", "nanpercentile", "nanquantile", "average", "count_nonzero",
+})
+_WITH_Q = frozenset({"percentile", "quantile", "nanpercentile", "nanquantile"})
+
+
+def reduction_arguments(
+    name: str, args: Sequence[ast.expr], keywords: Sequence[ast.keyword], library: str
+) -> tuple[str, list[ast.expr], ast.expr | None]:
+    """The rule of the reduction ``name``, its arguments after the array without ``q``, and ``q``.
+
+    ``max`` with ``initial=`` takes an empty array, as ``sum`` does.
+    """
+    rest, q = list(args), None
+    if name in _WITH_Q:
+        q = rest.pop(0) if rest else next((kw.value for kw in keywords if kw.arg == "q"), None)
+    rule = name.removeprefix("nan")
+    rule = rule[1:] if rule in ("amin", "amax") else rule
+    has_initial = any(kw.arg == "initial" for kw in keywords) or (library in ("numpy", "jax") and len(rest) > 3)
+    return "sum" if rule in ("min", "max") and has_initial else rule, rest, q
+
+
+def torch_gives_pair(name: str, call: ast.Call) -> bool:
+    """Whether the PyTorch method call gives ``(values, indices)``: ``x.max(dim=0)``."""
+    return name in ("max", "min", "median", "nanmedian") and bool(call.args or call.keywords)
+
+
 def keepdims_argument(
     name: str, args: Sequence[ast.expr], keywords: Mapping[str, ast.expr], library: str
 ) -> ast.expr | None:
@@ -316,7 +421,7 @@ def keepdims_argument(
     if library in ("numpy", "jax"):
         if name in ("sum", "prod", "mean", "nansum", "nanprod", "nanmean", "median", "nanmedian"):
             at = 3
-        elif name in ("argmax", "argmin") and library == "numpy":
+        elif name in ("argmax", "argmin") and library == "numpy" or name in _KEEPDIMS_BY_NAME:
             return None
         else:
             at = 4 if spread else 2
@@ -438,6 +543,8 @@ def detect_function_library(
     """
     if has_own_namespace:
         return ARRAY_API
+    if (annotated := _annotated_library(fn, aliases)) is not None:
+        return annotated
     if len(observed_libs) == 1:
         return next(iter(observed_libs))
     if is_nn_module_method:

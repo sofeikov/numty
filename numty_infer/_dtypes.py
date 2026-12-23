@@ -25,7 +25,7 @@ _TO_FLOAT = frozenset({
     "exp", "exp2", "expm1", "log", "log10", "log1p", "log2", "sqrt", "rsqrt", "cbrt", "sin", "cos", "tan", "sinh",
     "cosh", "tanh", "arcsin", "arccos", "arctan", "arcsinh", "arccosh", "arctanh", "asin", "acos", "atan", "asinh",
     "acosh", "atanh", "deg2rad", "rad2deg", "degrees", "radians", "fabs", "sigmoid", "erf", "erfc", "erfinv",
-    "hypot", "arctan2", "atan2", "copysign", "logaddexp",
+    "hypot", "arctan2", "atan2", "copysign", "logaddexp", "logsumexp", "float_power",
 })
 _SAME = frozenset({
     "abs", "absolute", "ceil", "floor", "trunc", "round", "sign", "square", "negative", "neg", "positive", "conj",
@@ -57,6 +57,31 @@ def promote(a: str | None, b: str | None, library: str, *, x64: bool = False) ->
     if a in _FLOATS or b in _FLOATS:
         return _float_and_integer(*((a, b) if a in _FLOATS else (b, a)), library)
     return _integers(a, b, library, x64=x64 or a in _WIDE or b in _WIDE)
+
+
+def with_zero_axes(head: str | None, other: str | None) -> str | None:
+    """The type of ``x + t`` in PyTorch for a tensor ``x`` of type ``head`` and a tensor ``t`` with no axes.
+
+    ``t`` changes the type only when it is of a higher kind, as a float is above an integer.
+    """
+    if head is None or other is None or UNKNOWN_DTYPE in (head, other):
+        return head if other is None else other if head is None else UNKNOWN_DTYPE
+    return other if _kind(other) > _kind(head) else head
+
+
+def _kind(head: str) -> int:
+    return 3 if head in _COMPLEX else 2 if head in _FLOATS else 0 if head == "Bool" else 1
+
+
+def filled(kind: str | None, library: str, *, x64: bool = False) -> str | None:
+    """The type of ``full(shape, s)`` for a number of the given kind."""
+    if kind == "bool":
+        return "Bool"
+    if kind == "int" and library in ("numpy", "jax", "mlx"):
+        return "I64" if library == "numpy" or (library == "jax" and x64) else "I32"
+    if kind == "float" and library in ("numpy", "jax", "mlx"):
+        return "F64" if library == "numpy" or (library == "jax" and x64) else "F32"
+    return kind if kind is not None and kind not in PYTHON_NUMBERS and library == "numpy" else UNKNOWN_DTYPE
 
 
 def _float_and_integer(float_: str, integer: str, library: str) -> str:
@@ -177,11 +202,11 @@ def elementwise_of_two(
     """The type of the function ``name`` of arrays of types ``a`` and ``b``."""
     if name in ("div", "divide", "true_divide"):
         return divided(a, b, library, x64=x64)
+    head = promote(a, b, library, x64=x64)
+    if name == "float_power" and library in ("numpy", "torch"):
+        return head if head in (None, UNKNOWN_DTYPE) else "F64"
     if name in _TO_FLOAT and library == "numpy":
         return promote(as_float(a, library), as_float(b, library), library)
-    head = promote(a, b, library, x64=x64)
-    if name == "float_power":
-        return "F64" if library == "numpy" and head not in (None, UNKNOWN_DTYPE) else head
     if name in _TO_FLOAT:
         return as_float(head, library, x64=x64)
     keeps_bool = ("add", "multiply", "mul", "maximum", "minimum", "fmax", "fmin", "bitwise_and", "bitwise_or",
@@ -197,6 +222,8 @@ def reduced(name: str, head: str | None, library: str, *, x64: bool = False) -> 
         return {"numpy": "Intp", "torch": "I64", "jax": "I64" if x64 else "I32"}.get(library, UNKNOWN_DTYPE)
     if head is None or head in _FLOATS or head in _COMPLEX or head == UNKNOWN_DTYPE:
         return head
+    if name == "logsumexp":
+        return as_float(head, library, x64=x64)
     if name in _AVERAGES:
         if library == "numpy":
             return "F64"

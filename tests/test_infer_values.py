@@ -57,6 +57,16 @@ _GUARDS = [
     ("if x.shape[0] == 1:\n    return x + y\nelse:\n    x = x.T\nreturn x @ x.T", True),
     ("if x.shape[0] < 2:\n    x = x * 2\n    raise TypeError(x)\nreturn x @ y.T", True),
     ("if flag:\n    return x + y\nreturn x + y", True),
+    # A NumPy number is not written in place.
+    ("if x.shape[0] == 0:\n    return y\ntotal = x.sum()\ntotal += y\nreturn total", True),
+    ("return x.max(axis=0, initial=0.0) + y", True),
+    ("return np.percentile(x + 1, 50, axis=1)", True),
+    ("return x.reshape(4, -1) / math.sqrt(2)", True),
+    ("n = round(x.shape[1] / 2)\nreturn (x * n + y) * np.sqrt(len(x) + 1)", True),
+    ("return x * float(x.max()) + y", False),
+    ("out = np.zeros(x.shape)\nout += x\nreturn out + y", True),
+    ("return np.sort(x, axis=None).reshape(4, -1)", True),
+    ("return np.diff(x, axis=0, prepend=0) + x", False),
     # What a call needs depends on `flag`, which a guard cannot read.
     ("if flag:\n    return x\nreturn x + y", False),
     ("if flag:\n    return x + y\nreturn x", False),
@@ -86,7 +96,17 @@ def test_many_returns_give_an_incomplete_guard() -> None:
 # --- Names, helpers and calls -------------------------------------------------------------
 
 _HELPERS = """
+from math import pi
 TABLE = np.ones((3, 1, 1))
+GROWN = 1.0
+try:
+    from missing_config import MAYBE
+except ImportError:
+    MAYBE = 2.0
+
+def grow():
+    global GROWN
+    GROWN = np.ones((3, 1, 1))
 SCALE = 2.5
 LIMIT = SCALE * 2
 
@@ -133,6 +153,22 @@ _RETURNS = [
     ("w = SimpleNamespace(a=x)\nreturn x[0] * w.a", None),
     ("if flag:\n    w = 1.0\nelse:\n    w = np.array([[1.], [2.]])\nreturn x[0] * w", None),
     ("t = 0.0\nfor row in list(x):\n    t = t + row[:, None]\nreturn x[0] + t", None),
+    ("prev, cur = 1, 1\nfor i in range(3):\n    prev, cur = cur, cur * x[:, :1]\nreturn x[:, 0] * prev", None),
+    ("w = 1\nwith np.errstate(divide='ignore'):\n    w = x.sum(axis=1, keepdims=True)\nreturn x[:, 0] / w", None),
+    ("loss = x[0] @ x[0]\nloss += x.sum(axis=1)\nreturn loss", ("N",)),
+    ("s = x[0, 0]\ns *= x\nreturn s", ("N", "3")),
+    ("out = np.zeros(x.shape)\nreturn out + x", ("N", "3")),
+    ("return x * pi", ("N", "3")),
+    ("return x * GROWN", None),
+    ("return x * MAYBE", None),
+    ("return np.linalg.matmul(x, x.T)", None),
+    ("return np.clip(x, x.min(axis=0), x.max())", ("N", "3")),
+    ("return np.clip(x, *(0, 1))", None),
+    ("lo, hi = np.percentile(x, 1), np.percentile(x, 99)\nreturn np.clip(x, lo, hi)", ("N", "3")),
+    ("return np.quantile(x, 0, axis=1)", ("N",)),
+    ("return np.quantile(x, [0.1, 0.9], axis=1)", None),
+    ("return np.sort(x, axis=None)", ("3*N",)),
+    ("return np.sort(x)", ("N", "3")),
     ("return x + TABLE", None),
     ("return np.add(x, TABLE)", None),
     ("return np.clip(x, TABLE, None)", None),
@@ -235,6 +271,13 @@ def test_a_call_of_a_decorated_function_does_not_say_what_its_body_gets() -> Non
     ("self.fc = nn.Linear(4, 8)\n        self.fc = make(wide)", None),
     ("self.fc = nn.Linear(4, 8)\n        self.fc, self.n = make(wide), 1", None),
     ("self.fc = nn.Linear(4, 8)\n\n    def widen(self):\n        self.fc = nn.Linear(4, 16)", None),
+    ("self.fc = nn.Sequential(nn.Linear(4, 8), nn.ReLU())", "8"),
+    ("self.fc = nn.Sequential(nn.Linear(4, 8))\n        self.fc.append(nn.Linear(8, 2))", None),
+    ("self.fc = nn.Sequential(nn.Linear(4, 8))\n        self.fc[0] = nn.Linear(4, 2)", None),
+    ("self.fc = nn.Linear(4, 8)\n        self.add_module('fc', nn.Linear(4, 2))", None),
+    ("self.fc = nn.Linear(4, 8)\n        setattr(self, 'fc', nn.Linear(4, 2))", None),
+    ("self.fc = nn.Linear(4, 8)\n        self.fc.weight = make()", None),
+    ("self.e = nn.Embedding(8, 4)\n        self.fc = nn.Linear(4, 8)\n        self.fc.weight = self.e.weight", "8"),
 ])
 def test_layers(setup: str, expected: str | None) -> None:
     src = f"""
@@ -263,8 +306,8 @@ _UNARY = (
     "exp", "sqrt", "sin", "tanh", "log1p", "abs", "floor", "round", "rint", "sign", "square", "reciprocal",
     "negative", "deg2rad", "nan_to_num",
 )
-_BINARY = ("add", "multiply", "subtract", "divide", "maximum", "floor_divide", "arctan2")
-_REDUCTIONS = ("sum", "prod", "mean", "std", "var", "max", "any", "cumsum", "cumprod")
+_BINARY = ("add", "multiply", "subtract", "divide", "maximum", "floor_divide", "arctan2", "float_power")
+_REDUCTIONS = ("sum", "prod", "mean", "std", "var", "max", "any", "cumsum", "cumprod", "logsumexp")
 _PYTHON = {"bool": True, "int": 2, "float": 2.5}
 
 
@@ -377,3 +420,103 @@ def test_numpy_types_of_a_function(expr: str, expected: str) -> None:
     if "inplace" not in expr:  # a helper with `*=` is not followed
         assert found.returns is not None
         assert found.returns.head == expected
+
+
+_OTHER = """
+import math
+import numpy as np
+import torch
+import jax
+import jax.numpy as jnp
+from numty.{} import {}
+
+def f(x: {}["N K"], y: {}["N K"]):
+    return {}
+"""
+
+
+@pytest.mark.parametrize("head, expr, expected", [
+    ("F32", "torch.softmax(x / np.sqrt(x.shape[1]), dim=-1)", ("F32", ("N", "K"))),
+    ("I64", "torch.div(x, 2, rounding_mode='floor')", ("I64", ("N", "K"))),
+    ("I64", "torch.div(x, 2)", ("F32", ("N", "K"))),
+    ("I32", "x - x.sum()", ("I32", ("N", "K"))),
+    ("F32", "x * y.sum()", ("F32", ("N", "K"))),
+    ("I32", "x * y.sum()", ("F64", ("N", "K"))),
+    ("F32", "x * y[0]", ("F64", ("N", "K"))),
+    ("I32", "x * math.factorial(3)", ("I32", ("N", "K"))),
+    ("F32", "torch.clamp(x, x.min(), x.max())", ("F32", ("N", "K"))),
+    ("F32", "x.max(dim=1)[0]", None),
+    ("F32", "x.min(dim=1, keepdim=True)[0]", None),
+    ("F32", "x.max()", ("F32", ())),
+    ("I64", "torch.logsumexp(x, dim=0)", ("F32", ("K",))),
+    ("jax.I32", "x.sum(axis=0)", ("I32", ("K",))),
+    ("F32", "jnp.exp(x) / np.sqrt(x.shape[1])", ("F32", ("N", "K"))),
+    ("I32", "jnp.float_power(x, 2)", ("F32", ("N", "K"))),
+    ("I32", "jnp.full((x.shape[0], 3), 0)", ("I32", ("N", "3"))),
+    ("I32", "jnp.clip(x, 0.5, 2)", ("F32", ("N", "K"))),
+])
+def test_other_libraries(head: str, expr: str, expected: tuple[str, tuple[str, ...]] | None) -> None:
+    torch, jnp = pytest.importorskip("torch"), pytest.importorskip("jax.numpy")
+    library = "jax" if "jnp" in expr or head.startswith("jax.") else "torch"
+    head = head.removeprefix("jax.")
+    # An import of `F64` from `numty.jax` says that 64-bit types are on.
+    heads, second = ("F32, I32", "F32") if library == "jax" else ("F32, F64, I32, I64", "F64")
+    src = _OTHER.format(library, heads, head, second, expr)
+    found = next(fn for fn in infer_source(src).functions if fn.name == "f")
+    assert (None if found.returns is None else (found.returns.head, found.returns.dims)) == expected
+    if expected is None:
+        return
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    ones = np.ones((2, 5), {"F32": "f4", "I32": "i4", "I64": "i8"}[head])
+    arrays = (jnp if library == "jax" else torch).asarray(ones), torch.ones((2, 5), dtype=torch.float64)
+    out = scope["f"](*arrays)
+    assert _head_of(out) == expected[0]
+    assert tuple(out.shape) == tuple(eval(size, {}, {"N": 2, "K": 5}) for size in expected[1])
+
+
+@pytest.mark.parametrize("param, expected", [
+    ("s", ("N", "3")),
+    ("s=1.0", ("N", "3")),
+    ("s: float = 1.0", ("N", "3")),
+    ("s: int | None = None", ("N", "3")),
+    ("s: np.float64", ("N", "3")),
+    ("s: Size", ("N", "3")),
+    ("s: Scale", ("N", "3")),
+    ("s=None", None),
+    ("s=np.ones((3, 1, 1))", None),
+    ("s: Image", None),
+    ("s: Any", None),
+    ("s: float | np.ndarray", None),
+])
+def test_which_parameters_are_numbers(param: str, expected: tuple[str, ...] | None) -> None:
+    before = (
+        "from typing import Any, TypeVar\nimport numpy.typing as npt\n"
+        "Size = TypeVar('Size', bound=int)\ntype Scale = float | int\nImage = npt.NDArray[np.float64]\n"
+    )
+    for body, kept in (("return x * s", expected), ("t = s.sum(axis=0)\nreturn x[0] * s", None)):
+        if kept is None and expected is not None and ":" in param:
+            continue  # the annotation says that it is a number
+        src = _source(f"{_X}, {param}", body, before)
+        found = next(fn for fn in infer_source(src).functions if fn.name == "f")
+        assert (None if found.returns is None else found.returns.dims) == kept
+        guard = guard_for_source(src, "f")
+        assert guard is not None
+        assert guard.complete == (kept is not None)
+
+
+@pytest.mark.parametrize("expr", [
+    "x * round(2.7)", "x + round(x.shape[0] / 2)", "x * pow(2, 3)", "x * pow(2, -1)", "x * math.prod([0.5, 2])",
+    "x * math.trunc(2.5)", "x * math.sqrt(4)", "x * math.isnan(1.0)", "x * (2 ** -1)", "x * abs(-2)",
+    "np.full((x.shape[0], 3), 1)", "np.full((x.shape[0], 3), True)", "np.full((x.shape[0], 3), 1.5)",
+    "np.full((x.shape[0], 3), x.max())", "x + np.percentile(x, 50, axis=0)",
+])
+def test_types_with_python_numbers(expr: str) -> None:
+    src = f'import math\nimport numpy as np\nfrom numty import I32\n\ndef f(x: I32["N 3"]):\n    return {expr}\n'
+    found = next(fn for fn in infer_source(src).functions if fn.name == "f")
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    if found.returns is not None:
+        assert found.returns.head == _head_of(scope["f"](np.ones((2, 3), np.int32)))
+    else:
+        assert "pow(2" in expr or "prod" in expr or "**" in expr

@@ -48,6 +48,7 @@ from ._dialects import (
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
+    adds_ends,
     adds_initial,
     array_api_function,
     attr_of_dotted,
@@ -59,10 +60,13 @@ from ._dialects import (
     jax_x64_enabled,
     keepdims_argument,
     out_argument,
+    reduction_arguments,
+    sorts_all,
     stated_head,
+    torch_gives_pair,
     torch_cast_head,
 )
-from ._dtypes import elementwise, elementwise_of_two, promote, reduced, with_number
+from ._dtypes import elementwise, elementwise_of_two, filled, promote, reduced, with_number, with_zero_axes
 from ._ir import UNKNOWN_DTYPE, VALID_DTYPES, join_dtype_heads
 from ._layers import (
     ChannelNormLayer,
@@ -571,7 +575,7 @@ def collect_same_file_callsites(
                 or attr_of_dotted(expr.func, aliases.jnp)
                 or attr_of_dotted(expr.func, aliases.mx)
             )
-            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args:
+            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args and not (fn_np == "sort" and sorts_all(expr)):
                 return after_function(fn_np, eval_obs(expr.args[0], env))
             if attr_of_dotted(expr.func, aliases.mx) in MLX_SHAPE_PRESERVING and expr.args:
                 return eval_obs(expr.args[0], env)
@@ -1187,6 +1191,8 @@ def lower_function(
     numbers = Numbers(fn, aliases)
     # The steps whose result is a NumPy number and not an array: `x.sum()`.
     number_steps: set[int] = set()
+    # The method calls whose object is a tracked array.
+    on_arrays: set[int] = set()
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
@@ -1216,12 +1222,38 @@ def lower_function(
         """``ref`` with the element type ``head``."""
         return ref if head == dtype_of(ref) else add_step(Step("like", ref), head)
 
+    def axes_counts(val: Any) -> set[int]:
+        """How many axes the array can have, nothing when it is not known."""
+        if not isinstance(val, Ref):
+            return {len(val)} if isinstance(val, tuple) else set()
+        if isinstance(val.to, str):
+            return {len(inputs[val.to])}
+        rules: Any = sr if library == "numpy" else sr.library(library)
+        known = rules.requires(Chain(inputs=inputs, steps=steps[: val.to + 1]), facts=facts)
+        shapes = [path.shape for path in known.paths]
+        if known.open or any(isinstance(size, sr.Run) for shape in shapes for size in shape):
+            return set()
+        return {len(shape) for shape in shapes}
+
+    def joined(left: Any, right: Any) -> tuple[str | None, str | None]:
+        """The types of two operands. In PyTorch one with no axes does not widen the type of the other."""
+        a, b = dtype_of(left), dtype_of(right)
+        if not is_torch or a == b:
+            return a, b
+        counts = axes_counts(left), axes_counts(right)
+        if (counts[0] == {0}) != (counts[1] == {0}):
+            head = with_zero_axes(b, a) if counts[0] == {0} else with_zero_axes(a, b)
+            return head, head
+        if all(counts) and (0 not in counts[0] | counts[1] or counts[0] == counts[1] == {0}):
+            return a, b
+        return UNKNOWN_DTYPE, UNKNOWN_DTYPE
+
     def combine(
         name: str, left: Any, right: Any, left_node: ast.expr, right_node: ast.expr
     ) -> Ref | tuple[Any, ...] | None:
         """The function ``name`` of two operands. One of them can be a number."""
         if left is not None and right is not None:
-            head = elementwise_of_two(name, dtype_of(left), dtype_of(right), library, x64=x64())
+            head = elementwise_of_two(name, *joined(left, right), library, x64=x64())
             return add_step(Step("broadcast", left, right), "Bool" if name in _BOOL_RESULTS else head)
         array, other = (left, right_node) if left is not None else (right, left_node)
         kind = number(other)
@@ -1349,6 +1381,9 @@ def lower_function(
                 numbers.bind(name, kind)
 
     def resolve_shape_arg(args: list[ast.expr]) -> tuple[int | str, ...] | None:
+        if len(args) == 1 and (owner := shape_owner(args[0])) is not None:
+            axes = axes_of(owner)
+            return None if axes is None or not all(isinstance(size, (int, str)) for size in axes) else tuple(axes)
         if len(args) == 1 and isinstance(args[0], (ast.Tuple, ast.List)):
             elts = args[0].elts
         else:
@@ -1628,7 +1663,7 @@ def lower_function(
         if not isinstance(call.func, ast.Attribute):
             return ref
         of_module = _is_module_call(call.func)
-        if library in ("numpy", "torch"):
+        if library in ("numpy", "torch") and (of_module or id(call) in on_arrays):
             out = out_argument(call, cur_aliases, method_of=None if of_module else library)
             if out is not None:
                 # The call returns `out`, whose shape can be larger than that of the result.
@@ -1697,6 +1732,7 @@ def lower_function(
             if recv is None:
                 return None
             m = call.func.attr
+            on_arrays.add(id(call))
             dt = dtype_of(recv)
             if m in TORCH_CAST_METHODS and is_torch:
                 return add_step(Step("like", recv), TORCH_CAST_METHODS[m])
@@ -1784,6 +1820,8 @@ def lower_function(
                 if rep_n is not None and (ax_node is None or ax is not None):
                     return add_step(Step("repeat", recv, rep_n, axis=ax), dt)
                 return None
+            if is_torch and torch_gives_pair(m, call):
+                return None
             if m in _REDUCTION_NAMES or (is_torch and m in TORCH_REDUCTION_NAMES):
                 return lower_reduction(m, recv, call.args, call.keywords, dt)
             if m in ("argmax", "argmin"):
@@ -1860,6 +1898,9 @@ def lower_function(
                 return add_step(Step("like", arg), "Bool" if torch_fn in _BOOL_RESULTS else head)
             if torch_fn in TORCH_BINARY_BROADCAST_FUNCS and len(call.args) >= 2:
                 a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
+                rounding = _kwarg(call, "rounding_mode")
+                if rounding is not None and not (isinstance(rounding, ast.Constant) and rounding.value is None):
+                    torch_fn = "floor_divide"
                 return combine(torch_fn, a, b, call.args[0], call.args[1])
             if torch_fn == "where" and len(call.args) == 3:
                 c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
@@ -1974,7 +2015,7 @@ def lower_function(
                 return None
             if torch_fn == "diff" and call.args:
                 arg = lower_expr(call.args[0])
-                if arg is None:
+                if arg is None or adds_ends(call):
                     return None
                 n_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "n")
                 ax_node = call.args[2] if len(call.args) >= 3 else (_kwarg(call, "dim") or _kwarg(call, "axis"))
@@ -2059,7 +2100,8 @@ def lower_function(
             if fn_name == "clip":
                 return lower_clip(arg, call.args[1:], call.keywords)
             head = elementwise(fn_name, dtype_of(arg), library, x64=x64())
-            return add_step(Step("like", arg), "Bool" if fn_name in _BOOL_RESULTS else head)
+            rule = "ravel" if fn_name == "sort" and sorts_all(call) else "like"
+            return add_step(Step(rule, arg), "Bool" if fn_name in _BOOL_RESULTS else head)
 
         if fn_name in _BINARY_BROADCAST_NP_FUNCS and len(call.args) >= 2:
             a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
@@ -2201,7 +2243,7 @@ def lower_function(
 
         if fn_name == "diff" and call.args:
             arg = lower_expr(call.args[0])
-            if arg is None:
+            if arg is None or adds_ends(call):
                 return None
             n_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "n")
             ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
@@ -2249,6 +2291,13 @@ def lower_function(
                     default_dt = "F32"
                 if is_xp_call:
                     default_dt = None  # float64 on NumPy, float32 on torch
+                if fn_name == "full":
+                    fill = call.args[1] if len(call.args) > 1 else _kwarg(call, "fill_value") or _kwarg(call, "vals")
+                    held = None if fill is None else lower_expr(fill)
+                    if held is not None:
+                        default_dt = dtype_of(held)
+                    elif not (is_xp_call and number(fill) == "float"):
+                        default_dt = filled(number(fill), library, x64=x64())
                 return add_step(Step("like", shape), default_dt)
             return None
 
@@ -2322,17 +2371,30 @@ def lower_function(
     def lower_clip(
         array: Ref | tuple[Any, ...], pos_args: list[ast.expr], keywords: list[ast.keyword]
     ) -> Ref | tuple[Any, ...] | None:
-        """``clip`` between numbers. A bound that is an array can give the result more axes."""
-        bounds = [*pos_args[:2], *(kw.value for kw in keywords if kw.arg in ("a_min", "a_max", "min", "max"))]
+        """``clip`` between numbers or arrays. A bound that is an array can give the result more axes."""
+        given = {kw.arg: kw.value for kw in keywords}
+        low = pos_args[0] if pos_args else given.get("a_min") or given.get("min")
+        high = pos_args[1] if len(pos_args) > 1 else given.get("a_max") or given.get("max")
         head = dtype_of(array)
-        for bound in bounds:
-            if isinstance(bound, ast.Constant) and bound.value is None:
+        bounds: list[Any] = []
+        for node in (low, high):
+            if node is None or (isinstance(node, ast.Constant) and node.value is None):
+                bounds.append(())
                 continue
-            kind = number(bound)
+            bound = lower_expr(node)
+            if bound is not None:
+                bounds.append(bound)
+                here, there = joined(typed(array, head), bound)
+                head = promote_two(here, there)
+                continue
+            kind = number(node)
             if kind is None:
                 return None
+            bounds.append(())
             head = with_number(head, kind, library, x64=x64())
-        return add_step(Step("like", array), head)
+        if bounds == [(), ()]:
+            return add_step(Step("like", array), head)
+        return add_step(Step("clip", array, *bounds), head)
 
     def lower_reduction(
         name: str,
@@ -2342,6 +2404,9 @@ def lower_function(
         dt: str | None,
     ) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
+        op_name, pos_args, q = reduction_arguments(name, pos_args, keywords, library)
+        if (q is not None and number(q) is None) or "returned" in kw_map:
+            return None  # an array of `q` gives one more axis, `returned` a pair
         ax_node = pos_args[0] if pos_args else (kw_map.get("axis") or kw_map.get("dim"))
         kd_node = keepdims_argument(name, pos_args, kw_map, library)
         ax: int | tuple[int, ...] | None
@@ -2354,9 +2419,6 @@ def lower_function(
         kd = False if kd_node is None else _bool_literal(kd_node)
         if kd is None:
             return None
-        op_name = name.removeprefix("nan") if name.startswith("nan") else name
-        if op_name in ("amin", "amax"):
-            op_name = op_name[1:]
         rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
         out_dt = reduced(name, dt, library, x64=x64())
         if is_strict and out_dt == UNKNOWN_DTYPE:
@@ -2430,8 +2492,15 @@ def lower_function(
                     numbers.bind(name, kind)
             else:
                 ref = lower_expr(binop)
-                if library in ("numpy", "torch") and not isinstance(stmt.op, ast.MatMult) and not is_number_ref(held):
-                    # They write into the array, which keeps its shape and its type.
+                # NumPy and PyTorch write into the array, which keeps its shape and its type.
+                in_place = library in ("numpy", "torch") and not isinstance(stmt.op, ast.MatMult)
+                if in_place and library == "numpy" and isinstance(held, Ref) and isinstance(held.to, int):
+                    # But `x[0]` and `x.sum()` give a NumPy number, and the name gets a new value.
+                    counts = {0} if is_number_ref(held) else axes_counts(held)
+                    if not counts or (0 in counts and counts != {0}):
+                        ref = None
+                    in_place = bool(counts) and 0 not in counts
+                if in_place:
                     env[name] = add_step(Step("like", held), dtype_of(held))
                 elif ref is None:
                     lose([name])
