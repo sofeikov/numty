@@ -108,3 +108,13 @@ On the latest run (MLX 0.32.5, shaperules 0.20.1) there were **no disagreements*
 ```bash
 uv run --extra mlx pytest tests/test_mlx.py
 ```
+
+## And against the Array API standard
+
+`tests/test_array_api.py` type-checks 11,836 expressions over `xp: Namespace` and evaluates each with array-api-strict, the standard's reference: every elementwise function, operator and linear-algebra function over the 13 element types or their 169 pairs, every function that has an axis over seven shapes, and 81 keys, read and, where Python allows, written. A run fails when numty claims a shape or element type that array-api-strict does not produce, reports an expression it accepts, or gives a type to one it refuses.
+
+On the latest run (array-api-strict 2.6.1, shaperules 0.20.1) there were **no disagreements**: 5,889 expressions are accepted by both, 5,947 are refused by both. The expressions leave out what numty is known not to report, which the [guide](../guide/array-api.md#what-stays-unknown) lists.
+
+```bash
+uv run --extra array-api-strict --with jax pytest tests/test_array_api.py
+```

@@ -137,6 +137,20 @@ model.py:5: error: matmul inner dimensions disagree: 784 vs 10  [numty-shape]
 
 Annotate with the heads of `numty.mlx` (`from numty.mlx import F32`), on plain functions, under `mx.compile`, and on the `__call__` of an `mlx.nn.Module`. The answers follow MLX's rules: float32 and int32 by default, uint32 positions, and no boolean index. See [MLX](guide/mlx.md).
 
+## The Array API standard
+
+A function written against `xp`, for the arrays of any library, is annotated with the heads of `numty.array_api`. No extra is needed:
+
+```python title="model.py"
+from numty.array_api import F64, Namespace, batch, features
+
+
+def norms(xp: Namespace, x: F64[batch, features]) -> F64[batch]:
+    return xp.sqrt(xp.sum(x * x, axis=1))
+```
+
+numty checks the body by the rules of the standard, and a call by the sizes of its arrays. See [The Array API standard](guide/array-api.md).
+
 ## Recommended mypy settings
 
 **`allow_redefinition = True`.** Ordinary NumPy code rebinds names to new shapes (`x = x.sum(axis=1)`, `a = a.T`). Under default mypy each is an `[assignment]` error. With the flag on, the solver stays precise through the rebinding.

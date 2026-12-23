@@ -62,7 +62,7 @@ def maybe_split(x: F64["a b"]):
     return x  # note: guard for maybe_split: a <= 1 or b % 4 == 0
 ```
 
-Loops (`for`, `while`) and calls `numty` does not lower to `shaperules.chains` (such as `np.linalg.solve` or an unknown helper) leave the guard incomplete. The note still reports the conditions collected from solved calls and names the construct that left the guard open:
+Loops (`for`, `while`) and calls `numty` does not lower to `shaperules.chains` (such as `np.linalg.solve` or an unknown helper) leave the guard incomplete. So does a size that depends on the values: `x[mask]`, `np.flatnonzero(x)`, `np.argwhere(x)`. The note still reports the conditions collected from solved calls and names the construct that left the guard open:
 
 ```text
 note: guard for with_solve: a >= 1 (incomplete: line 7: np.linalg.solve)

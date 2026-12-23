@@ -76,3 +76,8 @@ jobs:
         # the `mlx` extra installs MLX's CPU build, the device shaperules
         # measured MLX on.
         run: uv run --extra mlx pytest tests/test_mlx.py -rs
+      - name: Run the Array API tests
+        # The same for the Array API standard: the tests that evaluate
+        # with array-api-strict skip without it. JAX is installed too,
+        # for the calls that pass its arrays to a portable function.
+        run: uv run --extra array-api-strict --with jax pytest tests/test_array_api.py -rs

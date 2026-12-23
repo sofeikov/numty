@@ -28,6 +28,10 @@ mlx = [
     "mlx>=0.32.5; sys_platform == 'darwin'",
     "mlx[cpu]>=0.32.5; sys_platform == 'linux'",
 ]
+# The standard's reference library, to run code written for
+# `numty.array_api` against. Neither the plugin nor `numty.array_api`
+# imports it, and code over `xp: Namespace` is checked without it.
+array-api-strict = ["array-api-strict>=2.6"]
 
 [project.urls]
 Documentation = "https://sofeikov.github.io/numty/"
@@ -73,7 +77,10 @@ addopts = "-n 4"
 line-length = 120
 # The fixtures and the bug-hunt benchmark are inputs for mypy and ty. Many
 # of them are wrong on purpose, so the linter does not read them.
-extend-exclude = ["tests/fixtures", "tests/jax_fixtures", "tests/torch_fixtures", "tests/mlx_fixtures", "bench/hunt"]
+extend-exclude = [
+    "tests/fixtures", "tests/jax_fixtures", "tests/torch_fixtures", "tests/mlx_fixtures",
+    "tests/array_api_fixtures", "bench/hunt",
+]
 
 [tool.ruff.lint]
 # Pyflakes (unused imports, undefined names, unused variables) and the
@@ -87,7 +94,8 @@ ignore = ["F722"]
 # purpose: the fixtures, the runtime test (string dims and int dims in
 # annotations) and the demo (2 expected errors, pinned by test_ty.py).
 exclude = [
-    "tests/fixtures", "tests/jax_fixtures", "tests/torch_fixtures", "tests/mlx_fixtures", "tests/test_runtime.py", "demo.py", "bench/hunt",
+    "tests/fixtures", "tests/jax_fixtures", "tests/torch_fixtures", "tests/mlx_fixtures", "tests/array_api_fixtures",
+    "tests/test_runtime.py", "demo.py", "bench/hunt",
 ]
 
 # JAX, torch and MLX are optional, as polars and numba are: `numty.jax`,

@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-# Heads exported by `numty`, `numty.jax`, and `numty.torch`.
+# Heads exported by `numty`, `numty.jax`, and `numty.torch`. `numty.array_api` has no `F16` and no `Intp`.
 VALID_DTYPES: frozenset[str] = frozenset({
     "F64", "F32", "F16",
     "I64", "I32", "I16", "I8",
@@ -22,6 +22,7 @@ LIBRARY_IMPORT_MODULE: dict[str, str] = {
     "jax": "numty.jax",
     "torch": "numty.torch",
     "mlx": "numty.mlx",
+    "array-api-strict": "numty.array_api",
 }
 
 # `mx.float32` and the other MLX element types, by head. `bfloat16` has none.

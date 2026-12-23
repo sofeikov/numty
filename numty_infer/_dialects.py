@@ -1,11 +1,13 @@
-"""Library dialect helpers (NumPy, JAX, PyTorch, MLX) for ``numty_infer``."""
+"""Library dialect helpers (NumPy, JAX, PyTorch, MLX, the Array API) for ``numty_infer``."""
 from __future__ import annotations
 
 import ast
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from _numty_source import (
+    array_api_namespace_names,
+    array_api_strict_alias,
     jax_alias,
     jax_numpy_alias,
     mlx_alias,
@@ -20,7 +22,12 @@ from ._ir import MLX_DTYPE_TO_HEAD, NUMPY_DTYPE_TO_HEAD, TORCH_DTYPE_TO_HEAD
 
 @dataclass(frozen=True, slots=True)
 class LibAliases:
-    """Module-level aliases for NumPy, JAX, PyTorch and MLX in one file."""
+    """Module-level aliases for NumPy, JAX, PyTorch, MLX and array-api-strict in one file.
+
+    `xp` is the Array API namespace: array-api-strict's alias in the file,
+    or in one function the name `function_aliases` finds. `namespaces` are
+    the file's names of `numty.array_api.Namespace`.
+    """
 
     np: str | None = None
     jnp: str | None = None
@@ -29,6 +36,8 @@ class LibAliases:
     torch_f: str | None = None
     mx: str | None = None
     mlx_nn: str | None = None
+    xp: str | None = None
+    namespaces: frozenset[str] = frozenset()
 
     def default_library(self) -> str:
         """Primary library when only one array library is imported in the file."""
@@ -41,6 +50,8 @@ class LibAliases:
             present.append("torch")
         if self.mx is not None or self.mlx_nn is not None:
             present.append("mlx")
+        if self.xp is not None:
+            present.append(ARRAY_API)
         if len(present) == 1:
             return present[0]
         return "numpy"
@@ -55,7 +66,65 @@ def aliases_of_module(tree: ast.Module) -> LibAliases:
         torch_f=torch_functional_alias(tree),
         mx=mlx_alias(tree),
         mlx_nn=mlx_nn_alias(tree),
+        xp=array_api_strict_alias(tree),
+        namespaces=array_api_namespace_names(tree),
     )
+
+
+# shaperules' name of the Array API standard's rules.
+ARRAY_API = "array-api-strict"
+
+# NumPy's names for the functions the standard calls otherwise, as the
+# lowering of `np.<f>` knows them.
+_ARRAY_API_TO_NUMPY = {
+    "acos": "arccos", "acosh": "arccosh", "asin": "arcsin", "asinh": "arcsinh", "atan": "arctan",
+    "atan2": "arctan2", "atanh": "arctanh", "concat": "concatenate", "cumulative_prod": "cumprod",
+    "cumulative_sum": "cumsum", "max": "amax", "min": "amin", "permute_dims": "transpose", "pow": "power",
+}
+
+
+def array_api_function(node: ast.AST, aliases: LibAliases) -> str | None:
+    """The NumPy name of a function of the Array API namespace: ``concatenate`` for ``xp.concat``."""
+    name = attr_of_dotted(node, aliases.xp)
+    return None if name is None else _ARRAY_API_TO_NUMPY.get(name, name)
+
+
+def adds_initial(call: ast.Call) -> bool:
+    """Whether a cumulative sum or product may start with one more value: ``include_initial=True``."""
+    given = [keyword.value for keyword in call.keywords if keyword.arg == "include_initial"]
+    return any(not (isinstance(value, ast.Constant) and value.value is False) for value in given)
+
+
+def function_aliases(fn: ast.FunctionDef | ast.AsyncFunctionDef, aliases: LibAliases) -> LibAliases:
+    """The aliases inside one function: with its Array API namespace, when it has one of its own.
+
+    A parameter annotated ``Namespace`` is one, and so is
+    ``xp = x.__array_namespace__()`` or ``xp = array_namespace(x)``. A
+    parameter named ``xp`` with no annotation is not: CuPy code has used
+    the name for ``numpy`` or ``cupy`` since before the standard. It hides
+    the module's own ``import array_api_strict as xp``.
+    """
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+        ann = arg.annotation
+        text = ann.value if isinstance(ann, ast.Constant) else None if ann is None else ast.unparse(ann)
+        if isinstance(text, str) and text.partition("|")[0].strip() in aliases.namespaces:
+            return replace(aliases, xp=arg.arg)
+        if arg.arg == aliases.xp:
+            aliases = replace(aliases, xp=None)
+    for stmt in fn.body:
+        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
+            continue
+        if is_namespace_call(stmt.value):
+            return replace(aliases, xp=stmt.targets[0].id)
+    return aliases
+
+
+def is_namespace_call(node: ast.AST) -> bool:
+    """Whether an expression asks an array for its namespace."""
+    if not isinstance(node, ast.Call):
+        return False
+    name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+    return name in ("__array_namespace__", "array_namespace")
 
 
 def jax_x64_enabled() -> bool:
@@ -97,7 +166,7 @@ def dtype_from_expr(node: ast.AST | None, aliases: LibAliases) -> str | None:
         return NUMPY_DTYPE_TO_HEAD.get(node.value) or TORCH_DTYPE_TO_HEAD.get(node.value)
     if isinstance(node, ast.Name):
         return NUMPY_DTYPE_TO_HEAD.get(node.id)
-    for mod in (aliases.np, aliases.jnp):
+    for mod in (aliases.np, aliases.jnp, aliases.xp):
         a = attr_of_dotted(node, mod)
         if a is not None and a in NUMPY_DTYPE_TO_HEAD:
             return NUMPY_DTYPE_TO_HEAD[a]
@@ -177,8 +246,15 @@ def detect_function_library(
     observed_libs: set[str],
     *,
     is_nn_module_method: bool = False,
+    has_own_namespace: bool = False,
 ) -> str:
-    """Choose ``"numpy"``, ``"jax"``, ``"torch"`` or ``"mlx"`` for ``fn``."""
+    """Choose ``"numpy"``, ``"jax"``, ``"torch"``, ``"mlx"`` or ``"array-api-strict"`` for ``fn``.
+
+    A function with an Array API namespace of its own (`function_aliases`)
+    is portable whatever arrays its callers give it.
+    """
+    if has_own_namespace:
+        return ARRAY_API
     if len(observed_libs) == 1:
         return next(iter(observed_libs))
     if is_nn_module_method:
@@ -211,6 +287,8 @@ def detect_function_library(
                 votes.add("torch")
             elif attr_of_dotted(node, aliases.mx) is not None or attr_of_dotted(node, aliases.mlx_nn) is not None:
                 votes.add("mlx")
+            elif attr_of_dotted(node, aliases.xp) is not None:
+                votes.add(ARRAY_API)
             elif attr_of_dotted(node, aliases.np) is not None:
                 votes.add("numpy")
             elif node.attr in ("view", "permute", "unsqueeze", "flatten", "contiguous", "detach"):
@@ -228,10 +306,16 @@ def detect_function_library(
         if fn.name == "__call__" and "torch" not in votes:
             return "mlx"
         return "torch"
+    if not votes and ARRAY_API in observed_libs:
+        # A portable function calls it, and its body fits any array. The
+        # heads of `numty.array_api` take a NumPy caller's arrays too.
+        return ARRAY_API
     if "torch" in votes and "numpy" not in votes:
         return "torch"
     if "jax" in votes and "numpy" not in votes:
         return "jax"
     if "mlx" in votes and "numpy" not in votes:
         return "mlx"
+    if ARRAY_API in votes and "numpy" not in votes:
+        return ARRAY_API
     return aliases.default_library()

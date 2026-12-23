@@ -581,6 +581,8 @@ _LAYERS = (
     "_torch_layers",
     "_mlx",
     "_mlx_layers",
+    "_array_api",
+    "_portable",
     "_hooks",
 )
 

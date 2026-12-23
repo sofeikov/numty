@@ -1549,7 +1549,8 @@ def _matrix_transpose_solve(
         return default
     # The last two axes swapped, also after a `*Ts` (issue 411).
     shape, held = _carry(dims)
-    out = _rule_dims(_sr.swapaxes(shape, -2, -1), held)
+    # The Array API has no `swapaxes`, so its rules answer none: moving the last axis one back is the same swap.
+    out = _rule_dims(_sr.moveaxis(shape, -1, -2) if LIB.strict else _sr.swapaxes(shape, -2, -1), held)
     return _ndarray_type(ctx, out, dtype) if isinstance(out, list) else default
 
 

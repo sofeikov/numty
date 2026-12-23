@@ -1,6 +1,6 @@
 # Inferring annotations: `numty_infer`
 
-Already have an unannotated NumPy, JAX, PyTorch or MLX file or repository? `numty_infer` infers `F64[...]` / `F32[...]` signatures (`numty`, `numty.jax`, `numty.torch`, `numty.mlx`) from function bodies and cross-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
+Already have an unannotated NumPy, JAX, PyTorch, MLX or Array API file or repository? `numty_infer` infers `F64[...]` / `F32[...]` signatures (`numty`, `numty.jax`, `numty.torch`, `numty.mlx`, `numty.array_api`) from function bodies and cross-file call sites, using [shaperules](https://sofeikov.github.io/shaperules/) `sr.requires` to solve which axes must match and what shape each function returns.
 
 !!! info "Deterministic static analysis — not an LLM"
     `numty_infer` uses **no LLM, no API keys, and no probabilistic guessing**. Every inferred dimension, linear formula (`"b+1"`, `"t-1"`), and residual precondition (`d % 4 == 0`) is derived algebraically from AST lowering, `shaperules.requires`, and `mypy` call-site observations. Runs offline, produces the same byte-exact diff on every run, and skips anything it cannot prove rather than inventing shapes.
@@ -103,6 +103,8 @@ Already have bare `np.ndarray`, `npt.NDArray[np.float32]`, `jax.Array`, or `torc
 | `squeeze(1)` on `(b, c)` | pins `c = 1` | pins `c = 1` | no-op (`c` stays symbolic) | pins `c = 1` |
 | `--refine` targets | `np.ndarray`, `NDArray[...]`, `LooseArray` | `jax.Array` | `torch.Tensor` | `mx.array` |
 | Model method | | | `forward` | `__call__` |
+
+A function over the Array API standard (`xp: Namespace`, `xp = x.__array_namespace__()`, or `import array_api_strict as xp`) gets `from numty.array_api import ...`, whatever arrays its callers give it. A full reduction is `F32[()]`, and `argmax` returns `Integer`, since the standard fixes no width. See [The Array API standard](array-api.md#inferring-annotations).
 
 If a single file mixes libraries (for example a NumPy helper and a `@jax.jit` function), the primary library uses `from numty import ...` and secondary heads are qualified (`import numty.jax as _numty_jax` → `_numty_jax.F32[...]`) so names never collide.
 

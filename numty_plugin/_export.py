@@ -20,6 +20,7 @@ from ._library import (
     JAX_ARRAY_FULLNAME,
     MLX_ARRAY_FULLNAME,
     NDARRAY_FULLNAME,
+    STRICT_ARRAY_FULLNAME,
     TORCH_PARAMETER_FULLNAME,
     TORCH_TENSOR_FULLNAME,
     both_arrays_mode,
@@ -61,6 +62,7 @@ _SKIP_PREFIXES = (
     "jax.",
     "torch.",
     "mlx.",
+    "array_api_strict.",
     "os.",
     "sys.",
     "pathlib.",
@@ -120,6 +122,8 @@ def _describe_array(tp: Type) -> dict[str, Any] | None:
         lib = "torch"
     elif fullname == MLX_ARRAY_FULLNAME:
         lib = "mlx"
+    elif fullname == STRICT_ARRAY_FULLNAME:
+        lib = "array-api-strict"
     else:
         return None
     with both_arrays_mode():

@@ -112,7 +112,7 @@ from ._table import _NUMPY_FUNCTION_HOOKS
 from ._export import wrap_infer_export
 from ._require import reveal_guard_hook
 from ._guards import at_site
-from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, mlx_mode, torch_mode
+from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
     imports_jax as _imports_jax, numpy_hook, user_hook,
@@ -125,6 +125,14 @@ from ._mlx import (
     MLX_ARRAY_NAMES, MLX_HEAD_DTYPES, MLX_MODULE, imports_mlx, mlx_annotation_hook,
 )
 from ._mlx_layers import MLX_CARRIER_PREFIX, MlxLayerRouter
+from ._array_api import (
+    ARRAY_API_HEAD_DTYPES, ARRAY_API_MODULE, ARRAY_API_NAMESPACES, ARRAY_API_PREFIXES, ArrayApiRouter,
+    imports_array_api, strict_head,
+)
+from ._portable import (
+    array_namespace_hook, dtype_signature, field_hook, is_array_namespace, library_signature, loads_array_api,
+    partial_call_hook, partial_hook, strict_module_hook, strict_module_signature,
+)
 
 
 
@@ -328,7 +336,26 @@ class NumtyPlugin(Plugin):
             return contraction_signature_hook(fullname)  # np.dot, np.inner (issue 326), else None
         if fullname.startswith(("jax.", "torch.", "mlx.")):
             return None
-        return user_hook(self.callsite_signature_hook)
+        if fullname.startswith("array_api_strict."):
+            return strict_module_signature
+        return self._user_signature(self.callsite_signature_hook)
+
+    @staticmethod
+    def _user_signature(hook: Callable[..., FunctionLike]) -> Callable[..., FunctionLike]:
+        """A signature hook of a user's function, which may be written over `numty.array_api` arrays.
+
+        A caller in another file may name neither that module nor any
+        library but NumPy, and mypy may read the function from its cache,
+        so the build is asked for the module at the call.
+        """
+        checked = user_hook(hook)
+        assert checked is not None
+
+        def solved(ctx: FunctionSigContext | MethodSigContext) -> FunctionLike:
+            LIB.loaded = LIB.loaded or loads_array_api(ctx.api)
+            return checked(ctx)
+
+        return solved
 
     def callsite_signature_hook(self, ctx: FunctionSigContext) -> FunctionLike:
         if isinstance(ctx.context, CallExpr) and overloaded_with_arrays(getattr(ctx.context.callee, "node", None)):
@@ -398,7 +425,9 @@ class NumtyPlugin(Plugin):
             "numpy.ndarray.__imatmul__",
         }:
             return _matmul_signature_hook
-        if fullname.startswith(("numpy.", "numty.", "jax.", "torch.", "mlx.")):
+        if fullname.startswith(ARRAY_API_NAMESPACES):
+            return dtype_signature
+        if fullname.startswith(("numpy.", "numty.", "jax.", "torch.", "mlx.", "array_api_strict.")):
             return None
         # mypy names the call after the class of the callee, not after
         # the class that declares `__call__` (numba._dispatcher.Dispatcher).
@@ -411,7 +440,7 @@ class NumtyPlugin(Plugin):
         # asks the later plugins itself.
         if not self._method_may_take_array(fullname):
             return None
-        return user_hook(partial(self.method_signature_hook, fullname))
+        return self._user_signature(partial(self.method_signature_hook, fullname))
 
     def _method_may_take_array(self, fullname: str) -> bool:
         """False when `fullname`'s declared parameters and return mention no ndarray.
@@ -486,6 +515,10 @@ class NumtyPlugin(Plugin):
         hook = self._later_plugin_hook(ctx, "get_method_signature_hook", fullname)
         if hook is not None:
             sig = hook(ctx)
+        try:
+            sig = library_signature(sig, ctx)
+        except Exception:
+            _swallowed(ctx, "library_signature")
         # Dataclass __init__ (issue #29): string-spec words bound late
         # (see _fam_bind_words) are missing from the method's variables,
         # so `A1(grid=int-dims)` rigid-fails instead of inferring the
@@ -613,7 +646,7 @@ class NumtyPlugin(Plugin):
             return False
 
     def _callsite_check(self, ctx: FunctionSigContext) -> FunctionLike:
-        sig = ctx.default_signature
+        sig = library_signature(ctx.default_signature, ctx)
         if not isinstance(sig, CallableType) or holds_numpy_function(ctx, _NUMPY_FUNCTION_HOOKS):
             return sig
         if isinstance(ctx.context, CallExpr) and isinstance(
@@ -745,6 +778,7 @@ class NumtyPlugin(Plugin):
         for heads, arr, mode in (
             (JAX_HEAD_DTYPES, "numty.jax.Arr", jax_mode), (TORCH_HEAD_DTYPES, "numty.torch.Arr", torch_mode),
             (MLX_HEAD_DTYPES, "numty.mlx.Arr", mlx_mode),
+            (ARRAY_API_HEAD_DTYPES, "numty.array_api.Arr", strict_mode),
         ):
             # The heads of numty.jax and numty.torch: the same spelling, and
             # the type is the library's (see _fam_build).
@@ -756,7 +790,8 @@ class NumtyPlugin(Plugin):
                 ) -> Type:
                     LIB.loaded = True
                     with mode():
-                        return self._arr_head(ctx) if dtype is None else self._fam_head(ctx, dtype)
+                        made = self._arr_head(ctx) if dtype is None else self._fam_head(ctx, dtype)
+                        return strict_head(ctx, made) if LIB.strict and dtype is None else made
 
                 return library_head_hook
         if fullname == "numty.Arr":
@@ -934,12 +969,14 @@ class NumtyPlugin(Plugin):
         return {"numty_strict": _numty_strict(), "jax_x64": jax_x64()}
 
     def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
-        """`numty.jax` for a file that imports JAX, `numty.torch` for one that imports torch.
+        """`numty.jax` for a file that imports JAX, `numty.torch` for one that imports torch, and so on.
 
         The plugin gives `jax.numpy` calls the type `numty.jax.Array`,
         which must be in the build for a file that never names it.
         """
-        if file.fullname.partition(".")[0] in ("jax", "jaxlib", "numty", "torch", "functorch", "torchgen", "mlx"):
+        if file.fullname.partition(".")[0] in (
+            "jax", "jaxlib", "numty", "torch", "functorch", "torchgen", "mlx", "array_api_strict",
+        ):
             # A library's own modules need nothing of numty's, and a
             # dependency from them would tie it and numty into one cycle.
             return []
@@ -956,6 +993,9 @@ class NumtyPlugin(Plugin):
             if imports_mlx(node) and file.fullname not in LIB.mlx_files:
                 LIB.mlx_files.add(file.fullname)
                 deps.append((PRI_MED, MLX_MODULE, -1))
+            if imports_array_api(node) and file.fullname not in LIB.strict_files:
+                LIB.strict_files.add(file.fullname)
+                deps.append((PRI_MED, ARRAY_API_MODULE, -1))
         LIB.loaded = LIB.loaded or bool(deps)
         return deps
 
@@ -967,11 +1007,17 @@ class NumtyPlugin(Plugin):
             return self._torch.function(fullname)
         if fullname.startswith("mlx."):
             return self._mlx.function(fullname)
+        if fullname.startswith("array_api_strict."):
+            return strict_module_hook(fullname, self._array_api)
+        if fullname == "functools.partial":
+            return partial_hook
         hook = self._solved_function_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
         if fullname.startswith("builtins."):
             return builtin_hook(hook, fullname[len("builtins."):])
+        if is_array_namespace(fullname):
+            return array_namespace_hook
         return wrap_infer_export(self, fullname, user_hook(hook), method=False)
 
     def _numpy_fullname(self, name: str) -> str | None:
@@ -1014,6 +1060,11 @@ class NumtyPlugin(Plugin):
         return MlxLayerRouter(**self._solvers)
 
     @cached_property
+    def _array_api(self) -> ArrayApiRouter:
+        """The names of the Array API standard, routed to the hooks below (_array_api)."""
+        return ArrayApiRouter(**self._solvers)
+
+    @cached_property
     def _torch(self) -> TorchLayerRouter:
         """The torch names, routed to the hooks below (_torch, _torch_layers)."""
         return TorchLayerRouter(**self._solvers, lookup=self.lookup_fully_qualified)
@@ -1037,8 +1088,10 @@ class NumtyPlugin(Plugin):
             return self._torch.attribute(fullname)
         if fullname.startswith(("mlx.", MLX_CARRIER_PREFIX)):
             return self._mlx.attribute(fullname)
+        if fullname.startswith(ARRAY_API_PREFIXES):
+            return self._array_api.attribute(fullname)
         hook = self._solved_attribute_hook(fullname)
-        return numpy_hook(hook) if fullname.startswith("numpy.") else user_hook(hook)
+        return numpy_hook(hook) if fullname.startswith("numpy.") else field_hook(user_hook(hook))
 
     def _solved_attribute_hook(
         self, fullname: str
@@ -1057,6 +1110,10 @@ class NumtyPlugin(Plugin):
             return self._torch.method(fullname)
         if fullname.startswith(("mlx.", MLX_CARRIER_PREFIX)):
             return self._mlx.method(fullname)
+        if fullname.startswith(ARRAY_API_PREFIXES):
+            return self._array_api.method(fullname)
+        if fullname == "functools.partial.__call__":
+            return partial_call_hook
         if LIB.torch_files and fullname.endswith(".__call__"):
             called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module
             if called is not None:

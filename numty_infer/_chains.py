@@ -21,6 +21,7 @@ import shaperules as sr
 from shaperules.chains import Chain, Ref, Step
 
 from ._dialects import (
+    ARRAY_API,
     JAX_NN_SHAPE_PRESERVING,
     MLX_NN_SHAPE_PRESERVING,
     MLX_SHAPE_PRESERVING,
@@ -30,9 +31,12 @@ from ._dialects import (
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
+    adds_initial,
+    array_api_function,
     attr_of_dotted,
     detect_function_library,
     dtype_from_expr,
+    function_aliases,
     is_dotted_attr,
     jax_x64_enabled,
 )
@@ -616,6 +620,7 @@ def _walk_without_nested_defs(node: ast.AST) -> list[ast.AST]:
 # Existing annotation inspection (read rank/dtype from partial annotations)
 # ---------------------------------------------------------------------------
 
+_INTEGER_HEADS = frozenset({"I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64"})
 _BARE_ARRAY_NAMES = frozenset({"ndarray", "NDArray", "LooseArray", "Array", "Tensor"})
 
 
@@ -624,7 +629,7 @@ def is_refinable_array_annotation(ann: ast.expr | None, aliases: LibAliases) -> 
 
     Recognizes ``np.ndarray``, ``np.ndarray[Any, Any]``, ``npt.NDArray``,
     ``npt.NDArray[np.float64]``, ``LooseArray``, ``jax.Array``,
-    ``torch.Tensor`` and ``mx.array``. Never matches an already-shaped numty head (``F64[...]``)
+    ``torch.Tensor``, ``mx.array`` and ``Array[Any, Any]``. Never matches an already-shaped numty head (``F64[...]``)
     or fixed-rank ``ndarray[tuple[int, int], ...]``.
     Returns ``(is_refinable, optional_dtype_head)``.
     """
@@ -640,6 +645,8 @@ def is_refinable_array_annotation(ann: ast.expr | None, aliases: LibAliases) -> 
     if isinstance(ann, ast.Subscript):
         base = ann.value
         base_name = base.attr if isinstance(base, ast.Attribute) else (base.id if isinstance(base, ast.Name) else None)
+        if base_name == "Array" and ast.unparse(ann.slice) == "(Any, Any)":
+            return True, None  # `Array[Any, Any]` of numty.array_api, numty.jax or numty.mlx
         if base_name == "NDArray":
             dt = _dtype_from_expr(ann.slice, aliases)
             return True, dt
@@ -750,6 +757,7 @@ def _extract_body_cues(
             or attr_of_dotted(node, aliases.jnp)
             or attr_of_dotted(node, aliases.torch)
             or attr_of_dotted(node, aliases.mx)
+            or array_api_function(node, aliases)
         )
 
     for node in _walk_without_nested_defs(fn):
@@ -910,6 +918,9 @@ def lower_function(
     if not all_params:
         return None, None
 
+    own_aliases = function_aliases(fn, aliases)
+    has_own_namespace = own_aliases is not aliases and own_aliases.xp is not None
+    aliases = own_aliases
     param_names = {p.arg for p in all_params}
     ranks, body_axis_names, equal_groups = _extract_body_cues(fn, param_names, aliases)
 
@@ -951,11 +962,15 @@ def lower_function(
         return None, None
 
     library = detect_function_library(
-        fn, aliases, observed_libs, is_nn_module_method=is_nn_module_method
+        fn, aliases, observed_libs, is_nn_module_method=is_nn_module_method, has_own_namespace=has_own_namespace
     )
     is_torch = library == "torch"
     is_jax = library == "jax"
     is_mlx = library == "mlx"
+    is_strict = library == ARRAY_API
+    if is_strict:
+        # numty.array_api has no head for NumPy's float16 and intp.
+        param_dtypes = {p: {"F16": None, "Intp": "I64"}.get(dt or "", dt) for p, dt in param_dtypes.items()}
 
     # Build internal unique axis names for each array parameter:
     # `p__0`, `p__1`, ... so shaperules never collides two parameters' raw names.
@@ -1089,6 +1104,10 @@ def lower_function(
             if base is None:
                 return None
             return add_step(Step("transpose", base), dtype_of(base))
+
+        if is_strict and isinstance(expr, ast.Attribute) and expr.attr == "mT":
+            base = lower_expr(expr.value)
+            return None if base is None else add_step(Step("moveaxis", base, -1, -2), dtype_of(base))
 
         if (
             is_method
@@ -1226,7 +1245,7 @@ def lower_function(
             return True
         if attr_of_dotted(func, cur_aliases.mx) is not None or attr_of_dotted(func, cur_aliases.mlx_nn) is not None:
             return True
-        if attr_of_dotted(func, cur_aliases.torch) is not None:
+        if attr_of_dotted(func, cur_aliases.torch) is not None or attr_of_dotted(func, cur_aliases.xp) is not None:
             return True
         if attr_of_dotted(func, cur_aliases.torch_f) is not None:
             return True
@@ -1701,6 +1720,18 @@ def lower_function(
             is_mx_call = fn_name is not None
             if fn_name in ("max", "min"):
                 fn_name = "a" + fn_name
+        is_xp_call = False
+        if fn_name is None:
+            fn_name = array_api_function(call.func, cur_aliases)
+            is_xp_call = fn_name is not None
+        if is_xp_call and fn_name in ("astype", "matrix_transpose") and call.args:
+            arg = lower_expr(call.args[0])
+            if arg is None:
+                return None
+            if fn_name == "matrix_transpose":
+                return add_step(Step("moveaxis", arg, -1, -2), dtype_of(arg))
+            made = dtype_from_expr(call.args[1], cur_aliases) if len(call.args) > 1 else None
+            return add_step(Step("like", arg), made)
         if fn_name is None:
             # 3. Same-repo user function calls: inline straight-line body into the Chain!
             if (
@@ -1783,7 +1814,7 @@ def lower_function(
 
         if fn_name in ("cumsum", "cumprod") and call.args:
             arg = lower_expr(call.args[0])
-            if arg is None:
+            if arg is None or adds_initial(call):
                 return None
             ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
             ax = None if ax_node is None else _int_literal(ax_node)
@@ -1915,9 +1946,11 @@ def lower_function(
         if fn_name in _SHAPE_CONSTRUCTORS and call.args:
             shape = resolve_shape_arg([call.args[0]])
             if shape is not None:
-                default_dt = ("F64" if jax_x64_enabled() else "F32") if is_jnp_call else "F64"
+                default_dt: str | None = ("F64" if jax_x64_enabled() else "F32") if is_jnp_call else "F64"
                 if is_mx_call:
                     default_dt = "F32"
+                if is_xp_call:
+                    default_dt = None  # float64 on NumPy, float32 on torch
                 dt = dtype_from_expr(_kwarg(call, "dtype"), cur_aliases) or default_dt
                 return add_step(Step("like", shape), dt)
             return None
@@ -1957,7 +1990,7 @@ def lower_function(
         saved_env, saved_dims, saved_aliases = env, dim_env, cur_aliases
         env = bound_env
         dim_env = bound_dims
-        cur_aliases = callee_aliases
+        cur_aliases = function_aliases(callee_fn, callee_aliases)
         inline_stack.append(callee_name)
         inlined_returns: list[Ref | tuple[Any, ...] | None] = []
         try:
@@ -2023,9 +2056,14 @@ def lower_function(
             op_name = op_name[1:]
         rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
         out_dt = "Bool" if rule_op in ("any", "all") else dt
+        if is_strict and dt in _INTEGER_HEADS:
+            if rule_op in ("mean", "std", "var"):
+                return None  # the standard has none of an integer array
+            if rule_op in ("sum", "prod") and dt not in ("I64", "U64"):
+                out_dt = "Integer"  # widened to the library's default integer
         ref = add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd), out_dt)
-        if ax is None and not kd and not (is_jax or is_torch or is_mlx):
-            # Full reduction in NumPy returns a scalar, whereas JAX, PyTorch and MLX return a 0-d array.
+        if ax is None and not kd and not (is_jax or is_torch or is_mlx or is_strict):
+            # Full reduction in NumPy returns a scalar, whereas the other libraries return a 0-d array.
             return None
         return ref
 
@@ -2053,6 +2091,8 @@ def lower_function(
             idx_dt = "U32"
         elif is_jax:
             idx_dt = "I64" if jax_x64_enabled() else "I32"
+        elif is_strict:
+            idx_dt = "Integer"  # the library's default integer
         else:
             idx_dt = "Intp"
         # shaperules 0.19.0's MLX arg_reduce leaves symbolic shapes open (no paths);
@@ -2063,7 +2103,7 @@ def lower_function(
             else Step("arg_reduce", operand, axis=ax, keepdims=kd)
         )
         ref = add_step(step, idx_dt)
-        if ax is None and not kd and not (is_jax or is_torch or is_mlx):
+        if ax is None and not kd and not (is_jax or is_torch or is_mlx or is_strict):
             return None
         return ref
 

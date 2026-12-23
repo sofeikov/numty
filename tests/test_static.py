@@ -3386,6 +3386,77 @@ def test_split_at_indices_has_int_on_the_axis() -> None:
     assert on.returncode == 0, on.stdout
 
 
+def test_array_split_parts_have_their_own_sizes() -> None:
+    # Every part of an array_split had one `?U`, though the first ones can
+    # be longer: `np.concatenate([a, b])` of the two halves of `(N, M)`
+    # was `2*?U` rows and refused as `(N, M)`. Unpacked, each part has its
+    # own size; in a list, which has one item type, the axis is `int`
+    # unless every part has one size.
+    result = run_mypy(FIXTURES / "array_split_parts.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]]"
+    assert reveals_by_line(result) == {
+        15: f'"numpy.ndarray[tuple[(N+1)//2, M], {f64}"',
+        16: f'"numpy.ndarray[tuple[N//2, M], {f64}"',
+        22: f'"numpy.ndarray[tuple[M, (N+1)//3+(N+2)//3], {f64}"',
+        24: f'"numpy.ndarray[tuple[Literal[3], Literal[7]], {f64}"',
+        25: f'"numpy.ndarray[tuple[Literal[2], Literal[7]], {f64}"',
+        30: f'"list[numpy.ndarray[tuple[int, M], {f64}]"',
+        31: f'"list[numpy.ndarray[tuple[Literal[3], Literal[7]], {f64}]"',
+        33: f'"numpy.ndarray[tuple[int, M], {f64}"',
+        35: f'"numpy.ndarray[tuple[int, M], {f64}"',
+        37: f'"list[numpy.ndarray[tuple[int, M], {f64}]"',
+    }, result.stdout
+    assert _run_fixture("array_split_parts.py") == [
+        *(f"({n}, 2) (2, {n})" for n in range(6)),
+        "[(3, 7), (2, 7)] [(3, 7), (3, 7)]",
+    ]
+
+
+def test_array_split_parts_that_do_not_fit() -> None:
+    result = run_mypy(FIXTURES / "bad_array_split_parts.py")
+    assert _messages_by_line(result) == {
+        13: [
+            'Incompatible return value type (got "ndarray[tuple[(N+1)//3+(N+2)//3], dtype[float64]]", '
+            'expected "ndarray[tuple[N], dtype[float64]]")  [return-value]'
+        ],
+        18: ["broadcast shapes disagree at trailing axis 0: 3 vs 2 (shapes (3,) vs (2,))  [numty-broadcast]"],
+    }, result.stdout
+
+
+def test_joins_of_numpy_scalars() -> None:
+    # `np.sum(row)` is typed as a NumPy scalar, not as an array of shape
+    # (), so a list of them built at runtime had "no known shape".
+    result = run_mypy(FIXTURES / "stack_scalars.py")
+    assert result.returncode == 0, result.stdout
+    f64 = "numpy.dtype[numpy.float64]]"
+    f32 = "numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]]"
+    assert reveals_by_line(result) == {
+        18: f'"numpy.ndarray[tuple[N], {f32}"',
+        19: '"numpy.ndarray[tuple[N], numpy.dtype[numpy.bool[bool]]]"',
+        20: f'"numpy.ndarray[tuple[?U@20], {f64}"',
+        21: f'"numpy.ndarray[tuple[?U@21], {f64}"',
+        22: f'"numpy.ndarray[tuple[N], {f64}"',
+        23: f'"numpy.ndarray[tuple[N, Literal[1]], {f64}"',
+        24: f'"numpy.ndarray[tuple[Literal[1], N], {f64}"',
+        25: f'"numpy.ndarray[tuple[?U@25], {f64}"',
+    }, result.stdout
+    assert _run_fixture("stack_scalars.py") == ["(3,) (3,)", "(3,) (3, 1) (1, 3)", "(3,)"]
+
+
+def test_joins_of_numpy_scalars_numpy_refuses() -> None:
+    result = run_mypy(FIXTURES / "bad_stack_scalars.py")
+    assert _messages_by_line(result) == {
+        13: ["concatenate axis 0 is out of range for 0 dimensions (shape ())  [numty-axis]"],
+        14: ["stack axis 1 is out of range for 0 dimensions (shape ())  [numty-axis]"],
+        15: [
+            'Incompatible return value type (got "ndarray[tuple[N], dtype[float64]]", '
+            'expected "ndarray[tuple[M], dtype[float64]]")  [return-value]'
+        ],
+    }, result.stdout
+    assert _run_fixture("bad_stack_scalars.py") == ["raises", "raises"]
+
+
 def test_provable_linear_mismatch() -> None:
     # Issue #32: same-var different-const dims (N vs N-1 from np.diff,
     # N vs N+2 from np.pad) are provably unequal, so broadcast/matmul/
@@ -7589,6 +7660,28 @@ def test_tensordot_axes_numpy_refuses() -> None:
     assert reveals_by_line(result) == {23: f'"numpy.ndarray[tuple[{four}], numpy.dtype[numpy.float64]]"'}, result.stdout
     raised = ["IndexError", "IndexError", "ValueError", "ValueError"]
     assert _run_fixture("bad_tensordot_axes.py") == [*raised, "(3, 4, 3, 4)"]
+
+
+def test_tensordot_of_a_vector_over_two_axes() -> None:
+    # `np.tensordot(m, v)` sums two axes, and a 1-D operand has one. The
+    # rule leaves open which error NumPy raises when the sizes before the
+    # missing axis may differ (`M` with `N`), and numty then said nothing.
+    # Nor did it for an operand with an `int` size, whose rank is known.
+    result = run_mypy(FIXTURES / "bad_tensordot_vector.py")
+    counted = "tensordot axes 2 contracts more axes than the operands have"
+    assert _messages_by_line(result) == {
+        22: [f"{counted} (shapes (N,) vs (M, 4))  [numty-axis]"],
+        23: [f"{counted} (shapes (M, 4) vs (N,))  [numty-axis]"],
+        24: [f"{counted} (shapes (M, 4) vs (N,))  [numty-axis]"],
+        25: [
+            "tensordot: axis 1 is out of range for the second operand, of 1 dimensions "
+            "(shapes (M, 4) vs (N,))  [numty-axis]"
+        ],
+        26: [f"{counted} (shapes (?, ?) vs (?,))  [numty-axis]"],
+        27: [f"{counted} (shapes (*Ts, N) vs (N,))  [numty-axis]"],
+        30: ["tensordot contracted dimensions (shapes (M, 4) vs (N,)): M and N are different names  [numty-names]"],
+    }, result.stdout
+    assert _run_fixture("bad_tensordot_vector.py") == ["IndexError", "IndexError", "ValueError", "IndexError"]
 
 
 def test_reductions_numpy_refuses() -> None:

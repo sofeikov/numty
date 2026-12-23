@@ -55,7 +55,9 @@ from ._adapters import (
     search_rules, whole_axes, written_axes,
 )
 from ._chains import _BINARY_BROADCAST_NP_FUNCS, _REDUCTION_NAMES, _int_literal
-from ._dialects import TORCH_REDUCTION_NAMES, LibAliases, aliases_of_module, attr_of_dotted
+from ._dialects import (
+    ARRAY_API, TORCH_REDUCTION_NAMES, LibAliases, aliases_of_module, attr_of_dotted, function_aliases,
+)
 from ._guards import (
     FunctionGuard, LoweringTrace, _is_nn_module_class, _is_pure_raise_block, _module_head_libraries,
     analyze_function_guard, parse_param_annotation,
@@ -117,6 +119,7 @@ class _Lowered:
     kept: list[int]  # the function's step behind each step of `chain`
     returned: Ref
     expect: Shape
+    namespace: str | None  # the function's name for its Array API namespace
 
     @property
     def facts(self) -> sr.Facts:
@@ -205,7 +208,7 @@ def _lower(
             fn, qualname=name, aliases=aliases, head_libs=head_libs, is_method=owner is not None,
             is_nn_module_method=owner is not None and _is_nn_module_class(owner), trace=trace,
         )
-    except UnsupportedArgument:  # a step shaperules cannot take, as `np.flatnonzero` of an array
+    except UnsupportedArgument:  # a step shaperules cannot take
         return None
     if guard is None or trace.returned is None or not all(map(_sizes_only, guard.param_shapes.values())):
         return None
@@ -216,7 +219,10 @@ def _lower(
     chain, kept, returned = _pruned(guard.param_shapes, trace.steps, trace.returned)
     if len(kept) < len(trace.steps):
         return None  # an edit could break a step the return does not need
-    return _Lowered(fn, guard, trace, chain, kept, returned, expect)
+    namespace = function_aliases(fn, aliases).xp
+    if guard.library == ARRAY_API and namespace is None:
+        return None  # the standard's arrays have no methods to write an edit with
+    return _Lowered(fn, guard, trace, chain, kept, returned, expect, namespace)
 
 
 def _sizes_only(shape: Shape) -> bool:
@@ -1026,7 +1032,9 @@ def _adapted(
     """An operand after a pipeline, and whether the code runs as written."""
     text = _atom(operand, source.segment(operand) if source.text else ast.unparse(operand))
     sizes = _size_code(lowered)
-    done = render(text, shape, steps, lowered.library, sizes.get, _size_name)
+    done = render(
+        text, shape, steps, lowered.library, sizes.get, _size_name, lowered.namespace or "xp"
+    )
     return done.code, done.runs
 
 

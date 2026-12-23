@@ -150,6 +150,30 @@ def mlx_nn_alias(tree: ast.Module) -> str | None:
     return None
 
 
+def array_api_strict_alias(tree: ast.Module) -> str | None:
+    """The `xp` in `import array_api_strict as xp`."""
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "array_api_strict":
+                    return a.asname or a.name
+    return None
+
+
+def array_api_namespace_names(tree: ast.Module) -> frozenset[str]:
+    """How a file writes `numty.array_api.Namespace`, one under `if TYPE_CHECKING:` included."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(f"{a.asname or a.name}.Namespace" for a in node.names if a.name == "numty.array_api")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            if node.module == "numty.array_api":
+                names.update(a.asname or a.name for a in node.names if a.name == "Namespace")
+            elif node.module == "numty":
+                names.update(f"{a.asname or a.name}.Namespace" for a in node.names if a.name == "array_api")
+    return frozenset(names)
+
+
 def torch_alias(tree: ast.Module) -> str | None:
     """The `torch` in `import torch [as ...]`."""
     for node in tree.body:

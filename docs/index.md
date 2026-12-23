@@ -174,6 +174,43 @@ MLX's stubs type every array as `mlx.core.array`, with no shape and no dtype, so
 
 [The MLX guide](guide/mlx.md) lists every solved name and where MLX and NumPy differ.
 
+### One function for every library: the Array API standard
+
+A function that takes its namespace as `xp`, annotated with the heads of `numty.array_api`:
+
+```python title="model.py"
+import numpy as np
+from numty.array_api import F64, I64, Namespace
+
+
+def standardize(xp: Namespace, x: F64["n k"]) -> F64["n k"]:
+    return (x - xp.mean(x, axis=0)) / xp.std(x, axis=0)
+
+
+def rates(xp: Namespace, counts: I64["n k"]) -> F64["n k"]:
+    first = counts[0]  # NumPy takes a partial key
+    share = counts / counts[0, :]  # NumPy makes integers float64
+    return xp.dot(share, share)  # NumPy has a dot
+
+
+scaled = standardize(np, np.zeros((100, 4)))
+reveal_type(scaled)
+standardize(np, np.zeros(100))
+```
+
+```text
+model.py:10: error: the Array API asks for '...' where a key names fewer axes than the array has (shape (n, k))  [numty-axis]
+model.py:11: error: the Array API's divide takes floating-point arrays, got int64: convert it with xp.astype  [numty-shape]
+model.py:12: error: "Namespace" has no attribute "dot"  [attr-defined]
+model.py:16: note: Revealed type is "numpy.ndarray[tuple[Literal[100], Literal[4]], numpy.dtype[numpy.float64]]"
+model.py:17: error: Argument 2 to "standardize" has incompatible type "ndarray[tuple[Literal[100]], dtype[float64]]"; expected "ndarray[tuple[Never, Never], dtype[float64]]"  [arg-type]
+model.py:17: note: "standardize" declares parameter "x" with shape (n, k); the argument has shape (100,) (rank 1, not 2)
+```
+
+The body is checked by the rules of the [Python array API standard](https://data-apis.org/array-api/), so what runs on NumPy only is reported. A call takes the arrays of any library and returns that library's: `scaled` is a NumPy array.
+
+[The Array API guide](guide/array-api.md) lists where the standard and NumPy differ.
+
 ## Name the sizes once and it does the algebra
 
 One signature, no annotations in the body. Every comment is the shape numty infers, as a formula over the names in the signature:

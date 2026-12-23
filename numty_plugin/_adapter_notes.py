@@ -51,8 +51,10 @@ from ._errors import _swallowed
 from ._exprs import _expr_str, _iter_tvarlikes, _resolve_dim
 from ._forms import _names, _substitute
 from ._library import (
-    JAX_ARRAY_FULLNAME, MLX_ARRAY_FULLNAME, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode,
+    JAX_ARRAY_FULLNAME, MLX_ARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME,
+    both_arrays_mode,
 )
+from ._repairs import namespace_name
 from ._rules import Dim, _compared
 from ._types import _dim_value, _named_size, _ndarray_parts, _rule_size
 
@@ -61,7 +63,10 @@ if TYPE_CHECKING:
 
 _CODES = (RETURN_VALUE, ASSIGNMENT, ARG_TYPE)
 _LONGEST_OPERAND = 40
-_LIBRARIES = {JAX_ARRAY_FULLNAME: "jax", TORCH_TENSOR_FULLNAME: "torch", MLX_ARRAY_FULLNAME: "mlx"}
+_LIBRARIES = {
+    JAX_ARRAY_FULLNAME: "jax", TORCH_TENSOR_FULLNAME: "torch", MLX_ARRAY_FULLNAME: "mlx",
+    STRICT_ARRAY_FULLNAME: "array-api-strict",
+}
 # The operators that keep each value of an array at its place.
 _ARITHMETIC = frozenset({"+", "-", "*", "/", "//", "%", "**"})
 
@@ -185,6 +190,9 @@ def _adapter_note(errors: Errors, file: str, info: ErrorInfo) -> str | None:
         if actual is None or declared is None or actual[0] != declared[0]:
             return None
         library = _LIBRARIES.get(actual[0], "numpy")
+        xp = namespace_name(checker.scope.stack)
+        if xp is None and library == "array-api-strict":
+            return None
         source = _sizes(actual[1])
         target = found.dims if found.dims is not None else _sizes(declared[1])
         if source is None or target is None:
@@ -198,7 +206,7 @@ def _adapter_note(errors: Errors, file: str, info: ErrorInfo) -> str | None:
     remark = "; it copies the data" if library == "numpy" and copies(source, steps) else ""
     if remark and _sf_names(source):
         remark += " unless an axis has size 0 or 1"
-    code = render(_operand(checker, found.expr), source, steps, library, sizes.get, _size_name).code
+    code = render(_operand(checker, found.expr), source, steps, library, sizes.get, _size_name, xp or "xp").code
     shape = ", ".join(_size_name(size) for size in target) + ("," if len(target) == 1 else "")
     return f"{code} gives ({shape}), {found.what}{remark}"
 
