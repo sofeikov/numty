@@ -62,6 +62,7 @@ PRELUDE_DIMS: frozenset[str] = frozenset({
 })
 
 # Numpy dtype names -> numty head name (used when inferring from constructors).
+# No complex types: `numty` and `numty.jax` have no heads for them.
 NUMPY_DTYPE_TO_HEAD: dict[str, str] = {
     "float64": "F64",
     "float32": "F32",
@@ -82,15 +83,12 @@ NUMPY_DTYPE_TO_HEAD: dict[str, str] = {
     "half": "F16",
     "single": "F32",
     "double": "F64",
-    "complex64": "C64",
-    "complex128": "C128",
-    "complex": "C128",
 }
 
 # Type codes of NumPy, as in `np.zeros(3, "f4")`.
 NUMPY_CODE_TO_HEAD: dict[str, str] = {
     "f2": "F16", "f4": "F32", "f8": "F64", "i1": "I8", "i2": "I16", "i4": "I32", "i8": "I64",
-    "u1": "U8", "u2": "U16", "u4": "U32", "u8": "U64", "b1": "Bool", "?": "Bool", "c8": "C64", "c16": "C128",
+    "u1": "U8", "u2": "U16", "u4": "U32", "u8": "U64", "b1": "Bool", "?": "Bool",
 }
 
 # In place of a head: the source states an element type, and it is not known which one.
