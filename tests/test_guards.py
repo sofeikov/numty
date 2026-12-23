@@ -457,7 +457,9 @@ def branchy(x: F64["a b"], flag: bool):
 """
     fg = guard_for_source(src, "branchy")
     assert fg is not None
-    assert fg.complete is True
+    # Each part is needed for one value of `flag` only, so `--guards` must not insert it.
+    assert fg.complete is False
+    assert fg.incomplete_reasons == ("line 6: the test of `if` is not about sizes",)
     assert fg.guard_str == "a >= 1 and b >= 1"
 
 
@@ -750,6 +752,29 @@ reveal_guard(sq_jax)
     res = _run_mypy(tmp_path, code)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "note: guard for sq_jax: b == 1" in res.stdout
+
+
+def test_mypy_reveal_guard_leaves_out_a_decorated_helper(tmp_path: Path) -> None:
+    """The arrays that `jax.vmap` gives to `dot` have one axis fewer."""
+    code = """\
+import jax
+from numty.jax import F32, reveal_guard
+
+
+@jax.vmap
+def dot(a: jax.Array, b: jax.Array) -> jax.Array:
+    return a @ b
+
+
+def f(x: F32["n k"], y: F32["m k"]) -> jax.Array:
+    return dot(x, y)
+
+
+reveal_guard(f)
+"""
+    res = _run_mypy(tmp_path, code)
+    assert "note: guard for f: incomplete (line 11: dot)" in res.stdout, res.stdout + res.stderr
+    assert "k == m" not in res.stdout
 
 
 # ---------------------------------------------------------------------------

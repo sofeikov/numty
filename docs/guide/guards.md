@@ -62,7 +62,18 @@ def maybe_split(x: F64["a b"]):
     return x  # note: guard for maybe_split: a <= 1 or b % 4 == 0
 ```
 
-Loops (`for`, `while`) and calls `numty` does not lower to `shaperules.chains` (such as `np.linalg.solve` or an unknown helper) leave the guard incomplete. So does a size that depends on the values: `x[mask]`, `np.flatnonzero(x)`, `np.argwhere(x)`. So does the use of a name after a branch, a loop, `:=` or a nested function gave it another value. The note still reports the conditions collected from solved calls and names the construct that left the guard open:
+The code after a branch that returns is checked only for the calls that reach it:
+
+```python
+def merge(x: F64["n k"], y: F64["m k"]):
+    if x.shape[0] == 0 or y.shape[0] == 0:
+        return None
+    return x + y  # not reached when n == 0 or m == 0
+```
+
+When the test is not about sizes (`if flag:`) and the two ways need different sizes, the guard is incomplete, because a check at the top of the function cannot tell which way the call goes.
+
+Loops (`for`, `while`) and calls `numty` does not lower to `shaperules.chains` (such as `np.linalg.solve` or an unknown helper) leave the guard incomplete. So does a size that depends on the values: `x[mask]`, `np.flatnonzero(x)`, `np.argwhere(x)`. So does the use of a name after a branch, a loop, `:=` or a nested function gave it another value, and arithmetic with a value that is not known to be a number, such as `x * self.scale`. The note still reports the conditions collected from solved calls and names the construct that left the guard open:
 
 ```text
 note: guard for with_solve: a >= 1 (incomplete: line 7: np.linalg.solve)

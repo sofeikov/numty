@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from numty_infer import infer_source
-from numty_infer._bindings import bound_names, made_from, nonlocal_names
+from numty_infer._bindings import bound_names, nonlocal_names, value_bindings
 from numty_infer._guards import guard_for_source
 
 _HEADER = "import numpy as np\nfrom contextlib import nullcontext\nfrom numty import F64\n\n"
@@ -150,6 +150,7 @@ _GUARDS = [
     ("if len(x) > 2:\n    x = x.T\nz = x\nreturn z @ y", None),
     # `flag` is not a test of sizes: what the branch needs is not needed by each call.
     ("if flag:\n    x = x + y\nreturn x", None),
+    ("with nullcontext(x @ y):\n    pass\nreturn x", None),
 ]
 
 
@@ -208,5 +209,6 @@ def test_bound_names() -> None:
     assert names("x.shape = (3, -1)") == {"x"}
     assert names("f = lambda q: (z := q)") == {"f"}
     branch = ast.parse("if c:\n    p = x.T\n    q = p * 2\n    eps = 1").body[0]
-    assert made_from(branch, {"x"}) == {"p", "q"}
+    values = [(name, value and ast.unparse(value)) for name, value in value_bindings(branch)]
+    assert values == [("p", "x.T"), ("q", "p * 2"), ("eps", "1")]
     assert nonlocal_names(branch) == set()

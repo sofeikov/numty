@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import ast
 import os
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
+import shaperules as sr
 from _numty_source import (
     array_api_namespace_names,
     array_api_strict_alias,
@@ -24,6 +25,7 @@ from ._ir import (
     NUMPY_DTYPE_TO_HEAD,
     TORCH_DTYPE_TO_HEAD,
     UNKNOWN_DTYPE,
+    VALID_DTYPES,
 )
 
 
@@ -46,6 +48,12 @@ class LibAliases:
     xp: str | None = None
     namespaces: frozenset[str] = frozenset()
     jax_x64: bool = False
+    # The module's names that hold a number, with its kind (see `_numbers`).
+    numbers: Mapping[str, str] = field(default_factory=dict, hash=False)
+    # The module's names that stand for the type of a number.
+    number_types: Mapping[str, str | None] = field(default_factory=dict, hash=False)
+    # The library of the array types that the module imports: `from numty.torch import F32`.
+    array_types: Mapping[str, str] = field(default_factory=dict, hash=False)
 
     def default_library(self) -> str:
         """Primary library when only one array library is imported in the file."""
@@ -65,8 +73,97 @@ class LibAliases:
         return "numpy"
 
 
+def module_head_libraries(tree: ast.Module) -> dict[str, str]:
+    """Map imported local head names / module aliases to ``'numpy' | 'jax' | 'torch' | 'mlx' | 'array-api-strict'``."""
+    libs: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module:
+            if stmt.module == "numty.jax":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "jax"
+            elif stmt.module == "numty.torch":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "torch"
+            elif stmt.module == "numty.mlx":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "mlx"
+            elif stmt.module == "numty.array_api":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = ARRAY_API
+            elif stmt.module == "numty":
+                for a in stmt.names:
+                    libs[a.asname or a.name] = "numpy"
+            elif stmt.module in ("torch", "jax"):
+                for a in stmt.names:
+                    if a.name in ("Tensor", "Array"):
+                        libs[a.asname or a.name] = stmt.module
+        elif isinstance(stmt, ast.Import):
+            for a in stmt.names:
+                if a.name == "numty.jax":
+                    libs[a.asname or "numty.jax"] = "jax"
+                elif a.name == "numty.torch":
+                    libs[a.asname or "numty.torch"] = "torch"
+                elif a.name == "numty.mlx":
+                    libs[a.asname or "numty.mlx"] = "mlx"
+                elif a.name == "numty.array_api":
+                    libs[a.asname or "numty.array_api"] = ARRAY_API
+                elif a.name == "numty":
+                    libs[a.asname or "numty"] = "numpy"
+    return libs
+
+
+def _annotated_library(fn: ast.FunctionDef | ast.AsyncFunctionDef, aliases: LibAliases) -> str | None:
+    """The library, other than NumPy, whose arrays all the array parameters of ``fn`` are annotated with."""
+    found = _parameter_libraries(fn, aliases)
+    return found.pop() if len(found) == 1 and "numpy" not in found else None
+
+
+def _parameter_libraries(fn: ast.FunctionDef | ast.AsyncFunctionDef, aliases: LibAliases) -> set[str]:
+    """The libraries of the arrays that the parameters of ``fn`` are annotated with."""
+    annotations = [arg.annotation for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)]
+    return {library for ann in annotations if ann is not None for library in _array_libraries(ann, aliases)}
+
+
+def _array_libraries(annotation: ast.expr, aliases: LibAliases) -> set[str]:
+    """The libraries of the array types that ``annotation`` allows: ``torch.Tensor``, but not ``torch.device``."""
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            return _array_libraries(ast.parse(annotation.value, mode="eval").body, aliases)
+        except SyntaxError:
+            return set()
+    if isinstance(annotation, ast.BinOp):
+        return _array_libraries(annotation.left, aliases) | _array_libraries(annotation.right, aliases)
+    if isinstance(annotation, ast.Subscript):
+        name = ast.unparse(annotation.value).rsplit(".", 1)[-1]
+        if name in ("Optional", "Union", "Annotated"):
+            parts = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
+            parts = parts[:1] if name == "Annotated" else parts
+            return {library for part in parts for library in _array_libraries(part, aliases)}
+        return _array_libraries(annotation.value, aliases)
+    if isinstance(annotation, ast.Name):
+        if annotation.id in ("ndarray", "NDArray"):
+            return {"numpy"}
+        library = aliases.array_types.get(annotation.id)
+        return set() if library is None else {library}
+    if not isinstance(annotation, ast.Attribute):
+        return set()
+    if annotation.attr in ("ndarray", "NDArray"):
+        return {"jax" if attr_of_dotted(annotation, aliases.jnp) else "numpy"}
+    if annotation.attr.endswith("Tensor") and attr_of_dotted(annotation, aliases.torch):
+        return {"torch"}
+    if annotation.attr == "Array" and attr_of_dotted(annotation, aliases.jax):
+        return {"jax"}
+    if annotation.attr == "array" and attr_of_dotted(annotation, aliases.mx):
+        return {"mlx"}
+    library = aliases.array_types.get(ast.unparse(annotation.value))
+    is_array = annotation.attr in VALID_DTYPES or annotation.attr == "Array"
+    return {library} if library is not None and is_array else set()
+
+
 def aliases_of_module(tree: ast.Module) -> LibAliases:
-    return LibAliases(
+    from ._numbers import module_numbers, number_types  # they need the aliases
+
+    aliases = LibAliases(
         np=numpy_alias(tree),
         jnp=jax_numpy_alias(tree),
         jax=jax_alias(tree),
@@ -77,6 +174,12 @@ def aliases_of_module(tree: ast.Module) -> LibAliases:
         xp=array_api_strict_alias(tree),
         namespaces=array_api_namespace_names(tree),
         jax_x64=_uses_jax_x64(tree),
+    )
+    return replace(
+        aliases,
+        numbers=module_numbers(tree, aliases),
+        number_types=number_types(tree),
+        array_types=module_head_libraries(tree),
     )
 
 
@@ -112,6 +215,58 @@ def array_api_function(node: ast.AST, aliases: LibAliases) -> str | None:
     """The NumPy name of a function of the Array API namespace: ``concatenate`` for ``xp.concat``."""
     name = attr_of_dotted(node, aliases.xp)
     return None if name is None else _ARRAY_API_TO_NUMPY.get(name, name)
+
+
+def adds_ends(call: ast.Call) -> bool:
+    """Whether ``diff`` gets rows to put before or after the array."""
+    return len(call.args) > 3 or any(kw.arg in ("prepend", "append") for kw in call.keywords)
+
+
+def sort_rule(call: ast.Call) -> str | None:
+    """The rule for the shape of ``sort(x, axis)``, None when the axis is not known.
+
+    ``axis=None`` gives all the elements in one axis.
+    """
+    axis = call.args[1] if len(call.args) > 1 else next((kw.value for kw in call.keywords if kw.arg == "axis"), None)
+    if isinstance(axis, ast.UnaryOp):
+        axis = axis.operand
+    if axis is None or (isinstance(axis, ast.Constant) and isinstance(axis.value, int)):
+        return "like"
+    return "ravel" if isinstance(axis, ast.Constant) and axis.value is None else None
+
+
+_BY_NAME: dict[str, tuple[str, ...]] = {
+    "permute": ("dims",), "transpose": ("dim0", "dim1"), "reshape": ("shape",), "view": ("size",),
+    "expand": ("size",), "repeat": ("repeats",), "unsqueeze": ("dim",), "swapaxes": ("axis0", "axis1"),
+    "swapdims": ("dim0", "dim1"), "moveaxis": ("source", "destination"), "movedim": ("source", "destination"),
+}
+
+
+def with_positional(call: ast.Call, name: str) -> ast.Call | None:
+    """The method call with the axes and the shape that it gets by name as positional arguments.
+
+    None when it has only other arguments, as in ``x.view(dtype=torch.int32)``.
+    """
+    given = {kw.arg: kw.value for kw in call.keywords}
+    args = list(call.args)
+    for key in _BY_NAME.get(name, ())[len(args) :]:
+        if key not in given:
+            break
+        args.append(given.pop(key))
+    if name in _BY_NAME and not args and given:
+        return None
+    if len(args) == len(call.args):
+        return call
+    keywords = [kw for kw in call.keywords if kw.arg in given]
+    return ast.copy_location(ast.Call(func=call.func, args=args, keywords=keywords), call)
+
+
+def random_shape(call: ast.Call) -> ast.expr | None:
+    """The shape argument of ``jax.random.normal(key, shape)`` and the like."""
+    at = {"normal": 1, "uniform": 1, "bernoulli": 2, "truncated_normal": 3}.get(getattr(call.func, "attr", ""))
+    if at is None:
+        return None
+    return call.args[at] if len(call.args) > at else next((kw.value for kw in call.keywords if kw.arg == "shape"), None)
 
 
 def adds_initial(call: ast.Call) -> bool:
@@ -264,6 +419,105 @@ def dtype_argument(call: ast.Call, aliases: LibAliases, *, method_of: str | None
     return stated
 
 
+_OUT_AT: dict[str, int] = {
+    **dict.fromkeys(("sum", "prod", "mean", "std", "var", "cumsum", "cumprod", "clip"), 3),
+    **dict.fromkeys(("nansum", "nanprod", "nanmean", "nanstd", "nanvar", "nancumsum", "nancumprod"), 3),
+    **dict.fromkeys(("max", "min", "amax", "amin", "any", "all", "ptp", "nanmax", "nanmin", "argmax", "argmin"), 2),
+    **dict.fromkeys(("median", "nanmedian", "round", "matmul", "dot", "vecdot"), 2),
+}
+_ONE_ARRAY = frozenset({
+    "abs", "absolute", "arccos", "arccosh", "arcsin", "arcsinh", "arctan", "arctanh", "ceil", "conj", "conjugate",
+    "cos", "cosh", "deg2rad", "degrees", "exp", "exp2", "expm1", "fabs", "floor", "isfinite", "isinf", "isnan", "log",
+    "log10", "log1p", "log2", "logical_not", "negative", "positive", "rad2deg", "radians", "reciprocal", "rint",
+    "sign", "sin", "sinh", "sqrt", "square", "tan", "tanh", "trunc",
+})
+_TWO_ARRAYS = frozenset({
+    "add", "arctan2", "bitwise_and", "bitwise_or", "bitwise_xor", "copysign", "divide", "equal", "float_power",
+    "floor_divide", "fmax", "fmin", "fmod", "greater", "greater_equal", "hypot", "less", "less_equal", "logical_and",
+    "logical_or", "logical_xor", "maximum", "minimum", "mod", "multiply", "not_equal", "power", "remainder",
+    "subtract", "true_divide",
+})
+_OUT_AT |= dict.fromkeys(_ONE_ARRAY, 1) | dict.fromkeys(_TWO_ARRAYS, 2)
+
+
+def out_argument(call: ast.Call, aliases: LibAliases, *, method_of: str | None = None) -> ast.expr | None:
+    """The array that ``call`` writes its result into and returns: ``out=buf``, or NumPy's argument by position."""
+    given = next((kw.value for kw in call.keywords if kw.arg == "out"), None)
+    if given is None and isinstance(call.func, ast.Attribute):
+        at = _OUT_AT.get(call.func.attr)
+        if at is not None and method_of == "numpy":
+            at -= 1
+        elif at is not None and (method_of is not None or attr_of_dotted(call.func, aliases.np) is None):
+            at = None
+        if at is not None and len(call.args) > at:
+            given = call.args[at]
+    if isinstance(given, ast.Tuple) and len(given.elts) == 1:
+        given = given.elts[0]
+    return None if isinstance(given, ast.Constant) and given.value is None else given
+
+
+_KEEPDIMS_BY_NAME = frozenset({
+    "percentile", "quantile", "nanpercentile", "nanquantile", "average", "count_nonzero",
+})
+_WITH_Q = frozenset({"percentile", "quantile", "nanpercentile", "nanquantile"})
+
+
+def reduction_arguments(
+    name: str, args: Sequence[ast.expr], keywords: Sequence[ast.keyword], library: str
+) -> tuple[str, list[ast.expr], ast.expr | None]:
+    """The rule of the reduction ``name``, its arguments after the array without ``q``, and ``q``.
+
+    ``max`` with ``initial=`` takes an empty array, as ``sum`` does.
+    """
+    rest, q = list(args), None
+    if name in _WITH_Q:
+        q = rest.pop(0) if rest else next((kw.value for kw in keywords if kw.arg == "q"), None)
+    has_initial = any(kw.arg == "initial" for kw in keywords) or (library in ("numpy", "jax") and len(rest) > 3)
+    if has_initial and name in ("min", "max", "amin", "amax", "nanmin", "nanmax"):
+        return "sum", rest, q
+    if name == "average" and average_weights(rest, keywords) is not None:
+        # NumPy does not take weights with a sum of 0, which an empty axis has.
+        return "max" if library == "numpy" else "sum", rest, q
+    known = sr.reduce_shape_names() if library == "numpy" else sr.library(library).reduce_shape_names()
+    # `max` and `amax` of PyTorch take other axes, and only some `nan` versions take an empty array.
+    rules = (name, name.removeprefix("nan"), name.removeprefix("nan").removeprefix("a"))
+    return next((rule for rule in rules if rule in known), "sum"), rest, q
+
+
+def average_weights(args: Sequence[ast.expr], keywords: Sequence[ast.keyword]) -> ast.expr | None:
+    """The weights of ``average(x, axis, weights)``, where ``args`` are its arguments after the array."""
+    given = args[1] if len(args) > 1 else next((kw.value for kw in keywords if kw.arg == "weights"), None)
+    return None if isinstance(given, ast.Constant) and given.value is None else given
+
+
+def torch_gives_pair(name: str, call: ast.Call) -> bool:
+    """Whether the PyTorch method call gives ``(values, indices)``: ``x.max(dim=0)``."""
+    return name in ("max", "min", "median", "nanmedian") and bool(call.args or call.keywords)
+
+
+def keepdims_argument(
+    name: str, args: Sequence[ast.expr], keywords: Mapping[str, ast.expr], library: str
+) -> ast.expr | None:
+    """The ``keepdims`` of the reduction ``name``, where ``args`` are its arguments after the array."""
+    if (given := keywords.get("keepdims") or keywords.get("keepdim")) is not None:
+        return given
+    spread = name in ("std", "var", "nanstd", "nanvar")
+    if library in ("numpy", "jax"):
+        if name in ("sum", "prod", "mean", "nansum", "nanprod", "nanmean", "median", "nanmedian"):
+            at = 3
+        elif name in ("argmax", "argmin") and library == "numpy" or name in _KEEPDIMS_BY_NAME:
+            return None
+        else:
+            at = 4 if spread else 2
+    elif library == "torch":
+        at = 2 if spread else 1
+    elif library == "mlx":
+        at = 1
+    else:
+        return None
+    return args[at] if len(args) > at else None
+
+
 def stated_head(node: ast.expr | None, aliases: LibAliases, default: str | None, *, jax: bool = False) -> str | None:
     """The head for the element type ``node``: ``default`` when none is stated, unknown when it cannot be read."""
     if node is None:
@@ -299,7 +553,7 @@ def torch_cast_head(
 
 # Shape-preserving JAX neural-network activations (`jax.nn.<op>`).
 JAX_NN_SHAPE_PRESERVING = frozenset({
-    "celu", "elu", "gelu", "glu", "hard_sigmoid", "hard_silu", "hard_swish",
+    "celu", "elu", "gelu", "hard_sigmoid", "hard_silu", "hard_swish",
     "hard_tanh", "leaky_relu", "log_sigmoid", "log_softmax", "relu", "relu6",
     "selu", "sigmoid", "silu", "softmax", "softplus", "soft_sign", "swish", "tanh",
 })
@@ -322,7 +576,7 @@ TORCH_SHAPE_PRESERVING_FUNCS = frozenset({
     "leaky_relu", "log", "log10", "log1p", "log2", "log_softmax", "logical_not",
     "mish", "nan_to_num", "neg", "negative", "positive", "rad2deg", "reciprocal",
     "relu", "relu6", "round", "rsqrt", "selu", "sigmoid", "sign", "silu",
-    "sin", "sinh", "softmax", "softplus", "softsign", "sort", "sqrt", "square",
+    "sin", "sinh", "softmax", "softplus", "softsign", "sqrt", "square",
     "tan", "tanh", "trunc",
 })
 
@@ -373,6 +627,8 @@ def detect_function_library(
     """
     if has_own_namespace:
         return ARRAY_API
+    if (annotated := _annotated_library(fn, aliases)) is not None:
+        return annotated
     if len(observed_libs) == 1:
         return next(iter(observed_libs))
     if is_nn_module_method:
@@ -392,7 +648,10 @@ def detect_function_library(
             return "mlx"
 
     votes: set[str] = set()
-    for node in ast.walk(fn):
+    # `device: torch.device` says nothing where another parameter is annotated as a NumPy array.
+    annotated = bool(_parameter_libraries(fn, aliases))
+    parts = [fn.args.defaults, fn.args.kw_defaults, fn.body, fn.decorator_list] if annotated else [[fn]]
+    for node in (node for part in parts for sub in part if sub is not None for node in ast.walk(sub)):
         if isinstance(node, ast.Attribute):
             if attr_of_dotted(node, aliases.jnp) is not None:
                 votes.add("jax")

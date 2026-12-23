@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Mapping
 
+from ._bindings import bound_names, keeps_calls, module_functions
 from ._chains import (
     ObservedArray as ObservedArray,
     collect_same_file_callsites,
@@ -128,9 +129,12 @@ def infer_source(
     merged_callees: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] = {}
     if callee_defs:
         merged_callees.update(callee_defs)
+    own_functions = module_functions(tree)
     for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            merged_callees.setdefault(stmt.name, (stmt, aliases))
+        if not isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for name in bound_names(stmt) - set(own_functions):
+                merged_callees.pop(name, None)
+    merged_callees.update({name: (fn, aliases) for name, fn in own_functions.items()})
 
     inferred_pairs: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, InferredFunction]] = []
     functions: list[InferredFunction] = []
@@ -141,11 +145,13 @@ def infer_source(
             continue
 
         merged_cs: dict[str, list[ObservedArray]] = {}
+        # A call says what the function gets only when it runs this definition, and as it is written.
+        called = keeps_calls(fn) if is_method else own_functions.get(fn.name) is fn
         local_key = qualname if is_method else fn.name
-        if local_key in local_callsites:
+        if called and local_key in local_callsites:
             for pname, obs in local_callsites[local_key].items():
                 merged_cs.setdefault(pname, []).extend(obs)
-        if external_callsites and qualname in external_callsites:
+        if called and external_callsites and qualname in external_callsites:
             for pname, obs in external_callsites[qualname].items():
                 merged_cs.setdefault(pname, []).extend(obs)
 
@@ -158,6 +164,7 @@ def infer_source(
             is_nn_module_method=is_nn_mod,
             callee_defs=merged_callees,
             class_layers=class_layers,
+            default_dtype=default_dtype,
         )
         if fc is None:
             if skip_reason:

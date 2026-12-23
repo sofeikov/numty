@@ -10,6 +10,7 @@ from typing import Any
 
 from _numty_source import read_source
 
+from ._bindings import module_functions
 from ._chains import ObservedArray
 from ._dialects import LibAliases, aliases_of_module
 from ._harvest import MypyDiagnostic, harvest_repo, verify_repo
@@ -179,12 +180,7 @@ def _resolve_repo_callees(
         if parts and parts[-1] == "__init__":
             parts = parts[:-1]
         dotted = ".".join(parts)
-        funcs = {
-            stmt.name: (stmt, mod_aliases)
-            for stmt in tree.body
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
-        mod_funcs[dotted] = funcs
+        mod_funcs[dotted] = {name: (fn, mod_aliases) for name, fn in module_functions(tree).items()}
 
     per_file: dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]] = {}
     for p, tree in trees.items():

@@ -15,7 +15,8 @@ from __future__ import annotations
 import ast
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import reduce
 from typing import Any, TypeAlias, TypeGuard
 
 import shaperules as sr
@@ -26,9 +27,11 @@ from ._bindings import (
     bindings,
     bound_names,
     child_blocks,
+    comprehension_names,
+    default_values,
     in_scope,
     literal_items,
-    made_from,
+    module_functions,
     nonlocal_names,
     returns_inside,
     unpack,
@@ -45,17 +48,36 @@ from ._dialects import (
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
+    adds_ends,
     adds_initial,
     array_api_function,
     attr_of_dotted,
+    average_weights,
     detect_function_library,
     dtype_argument,
     dtype_from_expr,
     function_aliases,
     is_dotted_attr,
     jax_x64_enabled,
+    keepdims_argument,
+    out_argument,
+    random_shape,
+    reduction_arguments,
+    sort_rule,
     stated_head,
     torch_cast_head,
+    torch_gives_pair,
+    with_positional,
+)
+from ._dtypes import (
+    PYTHON_NUMBERS,
+    elementwise,
+    elementwise_of_two,
+    filled,
+    promote,
+    reduced,
+    with_number,
+    with_zero_axes,
 )
 from ._ir import UNKNOWN_DTYPE, VALID_DTYPES, join_dtype_heads
 from ._layers import (
@@ -70,6 +92,7 @@ from ._layers import (
     SequentialLayer,
     SoftmaxLayer,
 )
+from ._numbers import Numbers
 
 # Unary elementwise ufuncs/methods that preserve shape (and dtype for floats).
 _SHAPE_PRESERVING_NP_FUNCS = frozenset({
@@ -84,6 +107,8 @@ _SHAPE_PRESERVING_NP_FUNCS = frozenset({
 _SHAPE_PRESERVING_METHODS = frozenset({
     "astype", "clip", "conj", "conjugate", "copy", "round",
 })
+
+_SAME_TYPE_METHODS = frozenset({"clone", "contiguous", "cpu", "cuda", "detach", "to", "type"})
 
 # Binary elementwise ufuncs that broadcast two operands.
 _BINARY_BROADCAST_NP_FUNCS = frozenset({
@@ -103,10 +128,15 @@ _REDUCTION_NAMES = (
     })
 ) - frozenset({"argmax", "argmin", "nanargmax", "nanargmin"})
 
+_COMPARISONS = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+_OPERATORS: dict[type[ast.operator], str] = {
+    ast.Add: "add", ast.Mult: "multiply", ast.Div: "divide", ast.BitAnd: "bitwise_and", ast.BitOr: "bitwise_or",
+    ast.BitXor: "bitwise_xor",
+}
 # Functions whose result is a bool array, whatever `dtype=` says.
 _BOOL_RESULTS = frozenset({
     "isfinite", "isinf", "isnan", "logical_not", "logical_and", "logical_or", "logical_xor", "equal", "not_equal",
-    "less", "less_equal", "greater", "greater_equal", "any", "all",
+    "less", "less_equal", "greater", "greater_equal", "any", "all", "eq", "ne", "lt", "le", "gt", "ge",
 })
 _COMPLEX_HEADS = frozenset({"C64", "C128"})
 # Functions that give real numbers for complex ones.
@@ -306,9 +336,7 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
         and is_dotted_attr(call.func.value, aliases.jax, "random")
         and call.func.attr in ("normal", "uniform", "truncated_normal", "bernoulli")
     ):
-        shape_node = _kwarg(call, "shape")
-        if shape_node is None and len(call.args) >= 2:
-            shape_node = call.args[1]
+        shape_node = random_shape(call)
         if shape_node is not None:
             shape = _parse_constructor_shape(shape_node)
             if shape is not None:
@@ -496,11 +524,7 @@ def collect_same_file_callsites(
     simple reshapes/transposes, and ``model = MyModule()`` instantiations
     calling ``model(x)`` (mapped to ``MyModule.forward``).
     """
-    top_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {
-        stmt.name: stmt
-        for stmt in tree.body
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
+    top_defs = module_functions(tree)
     # Map class name -> forward FunctionDef (for `model = Classifier(); model(x)`).
     forward_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
     for stmt in tree.body:
@@ -561,14 +585,20 @@ def collect_same_file_callsites(
                 or attr_of_dotted(expr.func, aliases.jnp)
                 or attr_of_dotted(expr.func, aliases.mx)
             )
-            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args:
-                return eval_obs(expr.args[0], env)
+            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args and (fn_np != "sort" or sort_rule(expr) == "like"):
+                return after_function(fn_np, eval_obs(expr.args[0], env))
             if attr_of_dotted(expr.func, aliases.mx) in MLX_SHAPE_PRESERVING and expr.args:
                 return eval_obs(expr.args[0], env)
             fn_t = attr_of_dotted(expr.func, aliases.torch) or attr_of_dotted(expr.func, aliases.torch_f)
             if fn_t in TORCH_SHAPE_PRESERVING_FUNCS and expr.args:
-                return eval_obs(expr.args[0], env)
+                return after_function(fn_t, eval_obs(expr.args[0], env))
         return None
+
+    def after_function(name: str, base: ObservedArray | None) -> ObservedArray | None:
+        if base is None:
+            return None
+        head = "Bool" if name in _BOOL_RESULTS else elementwise(name, base.dtype, base.library, x64=aliases.jax_x64)
+        return replace(base, dtype=head)
 
     def record_call(
         qualname: str,
@@ -598,7 +628,9 @@ def collect_same_file_callsites(
         stmts: list[ast.stmt],
         outer_env: dict[str, ObservedArray],
         outer_instances: dict[str, str],
+        hidden: frozenset[str] = frozenset(),
     ) -> None:
+        """Record the calls in ``stmts``. ``hidden`` are the names that a function binds itself."""
         env = dict(outer_env)
         instances = dict(outer_instances)
 
@@ -610,13 +642,22 @@ def collect_same_file_callsites(
         for stmt in stmts:
             blocks = child_blocks(stmt)
             inner = {id(sub) for block in blocks for sub in block}
-            for sub in _own_expressions(stmt, inner):
+            own = list(_own_expressions(stmt, inner))
+            in_comprehension = comprehension_names(own)
+            for sub in own:
                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
-                    if sub.func.id in top_defs:
-                        record_call(sub.func.id, top_defs[sub.func.id], sub, env)
+                    if id(sub) in in_comprehension:
+                        names = in_comprehension[id(sub)]
+                        seen = {name: obs for name, obs in env.items() if name not in names}
+                    else:
+                        names, seen = frozenset[str](), env
+                    if sub.func.id in names:
+                        continue
+                    if sub.func.id in top_defs and sub.func.id not in hidden:
+                        record_call(sub.func.id, top_defs[sub.func.id], sub, seen)
                     elif sub.func.id in instances:
                         cls_name = instances[sub.func.id]
-                        record_call(f"{cls_name}.forward", forward_defs[cls_name], sub, env, skip_self=True)
+                        record_call(f"{cls_name}.forward", forward_defs[cls_name], sub, seen, skip_self=True)
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 found = [
@@ -645,6 +686,7 @@ def collect_same_file_callsites(
                     list(stmt.body),
                     {name: obs for name, obs in env.items() if name not in local},
                     {name: cls for name, cls in instances.items() if name not in local},
+                    hidden | local,
                 )
                 forget(bound_names(stmt))
                 continue
@@ -657,7 +699,7 @@ def collect_same_file_callsites(
                 # A loop reads what its last round left, a handler what the failed block did.
                 forget(bound_names(stmt))
             for block in blocks:
-                scan_block(block, env, instances)
+                scan_block(block, env, instances, hidden)
             forget(bound_names(stmt))
 
     scan_block(list(tree.body), {}, {})
@@ -1056,6 +1098,7 @@ def lower_function(
     is_nn_module_method: bool = False,
     callee_defs: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] | None = None,
     class_layers: Mapping[str, LayerSpec] | None = None,
+    default_dtype: str | None = None,
 ) -> tuple[FunctionChain | None, str | None]:
     """Lower one function AST into a ``FunctionChain``, or return ``(None, skip_reason)``."""
     if _is_overloaded(fn):
@@ -1141,7 +1184,7 @@ def lower_function(
     # Scalar/dim variable environment: maps local int var -> int | str (internal axis name or dim expr)
     dim_env: dict[str, Any] = {}
     # Dtypes of local array refs (best-effort single-file tracking for return dtype)
-    ref_dtypes: dict[str, str | None] = {p: param_dtypes.get(p) for p in array_params}
+    ref_dtypes: dict[str, str | None] = {p: param_dtypes.get(p) or default_dtype for p in array_params}
     step_dtypes: list[str | None] = []
     facts = sr.Facts()
     incomplete_reasons: list[str] = []
@@ -1154,14 +1197,105 @@ def lower_function(
     cur_aliases = aliases
     # Names that a nested function can give another value at any call.
     shared: set[str] = set()
-    # Names that held an array or a size, and now hold something the lowering did not follow.
-    unclear: set[str] = set()
+    # Which of the other names hold a number.
+    numbers = Numbers(fn, aliases)
+    # The steps whose result is a NumPy number and not an array: `x.sum()`.
+    number_steps: set[int] = set()
+    # The method calls whose object is a tracked array.
+    on_arrays: set[int] = set()
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
         steps.append(step)
         step_dtypes.append(dtype)
+        if step.rule in ("like", "broadcast") and all(is_number_ref(arg) for arg in step.args):
+            number_steps.add(idx)
         return Ref(idx)
+
+    def promote_two(a: str | None, b: str | None) -> str | None:
+        return promote(a, b, library, x64=x64())
+
+    def promote_all(heads: list[str | None]) -> str | None:
+        return reduce(promote_two, heads)
+
+    def is_number_ref(val: Any) -> bool:
+        return isinstance(val, Ref) and val.to in number_steps
+
+    def x64() -> bool:
+        return cur_aliases.jax_x64 or jax_x64_enabled()
+
+    def number(node: ast.AST | None) -> str | None:
+        """What number ``node`` is, None when it can be something else."""
+        return numbers.kind(node, env, dim_env, reduced_kind)
+
+    def reduced_kind(name: str, array: ast.expr) -> str:
+        """The type of the number ``np.max(x)`` or ``x.max()``."""
+        held = env.get(array.id) if isinstance(array, ast.Name) else None
+        if held is None or library != "numpy" or name in ("argmax", "argmin"):
+            return UNKNOWN_DTYPE
+        return reduced(name, dtype_of(held), "numpy") or UNKNOWN_DTYPE
+
+    def typed(ref: Ref | tuple[Any, ...], head: str | None) -> Ref | tuple[Any, ...]:
+        """``ref`` with the element type ``head``."""
+        return ref if head == dtype_of(ref) else add_step(Step("like", ref), head)
+
+    def axes_counts(val: Any) -> set[int]:
+        """How many axes the array can have, nothing when it is not known."""
+        if not isinstance(val, Ref):
+            return {len(val)} if isinstance(val, tuple) else set()
+        if isinstance(val.to, str):
+            return {len(inputs[val.to])}
+        rules: Any = sr if library == "numpy" else sr.library(library)
+        known = rules.requires(Chain(inputs=inputs, steps=steps[: val.to + 1]), facts=facts)
+        shapes = [path.shape for path in known.paths]
+        if known.open or any(isinstance(size, sr.Run) for shape in shapes for size in shape):
+            return set()
+        return {len(shape) for shape in shapes}
+
+    def joined(left: Any, right: Any) -> tuple[str | None, str | None]:
+        """The types of two operands. In PyTorch one with no axes does not widen the type of the other."""
+        a, b = dtype_of(left), dtype_of(right)
+        if is_jax and not x64() and a != b and {"F64", "I64", "U64"} & {a, b}:
+            return UNKNOWN_DTYPE, UNKNOWN_DTYPE  # one is from NumPy, and JAX narrows it
+        if not is_torch or a == b:
+            return a, b
+        counts = axes_counts(left), axes_counts(right)
+        if (counts[0] == {0}) != (counts[1] == {0}):
+            head = with_zero_axes(b, a) if counts[0] == {0} else with_zero_axes(a, b)
+            return head, head
+        if all(counts) and (0 not in counts[0] | counts[1] or counts[0] == counts[1] == {0}):
+            return a, b
+        return UNKNOWN_DTYPE, UNKNOWN_DTYPE
+
+    def combine(
+        name: str, left: Any, right: Any, left_node: ast.expr, right_node: ast.expr, library: str = library
+    ) -> Ref | tuple[Any, ...] | None:
+        """The function ``name`` of two operands. One of them can be a number.
+
+        ``library`` is the one of the function: ``np.add`` of JAX arrays gives a NumPy array.
+        """
+        if left is not None and right is not None:
+            head = elementwise_of_two(name, *joined(left, right), library, x64=x64())
+            return add_step(Step("broadcast", left, right), "Bool" if name in _BOOL_RESULTS else head)
+        array, other = (left, right_node) if left is not None else (right, left_node)
+        kind = number(other)
+        if array is None or kind is None:
+            return None
+        if name in _BOOL_RESULTS:
+            return add_step(Step("like", array), "Bool")
+        divide = name in ("div", "divide", "true_divide")
+        head = with_number(dtype_of(array), kind, library, x64=x64(), divide=divide)
+        if not divide:
+            head = UNKNOWN_DTYPE if dtype_of(array) == "Bool" and name not in ("add", "multiply", "mul") else (
+                elementwise_of_two(name, head, head, library, x64=x64())
+            )
+        return computed(array, head)
+
+    def computed(array: Ref | tuple[Any, ...], head: str | None) -> Ref | tuple[Any, ...]:
+        """The result of arithmetic on ``array``. NumPy gives a number for an array with no axes."""
+        if library == "numpy" and isinstance(array, Ref) and isinstance(array.to, str) and not inputs[array.to]:
+            return add_step(Step("like", array), head)
+        return typed(array, head)
 
     def dtype_of(val: Ref | tuple[Any, ...] | None) -> str | None:
         if isinstance(val, Ref):
@@ -1228,57 +1362,59 @@ def lower_function(
     def lose(names: Iterable[str]) -> None:
         """Forget ``names``, which get values that are not followed."""
         for name in names:
-            if name in env or name in dim_env:
-                unclear.add(name)
             env.pop(name, None)
             dim_env.pop(name, None)
+            numbers.bind(name, None)
 
     def assign(targets: list[ast.expr], value: ast.expr) -> None:
         """Bind what ``targets`` get from ``value``, and forget the names that get something unknown."""
-        nonlocal unclear
-        owner = shape_owner(value)
-        values: dict[int, tuple[Any, Any]] = {}
+        owner, part_of_shape = shape_owner(value), slice(None)
+        if isinstance(value, ast.Subscript) and isinstance(found_slice := resolve_index_item(value.slice), slice):
+            owner, part_of_shape = shape_owner(value.value), found_slice  # `x.shape[:2]`
+        values: dict[int, tuple[Any, Any, str | None]] = {}
 
-        def evaluate(expr: ast.expr) -> tuple[Any, Any]:
-            """The size or the array that ``expr`` is."""
+        def evaluate(expr: ast.expr) -> tuple[Any, Any, str | None]:
+            """The size, the array or the number that ``expr`` is."""
             if id(expr) not in values:
                 dim = resolve_dim_expr(expr)
-                values[id(expr)] = (dim, None if dim is not None else lower_expr(expr))
+                ref = None if dim is not None else lower_expr(expr)
+                values[id(expr)] = (dim, ref, number(expr) if dim is None and ref is None else None)
             return values[id(expr)]
 
-        copied: set[str] = set()  # names that get the value of one of `unclear`
-        found: list[tuple[str, tuple[Any, Any]]] = []
+        found: list[tuple[str, tuple[Any, Any, str | None]]] = []
         if owner is not None:
             axes = axes_of(owner)
+            axes = None if axes is None else axes[part_of_shape]
             for target in targets:
-                found += [
-                    (part.id, (size, None)) for part, size in unpack(target, axes)
-                    if isinstance(part, ast.Name) and size is not None
-                ]
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    found += [
+                        (part.id, (size, None, "int")) for part, size in unpack(target, axes)
+                        if isinstance(part, ast.Name)
+                    ]
         else:
             for item in literal_items(value) or [value]:
                 evaluate(item)
-            for target in targets:
-                for name, part in assigned(target, value):
-                    if part is None or (isinstance(part, ast.Name) and part.id in unclear):
-                        copied |= {name} if part is not None else set()
-                    else:
-                        found.append((name, evaluate(part)))
+            found = [
+                (name, evaluate(part))
+                for target in targets for name, part in assigned(target, value) if part is not None
+            ]
         for target in targets:
             lose(bound_names(target))
-        unclear |= copied
-        for name, (dim, ref) in found:
-            env.pop(name, None)
-            dim_env.pop(name, None)
+        for name, (dim, ref, kind) in found:
+            lose([name])
             if name in shared:
                 continue
-            unclear.discard(name)
             if dim is not None:
                 dim_env[name] = dim
             elif ref is not None:
                 env[name] = ref
+            elif kind is not None:
+                numbers.bind(name, kind)
 
     def resolve_shape_arg(args: list[ast.expr]) -> tuple[int | str, ...] | None:
+        if len(args) == 1 and (owner := shape_owner(args[0])) is not None:
+            axes = axes_of(owner)
+            return None if axes is None or not all(isinstance(size, (int, str)) for size in axes) else tuple(axes)
         if len(args) == 1 and isinstance(args[0], (ast.Tuple, ast.List)):
             elts = args[0].elts
         else:
@@ -1317,8 +1453,6 @@ def lower_function(
     def lower_expr(expr: ast.AST) -> Ref | tuple[Any, ...] | None:
         if isinstance(expr, ast.Name):
             return env.get(expr.id)
-        if unclear and any(isinstance(sub, ast.Name) and sub.id in unclear for sub in ast.walk(expr)):
-            return None
 
         if isinstance(expr, ast.Attribute) and expr.attr == "T":
             base = lower_expr(expr.value)
@@ -1348,14 +1482,15 @@ def lower_function(
             return None
 
         if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
-            return lower_expr(expr.operand)
+            ref = lower_expr(expr.operand)
+            return None if ref is None else computed(ref, dtype_of(ref))
 
         if isinstance(expr, ast.BinOp):
             left = lower_expr(expr.left)
             right = lower_expr(expr.right)
             if isinstance(expr.op, ast.MatMult):
                 if left is not None and right is not None:
-                    dt = _promote_simple_dtypes(dtype_of(left), dtype_of(right))
+                    dt = promote_two(dtype_of(left), dtype_of(right))
                     return add_step(Step("matmul", left, right), dt)
                 return None
             if isinstance(
@@ -1365,32 +1500,14 @@ def lower_function(
                     ast.Mod, ast.Pow, ast.BitAnd, ast.BitOr, ast.BitXor,
                 ),
             ):
-                if left is not None and right is not None:
-                    dt = _promote_simple_dtypes(
-                        dtype_of(left), dtype_of(right), is_truediv=isinstance(expr.op, ast.Div)
-                    )
-                    return add_step(Step("broadcast", left, right), dt)
-                if left is not None and _is_scalar_expr(expr.right, set(env)):
-                    return left
-                if right is not None and _is_scalar_expr(expr.left, set(env)):
-                    return right
-                # Scalar variable (non-array) + array: keeps array shape!
-                if left is not None and isinstance(expr.right, ast.Name) and expr.right.id not in env:
-                    return left
-                if right is not None and isinstance(expr.left, ast.Name) and expr.left.id not in env:
-                    return right
-                return None
+                if is_mlx and left is None and number(expr.left) not in {*PYTHON_NUMBERS, None} and right is not None:
+                    return typed(right, UNKNOWN_DTYPE)  # a NumPy number on the left gives a NumPy array
+                return combine(_OPERATORS.get(type(expr.op), "other"), left, right, expr.left, expr.right)
 
-        if isinstance(expr, ast.Compare) and len(expr.ops) == 1:
-            left = lower_expr(expr.left)
-            right = lower_expr(expr.comparators[0])
-            if left is not None and right is not None:
-                return add_step(Step("broadcast", left, right), "Bool")
-            if left is not None:
-                return add_step(Step("like", left), "Bool")
-            if right is not None:
-                return add_step(Step("like", right), "Bool")
-            return None
+        if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], _COMPARISONS):
+            # `x is None` and `0 in x` are plain bools.
+            other = expr.comparators[0]
+            return combine("equal", lower_expr(expr.left), lower_expr(other), expr.left, other)
 
         if isinstance(expr, ast.Subscript):
             base = lower_expr(expr.value)
@@ -1577,9 +1694,19 @@ def lower_function(
     def lower_call(call: ast.Call) -> Ref | tuple[Any, ...] | None:
         before = len(steps)
         ref = lower_call_shape(call)
-        if not isinstance(ref, Ref) or not isinstance(call.func, ast.Attribute):
+        if not isinstance(call.func, ast.Attribute):
             return ref
         of_module = _is_module_call(call.func)
+        if library in ("numpy", "torch") and (of_module or id(call) in on_arrays):
+            out = out_argument(call, cur_aliases, method_of=None if of_module else library)
+            if out is not None:
+                # The call returns `out`, whose shape can be larger than that of the result.
+                held = env.get(out.id) if isinstance(out, ast.Name) else None
+                if held is None or library == "numpy":
+                    return None if held is None else add_step(Step("like", held), dtype_of(held))
+                return None if ref is None else typed(ref, dtype_of(held))
+        if not isinstance(ref, Ref):
+            return ref
         if not of_module and layer_called(call.func) is not None:
             return ref
         name = call.func.attr
@@ -1639,13 +1766,25 @@ def lower_function(
             if recv is None:
                 return None
             m = call.func.attr
+            on_arrays.add(id(call))
             dt = dtype_of(recv)
             if m in TORCH_CAST_METHODS and is_torch:
                 return add_step(Step("like", recv), TORCH_CAST_METHODS[m])
             if m in _SHAPE_PRESERVING_METHODS or (is_torch and m in TORCH_SHAPE_PRESERVING_METHODS):
                 if is_torch and m in ("to", "type", "type_as"):
                     dt = torch_cast_head(call, cur_aliases, head_of, dt)
+                elif m in ("clip", "clamp"):
+                    return lower_clip(recv, call.args, call.keywords)
+                elif m in _BOOL_RESULTS:
+                    dt = "Bool"
+                elif m not in _SHAPE_PRESERVING_METHODS and m not in _SAME_TYPE_METHODS:
+                    dt = elementwise(m, dt, library)
                 return add_step(Step("like", recv), dt)
+            if is_torch:
+                named = with_positional(call, m)
+                if named is None:
+                    return None
+                call = named
             if m == "reshape" or (m == "view" and is_torch):
                 shape = resolve_shape_arg(list(call.args))
                 if shape is None:
@@ -1720,6 +1859,8 @@ def lower_function(
                 if rep_n is not None and (ax_node is None or ax is not None):
                     return add_step(Step("repeat", recv, rep_n, axis=ax), dt)
                 return None
+            if is_torch and torch_gives_pair(m, call):
+                return None
             if m in _REDUCTION_NAMES or (is_torch and m in TORCH_REDUCTION_NAMES):
                 return lower_reduction(m, recv, call.args, call.keywords, dt)
             if m in ("argmax", "argmin"):
@@ -1729,25 +1870,29 @@ def lower_function(
                 ax = None if ax_node is None else _int_literal(ax_node)
                 if ax_node is not None and ax is None:
                     return None
-                return add_step(Step("cumulative", recv, axis=ax), dt)
+                return add_step(Step("cumulative", recv, axis=ax), reduced(m, dt, library, x64=x64()))
             if m in ("dot", "matmul", "mm", "bmm") and call.args:
                 other = lower_expr(call.args[0])
                 if other is not None:
                     op_name = "dot" if m == "dot" else "matmul"
-                    return add_step(Step(op_name, recv, other), _promote_simple_dtypes(dt, dtype_of(other)))
+                    return add_step(Step(op_name, recv, other), promote_two(dt, dtype_of(other)))
             return None
 
         # 2a''. `nn.relu(x)` and the other `mlx.nn` activation functions
         if isinstance(call.func, ast.Attribute) and cur_aliases.mlx_nn is not None and call.args:
             if attr_of_dotted(call.func, cur_aliases.mlx_nn) in MLX_NN_SHAPE_PRESERVING:
                 arg = lower_expr(call.args[0])
-                return None if arg is None else add_step(Step("like", arg), dtype_of(arg) or "F32")
+                if arg is None:
+                    return None
+                return add_step(Step("like", arg), elementwise(call.func.attr, dtype_of(arg) or "F32", library))
         # 2a'. `mx.sigmoid(x)` and the other MLX functions NumPy has no counterpart for
         if isinstance(call.func, ast.Attribute) and cur_aliases.mx is not None:
             m_name = attr_of_dotted(call.func, cur_aliases.mx)
             if m_name in MLX_SHAPE_PRESERVING and call.args:
                 arg = lower_expr(call.args[0])
-                return None if arg is None else add_step(Step("like", arg), dtype_of(arg))
+                if arg is None:
+                    return None
+                return add_step(Step("like", arg), elementwise(call.func.attr, dtype_of(arg), library))
             if attr_of_dotted(call.func.value, cur_aliases.mx) == "random":
                 shape_node = _kwarg(call, "shape")
                 position = {"normal": 0, "uniform": 2, "truncated_normal": 2, "gumbel": 0, "laplace": 0}.get(
@@ -1766,14 +1911,15 @@ def lower_function(
                 if call.func.attr in JAX_NN_SHAPE_PRESERVING and call.args:
                     arg = lower_expr(call.args[0])
                     if arg is not None:
-                        return add_step(Step("like", arg), dtype_of(arg))
+                        head = elementwise(call.func.attr, dtype_of(arg), library, x64=x64())
+                        return add_step(Step("like", arg), head)
                 return None
             if is_dotted_attr(call.func.value, cur_aliases.jax, "random"):
-                if call.func.attr in ("normal", "uniform", "truncated_normal", "bernoulli") and len(call.args) >= 2:
-                    shape = resolve_shape_arg([call.args[1]])
+                if (given := random_shape(call)) is not None:
+                    shape = resolve_shape_arg([given])
                     if shape is not None:
                         default_dt = (
-                            "Bool" if call.func.attr == "bernoulli" else ("F64" if jax_x64_enabled() else "F32")
+                            "Bool" if call.func.attr == "bernoulli" else ("F64" if x64() else "F32")
                         )
                         return add_step(Step("like", shape), default_dt)
                 return None
@@ -1785,34 +1931,26 @@ def lower_function(
                 arg = lower_expr(call.args[0])
                 if arg is None:
                     return None
-                out_dt = "Bool" if torch_fn in ("isfinite", "isinf", "isnan", "logical_not") else dtype_of(arg)
-                return add_step(Step("like", arg), out_dt)
+                if torch_fn in ("clip", "clamp"):
+                    return lower_clip(arg, call.args[1:], call.keywords)
+                head = elementwise(torch_fn, dtype_of(arg), library)
+                return add_step(Step("like", arg), "Bool" if torch_fn in _BOOL_RESULTS else head)
             if torch_fn in TORCH_BINARY_BROADCAST_FUNCS and len(call.args) >= 2:
                 a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
-                if a is not None and b is not None:
-                    out_dt = (
-                        "Bool"
-                        if torch_fn in ("eq", "ne", "lt", "le", "gt", "ge", "logical_and", "logical_or", "logical_xor")
-                        else _promote_simple_dtypes(
-                            dtype_of(a), dtype_of(b), is_truediv=torch_fn in ("div", "divide", "true_divide")
-                        )
-                    )
-                    return add_step(Step("broadcast", a, b), out_dt)
-                if a is not None:
-                    return a
-                if b is not None:
-                    return b
-                return None
+                rounding = _kwarg(call, "rounding_mode")
+                if rounding is not None and not (isinstance(rounding, ast.Constant) and rounding.value is None):
+                    torch_fn = "floor_divide"
+                return combine(torch_fn, a, b, call.args[0], call.args[1])
             if torch_fn == "where" and len(call.args) == 3:
                 c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
                 if c is not None and a is not None and b is not None:
-                    return add_step(Step("where", c, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+                    return add_step(Step("where", c, a, b), promote_two(*joined(a, b)))
                 return None
             if torch_fn in ("matmul", "mm", "bmm", "dot", "inner", "outer") and len(call.args) >= 2:
                 a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
                 if a is not None and b is not None:
                     op_name = "matmul" if torch_fn in ("matmul", "mm", "bmm") else torch_fn
-                    return add_step(Step(op_name, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+                    return add_step(Step(op_name, a, b), promote_two(dtype_of(a), dtype_of(b)))
                 return None
             if (
                 torch_fn in ("cat", "concat", "concatenate", "stack", "vstack", "hstack", "dstack", "column_stack")
@@ -1829,7 +1967,7 @@ def lower_function(
                         return None
                     items.append(r)
                     dts.append(dtype_of(r))
-                out_dt = join_dtype_heads({d for d in dts if d is not None})
+                out_dt = promote_all(dts)
                 if torch_fn in ("cat", "concat", "concatenate", "stack"):
                     ax_node = call.args[1] if len(call.args) >= 2 else (_kwarg(call, "dim") or _kwarg(call, "axis"))
                     ax = 0 if ax_node is None else _int_literal(ax_node)
@@ -1916,7 +2054,7 @@ def lower_function(
                 return None
             if torch_fn == "diff" and call.args:
                 arg = lower_expr(call.args[0])
-                if arg is None:
+                if arg is None or adds_ends(call):
                     return None
                 n_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "n")
                 ax_node = call.args[2] if len(call.args) >= 3 else (_kwarg(call, "dim") or _kwarg(call, "axis"))
@@ -1943,7 +2081,7 @@ def lower_function(
                 ax = None if ax_node is None else _int_literal(ax_node)
                 if ax_node is not None and ax is None:
                     return None
-                return add_step(Step("cumulative", arg, axis=ax), dtype_of(arg))
+                return add_step(Step("cumulative", arg, axis=ax), reduced(torch_fn, dtype_of(arg), library))
             if torch_fn in ("zeros", "ones", "empty", "randn", "rand") and call.args:
                 shape = resolve_shape_arg(list(call.args))
                 if shape is not None:
@@ -1975,6 +2113,9 @@ def lower_function(
         if fn_name is None:
             fn_name = array_api_function(call.func, cur_aliases)
             is_xp_call = fn_name is not None
+        # `np.sqrt(x)` of a JAX array or a tensor follows the rules of NumPy.
+        by_numpy = not (is_jnp_call or is_mx_call or is_xp_call) and library in ("jax", "torch", "mlx")
+        rules = "numpy" if by_numpy else library
         if is_xp_call and fn_name in ("astype", "matrix_transpose") and call.args:
             arg = lower_expr(call.args[0])
             if arg is None:
@@ -1987,6 +2128,7 @@ def lower_function(
             if (
                 isinstance(call.func, ast.Name)
                 and call.func.id in known_callees
+                and call.func.id not in numbers.local
                 and call.func.id not in inline_stack
                 and len(inline_stack) < 4
             ):
@@ -1997,41 +2139,33 @@ def lower_function(
             arg = lower_expr(call.args[0])
             if arg is None:
                 return None
-            out_dt = "Bool" if fn_name in ("isfinite", "isinf", "isnan", "logical_not") else dtype_of(arg)
-            return add_step(Step("like", arg), out_dt)
+            if fn_name == "clip":
+                return lower_clip(arg, call.args[1:], call.keywords, rules)
+            head = elementwise(fn_name, dtype_of(arg), rules, x64=x64())
+            rule = sort_rule(call) if fn_name == "sort" else "like"
+            if rule is None:
+                return None
+            return add_step(Step(rule, arg), "Bool" if fn_name in _BOOL_RESULTS else head)
 
         if fn_name in _BINARY_BROADCAST_NP_FUNCS and len(call.args) >= 2:
             a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
-            if a is not None and b is not None:
-                out_dt = (
-                    "Bool"
-                    if fn_name in ("equal", "not_equal", "less", "less_equal", "greater", "greater_equal",
-                                   "logical_and", "logical_or", "logical_xor")
-                    else _promote_simple_dtypes(
-                        dtype_of(a), dtype_of(b), is_truediv=fn_name in ("divide", "true_divide")
-                    )
-                )
-                return add_step(Step("broadcast", a, b), out_dt)
-            if a is not None:
-                return a
-            if b is not None:
-                return b
-            return None
+            return combine(fn_name, a, b, call.args[0], call.args[1], rules)
 
         if fn_name == "where" and len(call.args) == 3:
             c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
             if c is not None and a is not None and b is not None:
-                return add_step(Step("where", c, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
-            if c is not None and a is not None:
-                return add_step(Step("broadcast", c, a), dtype_of(a))
-            if c is not None and b is not None:
-                return add_step(Step("broadcast", c, b), dtype_of(b))
-            return None
+                return add_step(Step("where", c, a, b), promote_two(dtype_of(a), dtype_of(b)))
+            array, other = (a, call.args[2]) if a is not None else (b, call.args[1])
+            kind = number(other)
+            if c is None or array is None or kind is None:
+                return None
+            head = with_number(dtype_of(array), kind, library, x64=x64())
+            return add_step(Step("broadcast", c, array), head)
 
         if fn_name in ("matmul", "dot", "inner", "outer") and len(call.args) >= 2:
             a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
             if a is not None and b is not None:
-                return add_step(Step(fn_name, a, b), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+                return add_step(Step(fn_name, a, b), promote_two(dtype_of(a), dtype_of(b)))
             return None
 
         if fn_name == "vecdot" and len(call.args) >= 2:
@@ -2039,7 +2173,7 @@ def lower_function(
             ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
             ax = -1 if ax_node is None else _int_literal(ax_node)
             if a is not None and b is not None and ax is not None:
-                return add_step(Step("vecdot", a, b, axis=ax), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+                return add_step(Step("vecdot", a, b, axis=ax), promote_two(dtype_of(a), dtype_of(b)))
             return None
 
         if fn_name == "tensordot" and len(call.args) >= 2:
@@ -2047,20 +2181,21 @@ def lower_function(
             axes_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axes")
             axes: Any = 2 if axes_node is None else _parse_int_or_tuple(axes_node)
             if a is not None and b is not None and axes is not None:
-                return add_step(Step("tensordot", a, b, axes=axes), _promote_simple_dtypes(dtype_of(a), dtype_of(b)))
+                return add_step(Step("tensordot", a, b, axes=axes), promote_two(dtype_of(a), dtype_of(b)))
             return None
 
         if fn_name in _REDUCTION_NAMES and call.args:
             arg = lower_expr(call.args[0])
             if arg is None:
                 return None
-            return lower_reduction(fn_name, arg, call.args[1:], call.keywords, dtype_of(arg))
+            return lower_reduction(fn_name, arg, call.args[1:], call.keywords, dtype_of(arg), rules)
 
         if fn_name in ("argmax", "argmin") and call.args:
             arg = lower_expr(call.args[0])
             if arg is None:
                 return None
-            return lower_arg_reduce(arg, call.args[1:], call.keywords)
+            ref = lower_arg_reduce(arg, call.args[1:], call.keywords)
+            return typed(ref, "Intp") if by_numpy and ref is not None else ref
 
         if fn_name in ("cumsum", "cumprod") and call.args:
             arg = lower_expr(call.args[0])
@@ -2070,7 +2205,7 @@ def lower_function(
             ax = None if ax_node is None else _int_literal(ax_node)
             if ax_node is not None and ax is None:
                 return None
-            return add_step(Step("cumulative", arg, axis=ax), dtype_of(arg))
+            return add_step(Step("cumulative", arg, axis=ax), reduced(fn_name, dtype_of(arg), rules, x64=x64()))
 
         if fn_name == "reshape" and len(call.args) >= 2:
             arg = lower_expr(call.args[0])
@@ -2141,7 +2276,7 @@ def lower_function(
                     return None
                 items.append(r)
                 dts.append(dtype_of(r))
-            out_dt = join_dtype_heads({d for d in dts if d is not None})
+            out_dt = promote_all(dts)
             if fn_name in ("concatenate", "concat", "stack"):
                 ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
                 ax = 0 if ax_node is None else _int_literal(ax_node)
@@ -2153,7 +2288,7 @@ def lower_function(
 
         if fn_name == "diff" and call.args:
             arg = lower_expr(call.args[0])
-            if arg is None:
+            if arg is None or adds_ends(call):
                 return None
             n_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "n")
             ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
@@ -2196,11 +2331,18 @@ def lower_function(
         if fn_name in _SHAPE_CONSTRUCTORS and call.args:
             shape = resolve_shape_arg([call.args[0]])
             if shape is not None:
-                default_dt: str | None = ("F64" if jax_x64_enabled() else "F32") if is_jnp_call else "F64"
+                default_dt: str | None = ("F64" if x64() else "F32") if is_jnp_call else "F64"
                 if is_mx_call:
                     default_dt = "F32"
                 if is_xp_call:
                     default_dt = None  # float64 on NumPy, float32 on torch
+                if fn_name == "full":
+                    fill = call.args[1] if len(call.args) > 1 else _kwarg(call, "fill_value") or _kwarg(call, "vals")
+                    held = None if fill is None else lower_expr(fill)
+                    if held is not None:
+                        default_dt = dtype_of(held)
+                    elif not (is_xp_call and number(fill) == "float"):
+                        default_dt = filled(number(fill), rules, x64=x64())
                 return add_step(Step("like", shape), default_dt)
             return None
 
@@ -2208,39 +2350,39 @@ def lower_function(
 
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | tuple[Any, ...] | None:
         """Inline a straight-line same-repo callee into the caller's Chain."""
-        nonlocal env, dim_env, cur_aliases, unclear
+        nonlocal env, dim_env, cur_aliases, numbers, shared
         callee_fn, callee_aliases = known_callees[callee_name]
         pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
         bound_env: dict[str, Ref | tuple[Any, ...]] = {}
         bound_dims: dict[str, Any] = {}
+        inside = function_aliases(callee_fn, callee_aliases)
+        callee_numbers = Numbers(callee_fn, inside)
+        for name, default in default_values(callee_fn):
+            callee_numbers.bind(name, callee_numbers.kind(default, (), ()))
+        given: list[tuple[str, ast.expr]] = []
         for i, arg in enumerate(call.args):
             if isinstance(arg, ast.Starred) or i >= len(pos_params):
                 return None
-            val = lower_expr(arg)
-            if val is not None:
-                bound_env[pos_params[i]] = val
-            else:
-                dv = resolve_dim_expr(arg)
-                if dv is not None:
-                    bound_dims[pos_params[i]] = dv
+            given.append((pos_params[i], arg))
         for kw in call.keywords:
             if kw.arg is None:
                 return None
-            val = lower_expr(kw.value)
+            given.append((kw.arg, kw.value))
+        for name, arg in given:
+            val = lower_expr(arg)
             if val is not None:
-                bound_env[kw.arg] = val
-            else:
-                dv = resolve_dim_expr(kw.value)
-                if dv is not None:
-                    bound_dims[kw.arg] = dv
+                bound_env[name] = val
+            elif (dv := resolve_dim_expr(arg)) is not None:
+                bound_dims[name] = dv
+            callee_numbers.bind(name, number(arg))
         if not bound_env:
             return None
 
-        saved_env, saved_dims, saved_aliases, saved_unclear = env, dim_env, cur_aliases, unclear
-        unclear = set()
+        saved_env, saved_dims, saved_aliases, saved_names = env, dim_env, cur_aliases, (numbers, shared)
+        numbers, shared = callee_numbers, set()
         env = bound_env
         dim_env = bound_dims
-        cur_aliases = function_aliases(callee_fn, callee_aliases)
+        cur_aliases = inside
         inline_stack.append(callee_name)
         inlined_returns: list[Ref | tuple[Any, ...] | None] = []
         try:
@@ -2266,10 +2408,38 @@ def lower_function(
                     return None
         finally:
             inline_stack.pop()
-            env, dim_env, cur_aliases, unclear = saved_env, saved_dims, saved_aliases, saved_unclear
+            env, dim_env, cur_aliases, (numbers, shared) = saved_env, saved_dims, saved_aliases, saved_names
         if len(inlined_returns) == 1:
             return inlined_returns[0]
         return None
+
+    def lower_clip(
+        array: Ref | tuple[Any, ...], pos_args: list[ast.expr], keywords: list[ast.keyword], library: str = library
+    ) -> Ref | tuple[Any, ...] | None:
+        """``clip`` between numbers or arrays. A bound that is an array can give the result more axes."""
+        given = {kw.arg: kw.value for kw in keywords}
+        low = pos_args[0] if pos_args else given.get("a_min") or given.get("min")
+        high = pos_args[1] if len(pos_args) > 1 else given.get("a_max") or given.get("max")
+        head = dtype_of(array)
+        bounds: list[Any] = []
+        for node in (low, high):
+            if node is None or (isinstance(node, ast.Constant) and node.value is None):
+                bounds.append(())
+                continue
+            bound = lower_expr(node)
+            if bound is not None:
+                bounds.append(bound)
+                here, there = joined(typed(array, head), bound)
+                head = promote_two(here, there)
+                continue
+            kind = number(node)
+            if kind is None:
+                return None
+            bounds.append(())
+            head = with_number(head, kind, library, x64=x64())
+        if bounds == [(), ()]:
+            return add_step(Step("like", array), head)
+        return add_step(Step("clip", array, *bounds), head)
 
     def lower_reduction(
         name: str,
@@ -2277,10 +2447,14 @@ def lower_function(
         pos_args: list[ast.expr],
         keywords: list[ast.keyword],
         dt: str | None,
+        library: str = library,
     ) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
+        op_name, pos_args, q = reduction_arguments(name, pos_args, keywords, library)
+        if (q is not None and number(q) is None) or "returned" in kw_map:
+            return None  # an array of `q` gives one more axis, `returned` a pair
         ax_node = pos_args[0] if pos_args else (kw_map.get("axis") or kw_map.get("dim"))
-        kd_node = kw_map.get("keepdims") or kw_map.get("keepdim")
+        kd_node = keepdims_argument(name, pos_args, kw_map, library)
         ax: int | tuple[int, ...] | None
         if ax_node is None or (isinstance(ax_node, ast.Constant) and ax_node.value is None):
             ax = None
@@ -2291,20 +2465,18 @@ def lower_function(
         kd = False if kd_node is None else _bool_literal(kd_node)
         if kd is None:
             return None
-        op_name = name.removeprefix("nan") if name.startswith("nan") else name
-        if op_name in ("amin", "amax"):
-            op_name = op_name[1:]
-        rule_op = op_name if op_name in sr.reduce_shape_names() else "sum"
-        out_dt = "Bool" if rule_op in ("any", "all") else dt
-        if is_strict and dt in _INTEGER_HEADS:
-            if rule_op in ("mean", "std", "var"):
-                return None  # the standard has none of an integer array
-            if rule_op in ("sum", "prod") and dt not in ("I64", "U64"):
-                out_dt = "Integer"  # widened to the library's default integer
-        ref = add_step(Step("reduce_shape", rule_op, operand, axis=ax, keepdims=kd), out_dt)
-        if ax is None and not kd and not (is_jax or is_torch or is_mlx or is_strict):
-            # Full reduction in NumPy returns a scalar, whereas the other libraries return a 0-d array.
-            return None
+        out_dt = reduced(name, dt, library, x64=x64())
+        if q is not None and (kind := number(q)) not in ("bool", "int", "float", "number", None):
+            out_dt = with_number(out_dt, kind, library) if library == "numpy" else UNKNOWN_DTYPE
+        weights = average_weights(pos_args, keywords) if name == "average" else None
+        if weights is not None:
+            held = lower_expr(weights)
+            out_dt = UNKNOWN_DTYPE if held is None else promote(out_dt, dtype_of(held), library, x64=x64())
+        if is_strict and out_dt == UNKNOWN_DTYPE:
+            return None  # the standard has no mean of an integer array
+        ref = add_step(Step("reduce_shape", op_name, operand, axis=ax, keepdims=kd), out_dt)
+        if ax is None and not kd and library == "numpy" and isinstance(ref.to, int):
+            number_steps.add(ref.to)
         return ref
 
     def lower_arg_reduce(
@@ -2314,7 +2486,7 @@ def lower_function(
     ) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
         ax_node = pos_args[0] if pos_args else (kw_map.get("axis") or kw_map.get("dim"))
-        kd_node = kw_map.get("keepdims") or kw_map.get("keepdim")
+        kd_node = keepdims_argument("argmax", pos_args, kw_map, library)
         ax: int | None
         if ax_node is None or (isinstance(ax_node, ast.Constant) and ax_node.value is None):
             ax = None
@@ -2330,7 +2502,7 @@ def lower_function(
         elif is_mlx:
             idx_dt = "U32"
         elif is_jax:
-            idx_dt = "I64" if jax_x64_enabled() else "I32"
+            idx_dt = "I64" if x64() else "I32"
         elif is_strict:
             idx_dt = "Integer"  # the library's default integer
         else:
@@ -2343,8 +2515,8 @@ def lower_function(
             else Step("arg_reduce", operand, axis=ax, keepdims=kd)
         )
         ref = add_step(step, idx_dt)
-        if ax is None and not kd and not (is_jax or is_torch or is_mlx or is_strict):
-            return None
+        if ax is None and not kd and library == "numpy" and isinstance(ref.to, int):
+            number_steps.add(ref.to)
         return ref
 
     # Walk straight-line top-level statements of the function body.
@@ -2358,17 +2530,33 @@ def lower_function(
         elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
             assign([stmt.target], stmt.value)
         elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-            if stmt.target.id in dim_env:
-                lose([stmt.target.id])
-            elif stmt.target.id in env:
-                binop = ast.BinOp(left=ast.Name(id=stmt.target.id, ctx=ast.Load()), op=stmt.op, right=stmt.value)
-                ast.copy_location(binop, stmt)
+            name = stmt.target.id
+            binop = ast.BinOp(left=ast.Name(id=name, ctx=ast.Load()), op=stmt.op, right=stmt.value)
+            ast.copy_location(binop, stmt)
+            held = env.get(name)
+            if held is None:
+                kind, ref = number(binop), lower_expr(binop)
+                lose([name])
+                if ref is not None and name not in shared:
+                    env[name] = ref
+                elif name not in shared:
+                    numbers.bind(name, kind)
+            else:
                 ref = lower_expr(binop)
-                if ref is not None:
-                    env[stmt.target.id] = ref
-                elif isinstance(stmt.op, ast.MatMult) or is_jax or is_mlx or is_strict:
-                    # NumPy and PyTorch write into the array, which keeps its shape.
-                    lose([stmt.target.id])
+                # NumPy and PyTorch write into the array, which keeps its shape and its type.
+                in_place = library in ("numpy", "torch") and not isinstance(stmt.op, ast.MatMult)
+                if in_place and library == "numpy" and isinstance(held, Ref) and isinstance(held.to, int):
+                    # But `x[0]` and `x.sum()` give a NumPy number, and the name gets a new value.
+                    counts = {0} if is_number_ref(held) else axes_counts(held)
+                    if not counts or (0 in counts and counts != {0}):
+                        ref = None
+                    in_place = bool(counts) and 0 not in counts
+                if in_place:
+                    env[name] = add_step(Step("like", held), dtype_of(held))
+                elif ref is None:
+                    lose([name])
+                else:
+                    env[name] = ref
         elif isinstance(stmt, ast.Expr):
             lower_expr(stmt.value)
         elif isinstance(stmt, ast.Assert):
@@ -2387,7 +2575,7 @@ def lower_function(
                 return_non_array = True
             else:
                 r = lower_expr(stmt.value)
-                if r is None:
+                if r is None or is_number_ref(r):
                     return_non_array = True
                     return_refs.append(None)
                     return_dtypes.append(None)
@@ -2399,8 +2587,11 @@ def lower_function(
             if returns_inside(stmt):
                 return_non_array = True
         if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            unclear |= made_from(stmt, set(env) | set(dim_env) | unclear)
-            lose(bound_names(stmt))
+            plain = numbers.after(stmt, env, dim_env) - shared
+            lose(bound_names(stmt) - plain)
+            for name in plain:
+                env.pop(name, None)
+                dim_env.pop(name, None)
 
     # Project the returned array ref as the final step so `path.shape` is the return shape.
     has_return_array = False
@@ -2460,33 +2651,6 @@ def _parse_pad_width(node: ast.AST) -> Any:
             items.append(sub)
         return tuple(items)
     return None
-
-
-def _promote_simple_dtypes(a: str | None, b: str | None, *, is_truediv: bool = False) -> str | None:
-    if UNKNOWN_DTYPE in (a, b):
-        return UNKNOWN_DTYPE
-    if a in _COMPLEX_HEADS or b in _COMPLEX_HEADS:
-        if "C128" in (a, b) or a == b:
-            return "C128" if "C128" in (a, b) else a
-        real = b if a in _COMPLEX_HEADS else a
-        return UNKNOWN_DTYPE if real in (None, "F64", "Floating") else "C64"
-    if is_truediv:
-        if a in ("F32", "F16") and b in ("F32", "F16"):
-            return "F32"
-        if a is not None or b is not None:
-            return "F64"
-        return None
-    if a == b:
-        return a
-    if a is None:
-        return b
-    if b is None:
-        return a
-    if "F64" in (a, b):
-        return "F64"
-    if "F32" in (a, b):
-        return "F32"
-    return join_dtype_heads({a, b})
 
 
 _SizesOf: TypeAlias = Callable[[ast.AST], "tuple[Any, ...] | None"]
