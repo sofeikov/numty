@@ -13,13 +13,27 @@ Extracts:
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
+import sys
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeAlias, TypeGuard
 
 import shaperules as sr
 from shaperules.chains import Chain, Ref, Step
 
+from ._bindings import (
+    assigned,
+    bindings,
+    bound_names,
+    child_blocks,
+    in_scope,
+    literal_items,
+    made_from,
+    nonlocal_names,
+    returns_inside,
+    unpack,
+    walrus_names,
+)
 from ._dialects import (
     ARRAY_API,
     JAX_NN_SHAPE_PRESERVING,
@@ -567,40 +581,77 @@ def collect_same_file_callsites(
     ) -> None:
         env = dict(outer_env)
         instances = dict(outer_instances)
+
+        def forget(names: Iterable[str]) -> None:
+            for name in names:
+                env.pop(name, None)
+                instances.pop(name, None)
+
         for stmt in stmts:
-            if isinstance(stmt, ast.Assign):
-                val = eval_obs(stmt.value, env)
-                if val is not None:
-                    for tgt in stmt.targets:
-                        if isinstance(tgt, ast.Name):
-                            env[tgt.id] = val
-                elif (
-                    isinstance(stmt.value, ast.Call)
-                    and isinstance(stmt.value.func, ast.Name)
-                    and stmt.value.func.id in forward_defs
-                ):
-                    for tgt in stmt.targets:
-                        if isinstance(tgt, ast.Name):
-                            instances[tgt.id] = stmt.value.func.id
-            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
-                val = eval_obs(stmt.value, env)
-                if val is not None:
-                    env[stmt.target.id] = val
-            for sub in _walk_without_nested_defs(stmt):
+            blocks = child_blocks(stmt)
+            inner = {id(sub) for block in blocks for sub in block}
+            for sub in _own_expressions(stmt, inner):
                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
                     if sub.func.id in top_defs:
                         record_call(sub.func.id, top_defs[sub.func.id], sub, env)
                     elif sub.func.id in instances:
                         cls_name = instances[sub.func.id]
                         record_call(f"{cls_name}.forward", forward_defs[cls_name], sub, env, skip_self=True)
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                found = [
+                    (name, value, None if value is None else eval_obs(value, env))
+                    for target in targets
+                    for name, value in assigned(target, stmt.value)
+                ]
+                forget(bound_names(stmt))
+                for name, value, obs in found:
+                    forget([name])
+                    if obs is not None:
+                        env[name] = obs
+                    elif (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id in forward_defs
+                    ):
+                        instances[name] = value.func.id
+                continue
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                scan_block(list(stmt.body), env, instances)
-            elif isinstance(stmt, ast.If):
-                scan_block(list(stmt.body), env, instances)
-                scan_block(list(stmt.orelse), env, instances)
+                args = stmt.args
+                local = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+                local |= {a.arg for a in (args.vararg, args.kwarg) if a is not None}
+                local |= {name for sub in stmt.body for name in bound_names(sub)}
+                scan_block(
+                    list(stmt.body),
+                    {name: obs for name, obs in env.items() if name not in local},
+                    {name: cls for name, cls in instances.items() if name not in local},
+                )
+                forget(bound_names(stmt))
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                forget(bound_names(stmt))
+                continue
+            if isinstance(stmt, ast.If):
+                forget(walrus_names(stmt.test))
+            else:
+                # A loop reads what its last round left, a handler what the failed block did.
+                forget(bound_names(stmt))
+            for block in blocks:
+                scan_block(block, env, instances)
+            forget(bound_names(stmt))
 
     scan_block(list(tree.body), {}, {})
     return observed
+
+
+def _own_expressions(stmt: ast.stmt, inner: set[int]) -> Iterator[ast.AST]:
+    """All of ``stmt`` that runs in its scope, without the statements in its blocks, whose ids are in ``inner``."""
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return
+    for child in ast.iter_child_nodes(stmt):
+        if isinstance(child, (ast.ExceptHandler, ast.match_case)) or id(child) in inner:
+            continue
+        yield from in_scope(child)
 
 
 def _walk_without_nested_defs(node: ast.AST) -> list[ast.AST]:
@@ -710,6 +761,87 @@ def _existing_annotation_info(
 # Per-function rank/name cue extraction & AST -> Chain lowering
 # ---------------------------------------------------------------------------
 
+_NEVER = (sys.maxsize, 0)
+
+
+def _start(node: ast.AST) -> tuple[int, int]:
+    return getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
+
+
+def _parameter_until(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, param_names: set[str], aliases: LibAliases
+) -> dict[str, tuple[int, int]]:
+    """The place in the source from which a parameter's name can hold an array with other axes."""
+    until: dict[str, tuple[int, int]] = {}
+
+    def end(name: str, node: ast.AST) -> None:
+        if name in param_names:
+            at = (getattr(node, "end_lineno", None) or 0, getattr(node, "end_col_offset", None) or 0)
+            until[name] = min(at, until.get(name, _NEVER))
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                for name, value in assigned(target, node.value):
+                    if value is None or not _keeps_axes(value, name, aliases):
+                        end(name, node)
+            visit(node.value)
+        elif isinstance(node, ast.AugAssign):
+            visit(node.value)
+        elif isinstance(node, (ast.Name, *_NESTED, ast.ExceptHandler, ast.Attribute, ast.pattern)):
+            own = node if isinstance(node, _NESTED) else None
+            for name, _ in bindings(node):
+                # What a nested function binds can change from its `def` on.
+                if own is None or name in param_names:
+                    end(name, node)
+            if own is None:
+                for child in ast.iter_child_nodes(node):
+                    visit(child)
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+    for stmt in fn.body:
+        visit(stmt)
+    return until
+
+
+_NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_AS_ARRAY = frozenset({"asarray", "asanyarray", "ascontiguousarray", "asfortranarray", "array", "as_tensor", "copy"})
+
+
+def _keeps_axes(value: ast.expr, name: str, aliases: LibAliases) -> bool:
+    """Whether ``value`` has the axes of the array ``name``: ``np.asarray(x)``, ``x * 2``, ``x.copy()``."""
+    if isinstance(value, ast.Name):
+        return value.id == name
+    if isinstance(value, ast.UnaryOp):
+        return _keeps_axes(value.operand, name, aliases)
+    if isinstance(value, ast.BinOp):
+        return not isinstance(value.op, ast.MatMult) and (
+            _keeps_axes(value.left, name, aliases) or _keeps_axes(value.right, name, aliases)
+        )
+    if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)):
+        return False
+    np_like = next(
+        (fn for mod in (aliases.np, aliases.jnp, aliases.mx) if (fn := attr_of_dotted(value.func, mod)) is not None),
+        None,
+    )
+    of_torch = attr_of_dotted(value.func, aliases.torch) or attr_of_dotted(value.func, aliases.torch_f)
+    if np_like is not None or of_torch is not None or array_api_function(value.func, aliases) is not None:
+        fn = np_like or of_torch or value.func.attr
+        same = fn in _AS_ARRAY or fn in _SHAPE_PRESERVING_NP_FUNCS or fn in TORCH_SHAPE_PRESERVING_FUNCS
+        return (
+            same and bool(value.args) and _kwarg(value, "ndmin") is None
+            and _keeps_axes(value.args[0], name, aliases)
+        )
+    return (
+        value.func.attr in _SHAPE_PRESERVING_METHODS
+        or value.func.attr in TORCH_SHAPE_PRESERVING_METHODS
+        or value.func.attr in TORCH_CAST_METHODS
+    ) and _keeps_axes(value.func.value, name, aliases)
+
+
 def _extract_body_cues(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     param_names: set[str],
@@ -719,13 +851,17 @@ def _extract_body_cues(
     ranks: dict[str, int] = {}
     axis_names: dict[tuple[str, int], str] = {}
     equal_groups: list[set[str]] = []
+    until = _parameter_until(fn, param_names, aliases)
+
+    def is_param(node: ast.AST) -> TypeGuard[ast.Name]:
+        """A parameter, read where it still has the axes it came with."""
+        return isinstance(node, ast.Name) and node.id in param_names and _start(node) < until.get(node.id, _NEVER)
 
     def is_param_shape(node: ast.AST) -> str | None:
         if (
             isinstance(node, ast.Attribute)
             and node.attr == "shape"
-            and isinstance(node.value, ast.Name)
-            and node.value.id in param_names
+            and is_param(node.value)
         ):
             return node.value.id
         # PyTorch `x.size()` with no args
@@ -735,8 +871,7 @@ def _extract_body_cues(
             and not node.keywords
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "size"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in param_names
+            and is_param(node.func.value)
         ):
             return node.func.value.id
         return None
@@ -745,8 +880,7 @@ def _extract_body_cues(
         if (
             isinstance(node, ast.Attribute)
             and node.attr == "ndim"
-            and isinstance(node.value, ast.Name)
-            and node.value.id in param_names
+            and is_param(node.value)
         ):
             return node.value.id
         return None
@@ -787,8 +921,7 @@ def _extract_body_cues(
                 and len(node.value.args) == 1
                 and isinstance(node.value.func, ast.Attribute)
                 and node.value.func.attr == "size"
-                and isinstance(node.value.func.value, ast.Name)
-                and node.value.func.value.id in param_names
+                and is_param(node.value.func.value)
             ):
                 idx = _int_literal(node.value.args[0])
                 if idx is not None and idx >= 0:
@@ -833,8 +966,7 @@ def _extract_body_cues(
             if (
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr in ("transpose", "permute")
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in param_names
+                and is_param(node.func.value)
             ):
                 if node.func.attr == "permute" or aliases.torch is None:
                     if len(node.args) == 1:
@@ -844,7 +976,7 @@ def _extract_body_cues(
                     elif len(node.args) > 1 and all(_int_literal(a) is not None for a in node.args):
                         ranks[node.func.value.id] = len(node.args)
             elif _array_func(node.func) in ("transpose", "permute") and len(node.args) >= 2:
-                if isinstance(node.args[0], ast.Name) and node.args[0].id in param_names:
+                if is_param(node.args[0]):
                     perm = _parse_int_or_tuple(node.args[1])
                     if isinstance(perm, tuple):
                         ranks[node.args[0].id] = len(perm)
@@ -856,17 +988,14 @@ def _extract_body_cues(
                     terms = lhs.split(",")
                     if len(terms) == len(node.args) - 1 and all("..." not in t and t.isalpha() for t in terms):
                         for term, arg in zip(terms, node.args[1:]):
-                            if isinstance(arg, ast.Name) and arg.id in param_names:
+                            if is_param(arg):
                                 ranks[arg.id] = len(term)
                                 for i, ch in enumerate(term):
                                     axis_names.setdefault((arg.id, i), ch)
             # 5. `concatenate` / `cat` / `concat` / `stack` -> equal ranks
             elif _array_func(node.func) in ("concatenate", "cat", "concat", "stack") and node.args:
                 if isinstance(node.args[0], (ast.List, ast.Tuple)):
-                    pnames = {
-                        elt.id for elt in node.args[0].elts
-                        if isinstance(elt, ast.Name) and elt.id in param_names
-                    }
+                    pnames = {elt.id for elt in node.args[0].elts if is_param(elt)}
                     if len(pnames) >= 2:
                         equal_groups.append(pnames)
 
@@ -990,7 +1119,7 @@ def lower_function(
     steps: list[Step] = []
     env: dict[str, Ref | tuple[Any, ...]] = {p: Ref(p) for p in array_params}
     # Scalar/dim variable environment: maps local int var -> int | str (internal axis name or dim expr)
-    dim_env: dict[str, int | str] = {}
+    dim_env: dict[str, Any] = {}
     # Dtypes of local array refs (best-effort single-file tracking for return dtype)
     ref_dtypes: dict[str, str | None] = {p: param_dtypes.get(p) for p in array_params}
     step_dtypes: list[str | None] = []
@@ -1003,6 +1132,10 @@ def lower_function(
     known_layers = class_layers or {}
     inline_stack: list[str] = [fn.name]
     cur_aliases = aliases
+    # Names that a nested function can give another value at any call.
+    shared: set[str] = set()
+    # Names that held an array or a size, and now hold something the lowering did not follow.
+    unclear: set[str] = set()
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
@@ -1018,46 +1151,112 @@ def lower_function(
                 return step_dtypes[val.to]
         return None
 
-    def resolve_dim_expr(node: ast.AST) -> int | str | None:
+    def axes_of(node: ast.AST) -> Sequence[Any] | None:
+        """The sizes of the array that the name ``node`` holds now, None when they are not known."""
+        ref = env.get(node.id) if isinstance(node, ast.Name) else None
+        if not isinstance(ref, Ref):
+            return None
+        axes = _origin_input_axes(ref)
+        if axes is None and isinstance(ref.to, int):
+            shape = _step_shape(Chain(inputs=inputs, steps=steps[: ref.to + 1]), library, facts)
+            axes = None if shape is None else [sr.forms.as_name(size) or size for size in shape]
+        return axes
+
+    def shape_owner(node: ast.AST) -> ast.expr | None:
+        """The array in ``x.shape`` and ``x.size()``."""
+        if isinstance(node, ast.Attribute) and node.attr == "shape":
+            return node.value
+        if (
+            isinstance(node, ast.Call)
+            and not node.args
+            and not node.keywords
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "size"
+        ):
+            return node.func.value
+        return None
+
+    def resolve_dim_expr(node: ast.AST) -> Any:
         """Resolve a dim expression inside reshape/etc. (int literal, -1, or unpacked axis name)."""
         v = _int_literal(node)
         if v is not None:
             return v
-        if isinstance(node, ast.Name) and node.id in dim_env:
-            return dim_env[node.id]
-        if (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Attribute)
-            and node.value.attr == "shape"
-            and isinstance(node.value.value, ast.Name)
-            and node.value.value.id in param_axis_names
-        ):
-            idx = _int_literal(node.slice)
-            axes = param_axis_names[node.value.value.id]
-            if idx is not None and -len(axes) <= idx < len(axes):
-                return axes[idx]
-        if (
-            isinstance(node, ast.Call)
-            and len(node.args) == 1
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "size"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in param_axis_names
-        ):
-            idx = _int_literal(node.args[0])
-            axes = param_axis_names[node.func.value.id]
-            if idx is not None and -len(axes) <= idx < len(axes):
-                return axes[idx]
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "len"
-            and len(node.args) == 1
-        ):
-            arg = node.args[0]
-            if isinstance(arg, ast.Name) and arg.id in param_axis_names and param_axis_names[arg.id]:
-                return param_axis_names[arg.id][0]
-        return None
+        if isinstance(node, ast.Name):
+            return dim_env.get(node.id)
+        idx: int | None = None
+        owner: ast.expr | None = None
+        if isinstance(node, ast.Subscript):
+            idx, owner = _int_literal(node.slice), shape_owner(node.value)
+        elif isinstance(node, ast.Call) and len(node.args) == 1:
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "size":
+                idx, owner = _int_literal(node.args[0]), node.func.value
+            elif isinstance(node.func, ast.Name) and node.func.id == "len":
+                idx, owner = 0, node.args[0]
+        if idx is None or owner is None:
+            return None
+        axes = axes_of(owner)
+        return axes[idx] if axes is not None and -len(axes) <= idx < len(axes) else None
+
+    def sizes_of(node: ast.AST) -> tuple[Any, ...] | None:
+        """The sizes that ``x.shape`` or one size like ``n`` stands for."""
+        if (owner := shape_owner(node)) is not None:
+            axes = axes_of(owner)
+            return None if axes is None else tuple(axes)
+        size = resolve_dim_expr(node)
+        return None if size is None else (size,)
+
+    def lose(names: Iterable[str]) -> None:
+        """Forget ``names``, which get values that are not followed."""
+        for name in names:
+            if name in env or name in dim_env:
+                unclear.add(name)
+            env.pop(name, None)
+            dim_env.pop(name, None)
+
+    def assign(targets: list[ast.expr], value: ast.expr) -> None:
+        """Bind what ``targets`` get from ``value``, and forget the names that get something unknown."""
+        nonlocal unclear
+        owner = shape_owner(value)
+        values: dict[int, tuple[Any, Any]] = {}
+
+        def evaluate(expr: ast.expr) -> tuple[Any, Any]:
+            """The size or the array that ``expr`` is."""
+            if id(expr) not in values:
+                dim = resolve_dim_expr(expr)
+                values[id(expr)] = (dim, None if dim is not None else lower_expr(expr))
+            return values[id(expr)]
+
+        copied: set[str] = set()  # names that get the value of one of `unclear`
+        found: list[tuple[str, tuple[Any, Any]]] = []
+        if owner is not None:
+            axes = axes_of(owner)
+            for target in targets:
+                found += [
+                    (part.id, (size, None)) for part, size in unpack(target, axes)
+                    if isinstance(part, ast.Name) and size is not None
+                ]
+        else:
+            for item in literal_items(value) or [value]:
+                evaluate(item)
+            for target in targets:
+                for name, part in assigned(target, value):
+                    if part is None or (isinstance(part, ast.Name) and part.id in unclear):
+                        copied |= {name} if part is not None else set()
+                    else:
+                        found.append((name, evaluate(part)))
+        for target in targets:
+            lose(bound_names(target))
+        unclear |= copied
+        for name, (dim, ref) in found:
+            env.pop(name, None)
+            dim_env.pop(name, None)
+            if name in shared:
+                continue
+            unclear.discard(name)
+            if dim is not None:
+                dim_env[name] = dim
+            elif ref is not None:
+                env[name] = ref
 
     def resolve_shape_arg(args: list[ast.expr]) -> tuple[int | str, ...] | None:
         if len(args) == 1 and isinstance(args[0], (ast.Tuple, ast.List)):
@@ -1098,6 +1297,8 @@ def lower_function(
     def lower_expr(expr: ast.AST) -> Ref | tuple[Any, ...] | None:
         if isinstance(expr, ast.Name):
             return env.get(expr.id)
+        if unclear and any(isinstance(sub, ast.Name) and sub.id in unclear for sub in ast.walk(expr)):
+            return None
 
         if isinstance(expr, ast.Attribute) and expr.attr == "T":
             base = lower_expr(expr.value)
@@ -1959,11 +2160,11 @@ def lower_function(
 
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | tuple[Any, ...] | None:
         """Inline a straight-line same-repo callee into the caller's Chain."""
-        nonlocal env, dim_env, cur_aliases
+        nonlocal env, dim_env, cur_aliases, unclear
         callee_fn, callee_aliases = known_callees[callee_name]
         pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
         bound_env: dict[str, Ref | tuple[Any, ...]] = {}
-        bound_dims: dict[str, int | str] = {}
+        bound_dims: dict[str, Any] = {}
         for i, arg in enumerate(call.args):
             if isinstance(arg, ast.Starred) or i >= len(pos_params):
                 return None
@@ -1987,7 +2188,8 @@ def lower_function(
         if not bound_env:
             return None
 
-        saved_env, saved_dims, saved_aliases = env, dim_env, cur_aliases
+        saved_env, saved_dims, saved_aliases, saved_unclear = env, dim_env, cur_aliases, unclear
+        unclear = set()
         env = bound_env
         dim_env = bound_dims
         cur_aliases = function_aliases(callee_fn, callee_aliases)
@@ -2001,21 +2203,11 @@ def lower_function(
                     and isinstance(cstmt.value.value, str)
                 ):
                     continue
+                lose(walrus_names(cstmt))
                 if isinstance(cstmt, ast.Assign):
-                    ref = lower_expr(cstmt.value)
-                    for tgt in cstmt.targets:
-                        if isinstance(tgt, ast.Name):
-                            if ref is not None:
-                                env[tgt.id] = ref
-                            else:
-                                env.pop(tgt.id, None)
+                    assign(cstmt.targets, cstmt.value)
                 elif isinstance(cstmt, ast.AnnAssign) and cstmt.value is not None:
-                    ref = lower_expr(cstmt.value)
-                    if isinstance(cstmt.target, ast.Name):
-                        if ref is not None:
-                            env[cstmt.target.id] = ref
-                        else:
-                            env.pop(cstmt.target.id, None)
+                    assign([cstmt.target], cstmt.value)
                 elif isinstance(cstmt, ast.Expr):
                     lower_expr(cstmt.value)
                 elif isinstance(cstmt, ast.Return):
@@ -2026,7 +2218,7 @@ def lower_function(
                     return None
         finally:
             inline_stack.pop()
-            env, dim_env, cur_aliases = saved_env, saved_dims, saved_aliases
+            env, dim_env, cur_aliases, unclear = saved_env, saved_dims, saved_aliases, saved_unclear
         if len(inlined_returns) == 1:
             return inlined_returns[0]
         return None
@@ -2111,69 +2303,28 @@ def lower_function(
     for stmt in fn.body:
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
             continue  # docstring
+        shared |= nonlocal_names(stmt)
+        lose(walrus_names(stmt))
         if isinstance(stmt, ast.Assign):
-            # Track `b, d = x.shape` and `b, c, h, w = x.size()` dim aliases before lowering expressions.
-            shape_owner: str | None = None
-            if (
-                isinstance(stmt.value, ast.Attribute)
-                and stmt.value.attr == "shape"
-                and isinstance(stmt.value.value, ast.Name)
-                and stmt.value.value.id in param_axis_names
-            ):
-                shape_owner = stmt.value.value.id
-            elif (
-                isinstance(stmt.value, ast.Call)
-                and not stmt.value.args
-                and isinstance(stmt.value.func, ast.Attribute)
-                and stmt.value.func.attr == "size"
-                and isinstance(stmt.value.func.value, ast.Name)
-                and stmt.value.func.value.id in param_axis_names
-            ):
-                shape_owner = stmt.value.func.value.id
-            if shape_owner is not None:
-                axes = param_axis_names[shape_owner]
-                for tgt in stmt.targets:
-                    if isinstance(tgt, (ast.Tuple, ast.List)) and len(tgt.elts) == len(axes):
-                        for elt, internal in zip(tgt.elts, axes):
-                            if isinstance(elt, ast.Name) and elt.id != "_":
-                                dim_env[elt.id] = internal
-                continue
-            # Track scalar int bindings (`n = x.shape[0]`, `n = x.size(0)`, `k = 4`).
-            dim_val = resolve_dim_expr(stmt.value)
-            if dim_val is not None:
-                for tgt in stmt.targets:
-                    if isinstance(tgt, ast.Name):
-                        dim_env[tgt.id] = dim_val
-                continue
-            ref = lower_expr(stmt.value)
-            for tgt in stmt.targets:
-                if isinstance(tgt, ast.Name):
-                    if ref is not None:
-                        env[tgt.id] = ref
-                    else:
-                        env.pop(tgt.id, None)
+            assign(stmt.targets, stmt.value)
         elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-            dim_val = resolve_dim_expr(stmt.value)
-            if dim_val is not None and isinstance(stmt.target, ast.Name):
-                dim_env[stmt.target.id] = dim_val
-                continue
-            ref = lower_expr(stmt.value)
-            if isinstance(stmt.target, ast.Name):
-                if ref is not None:
-                    env[stmt.target.id] = ref
-                else:
-                    env.pop(stmt.target.id, None)
+            assign([stmt.target], stmt.value)
         elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-            if stmt.target.id in env:
+            if stmt.target.id in dim_env:
+                lose([stmt.target.id])
+            elif stmt.target.id in env:
                 binop = ast.BinOp(left=ast.Name(id=stmt.target.id, ctx=ast.Load()), op=stmt.op, right=stmt.value)
                 ast.copy_location(binop, stmt)
                 ref = lower_expr(binop)
                 if ref is not None:
                     env[stmt.target.id] = ref
+                elif isinstance(stmt.op, ast.MatMult) or is_jax or is_mlx or is_strict:
+                    # NumPy and PyTorch write into the array, which keeps its shape.
+                    lose([stmt.target.id])
         elif isinstance(stmt, ast.Expr):
             lower_expr(stmt.value)
         elif isinstance(stmt, ast.Assert):
-            facts = _extract_assert_facts(stmt.test, dim_env, param_axis_names, facts)
+            facts = _extract_assert_facts(stmt.test, sizes_of, facts)
         elif (
             isinstance(stmt, ast.If)
             and not stmt.orelse
@@ -2182,7 +2333,7 @@ def lower_function(
         ):
             # Guard-and-raise (`if d < 2: raise ValueError(...)`, `if x.ndim != 3: raise ...`):
             # negate simple comparison guards into Facts without flagging incomplete control flow.
-            facts = _extract_negated_guard_facts(stmt.test, dim_env, param_axis_names, facts)
+            facts = _extract_negated_guard_facts(stmt.test, sizes_of, facts)
         elif isinstance(stmt, ast.Return):
             if stmt.value is None:
                 return_non_array = True
@@ -2195,8 +2346,13 @@ def lower_function(
                 else:
                     return_refs.append(r)
                     return_dtypes.append(dtype_of(r))
-        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.If, ast.Try, ast.With, ast.AsyncWith, ast.Match)):
+        elif child_blocks(stmt) and not isinstance(stmt, _NESTED):
             incomplete_reasons.append(f"line {stmt.lineno}: control flow ({type(stmt).__name__}) not yet lowered")
+            if returns_inside(stmt):
+                return_non_array = True
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            unclear |= made_from(stmt, set(env) | set(dim_env) | unclear)
+            lose(bound_names(stmt))
 
     # Project the returned array ref as the final step so `path.shape` is the return shape.
     has_return_array = False
@@ -2228,6 +2384,19 @@ def lower_function(
 
 
 _UNRESOLVED = object()
+
+
+def _step_shape(chain: Chain, library: str, facts: sr.Facts) -> sr.Shape | None:
+    """The shape of the last step's array, None unless it is the same for all sizes that the steps take."""
+    rules: Any = sr if library == "numpy" else sr.library(library)
+    known = rules.requires(chain, facts=facts)
+    shapes = {path.shape for path in known.paths}
+    if known.open or len(shapes) != 1:
+        return None
+    shape = shapes.pop()
+    if any(isinstance(size, (sr.Run, sr.AnyDim)) for size in shape):
+        return None
+    return shape
 
 
 def _parse_pad_width(node: ast.AST) -> Any:
@@ -2265,77 +2434,55 @@ def _promote_simple_dtypes(a: str | None, b: str | None, *, is_truediv: bool = F
     return join_dtype_heads({a, b})
 
 
-def _extract_assert_facts(
-    test: ast.AST,
-    dim_env: dict[str, int | str],
-    param_axis_names: dict[str, tuple[str, ...]],
-    facts: sr.Facts,
-) -> sr.Facts:
-    """Read simple ``assert d >= 1`` / ``assert a == b`` / ``assert a != b`` guards into ``shaperules.Facts``."""
+_SizesOf: TypeAlias = Callable[[ast.AST], "tuple[Any, ...] | None"]
+
+
+def _extract_assert_facts(test: ast.AST, sizes_of: _SizesOf, facts: sr.Facts) -> sr.Facts:
+    """Read ``assert d >= 1`` / ``assert a.shape == b.shape`` / ``assert a != b`` into ``shaperules.Facts``."""
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
         for val in test.values:
-            facts = _extract_assert_facts(val, dim_env, param_axis_names, facts)
+            facts = _extract_assert_facts(val, sizes_of, facts)
         return facts
     if not (isinstance(test, ast.Compare) and len(test.ops) == 1):
         return facts
-
-    def dim_of(node: ast.AST) -> int | str | None:
-        v = _int_literal(node)
-        if v is not None:
-            return v
-        if isinstance(node, ast.Name) and node.id in dim_env:
-            return dim_env[node.id]
-        if (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Attribute)
-            and node.value.attr == "shape"
-            and isinstance(node.value.value, ast.Name)
-            and node.value.value.id in param_axis_names
-        ):
-            idx = _int_literal(node.slice)
-            axes = param_axis_names[node.value.value.id]
-            if idx is not None and -len(axes) <= idx < len(axes):
-                return axes[idx]
-        if (
-            isinstance(node, ast.Call)
-            and len(node.args) == 1
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "size"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in param_axis_names
-        ):
-            idx = _int_literal(node.args[0])
-            axes = param_axis_names[node.func.value.id]
-            if idx is not None and -len(axes) <= idx < len(axes):
-                return axes[idx]
-        return None
-
-    left, op, right = dim_of(test.left), test.ops[0], dim_of(test.comparators[0])
-    if left is None or right is None:
+    lefts, op, rights = sizes_of(test.left), test.ops[0], sizes_of(test.comparators[0])
+    if lefts is None or rights is None or len(lefts) != len(rights):
         return facts
-    try:
-        if isinstance(left, str) and isinstance(right, int):
-            if isinstance(op, ast.GtE):
-                return facts.at_least(left, right)
-            if isinstance(op, ast.Gt):
-                return facts.at_least(left, right + 1)
-            if isinstance(op, ast.LtE):
-                return facts.at_most(left, right)
-            if isinstance(op, ast.Lt) and right >= 1:
-                return facts.at_most(left, right - 1)
-            if isinstance(op, ast.Eq):
-                return facts.equal(left, right)
-            if isinstance(op, ast.NotEq):
-                return facts.not_equal(left, right)
-        elif isinstance(left, str) and isinstance(right, str):
-            if isinstance(op, ast.Eq):
-                return facts.equal(left, right)
-            if isinstance(op, ast.NotEq):
-                return facts.not_equal(left, right)
-    except Exception:
+    if len(lefts) != 1 and not isinstance(op, ast.Eq):
         return facts
+    for left, right in zip(lefts, rights):
+        try:
+            facts = _with_comparison(facts, left, op, right)
+        except (TypeError, ValueError):
+            continue
     return facts
 
+
+def _with_comparison(facts: sr.Facts, left: Any, op: ast.cmpop, right: Any) -> sr.Facts:
+    if not isinstance(left, str):
+        left, right = right, left
+        op = _MIRROR_CMP.get(type(op), type(op))()
+    if not isinstance(left, str) or left == right:
+        return facts
+    if isinstance(op, ast.Eq):
+        return facts.equal(left, right)
+    if isinstance(op, ast.NotEq) and isinstance(right, (int, str)):
+        return facts.not_equal(left, right)
+    if isinstance(right, int):
+        if isinstance(op, ast.GtE):
+            return facts.at_least(left, right)
+        if isinstance(op, ast.Gt):
+            return facts.at_least(left, right + 1)
+        if isinstance(op, ast.LtE):
+            return facts.at_most(left, right)
+        if isinstance(op, ast.Lt) and right >= 1:
+            return facts.at_most(left, right - 1)
+    return facts
+
+
+_MIRROR_CMP: dict[type[ast.cmpop], type[ast.cmpop]] = {
+    ast.Lt: ast.Gt, ast.LtE: ast.GtE, ast.Gt: ast.Lt, ast.GtE: ast.LtE,
+}
 
 _NEGATE_CMP: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.Lt: ast.GtE,
@@ -2347,20 +2494,15 @@ _NEGATE_CMP: dict[type[ast.cmpop], type[ast.cmpop]] = {
 }
 
 
-def _extract_negated_guard_facts(
-    test: ast.AST,
-    dim_env: dict[str, int | str],
-    param_axis_names: dict[str, tuple[str, ...]],
-    facts: sr.Facts,
-) -> sr.Facts:
+def _extract_negated_guard_facts(test: ast.AST, sizes_of: _SizesOf, facts: sr.Facts) -> sr.Facts:
     """Read ``if d < 2: raise ...`` / ``if a != b: raise ...`` guards into ``shaperules.Facts``."""
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
         for val in test.values:
-            facts = _extract_negated_guard_facts(val, dim_env, param_axis_names, facts)
+            facts = _extract_negated_guard_facts(val, sizes_of, facts)
         return facts
     if isinstance(test, ast.Compare) and len(test.ops) == 1:
         neg_op_cls = _NEGATE_CMP.get(type(test.ops[0]))
         if neg_op_cls is not None:
             neg = ast.Compare(left=test.left, ops=[neg_op_cls()], comparators=test.comparators)
-            return _extract_assert_facts(neg, dim_env, param_axis_names, facts)
+            return _extract_assert_facts(neg, sizes_of, facts)
     return facts

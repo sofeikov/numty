@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import ast
+import itertools
 import keyword
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from typing import Any
 
 import shaperules as sr
 from shaperules import AnyDim, Dim, Run
-from shaperules.cases import AllOf, AnyOf, Compare, Condition
+from shaperules.cases import AllOf, AnyOf, Compare, Condition, compare
 from shaperules.chains import GuardParts, Path
 from shaperules.forms import Floor, PolyForm
 
 from ._chains import FunctionChain
+from ._guards import parse_param_annotation
 from ._ir import ArraySpec, InferredFunction
 
 # Default clean short names when the function body did not unpack `.shape`.
@@ -64,10 +67,40 @@ def _format_linear_dim(dim: Dim | Run, rename: Mapping[str, str]) -> str:
     return text if text else "int"
 
 
+def _declared_sizes(fc: FunctionChain, annotated: set[str]) -> dict[str, Dim]:
+    """The size that an annotation in the source states for each axis: ``N``, ``4``, ``ANY`` for ``int``."""
+    args = fc.node.args
+    declared: dict[str, Dim] = {}
+    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+        axes = fc.param_axis_names.get(arg.arg)
+        if axes is None or arg.arg not in annotated:
+            continue
+        shape, _ = parse_param_annotation(arg.annotation, {})
+        if shape is None or len(shape) != len(axes):
+            continue
+        declared.update((axis, size) for axis, size in zip(axes, shape) if not isinstance(size, Run))
+    return declared
+
+
+def _with_sizes(size: Dim, sizes: Mapping[str, Dim]) -> Dim:
+    """``size`` with the axes in ``sizes`` replaced, ``ANY`` when it depends on an axis without a stated size."""
+    if not isinstance(size, PolyForm):
+        return size
+    values: dict[str, PolyForm | int] = {}
+    for name in sr.forms.names(size):
+        value = sizes.get(name)
+        if isinstance(value, AnyDim):
+            return sr.ANY
+        if value is not None:
+            values[name] = value
+    return sr.dim(sr.forms.substitute(size, values)) if values else size
+
+
 def _choose_canonical_names(
     fc: FunctionChain,
     parts: GuardParts,
     forbidden: set[str],
+    declared: Mapping[str, Dim],
 ) -> tuple[dict[str, str], dict[str, Dim]]:
     """Map every internal axis name to either a clean canonical name or a solved Dim.
 
@@ -76,6 +109,9 @@ def _choose_canonical_names(
       ``parts.same`` equivalence class) to one clean identifier;
     - ``solved_dims`` maps internal axis names fixed by ``parts.solved`` to
       their solved ``Dim`` (e.g. ``3`` or ``2*c``).
+
+    An axis in ``declared`` keeps the size its annotation states, and an axis
+    without an annotation that must be equal to it gets the same size.
     """
     # Order all internal axis names deterministically in parameter/axis order.
     ordered_axes = [
@@ -100,6 +136,12 @@ def _choose_canonical_names(
             for m in members[1:]:
                 parent[find(m)] = root
 
+    # `assert x.shape == y.shape` makes sizes equal, and the steps then need no condition.
+    known: dict[object, str] = {}
+    for axis in ordered_axes:
+        first = known.setdefault(fc.facts.simplify(axis), axis)
+        parent[find(axis)] = find(first)
+
     # Group internal axes by equivalence class representative (in first-seen order).
     classes: dict[str, list[str]] = {}
     for axis in ordered_axes:
@@ -110,8 +152,16 @@ def _choose_canonical_names(
     for name, expr in parts.solved.items():
         if name in parent:
             solved_dims[name] = expr
+    for members in classes.values():
+        stated = next((declared[m] for m in members if not isinstance(declared.get(m, sr.ANY), AnyDim)), None)
+        for m in members:
+            if m in declared:
+                solved_dims[m] = declared[m]
+            elif stated is not None:
+                solved_dims[m] = stated
 
     used: set[str] = set(forbidden) | set(keyword.kwlist) | {"int"}
+    used |= {name for size in declared.values() if isinstance(size, PolyForm) for name in sr.forms.names(size)}
     fallback_iter = iter(_FALLBACK_NAMES)
     extra_idx = 10
 
@@ -132,6 +182,7 @@ def _choose_canonical_names(
     for members in classes.values():
         # If any member is solved directly to a constant/formula, don't allocate
         # a free name for it unless another member still needs a representative.
+        members = [m for m in members if m not in declared]
         if all(m in solved_dims for m in members):
             continue
         # Prefer a user-written name from `.shape` unpacking or `einsum`.
@@ -147,7 +198,73 @@ def _choose_canonical_names(
         for m in members:
             rename[m] = chosen
 
-    return rename, solved_dims
+    # A size solved from another axis, `y__0 == 2*x__0`, is written with that axis's own size.
+    return rename, {axis: _with_sizes(size, declared) for axis, size in solved_dims.items()}
+
+
+def _cases(condition: Condition, facts: sr.Facts) -> Iterator[sr.Facts]:
+    """Facts that together cover every size for which ``condition`` holds."""
+    if isinstance(condition, AnyOf):
+        for part in condition.parts:
+            yield from _cases(part, facts)
+        return
+    if isinstance(condition, AllOf):
+        found = [facts]
+        for part in condition.parts:
+            found = list(itertools.islice((new for old in found for new in _cases(part, old)), _MAX_CASES))
+        yield from found
+        return
+    try:
+        known = condition.as_facts(facts)
+    except ValueError:
+        return  # the condition cannot hold with these facts
+    yield facts if known is None else known
+
+
+# More cases than this are left without an answer.
+_MAX_CASES = 64
+
+
+def _declared_return(
+    fc: FunctionChain, solved: Mapping[str, Dim], rename: Mapping[str, str], dialect: Any
+) -> tuple[Dim | Run, ...] | None:
+    """The return shape for the sizes that the annotations state, None when it is not the same for all of them.
+
+    ``a + b`` with ``F64["N"]`` and ``F64["M"]`` has size N, except when N
+    is 1. The annotations allow that call, so there is no one return shape.
+    """
+    assert fc.chain is not None
+    sizes: dict[str, Dim] = {axis: sr.dim(name) for axis, name in rename.items()}
+    sizes.update(solved)
+    facts = fc.facts
+    try:
+        for axis, size in sizes.items():
+            if not isinstance(size, AnyDim):
+                facts = facts.equal(axis, size)
+    except ValueError:
+        return None  # the function refuses the sizes it is annotated with
+    known = dialect.requires(fc.chain, facts=facts)
+    if known.open or not known.paths:
+        return None
+    shape = _select_generic_paths(known.paths)[0].shape
+    for path in known.paths:
+        if len(path.shape) != len(shape):
+            return None
+        cases = list(itertools.islice(_cases(path.when, facts), _MAX_CASES + 1))
+        if len(cases) > _MAX_CASES or not all(
+            _same_size(case, a, b) for case in cases for a, b in zip(path.shape, shape)
+        ):
+            return None
+    return tuple(size if isinstance(size, Run) else _with_sizes(size, sizes) for size in shape)
+
+
+def _same_size(facts: sr.Facts, a: Dim | Run, b: Dim | Run) -> bool:
+    if isinstance(a, (AnyDim, Run)) or isinstance(b, (AnyDim, Run)):
+        return False
+    if facts.simplify(a) == facts.simplify(b):
+        return True
+    # `x[2:]` of one item has none, and its size is written N-2 all the same.
+    return facts.simplify(a) == 0 and compare(b, "<=", 0).under(facts) is True
 
 
 def _select_generic_paths(paths: tuple[Path, ...]) -> tuple[Path, ...]:
@@ -328,9 +445,13 @@ def solve_function(
             other=parts.other,
         )
 
+    declared = _declared_sizes(fc, existing_annotated_params)
     rename, solved_dims = _choose_canonical_names(
-        fc, parts, forbidden=forbidden_names or set()
+        fc, parts, forbidden=forbidden_names or set(), declared=declared
     )
+    if declared and fc.has_return_array and not has_existing_return and fc.chain is not None and fc.chain.steps:
+        dialect = sr if fc.library == "numpy" else sr.library(fc.library)
+        return_shape = _declared_return(fc, solved_dims, rename, dialect)
 
     def axis_token(internal: str) -> str:
         if internal in solved_dims:

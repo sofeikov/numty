@@ -1,0 +1,210 @@
+"""numty_infer follows what each name holds, and uses the sizes that annotations state (issues 605 and 607).
+
+Every expected answer is also checked against NumPy: the function runs for a
+range of sizes, and the array it returns must have the inferred shape.
+"""
+from __future__ import annotations
+
+import ast
+import itertools
+import re
+from typing import Any
+
+import numpy as np
+import pytest
+
+from numty_infer import infer_source
+from numty_infer._bindings import bound_names, made_from, nonlocal_names
+from numty_infer._guards import guard_for_source
+
+_HEADER = "import numpy as np\nfrom contextlib import nullcontext\nfrom numty import F64\n\n"
+_CALLEES = """
+def swap(p, q):
+    p, q = q, p
+    return p
+
+def halves(p):
+    first, *rest = (p.T, 1)
+    n = first.shape[0]
+    return first.reshape(n, -1)
+
+"""
+_AB = 'a: F64["N K"], b: F64["K M"]'
+_X = 'x: F64["N K"]'
+
+
+def _source(params: str, body: str) -> str:
+    return f"{_HEADER}{_CALLEES}def f({params}):\n" + "".join(f"    {line}\n" for line in body.split("\n"))
+
+
+def _returned(src: str) -> tuple[str, ...] | None:
+    found = next((fn for fn in infer_source(src, default_dtype="F64").functions if fn.name == "f"), None)
+    return None if found is None or found.returns is None else found.returns.dims
+
+
+def _value(size: str, sizes: dict[str, int]) -> int:
+    return max(eval(size, {}, sizes), 0)
+
+
+def _runs(src: str, params: str) -> list[tuple[dict[str, int], Any]]:
+    """What the function returns for each choice of sizes that it takes, None for an exception about shapes."""
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    shapes = [spec.split() for spec in re.findall(r'F64\["([^"]*)"\]', params)]
+    names = sorted({name for shape in shapes for size in shape for name in re.findall(r"[A-Z]", size)})
+    out = []
+    for values in itertools.product((1, 2, 3, 4), repeat=len(names)):
+        sizes = dict(zip(names, values))
+        arrays = [np.ones([_value(size, sizes) if size != "int" else 3 for size in shape]) for shape in shapes]
+        try:
+            out.append((sizes, scope["f"](*arrays)))
+        except (AssertionError, ValueError, IndexError):
+            out.append((sizes, None))
+    return out
+
+
+_NAMES = [
+    # The value of a starred assignment, and of every other form of unpacking.
+    (_AB, "a, b, *rest = (b.T, a.T, 1)\nreturn a @ b", ("M", "N")),
+    (_AB, "*rest, a, b = [1, b.T, a.T]\nreturn a @ b", ("M", "N")),
+    (_AB, "a, b = b.T, a.T\nreturn a @ b", ("M", "N")),
+    (_AB, "[a, (b, c)] = b.T, (a.T, 2)\nreturn a @ b", ("M", "N")),
+    (_AB, "a, *rest = dict(p=b)['p'].T, 1\nreturn a", None),
+    (_AB, "a, *rest = (b.T, a.T)\nreturn rest", None),
+    (_X, "x = y = x.T\nreturn y", ("K", "N")),
+    (_AB, "return swap(a, b)", ("K", "M")),
+    (_X, "return halves(x)", ("K", "N")),
+    # A name can have another value after a block, `:=`, `del` or a call of a nested function.
+    (_X, "if len(x) > 2:\n    x = x.T\nreturn x", None),
+    (_X, "for x in [x.T]:\n    pass\nreturn x", None),
+    (_X, "with nullcontext(x.T) as x:\n    pass\nreturn x", None),
+    (_X, "y = (x := x.T) * 2\nreturn x", None),
+    (_X, "def go():\n    nonlocal x\n    x = x.T\ngo()\nreturn x", None),
+    (_X, "try:\n    x = x.T\nfinally:\n    pass\nreturn x", None),
+    (_X, "x.shape = (-1,)\nreturn x", None),
+    (_X, "del x\nx = np.zeros(3)\nreturn x", ("3",)),
+    # Such a name is not a number: `x + z` can have more axes than `x`.
+    (_X, "if len(x) > 2:\n    z = x[None]\nelse:\n    z = x[None]\nreturn x + z", None),
+    (_X, "if len(x) > 2:\n    z = x[None]\nelse:\n    z = x[None]\ny = z\nreturn x + y", None),
+    (_X, "eps = 1.0\nif len(x) > 2:\n    eps = 2.0\nreturn x + eps", ("N", "K")),
+    # A return inside a block gives another shape.
+    (_X, "if len(x) > 2:\n    return x.T\nreturn x", None),
+    # Sizes follow the array that the name holds now.
+    (_X, "x = x.T\nreturn x.reshape(x.shape[0], -1)", ("K", "N")),
+    (_X, "x = x * 2\nn, k = x.shape\nreturn x.reshape(k, n)", ("K", "N")),
+    (_X, "x = x.T\nn, *rest = x.shape\nreturn np.zeros(n)", ("K",)),
+    (_X, "*rest, k = x.shape\nreturn np.zeros(k)", ("K",)),
+    (_X, "n, k = x.shape\nn, k = k, n\nreturn x.reshape(n, k)", ("K", "N")),
+    (_X, "n = x.shape[0]\nn *= 2\nreturn np.zeros(n)", None),
+    (_X, "n = x.shape[0]\nn = int(x.sum())\nreturn np.zeros(n)", None),
+    (_X, "n = x\nn = x.shape[0]\nreturn np.zeros(n)", ("N",)),
+]
+
+_SIZES = [
+    # `a + b` has size N, except when N is 1.
+    ('a: F64["N"], b: F64["M"]', "return a + b", None),
+    ('a: F64["N"], b: F64["M"]', "return np.add(a, b)", None),
+    ('x: F64["N K"]', "return x / x.sum(axis=1)", None),
+    ('a: F64["N"], b: F64["N"]', "return a + b", ("N",)),
+    ('a: F64["N"], b: F64["1"]', "return a + b", ("N",)),
+    ('a: F64["N"], b: F64["M"]', "assert a.shape == b.shape\nreturn a + b", ("N",)),
+    ('a: F64["N"], b: F64["M"]', "if a.shape[0] != b.shape[0]:\n    raise ValueError\nreturn a + b", ("N",)),
+    ('a: F64["N K"], b: F64["J M"]', "return a @ b", ("N", "M")),
+    # The return has the sizes the parameters are annotated with.
+    ('x: F64["N 4"]', "return x * 2", ("N", "4")),
+    ('x: F64["N N+1"]', "return x.T", ("N+1", "N")),
+    ('x: F64["N int"]', "return x.T", ("int", "N")),
+    ('x: F64["N K"], y: F64["N J"]', "return np.outer(x[:, 0], y[:, 0])", ("N", "N")),
+    ('x: F64["N K"], y: F64["N J"]', "return np.concatenate([x[:, 0], y[:, 0]])", ("2*N",)),
+    ('x: F64["N"]', "return x[1:]", ("N-1",)),
+]
+
+
+@pytest.mark.parametrize("params, body, expected", [*_NAMES, *_SIZES])
+def test_return_shape(params: str, body: str, expected: tuple[str, ...] | None) -> None:
+    src = _source(params, body)
+    assert _returned(src) == expected
+    returned = [(sizes, out) for sizes, out in _runs(src, params) if out is not None]
+    assert returned
+    for sizes, out in returned:
+        if expected is not None:
+            assert out.ndim == len(expected)
+            assert all(size == "int" or _value(size, sizes) == n for size, n in zip(expected, out.shape)), sizes
+
+
+def test_a_parameter_gets_the_size_that_the_other_one_states() -> None:
+    src = _source('x: F64["N 4"], y', "assert y.ndim == 2\nassert x.shape == y.shape\nreturn x + y")
+    assert 'def f(x: F64["N 4"], y: F64["N 4"]) -> F64["N 4"]:' in infer_source(src, default_dtype="F64").source_out
+
+
+_AXES = 'x: F64["N K"], y: F64["J M"]'
+_GUARDS = [
+    ("with nullcontext():\n    x = x.T\nreturn x @ y", "N == J"),
+    ("n, k = x.shape\nn, k = k, n\nreturn x.reshape(n, k) @ y", "N == J"),
+    ("x, *rest = (x.T, 1)\nreturn x @ y", "N == J"),
+    ("x = x.T\nreturn np.zeros((3, x.shape[0])) @ y", "K == J"),
+    ("for x in [x.T]:\n    pass\nreturn x @ y", None),
+    ("z = (x := x.T) * 2\nreturn x @ y", None),
+    ("def go():\n    nonlocal x\n    x = x.T\ngo()\nreturn x @ y", None),
+    ("if len(x) > 2:\n    x = x.T\nelse:\n    raise TypeError\nreturn x @ y", None),
+    ("if len(x) > 2:\n    x = x.T\nz = x\nreturn z @ y", None),
+]
+
+
+@pytest.mark.parametrize("body, expected", _GUARDS)
+def test_guard_is_about_the_array_a_name_holds(body: str, expected: str | None) -> None:
+    """A guard on the wrong size raises for calls that are right."""
+    src = _source(_AXES, body)
+    guard = guard_for_source(src, "f")
+    assert guard is not None
+    assert guard.complete == (expected is not None)
+    if expected is None:
+        return
+    assert str(guard.guard) in (expected, " == ".join(reversed(expected.split(" == "))))
+    for sizes, out in _runs(src, _AXES):
+        assert (out is not None) == (str(guard.guard.substitute(sizes)) == "True"), sizes
+
+
+def test_body_cues_are_read_only_while_the_name_is_the_parameter() -> None:
+    def rank(body: str) -> int | None:
+        found = [fn for fn in infer_source(_source("x", body), default_dtype="F64").functions if fn.name == "f"]
+        return len(found[0].params["x"].dims) if found and "x" in found[0].params else None
+
+    assert rank("b, n, k = x.shape\nreturn x * 2") == 3
+    assert rank("x = x * 2\nx = x.copy()\nb, n, k = x.shape\nreturn x * 2") == 3
+    assert rank("n, k = x.shape\nx = x[None]\nb, n, k = x.shape\nreturn x * 2") == 2
+    assert rank("x = x[None]\nb, n, k = x.shape\nreturn x * 2") is None
+    assert rank("x, y = x[None], 1\nassert x.ndim == 3\nreturn x * 2") is None
+
+
+def test_call_sites_use_what_the_name_holds_at_the_call() -> None:
+    def rank(calls: str) -> int | None:
+        src = f"import numpy as np\n\ndef g(q):\n    return q * 2\n\n{calls}\n"
+        found = [fn for fn in infer_source(src).functions if fn.name == "g"]
+        return len(found[0].params["q"].dims) if found and "q" in found[0].params else None
+
+    assert rank("a = np.zeros((3, 4))\ng(a)") == 2
+    assert rank("a, b = np.zeros((3, 4)), 1\ng(a)") == 2
+    assert rank("a = np.zeros((3, 4))\na = g(a)") == 2
+    assert rank("a = np.zeros((3, 4))\nwith open('f'):\n    g(a)") == 2
+    assert rank("a = np.zeros((3, 4))\na = load()\ng(a)") is None
+    assert rank("a = np.zeros((3, 4))\na, *rest = load()\ng(a)") is None
+    assert rank("a = np.zeros((3, 4))\nfor a in load():\n    g(a)") is None
+    assert rank("a = np.zeros((3, 4))\ndef h(a):\n    g(a)") is None
+
+
+def test_bound_names() -> None:
+    def names(code: str) -> set[str]:
+        return bound_names(ast.parse(code).body[0])
+
+    assert names("a, (b, *c), d[0], e.x = v") == {"a", "b", "c"}
+    assert names("for i, x in y:\n    z = (w := i)") == {"i", "x", "z", "w"}
+    assert names("t = [i for i in y if (w := i)]") == {"t", "w"}
+    assert names("def g(p):\n    nonlocal x\n    x = q = 1") == {"g", "x"}
+    assert names("try:\n    pass\nexcept E as e:\n    import a.b, c as d") == {"e", "a", "d"}
+    assert names("match v:\n    case [x, *y, {'k': z, **r}] as w:\n        pass") == {"x", "y", "z", "r", "w"}
+    assert names("x.shape = (3, -1)") == {"x"}
+    assert names("f = lambda q: (z := q)") == {"f"}
+    branch = ast.parse("if c:\n    p = x.T\n    q = p * 2\n    eps = 1").body[0]
+    assert made_from(branch, {"x"}) == {"p", "q"}
+    assert nonlocal_names(branch) == set()

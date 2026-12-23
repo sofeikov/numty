@@ -13,7 +13,7 @@ tracking across straight-line code and branch-scoped ``if``/``assert`` facts.
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,6 +23,14 @@ from shaperules.cases import FALSE, TRUE, Condition, all_of, any_of, compare, di
 from shaperules.chains import Chain, Ref, Step
 from shaperules.forms import PolyForm
 
+from ._bindings import (
+    assigned,
+    bound_names,
+    literal_items,
+    nonlocal_names,
+    unpack,
+    walrus_names,
+)
 from ._chains import (
     _BINARY_BROADCAST_NP_FUNCS,
     _REDUCTION_NAMES,
@@ -37,6 +45,7 @@ from ._chains import (
     _kwarg,
     _parse_int_or_tuple,
     _parse_pad_width,
+    _step_shape,
 )
 from ._dialects import (
     ARRAY_API,
@@ -480,6 +489,14 @@ def _is_pure_raise_block(stmts: list[ast.stmt]) -> bool:
     return len(stmts) == 1 and isinstance(stmts[0], ast.Raise)
 
 
+def _axis(shape: Shape | None, idx: int) -> Dim | None:
+    """One size of a shape, None when it is not known which size that is."""
+    if shape is None or any(isinstance(d, Run) for d in shape) or not -len(shape) <= idx < len(shape):
+        return None
+    size = shape[idx]
+    return None if isinstance(size, Run) else size
+
+
 def _dim_add(a: Dim, b: Dim) -> Dim | None:
     if isinstance(a, AnyDim) or isinstance(b, AnyDim):
         return None
@@ -703,22 +720,20 @@ def _expr_references_tracked(node: ast.AST, tracked_names: set[str]) -> bool:
     return False
 
 
-def _find_loaded_names(stmts: list[ast.stmt]) -> set[str]:
-    names: set[str] = set()
+def _without_with(stmts: list[ast.stmt]) -> list[ast.stmt]:
+    """``stmts`` with the body of each ``with`` in its place, where it runs."""
+    out: list[ast.stmt] = []
     for stmt in stmts:
-        for sub in ast.walk(stmt):
-            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
-                names.add(sub.id)
-    return names
-
-
-def _collect_rebound_names(stmts: list[ast.stmt]) -> set[str]:
-    names: set[str] = set()
-    for stmt in stmts:
-        for sub in ast.walk(stmt):
-            if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
-                names.add(sub.id)
-    return names
+        if not isinstance(stmt, (ast.With, ast.AsyncWith)):
+            out.append(stmt)
+            continue
+        for item in stmt.items:
+            if item.optional_vars is not None:
+                # What the context manager gives is not known.
+                nothing = ast.copy_location(ast.Constant(None), item.optional_vars)
+                out.append(ast.copy_location(ast.Assign([item.optional_vars], nothing), stmt))
+        out += _without_with(stmt.body)
+    return out
 
 
 def analyze_function_guard(
@@ -878,9 +893,17 @@ def _eval_block(
     no_copy: bool,
     known_callees: Mapping[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]],
     inline_stack: list[str],
+    shared: frozenset[str] = frozenset(),
+    unclear: frozenset[str] = frozenset(),
     trace: LoweringTrace | None = None,
 ) -> tuple[Condition, bool, list[str]]:
-    """Lower and evaluate a block of statements, supporting branch-scoped ``if`` facts."""
+    """Lower and evaluate a block of statements, supporting branch-scoped ``if`` facts.
+
+    ``shared`` are the names a nested function can give another value at any
+    call. ``unclear`` are the names that held an array or a size, and now
+    hold something the lowering did not follow.
+    """
+    stmts = _without_with(stmts)
     is_torch = library == "torch"
     is_jax = library == "jax"
     is_strict = library == ARRAY_API
@@ -893,6 +916,9 @@ def _eval_block(
     incomplete_reasons: list[str] = []
     branch_guards: list[Condition] = []
     cur_aliases = aliases
+    cur_facts = facts
+    shared_here = set(shared)
+    lost = set(unclear)
 
     def add_step(step: Step) -> Ref:
         idx = len(steps)
@@ -914,48 +940,46 @@ def _eval_block(
             else:
                 return None
 
+    def shape_of(node: ast.AST) -> Shape | None:
+        """The shape of the array that the name ``node`` holds now, None when it is not known."""
+        ref = env.get(node.id) if isinstance(node, ast.Name) else None
+        if ref is None:
+            return None
+        shape = _origin_input_shape(ref)
+        if shape is None and isinstance(ref.to, int):
+            shape = _step_shape(Chain(inputs=inputs, steps=steps[: ref.to + 1]), library, cur_facts)
+        return shape
+
+    def shape_owner(node: ast.AST) -> ast.expr | None:
+        """The array in ``x.shape`` and ``x.size()``."""
+        if isinstance(node, ast.Attribute) and node.attr == "shape":
+            return node.value
+        if (
+            isinstance(node, ast.Call)
+            and not node.args
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "size"
+        ):
+            return node.func.value
+        return None
+
     def resolve_dim_expr(node: ast.AST) -> Dim | None:
         v = _int_literal(node)
         if v is not None:
             return v
-        if isinstance(node, ast.Name) and node.id in dim_env:
-            return dim_env[node.id]
-        if (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Attribute)
-            and node.value.attr == "shape"
-            and isinstance(node.value.value, ast.Name)
-            and node.value.value.id in inputs
-        ):
-            idx = _int_literal(node.slice)
-            shape = inputs[node.value.value.id]
-            if idx is not None and not any(isinstance(d, Run) for d in shape) and -len(shape) <= idx < len(shape):
-                d = shape[idx]
-                return d if not isinstance(d, Run) else None
-        if (
-            isinstance(node, ast.Call)
-            and len(node.args) == 1
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "size"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in inputs
-        ):
-            idx = _int_literal(node.args[0])
-            shape = inputs[node.func.value.id]
-            if idx is not None and not any(isinstance(d, Run) for d in shape) and -len(shape) <= idx < len(shape):
-                d = shape[idx]
-                return d if not isinstance(d, Run) else None
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "len"
-            and len(node.args) == 1
-            and isinstance(node.args[0], ast.Name)
-            and node.args[0].id in inputs
-        ):
-            shape = inputs[node.args[0].id]
-            if shape and not isinstance(shape[0], Run):
-                return shape[0]
+        if isinstance(node, ast.Name):
+            return dim_env.get(node.id)
+        idx: int | None = None
+        owner: ast.expr | None = None
+        if isinstance(node, ast.Subscript):
+            idx, owner = _int_literal(node.slice), shape_owner(node.value)
+        elif isinstance(node, ast.Call) and len(node.args) == 1:
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "size":
+                idx, owner = _int_literal(node.args[0]), node.func.value
+            elif isinstance(node.func, ast.Name) and node.func.id == "len":
+                idx, owner = 0, node.args[0]
+        if idx is not None and owner is not None:
+            return _axis(shape_of(owner), idx)
         if isinstance(node, ast.BinOp):
             left = resolve_dim_expr(node.left)
             right = resolve_dim_expr(node.right)
@@ -1129,7 +1153,7 @@ def _eval_block(
         return add_step(Step(rule, operand, kth, axis=ax))
 
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | None:
-        nonlocal env, dim_env, cur_aliases
+        nonlocal env, dim_env, cur_aliases, lost
         callee_fn, callee_aliases = known_callees[callee_name]
         pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
         bound_env: dict[str, Ref] = {}
@@ -1157,7 +1181,8 @@ def _eval_block(
         if not bound_env:
             return None
 
-        saved_env, saved_dims, saved_aliases = env, dim_env, cur_aliases
+        saved_env, saved_dims, saved_aliases, saved_lost = env, dim_env, cur_aliases, lost
+        lost = set()
         env = bound_env
         dim_env = bound_dims
         cur_aliases = function_aliases(callee_fn, callee_aliases)
@@ -1172,21 +1197,11 @@ def _eval_block(
                     and isinstance(cstmt.value.value, str)
                 ):
                     continue
+                lose(walrus_names(cstmt))
                 if isinstance(cstmt, ast.Assign):
-                    ref = lower_expr(cstmt.value)
-                    for tgt in cstmt.targets:
-                        if isinstance(tgt, ast.Name):
-                            if ref is not None:
-                                env[tgt.id] = ref
-                            else:
-                                env.pop(tgt.id, None)
+                    assign(cstmt.targets, cstmt.value)
                 elif isinstance(cstmt, ast.AnnAssign) and cstmt.value is not None:
-                    ref = lower_expr(cstmt.value)
-                    if isinstance(cstmt.target, ast.Name):
-                        if ref is not None:
-                            env[cstmt.target.id] = ref
-                        else:
-                            env.pop(cstmt.target.id, None)
+                    assign([cstmt.target], cstmt.value)
                 elif isinstance(cstmt, ast.Expr):
                     lower_expr(cstmt.value)
                 elif isinstance(cstmt, ast.Return):
@@ -1196,7 +1211,7 @@ def _eval_block(
                     break
         finally:
             inline_stack.pop()
-            env, dim_env, cur_aliases = saved_env, saved_dims, saved_aliases
+            env, dim_env, cur_aliases, lost = saved_env, saved_dims, saved_aliases, saved_lost
         if ok and len(inlined_returns) == 1:
             return inlined_returns[0]
         return None
@@ -1205,6 +1220,12 @@ def _eval_block(
         return trace is not None and id(expr) in trace.scalars
 
     def lower_expr(expr: ast.AST) -> Ref | None:
+        if lost and not isinstance(expr, ast.Name):
+            used = sorted({sub.id for sub in ast.walk(expr) if isinstance(sub, ast.Name) and sub.id in lost})
+            if used:
+                line = getattr(expr, "lineno", 0)
+                incomplete_reasons.append(f"line {line}: {', '.join(used)} can have another value")
+                return None
         ref = lower_node(expr)
         if trace is not None:
             trace.record(expr, ref, steps)
@@ -1535,74 +1556,92 @@ def _eval_block(
             incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
         return None
 
+    def lose(names: Iterable[str]) -> None:
+        """Forget ``names``, which get values that are not followed."""
+        for name in names:
+            if name in env or name in dim_env:
+                lost.add(name)
+            env.pop(name, None)
+            dim_env.pop(name, None)
+
+    def assign(targets: list[ast.expr], value: ast.expr) -> None:
+        """Bind what ``targets`` get from ``value``, and forget the names that get something unknown."""
+        nonlocal lost
+        owner = shape_owner(value)
+        values: dict[int, tuple[Dim | None, Ref | None]] = {}
+
+        def evaluate(expr: ast.expr) -> tuple[Dim | None, Ref | None]:
+            """The size or the array that ``expr`` is."""
+            if id(expr) not in values:
+                dim = resolve_dim_expr(expr)
+                values[id(expr)] = (dim, None if dim is not None else lower_expr(expr))
+            return values[id(expr)]
+
+        copied: set[str] = set()  # names that get the value of one of `lost`
+        found: list[tuple[str, tuple[Dim | None, Ref | None]]] = []
+        if owner is not None:
+            shape = shape_of(owner)
+            sizes = None if shape is None else [_axis(shape, i) for i in range(len(shape))]
+            if shape is not None and any(isinstance(d, Run) for d in shape):
+                sizes = None
+            for target in targets:
+                found += [
+                    (part.id, (size, None)) for part, size in unpack(target, sizes)
+                    if isinstance(part, ast.Name) and size is not None
+                ]
+        else:
+            for item in literal_items(value) or [value]:
+                evaluate(item)
+            for target in targets:
+                for name, part in assigned(target, value):
+                    if part is None or (isinstance(part, ast.Name) and part.id in lost):
+                        copied |= {name} if part is not None else set()
+                    else:
+                        found.append((name, evaluate(part)))
+        for target in targets:
+            lose(bound_names(target))
+        lost |= copied
+        for name, (dim, ref) in found:
+            env.pop(name, None)
+            dim_env.pop(name, None)
+            if name in shared_here:
+                continue
+            lost.discard(name)
+            if dim is not None:
+                dim_env[name] = dim
+            elif ref is not None:
+                env[name] = ref
+
     # Walk statements sequentially; handle `if` branches by splitting facts.
-    cur_facts = facts
-    for idx, stmt in enumerate(stmts):
+    for stmt in stmts:
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
             continue  # docstring
 
+        shared_here |= nonlocal_names(stmt)
+        lose(nonlocal_names(stmt) | walrus_names(stmt))
         if isinstance(stmt, ast.Assign):
-            shape_owner: str | None = None
-            if (
-                isinstance(stmt.value, ast.Attribute)
-                and stmt.value.attr == "shape"
-                and isinstance(stmt.value.value, ast.Name)
-                and stmt.value.value.id in inputs
-            ):
-                shape_owner = stmt.value.value.id
-            elif (
-                isinstance(stmt.value, ast.Call)
-                and not stmt.value.args
-                and isinstance(stmt.value.func, ast.Attribute)
-                and stmt.value.func.attr == "size"
-                and isinstance(stmt.value.func.value, ast.Name)
-                and stmt.value.func.value.id in inputs
-            ):
-                shape_owner = stmt.value.func.value.id
-            if shape_owner is not None:
-                shape = inputs[shape_owner]
-                if not any(isinstance(d, Run) for d in shape):
-                    for tgt in stmt.targets:
-                        if isinstance(tgt, (ast.Tuple, ast.List)) and len(tgt.elts) == len(shape):
-                            for elt, d in zip(tgt.elts, shape):
-                                if isinstance(elt, ast.Name) and elt.id != "_" and not isinstance(d, Run):
-                                    dim_env[elt.id] = d
-                    continue
-            dim_val = resolve_dim_expr(stmt.value)
-            if dim_val is not None:
-                for tgt in stmt.targets:
-                    if isinstance(tgt, ast.Name):
-                        dim_env[tgt.id] = dim_val
-                continue
-            ref = lower_expr(stmt.value)
-            for tgt in stmt.targets:
-                if isinstance(tgt, ast.Name):
-                    if ref is not None:
-                        env[tgt.id] = ref
-                    else:
-                        env.pop(tgt.id, None)
-                    dim_env.pop(tgt.id, None)
+            assign(stmt.targets, stmt.value)
 
         elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-            dim_val = resolve_dim_expr(stmt.value)
-            if dim_val is not None and isinstance(stmt.target, ast.Name):
-                dim_env[stmt.target.id] = dim_val
-                continue
-            ref = lower_expr(stmt.value)
-            if isinstance(stmt.target, ast.Name):
-                if ref is not None:
-                    env[stmt.target.id] = ref
-                else:
-                    env.pop(stmt.target.id, None)
-                dim_env.pop(stmt.target.id, None)
+            assign([stmt.target], stmt.value)
 
         elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-            if stmt.target.id in env:
-                binop = ast.BinOp(left=ast.Name(id=stmt.target.id, ctx=ast.Load()), op=stmt.op, right=stmt.value)
-                ast.copy_location(binop, stmt)
+            name = stmt.target.id
+            binop = ast.BinOp(left=ast.Name(id=name, ctx=ast.Load()), op=stmt.op, right=stmt.value)
+            ast.copy_location(binop, stmt)
+            if name in dim_env:
+                size = resolve_dim_expr(binop)
+                if size is None:
+                    lose([name])
+                else:
+                    dim_env[name] = size
+            elif name in env:
                 ref = lower_expr(binop)
                 if ref is not None:
-                    env[stmt.target.id] = ref
+                    env[name] = ref
+                elif isinstance(stmt.op, ast.MatMult) or library not in ("numpy", "torch"):
+                    # NumPy and PyTorch write into the array, which keeps its shape.
+                    lose([name])
 
         elif isinstance(stmt, ast.Expr):
             lower_expr(stmt.value)
@@ -1678,6 +1717,8 @@ def _eval_block(
                 no_copy=no_copy,
                 known_callees=known_callees,
                 inline_stack=inline_stack,
+                shared=frozenset(shared_here),
+                unclear=frozenset(lost),
             )
             if not then_ok:
                 incomplete_reasons.extend(then_reasons)
@@ -1703,6 +1744,8 @@ def _eval_block(
                     no_copy=no_copy,
                     known_callees=known_callees,
                     inline_stack=inline_stack,
+                    shared=frozenset(shared_here),
+                    unclear=frozenset(lost),
                 )
                 if not else_ok:
                     incomplete_reasons.extend(else_reasons)
@@ -1714,7 +1757,6 @@ def _eval_block(
 
             body_exits = _block_exits(stmt.body)
             else_exits = _block_exits(stmt.orelse)
-            rest = stmts[idx + 1 :]
             if body_exits and else_exits:
                 # Both branches exit: nothing after this `if` runs.
                 combined = _simplify_guard_under_conds(
@@ -1732,47 +1774,18 @@ def _eval_block(
                 if cond_then is not None:
                     cur_facts = facts_then
                     assumed = assumed_then
+                lose({name for sub in stmt.body for name in bound_names(sub)})
                 continue
-            # Neither branch exits: if either branch rebinds a variable loaded later, mark incomplete.
-            if rest:
-                loaded_after = _find_loaded_names(rest)
-                rebound = (_collect_rebound_names(stmt.body) | _collect_rebound_names(stmt.orelse)) & loaded_after
-                if rebound:
-                    names_s = ", ".join(sorted(rebound))
-                    incomplete_reasons.append(f"line {stmt.lineno}: conditional assignment to {names_s}")
-                    for r in rebound:
-                        env.pop(r, None)
-                        dim_env.pop(r, None)
-
-        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-            w_guard, w_ok, w_reasons = _eval_block(
-                list(stmt.body),
-                inputs=inputs,
-                steps=steps,
-                env=env,
-                dim_env=dim_env,
-                facts=cur_facts,
-                assumed=assumed,
-                library=library,
-                dialect=dialect,
-                aliases=cur_aliases,
-                no_copy=no_copy,
-                known_callees=known_callees,
-                inline_stack=inline_stack,
-            )
-            if w_guard != TRUE:
-                branch_guards.append(w_guard)
-            if not w_ok:
-                incomplete_reasons.extend(w_reasons)
-            if _block_exits(stmt.body):
-                combined = _simplify_guard_under_conds(
-                    all_of(*branch_guards) if branch_guards else TRUE,
-                    unconditional_assumed,
-                )
-                return combined, not incomplete_reasons, incomplete_reasons
+            # After a branch that does not exit, a name that it binds can have either value.
+            lose(bound_names(stmt))
+            lost |= bound_names(stmt)
 
         elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match)):
             incomplete_reasons.append(f"line {stmt.lineno}: {type(stmt).__name__.lower()} statement")
+            lose(bound_names(stmt))
+
+        else:
+            lose(bound_names(stmt))
 
     if trace is not None:
         return TRUE, False, incomplete_reasons
