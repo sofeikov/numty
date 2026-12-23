@@ -79,7 +79,23 @@ NUMPY_DTYPE_TO_HEAD: dict[str, str] = {
     "bool_": "Bool",
     "float": "F64",
     "int": "I64",
+    "half": "F16",
+    "single": "F32",
+    "double": "F64",
+    "complex64": "C64",
+    "complex128": "C128",
+    "complex": "C128",
 }
+
+# Type codes of NumPy, as in `np.zeros(3, "f4")`.
+NUMPY_CODE_TO_HEAD: dict[str, str] = {
+    "f2": "F16", "f4": "F32", "f8": "F64", "i1": "I8", "i2": "I16", "i4": "I32", "i8": "I64",
+    "u1": "U8", "u2": "U16", "u4": "U32", "u8": "U64", "b1": "Bool", "?": "Bool", "c8": "C64", "c16": "C128",
+}
+
+# In place of a head: the source states an element type, and it is not known which one.
+# Unlike None, `--default-dtype` must not fill it in.
+UNKNOWN_DTYPE = "?"
 
 _FLOAT_HEADS = frozenset({"F16", "F32", "F64", "Floating"})
 _INT_HEADS = frozenset({"I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "Intp", "Integer"})
@@ -89,6 +105,8 @@ def join_dtype_heads(heads: set[str]) -> str | None:
     """Least upper bound of observed dtype heads, or None when incompatible."""
     if not heads:
         return None
+    if UNKNOWN_DTYPE in heads:
+        return UNKNOWN_DTYPE
     if len(heads) == 1:
         return next(iter(heads))
     if heads <= _FLOAT_HEADS:

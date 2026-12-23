@@ -17,7 +17,13 @@ from _numty_source import (
     torch_functional_alias,
 )
 
-from ._ir import MLX_DTYPE_TO_HEAD, NUMPY_DTYPE_TO_HEAD, TORCH_DTYPE_TO_HEAD
+from ._ir import (
+    MLX_DTYPE_TO_HEAD,
+    NUMPY_CODE_TO_HEAD,
+    NUMPY_DTYPE_TO_HEAD,
+    TORCH_DTYPE_TO_HEAD,
+    UNKNOWN_DTYPE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +169,13 @@ def dtype_from_expr(node: ast.AST | None, aliases: LibAliases) -> str | None:
     if node is None:
         return None
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return NUMPY_DTYPE_TO_HEAD.get(node.value) or TORCH_DTYPE_TO_HEAD.get(node.value)
+        return (
+            NUMPY_DTYPE_TO_HEAD.get(node.value)
+            or TORCH_DTYPE_TO_HEAD.get(node.value)
+            or NUMPY_CODE_TO_HEAD.get(node.value.lstrip("<="))
+        )
+    if isinstance(node, ast.Call) and attr_of_dotted(node.func, aliases.np) == "dtype" and len(node.args) == 1:
+        return dtype_from_expr(node.args[0], aliases)
     if isinstance(node, ast.Name):
         return NUMPY_DTYPE_TO_HEAD.get(node.id)
     for mod in (aliases.np, aliases.jnp, aliases.xp):
@@ -177,6 +189,59 @@ def dtype_from_expr(node: ast.AST | None, aliases: LibAliases) -> str | None:
     if m_attr is not None and m_attr in MLX_DTYPE_TO_HEAD:
         return MLX_DTYPE_TO_HEAD[m_attr]
     return None
+
+
+_REDUCTIONS_WITH_DTYPE = (
+    "sum", "prod", "mean", "std", "var", "cumsum", "cumprod",
+    "nansum", "nanprod", "nanmean", "nanstd", "nanvar", "nancumsum", "nancumprod",
+)
+# Where a call takes its dtype by position. PyTorch and the Array API take it by name only.
+_NUMPY_DTYPE_AT: dict[str, int] = {
+    "zeros": 1, "ones": 1, "empty": 1, "full": 2, "zeros_like": 1, "ones_like": 1, "empty_like": 1, "full_like": 2,
+    "array": 1, "asarray": 1, "asanyarray": 1, "ascontiguousarray": 1, "asfortranarray": 1,
+    "arange": 3, "eye": 3, "identity": 1,
+    **dict.fromkeys(_REDUCTIONS_WITH_DTYPE, 2),
+}
+_MLX_DTYPE_AT: dict[str, int] = {
+    "zeros": 1, "ones": 1, "full": 2, "array": 1, "arange": 3, "eye": 3, "identity": 1, "linspace": 3,
+}
+_METHOD_DTYPE_AT: dict[str, int] = {"astype": 0, **dict.fromkeys(_REDUCTIONS_WITH_DTYPE[:7], 1)}
+_JAX_NARROW: dict[str, str] = {"F64": "F32", "I64": "I32", "U64": "U32", "C128": "C64"}
+
+
+def dtype_argument(call: ast.Call, aliases: LibAliases, *, method_of: str | None = None) -> ast.expr | None:
+    """The ``dtype`` that ``call`` states, by name or by position, None when it states none.
+
+    ``method_of`` is the library of the array when ``call`` is one of its methods.
+    """
+    stated = next((kw.value for kw in call.keywords if kw.arg == "dtype"), None)
+    if stated is None and isinstance(call.func, ast.Attribute):
+        name = call.func.attr
+        at: int | None = None
+        if method_of is not None:
+            at = _METHOD_DTYPE_AT.get(name) if method_of in ("numpy", "jax") or name == "astype" else None
+        elif attr_of_dotted(call.func, aliases.np) or attr_of_dotted(call.func, aliases.jnp):
+            at = _NUMPY_DTYPE_AT.get(name)
+        elif attr_of_dotted(call.func, aliases.mx):
+            at = _MLX_DTYPE_AT.get(name)
+        elif aliases.jax is not None and is_dotted_attr(call.func.value, aliases.jax, "random"):
+            at = {"normal": 2, "uniform": 2}.get(name)
+        elif array_api_function(call.func, aliases) == "astype":
+            at = 1
+        if at is not None and len(call.args) > at and not any(isinstance(a, ast.Starred) for a in call.args[: at + 1]):
+            stated = call.args[at]
+    if isinstance(stated, ast.Constant) and stated.value is None:
+        return None
+    return stated
+
+
+def stated_head(node: ast.expr | None, aliases: LibAliases, default: str | None, *, jax: bool = False) -> str | None:
+    """The head for the element type ``node``: ``default`` when none is stated, unknown when it cannot be read."""
+    if node is None:
+        return default
+    head = dtype_from_expr(node, aliases) or UNKNOWN_DTYPE
+    # JAX makes 32-bit arrays of 64-bit types unless `JAX_ENABLE_X64` is set.
+    return _JAX_NARROW.get(head, head) if jax and not jax_x64_enabled() else head
 
 
 # Shape-preserving JAX neural-network activations (`jax.nn.<op>`).

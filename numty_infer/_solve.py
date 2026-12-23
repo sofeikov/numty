@@ -15,7 +15,7 @@ from shaperules.forms import Floor, PolyForm
 
 from ._chains import FunctionChain
 from ._guards import parse_param_annotation
-from ._ir import ArraySpec, InferredFunction
+from ._ir import UNKNOWN_DTYPE, ArraySpec, InferredFunction
 
 # Default clean short names when the function body did not unpack `.shape`.
 _FALLBACK_NAMES = (
@@ -385,7 +385,9 @@ def solve_function(
     # Check dtypes before solving: every parameter we plan to annotate needs a head.
     resolved_param_dtypes: dict[str, str] = {}
     for pname in fc.array_params:
-        dt = fc.param_dtypes.get(pname) or default_dtype
+        dt = fc.param_dtypes.get(pname)
+        if dt in (None, UNKNOWN_DTYPE):
+            dt = default_dtype
         if dt is None:
             return InferredFunction(
                 name=fc.node.name,
@@ -468,7 +470,7 @@ def solve_function(
     inferred_return: ArraySpec | None = None
     if not has_existing_return and return_shape is not None:
         ret_dt = fc.return_dtype or default_dtype
-        if ret_dt is not None:
+        if ret_dt is not None and ret_dt != UNKNOWN_DTYPE:
             ret_dims = tuple(_format_linear_dim(d, rename) for d in return_shape)
             inferred_return = ArraySpec(head=ret_dt, dims=ret_dims)
 
