@@ -257,6 +257,12 @@ def test_printed_and_not_made(signature: str, body: list[str], note: str) -> Non
             ["y = x @ w.T", "return (y - y.mean(axis=0)).argmax(axis=1)"],
             ("argmax(axis=1)", "argmax(axis=0)"),
         ),
+        # `w[:, None]` fits as well: an axis of size 1 for the `swapaxes` to move.
+        (
+            'x: F64["T B H"], w: F64["H K"]) -> F64["T B K"]',
+            ["return x @ w.swapaxes(0, 1)"],
+            ("w.swapaxes(0, 1)", "w.swapaxes(0, 1).swapaxes(0, 1)"),
+        ),
         # Every step runs: the change is made to what is returned.
         ('x: F64["N K 1"]) -> F64["N K"]', ["return np.exp(x)"], ("np.exp(x)", "np.exp(x).squeeze(2)")),
         # shaperules 0.20.1 raised ZeroDivisionError.

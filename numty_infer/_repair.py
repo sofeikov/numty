@@ -850,6 +850,9 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
             moved = axes_after(axes, edit.adapter.steps)
             if moved is None or cuts_closed(moved):
                 return None
+            fed = repair.chain.steps[edit.consumer + len(edit.adapter.steps)]
+            if fed.rule in _MOVES_AXES and edit.adapter.result.count(1) > _shape_of(repair, edit.source_ref).count(1):
+                return None  # `w[:, None].swapaxes(0, 1)`: the added axis is only there to be moved
             out.add(("adapter", edit.consumer, edit.arg_index, moved, edit.adapter.result))
             if choose_adapter(lowered.library, _shape_of(repair, edit.source_ref), edit.adapter.result, axes) is None:
                 out.add(_EITHER_WAY)
