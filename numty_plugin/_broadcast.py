@@ -17,7 +17,7 @@ from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
-from ._rules import Known, Refused, _sr
+from ._rules import Known, Refused, Unknown, _sr
 from ._types import _dim_str, _rule_dim, _rule_size, _shape_dims_unpack
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
@@ -238,6 +238,8 @@ def _bool_power(ctx: MethodContext, exponent: tuple[Type, Expression | None]) ->
     which answers int8 like bool ** bool, where `np.power(b, 2)` and any
     other exponent lift to int64. torch gives int64 and JAX its default
     integer. shaperules answers for the operator by the exponent's value.
+    NumPy 2.3.0 and 2.3.1 alone give int64 for `** 2`, so its answer
+    there is a likely one, and taken.
     """
     tp, expr = exponent
     value = _int_value(tp)
@@ -251,6 +253,8 @@ def _bool_power(ctx: MethodContext, exponent: tuple[Type, Expression | None]) ->
     ):
         return None
     answer = _sr.ufunc_dtype("power", "bool", value, operator=True)
+    if isinstance(answer, Unknown):
+        answer = answer.likely
     if not isinstance(answer, Known):
         return None
     dims = _broadcast_dims(ctx, ctx.type, tp)

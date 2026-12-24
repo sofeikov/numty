@@ -10781,7 +10781,7 @@ def test_bad_inplace_symbolic_fit() -> None:
     assert sorted(errors) == [15, 19, 23, 28], result.stdout
     assert "in-place result (N, N, M) does not fit target (N, 1, M)" in errors[15][0], result.stdout
     assert "in-place result (2, 3) does not fit target (d, d)" in errors[19][0], result.stdout
-    assert "N+1 vs 3 given the other axes (shapes (N, N+1) vs (3, 3))" in errors[23][0], result.stdout
+    assert "N+1 vs 3 at trailing axis 0 never fit at once (shapes (N, N+1) vs (3, 3))" in errors[23][0], result.stdout
     assert "N vs N+1" in errors[28][0], result.stdout
     for line in errors:
         assert errors[line][0].endswith("[numty-broadcast]"), result.stdout

@@ -860,7 +860,8 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
             if moved is None or cuts_closed(moved):
                 return None
         rank = _axis_rank(repair, edit)
-        if edit.after.rule in ("swapaxes", "moveaxis") and len({_from_front(a, rank) for a in edit.after.args[1:]}) == 1:
+        between = {_from_front(axis, rank) for axis in edit.after.args[1:]}
+        if edit.after.rule in ("swapaxes", "moveaxis") and len(between) == 1:
             return None  # an axis swapped with itself: the call does nothing
         out.update(
             ("step", edit.step, edit.after.rule, key, _from_front(new, rank))
