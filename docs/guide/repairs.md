@@ -60,14 +60,14 @@ def scores(q: F64["N D"], k: F64["K D"]) -> F64["N K"]:
 - An argument of a step: `keepdims`, the axis of a reduction, the axes of `swapaxes` or `transpose`, the axis of `concatenate`, `stack`, `squeeze` or `expand_dims`. PyTorch calls get `keepdim`.
 - An operand of a step, or the returned value: `swapaxes`, `reshape` and similar calls are added after it.
 - The order of a matrix product: `x @ x.T` becomes `x.T @ x`.
-- Two steps at most, and two only when one is not enough.
+- Two of these at most, and two only when one is not enough. `x.sum(axis=1) @ w` can become `x.sum(axis=1, keepdims=True) @ w.swapaxes(0, 1)`.
 
 The tool reads the changed function again. It keeps an edit only when the function then returns its declared shape. A second run changes nothing.
 
 ## When the source is left alone
 
 - **The function fits already.**
-- **More than one edit would do.** The tool prints them all, unless one comes first in this order: a changed argument, an added call, another axis for a reduction. So `keepdims=True` is taken before `[..., None]` on the sum, and both before another axis, because another axis sums other numbers.
+- **More than one edit would do.** The tool prints them all, unless one comes first in this order: a changed argument, an added call, another axis for a reduction. So `keepdims=True` is taken before `[..., None]` on the sum, and both before another axis, because another axis sums other numbers. Of two edits, as few as possible are added calls.
 - **An added call would change what a reduction runs over.** `x.swapaxes(0, 1)` at the top of a function changes what `mean(axis=0)` averages two lines down, and the shape does not show it.
 - **The edit would mix the values of two axes.** The tool follows each axis from the parameters to the edit. `x.ravel()` of an `(N, M)` is N rows of M, so it is not reshaped to `(M, N)`. An annotation counts as well: `H*D` is H rows of D. An axis that `concatenate`, indexing or another step not followed made is moved whole and never split.
 - **The edit has no exact place in the source**, or needs a size that no parameter gives. The tool prints the edit.

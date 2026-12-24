@@ -12609,8 +12609,9 @@ def test_repair_note_under_a_shape_report() -> None:
         26: "s[..., None] in place of s gives (N, K), the declared shape",
         31: "s[..., None] in place of s gives (3, 4), the declared shape",
         35: "s[..., None] in place of s gives (N, K), the declared shape",
+        48: "s[..., None] in place of s gives (N, K), the declared shape",
     }, result.stdout
-    assert sorted(_errors_by_line(result)) == [14, 18, 22, 26, 31, 35, 39, 43, 47], result.stdout
+    assert sorted(_errors_by_line(result)) == [14, 18, 22, 26, 31, 35, 39, 43, 48, 52, 56], result.stdout
 
 
 def test_ts_batch_axes_from_builders_reshape_einsum_and_index_arrays() -> None:

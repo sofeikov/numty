@@ -35,6 +35,7 @@ the command.
 from __future__ import annotations
 
 import ast
+import copy
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -589,7 +590,7 @@ def _repair(text: str, name: str, lowered: _Lowered) -> FunctionRepair | None:
         return None  # it fits
     source = Source(text)
     lineno = lowered.fn.lineno
-    if all(isinstance(edit, EdgeEdit) for repair in found for edit in repair.edits):
+    if all(map(_added_calls, found)):
         # Where every step runs as it is, the last shape alone is wrong: the change goes to the `return`.
         at_return = _output_repair(text, name, lowered, source)
         if not found or (at_return is not None and at_return.edits):
@@ -612,11 +613,8 @@ def _candidates(lowered: _Lowered) -> list[GraphRepair] | None:
         return None
     rules = lowered.search_rules
     for count in (1, 2):
-        # shaperules numbers the second edit after the first was made, so
-        # two edits are only taken where neither puts a step in between.
         found = rules.repair_graph(
-            lowered.chain, expect=lowered.expect, facts=lowered.facts, max_edits=count, allow_insert=count == 1,
-            max_candidates=_MOST_REPAIRS,
+            lowered.chain, expect=lowered.expect, facts=lowered.facts, max_edits=count, max_candidates=_MOST_REPAIRS
         )
         if len(found) >= _MOST_REPAIRS:
             return []
@@ -664,7 +662,8 @@ def _another_axis_fits(lowered: _Lowered, repair: GraphRepair) -> bool:
         used = {_from_front(dict(step.kwargs).get("axis"), rank) for step in (edit.before, edit.after)}
         for axis in set(range(rank)) - used:
             steps = list(repair.chain.steps)
-            steps[edit.step] = Step(edit.after.rule, *edit.after.args, **{**dict(edit.after.kwargs), "axis": axis})
+            place = _place(repair, edit.step)
+            steps[place] = Step(edit.after.rule, *steps[place].args, **{**dict(steps[place].kwargs), "axis": axis})
             if _fits(lowered, Chain(inputs=repair.chain.inputs, steps=steps), lowered.expect) is not None:
                 return True
     return False
@@ -703,7 +702,8 @@ def _likeliest(lowered: _Lowered, found: Sequence[GraphRepair]) -> tuple[list[Gr
     other numbers, and is the answer only when nothing else is. A call
     is not added where a reduction then runs over other axes: a
     ``swapaxes`` on ``x`` changes what a ``mean(axis=0)`` two lines down
-    averages, and no shape shows it.
+    averages, and no shape shows it. Of two edits as few as possible
+    are such a call.
     """
     edits = [repair for repair in found if all(isinstance(edit, StepEdit) for edit in repair.edits)]
     same_axes = [repair for repair in edits if not _has_other_axis(repair)]
@@ -711,12 +711,16 @@ def _likeliest(lowered: _Lowered, found: Sequence[GraphRepair]) -> tuple[list[Gr
         return same_axes, False
     before = _reduced_axes(lowered, _runs_until(lowered))
     for repair in found:
-        if repair not in edits:
+        if repair not in edits and not _has_other_axis(repair):
             after = _reduced_axes(lowered, repair)
-            if all(after.get(i, parts) == parts for i, parts in before.items()):
+            unknown = after.keys() - before.keys()
+            if all(after.get(i, parts) == parts for i, parts in before.items()) and not (
+                unknown and _turns_back(lowered, repair)
+            ):
                 same_axes.append(repair)
     if same_axes:
-        return same_axes, False
+        fewest = min(map(_added_calls, same_axes))
+        return [repair for repair in same_axes if _added_calls(repair) == fewest], False
     # A larger tuple or `axis=None` leaves a smaller result, which can fit only because it broadcasts.
     return [repair for repair in edits if not _reduces_more(repair)] or edits, True
 
@@ -732,6 +736,25 @@ def _reduces_more(repair: GraphRepair) -> bool:
         for edit in repair.edits if isinstance(edit, StepEdit) and edit.after.rule in _REDUCES
         for rank in (_axis_rank(repair, edit) or 0,)
     )
+
+
+def _turns_back(lowered: _Lowered, repair: GraphRepair) -> bool:
+    """Whether one added call reads what another one changed: ``x.swapaxes(0, 1)`` and later ``z.swapaxes(0, 1)``.
+
+    What lies between the two runs over other axes, and a reduction that
+    did not run before cannot be compared.
+    """
+    edges = [edit for edit in repair.edits if isinstance(edit, EdgeEdit)]
+    steps = lowered.chain.steps if lowered.chain is not None else ()
+    made = {min(edit.consumer for edit in edges)} if edges else set()
+    for i, step in enumerate(steps):
+        if any(ref.to in made for ref in _refs(step.args)):
+            made.add(i)
+    return any(edit.source_ref.to in made for edit in edges)
+
+
+def _added_calls(repair: GraphRepair) -> int:
+    return sum(isinstance(edit, EdgeEdit) for edit in repair.edits)
 
 
 def _has_other_axis(repair: GraphRepair) -> bool:
@@ -759,8 +782,10 @@ def _reduced_axes(lowered: _Lowered, repair: GraphRepair | None) -> dict[int, tu
     if repair is None:
         return {}
     held = _axes_of_values(repair, lowered.input_axes)
+    put_in = sum(len(edit.adapter.steps) for edit in repair.edits if isinstance(edit, EdgeEdit))
     found: dict[int, tuple[Part, ...]] = {}
-    for i, step in enumerate(repair.chain.steps):
+    for i in range(len(repair.chain.steps) - put_in):
+        step = repair.chain.steps[_place(repair, i)]
         if step.rule not in _REDUCES:
             continue
         axes = held[next(_refs(step.args)).to]
@@ -768,17 +793,20 @@ def _reduced_axes(lowered: _Lowered, repair: GraphRepair | None) -> dict[int, tu
         over = axis if isinstance(axis, tuple) else (axis,)
         if axes is None or any(a is not None and not -len(axes) <= a < len(axes) for a in over):
             continue
-        put_in = sum(
-            len(edit.adapter.steps) for edit in repair.edits if isinstance(edit, EdgeEdit) and _place(repair, edit) < i
-        )
-        found[i - put_in] = tuple(part for a in over for part in (sum(axes, ()) if a is None else axes[a]))
+        found[i] = tuple(part for a in over for part in (sum(axes, ()) if a is None else axes[a]))
     return found
 
 
-def _place(repair: GraphRepair, edit: EdgeEdit) -> int:
-    """Where the step that an adapter feeds stands in the repaired chain."""
-    earlier = (own for own in repair.edits if isinstance(own, EdgeEdit) and own.consumer <= edit.consumer)
-    return edit.consumer + sum(len(own.adapter.steps) for own in earlier) - 1
+def _place(repair: GraphRepair, step: int) -> int:
+    """Where a step of the function stands in the repaired chain, after the steps of the adapters up to it."""
+    edges = (edit for edit in repair.edits if isinstance(edit, EdgeEdit))
+    return step + sum(len(edit.adapter.steps) for edit in edges if edit.consumer <= step)
+
+
+def _adapted_value(repair: GraphRepair, edit: EdgeEdit) -> Ref:
+    """The value an adapter reads, by its number in the repaired chain."""
+    to = edit.source_ref.to
+    return edit.source_ref if isinstance(to, str) else Ref(_place(repair, to))
 
 
 def _axes_of_values(repair: GraphRepair, inputs: Mapping[str, Axes]) -> dict[str | int, Axes | None]:
@@ -854,6 +882,9 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
     ``H*D`` is returned as ``D`` rows of ``H``.
     """
     out: set[Change] = set()
+    adapted = {edit.consumer for edit in repair.edits if isinstance(edit, EdgeEdit)}
+    if any(isinstance(edit, StepEdit) and edit.step in adapted and _exchanged(lowered, edit) for edit in repair.edits):
+        return None  # the operands of the adapter are counted in the new order
     held = _axes_of_values(repair, lowered.input_axes)
     returned = held[len(repair.chain.steps) - 1]
     if any(isinstance(edit, EdgeEdit) or edit.after.rule in _MOVES_AXES for edit in repair.edits) and (
@@ -862,28 +893,34 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
         return None
     for edit in repair.edits:
         if isinstance(edit, EdgeEdit):
-            axes = held[edit.source_ref.to] or ()
+            value = _adapted_value(repair, edit)
+            axes = held[value.to] or ()
             moved = axes_after(axes, edit.adapter.steps)
             if moved is None or cuts_closed(moved):
                 return None
-            fed = repair.chain.steps[edit.consumer + len(edit.adapter.steps)]
-            if fed.rule in _MOVES_AXES and edit.adapter.result.count(1) > _shape_of(repair, edit.source_ref).count(1):
+            fed = repair.chain.steps[_place(repair, edit.consumer)]
+            if fed.rule in _MOVES_AXES and edit.adapter.result.count(1) > _shape_of(repair, value).count(1):
                 return None  # `w[:, None].swapaxes(0, 1)`: the added axis is only there to be moved
             if fed.rule in _REDUCES and not _has_axis(fed, len(_shape_of(repair, edit.source_ref))):
                 return None  # `x[:, None].max(axis=-3)`: the added axis is only there to be counted
             out.add(("adapter", edit.consumer, edit.arg_index, moved, edit.adapter.result))
-            if choose_adapter(lowered.library, _shape_of(repair, edit.source_ref), edit.adapter.result, axes) is None:
+            if choose_adapter(lowered.library, _shape_of(repair, value), edit.adapter.result, axes) is None:
                 out.add(_EITHER_WAY)
             continue
         if edit.after.rule == "reshape":
-            step = AdapterStep(AdapterOp.RESHAPE, (_shape_of(repair, Ref(edit.step)),))
-            moved = axes_after(held[edit.after.args[0].to] or (), (step,))
+            place = _place(repair, edit.step)
+            step = AdapterStep(AdapterOp.RESHAPE, (_shape_of(repair, Ref(place)),))
+            moved = axes_after(held[repair.chain.steps[place].args[0].to] or (), (step,))
             if moved is None or cuts_closed(moved):
                 return None
         rank = _axis_rank(repair, edit)
         between = {_from_front(axis, rank) for axis in edit.after.args[1:]}
         if edit.after.rule in ("swapaxes", "moveaxis") and len(between) == 1:
             return None  # an axis swapped with itself: the call does nothing
+        if edit.after.rule == "transpose" and len(repair.edits) > 1 and any(
+            new == tuple(range(rank or 0)) for _, _, new in _written_changes(repair, edit)
+        ):
+            return None  # so does an order that is the one there is
         out.update(
             ("step", edit.step, edit.after.rule, key, _from_front(new, rank))
             for key, _, new in _written_changes(repair, edit)
@@ -928,7 +965,7 @@ def _written_changes(repair: GraphRepair, edit: StepEdit) -> Iterator[tuple[int 
 
 def _axis_rank(repair: GraphRepair, edit: StepEdit) -> int | None:
     """The rank an axis of the step counts in, None for a rule whose numbers are no axes."""
-    refs = list(_refs(edit.after.args))
+    refs = list(_refs(repair.chain.steps[_place(repair, edit.step)].args))
     if not refs or edit.after.rule not in _AXIS_RULES:
         return None
     return len(_shape_of(repair, refs[0])) + (edit.after.rule in ("stack", "expand_dims"))
@@ -1021,8 +1058,8 @@ def _words(lowered: _Lowered, repair: GraphRepair) -> str:
             node = lowered.node(edit.step)
             exchanged = _exchanged(lowered, edit)
             if exchanged is not None:
-                left, right = (_atom(operand, ast.unparse(operand)) for operand in exchanged)
-                out.append(f"line {exchanged[0].lineno}: {right} @ {left} in place of {left} @ {right}")
+                turned = _exchanged_words(node, *exchanged)
+                out.append(f"line {exchanged[0].lineno}: {turned} in place of {ast.unparse(node)}")
                 continue
             what = ", ".join(
                 f"{_ARGUMENT_NAMES.get((edit.after.rule, key), key)} {_shown(old)} -> {_shown(new)}"
@@ -1035,7 +1072,7 @@ def _words(lowered: _Lowered, repair: GraphRepair) -> str:
         if operand is None:
             out.append(f"line {getattr(node, 'lineno', '?')}, {_short(ast.unparse(node))}: {edit.adapter}")
             continue
-        shape = _shape_of(repair, edit.source_ref)
+        shape = _shape_of(repair, _adapted_value(repair, edit))
         code, _ = _adapted(lowered, operand, shape, edit.adapter.steps, source)
         out.append(f"line {operand.lineno}: {code} in place of {_short(ast.unparse(operand))}")
     return " and ".join(out)
@@ -1050,8 +1087,8 @@ def _source_edits(lowered: _Lowered, repair: GraphRepair, source: Source) -> lis
             exchanged = _exchanged(lowered, edit)
             if exchanged is not None and _is_within(node, lowered.fn):
                 left, right = exchanged
-                edits.append((*source.span(left), _atom(right, source.segment(right))))
-                edits.append((*source.span(right), _atom(left, source.segment(left))))
+                edits.append((*source.span(left), _operand_text(node, left, right, source)))
+                edits.append((*source.span(right), _operand_text(node, right, left, source)))
                 continue
             own = _step_edits(lowered, repair, node, edit, source) if isinstance(node, ast.Call) else None
             if own is None or not _is_within(node, lowered.fn):
@@ -1061,23 +1098,51 @@ def _source_edits(lowered: _Lowered, repair: GraphRepair, source: Source) -> lis
         operand = _operand_node(lowered, edit)
         if operand is None or not _is_within(operand, lowered.fn):
             return None
-        shape = _shape_of(repair, edit.source_ref)
+        shape = _shape_of(repair, _adapted_value(repair, edit))
         code, runs = _adapted(lowered, operand, shape, edit.adapter.steps, source)
         if not runs:
             return None
-        edits.append((*source.span(operand), code))
+        # The operand stays as it is written: an edit of its own may be inside.
+        start, end = source.span(operand)
+        before, _, after = code.partition(source.segment(operand))
+        edits += [(at, at, added) for at, added in ((start, before), (end, after)) if added]
+    places = sorted((start, end) for start, end, _ in edits)
+    if any(after[0] < before[1] or after == before for before, after in zip(places, places[1:])):
+        return None  # one edit is inside the text the other replaces
     return edits
 
 
 def _exchanged(lowered: _Lowered, edit: StepEdit) -> tuple[ast.expr, ast.expr] | None:
-    """The two sides of an ``a @ b`` whose edit is ``b @ a``."""
-    node = lowered.node(edit.step)
+    """The two operands of a product whose edit exchanges them, as ``b @ a`` for ``a @ b``."""
     before, after = edit.before, edit.after
-    if not isinstance(node, ast.BinOp) or before.rule != "matmul" or after.rule != "matmul":
+    if before.rule != after.rule or dict(before.kwargs) != dict(after.kwargs):
         return None
-    if dict(before.kwargs) != dict(after.kwargs) or tuple(after.args) != tuple(before.args)[::-1]:
+    if len(before.args) != 2 or before.args == after.args or tuple(after.args) != tuple(before.args)[::-1]:
         return None
-    return node.left, node.right
+    if not all(isinstance(arg, Ref) for arg in before.args):
+        return None
+    operands = _operand_nodes(lowered, edit.step)
+    return (operands[0], operands[1]) if operands is not None and len(operands) == 2 else None
+
+
+def _exchanged_words(node: ast.AST, left: ast.expr, right: ast.expr) -> str:
+    """A product with its operands exchanged, ``torch.mm(x, w)`` for ``torch.mm(w, x)``."""
+    other = {id(left): right, id(right): left}
+    turned = copy.copy(node)
+    if isinstance(turned, ast.BinOp):
+        turned.left, turned.right = right, left
+    elif isinstance(turned, ast.Call):
+        turned.args = [other.get(id(arg), arg) for arg in turned.args]
+        if isinstance(turned.func, ast.Attribute):
+            turned.func = copy.copy(turned.func)
+            turned.func.value = other.get(id(turned.func.value), turned.func.value)
+    return ast.unparse(turned)
+
+
+def _operand_text(node: ast.AST, place: ast.expr, operand: ast.expr, source: Source) -> str:
+    """The text of `operand` where `place` stands in a product: an argument of a call needs no parentheses."""
+    text = source.segment(operand)
+    return text if isinstance(node, ast.Call) and any(place is arg for arg in node.args) else _atom(operand, text)
 
 
 def _atom(operand: ast.expr, text: str) -> str:
@@ -1090,9 +1155,9 @@ def _is_within(node: ast.AST, fn: ast.FunctionDef) -> bool:
     return any(own is node for own in ast.walk(fn))
 
 
-def _operand_node(lowered: _Lowered, edit: EdgeEdit) -> ast.expr | None:
-    """The expression of the operand an adapter is put on."""
-    node = lowered.node(edit.consumer)
+def _operand_nodes(lowered: _Lowered, step: int) -> list[ast.expr] | None:
+    """The expressions of the operands of a step, None when the source writes them in another way."""
+    node = lowered.node(step)
     given: list[ast.expr] = []
     if isinstance(node, ast.BinOp):
         given = [node.left, node.right]
@@ -1104,13 +1169,20 @@ def _operand_node(lowered: _Lowered, edit: EdgeEdit) -> ast.expr | None:
         given += [item for arg in node.args for item in (arg.elts if isinstance(arg, (ast.List, ast.Tuple)) else [arg])]
     # The operands in the order they are written are the operands of the step.
     given = [item for item in given if _ref_of(lowered, item) is not None]
-    refs = list(_refs(lowered.trace.steps[lowered.kept[edit.consumer]].args))
-    if [_ref_of(lowered, item) for item in given] != refs:
-        return None
+    refs = list(_refs(lowered.trace.steps[lowered.kept[step]].args))
+    return given if [_ref_of(lowered, item) for item in given] == refs else None
+
+
+def _operand_node(lowered: _Lowered, edit: EdgeEdit) -> ast.expr | None:
+    """The expression of the operand an adapter is put on."""
+    given = _operand_nodes(lowered, edit.consumer)
     first, *rest = edit.arg_index if isinstance(edit.arg_index, tuple) else (edit.arg_index,)
-    place = rest[0] if rest else first
-    # An operand a step has by name is not one `_guards` writes.
-    return given[place] if isinstance(place, int) and place < len(given) else None
+    if given is None or not isinstance(first, int):
+        return None  # an operand a step has by name is not one `_guards` writes
+    # `sum` is the first argument of its step and no operand.
+    args = lowered.trace.steps[lowered.kept[edit.consumer]].args
+    place = sum(1 for _ in _refs(args[:first])) + sum(index for index in rest if isinstance(index, int))
+    return given[place] if place < len(given) else None
 
 
 def _ref_of(lowered: _Lowered, node: ast.AST) -> Ref | None:

@@ -84,9 +84,16 @@ def test_the_pipeline_that_is_no_guess(source: str, target: str, code: str | Non
             "B C H*P W*Q", "B H*W C*P*Q",
             "x.reshape((B, C, H, P, W, Q)).transpose(0, 2, 4, 1, 3, 5).reshape((B, H*W, C*P*Q))",
         ),
-        # Too many factors to search.
-        ("N*N*M*M*D*D N*N*M*M*D*D", "N*M*D N*M*D N*M*D N*M*D", None),
+        ("N*N*M*M*D*D N*N*M*M*D*D", "N*M*D N*M*D N*M*D N*M*D", "x.reshape((D*M*N, D*M*N, D*M*N, D*M*N))"),
+        ("B 1024 1024", "B 1048576", "x.reshape((-1, 1048576))"),
+        ("B 1048576", "B 1024 1024", "x.reshape((-1, 1024, 1024))"),
+        ("A B C D E F G H I*J", "A B C D E F G H I J", "x.reshape((A, B, C, D, E, F, G, H, I, J))"),
         ("36 A*A 12 24 A", "108 A*A*A 96", None),
+        # Of more than 64 ways the first ones agree, and the others do not.
+        ("N N N N N N N M*K", "M N N N N N N N K", None),
+        ("A*4 4*B 4", "4 16 B A", None),
+        # Too many primes, or one too large, to search.
+        ("B 4096 4096 4096", "B 16777216 4096", None),
         (f"{10**15 + 37} 2", f"{2 * (10**15 + 37)}", None),
     ],
 )

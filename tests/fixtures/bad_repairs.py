@@ -43,5 +43,14 @@ def not_a_name(a: F64[N, K], s: F64[N]) -> F64[N, K]:
     return a + 2 * s  # E: K and N, no note: 2 * s is not a name
 
 
+def under_a_test(a: F64[N, K], s: F64[M]) -> F64[N, K]:
+    assert s.shape[0] == a.shape[0]
+    return a * s  # E: K and M; note: s[..., None] in place of s
+
+
+def no_test(a: F64[N, K], s: F64[M]) -> F64[N, K]:
+    return a * s  # E: K and M, no note: M is not N
+
+
 def no_repair(a: F64[N, K], b: F64[K, N]) -> F64[N, K]:
     return np.concatenate([a, b], axis=0)  # E: K and N, no note (none of the edits gives (N, K))
