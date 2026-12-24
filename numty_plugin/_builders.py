@@ -34,6 +34,7 @@ from ._dtypes import (
 from collections.abc import Sequence
 
 from ._guards import _asked, _site_facts, _unequal_there
+from ._joint import _join_conflict
 from ._rules import Doubt, Known, Refusal, Refused, _sr
 from ._types import _rule_size, _tuple_unpack_dims
 from ._types import (
@@ -1696,7 +1697,7 @@ def _concat_merge(
     shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
     answer = _asked(_sr.concatenate, shapes, norm)
     if isinstance(answer, Refused):
-        clash = _join_clash(op, answer.refusal, shapes, [dims for dims, _ in items])
+        clash = _join_clash(op, answer.refusal, shapes, [dims for dims, _ in items], norm)
         if clash is None:
             return ctx.default_return_type
         ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
@@ -1770,13 +1771,18 @@ def _join_clash(
     refusal: Refusal,
     shapes: Sequence[Sequence[object]],
     dims: Sequence[list[int | Type]],
+    joined: int | None,
 ) -> str | None:
-    """The message for items whose sizes never agree on an axis that is not joined.
+    """The message for items whose sizes never agree on the axes that are not joined.
 
     The rule names the axis and the two sizes; the message shows the
-    first item holding each. None for a refusal of another sort.
+    first item holding each. Where no single axis is wrong the message
+    has every axis that conflicts. None for a refusal of another sort.
     """
     axis = refusal.axis
+    if axis is None and refusal.kind in ("join-mismatch", "stack-mismatch"):
+        conflict = _join_conflict(_sr.stack if joined is None else _sr.concatenate, dims, shapes, joined)
+        return f"{op} dimensions differ: {conflict} (shapes {', '.join(map(_dims_str, dims))})"
     if axis is None or len(refusal.sizes) != 2:
         return None
     first = next(i for i, shape in enumerate(shapes) if shape[axis] == refusal.sizes[0])

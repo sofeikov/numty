@@ -214,10 +214,10 @@ def test_left_alone(signature: str, body: list[str]) -> None:
     ("signature", "body", "note"),
     [
         (
-            'x: F64["N 1 D"]) -> F64["N D"]',
-            ["return np.squeeze(x, axis=0)"],
-            "line 5: repair skipped for f: 2 edits would do: line 6, np.squeeze(x, axis=0): axis 0 -> 1; "
-            "or line 6: x.reshape((1, x.shape[0], x.shape[2])) in place of x",
+            'x: F64["T H B"]) -> F64["H"]',
+            ["peak = x.max(axis=2)", "return peak.argmax(axis=1)"],
+            "line 5: repair skipped for f: 2 edits would do: line 6, x.max(axis=2): axis 2 -> 0; "
+            "or line 7, peak.argmax(axis=1): axis 1 -> 0",
         ),
         (
             'x: F64["B T H*D"]) -> F64["B H T D"]',
@@ -235,6 +235,56 @@ def test_left_alone(signature: str, body: list[str]) -> None:
 def test_printed_and_not_made(signature: str, body: list[str], note: str) -> None:
     src = _function(signature, *body)
     assert _repaired(src) == (src, [note])
+
+
+@pytest.mark.parametrize(
+    ("signature", "body", "change"),
+    [
+        ('x: F64["N 1 D"]) -> F64["N D"]', ["return np.squeeze(x, axis=0)"], ("axis=0", "axis=1")),
+        # An axis of size 1 in front of the sum, or after it, says no more than `keepdims=True`.
+        ('x: F64["B N"]) -> F64["B N"]', ["return x / x.sum(axis=1)"], ("axis=1", "axis=1, keepdims=True")),
+        ('x: F64["B N D"]) -> F64["B N"]', ["return x.sum(axis=1)"], ("axis=1", "axis=2")),
+        ('x: F64["N K"], s: F64["N"]) -> F64["N K"]', ["return x * s"], ("* s", "* s[..., None]")),
+        ('x: F64["N K"], s: F64["N"]) -> F64["N K"]', ["return np.where(x > 0, x, s)"], (", s)", ", s[..., None])")),
+        (
+            'q: F64["B T D"], k: F64["B S D"], v: F64["B S E"]) -> F64["B T E"]',
+            ["return q @ k @ v"],
+            ("@ k @", "@ k.swapaxes(1, 2) @"),
+        ),
+        # A `swapaxes` on x would fit as well, and average over D.
+        (
+            'x: F64["B D H"], w: F64["K H"]) -> F64["D K"]',
+            ["y = x @ w.T", "return (y - y.mean(axis=0)).argmax(axis=1)"],
+            ("argmax(axis=1)", "argmax(axis=0)"),
+        ),
+        # Every step runs: the change is made to what is returned.
+        ('x: F64["N K 1"]) -> F64["N K"]', ["return np.exp(x)"], ("np.exp(x)", "np.exp(x).squeeze(2)")),
+        # shaperules 0.20.1 raised ZeroDivisionError.
+        (
+            'x: F64["T H B D"]) -> F64["B D H"]',
+            ["y = x.argmax(axis=(0))", "return y.transpose((1, 0, 2))"],
+            ("(1, 0, 2)", "(1, 2, 0)"),
+        ),
+    ],
+)
+def test_the_first_of_several_edits(signature: str, body: list[str], change: tuple[str, str]) -> None:
+    src = _function(signature, *body)
+    out, notes = _repaired(src)
+    assert (out, len(notes)) == (src.replace(*change), 1), notes
+
+
+@pytest.mark.parametrize(
+    ("signature", "body"),
+    [
+        # `swapaxes(1, 1)` fits, and so does no call at all.
+        ('x: F64["N K"]) -> F64["N K"]', ["return np.exp(x).swapaxes(0, 1) + x"]),
+        # `x[..., None].sum(axis=-1)` fits and sums nothing.
+        ('x: F64["N K"]) -> F64["N K"]', ["return x.sum(axis=-1)"]),
+    ],
+)
+def test_no_edit_that_does_nothing(signature: str, body: list[str]) -> None:
+    out, notes = _repaired(_function(signature, *body))
+    assert "swapaxes(1, 1)" not in out and "None" not in out, notes
 
 
 def test_guard_lines_and_methods() -> None:

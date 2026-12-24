@@ -1,6 +1,6 @@
 """Proofs shaperules draws with its Z3 layer, as numty reports them (issues 594 and 595).
 
-shaperules 0.20 keeps a pure-Python tier and asks Z3 only what that tier
+shaperules keeps a pure-Python tier and asks Z3 only what that tier
 cannot decide. These tests hold the answers that changed for numty: a
 reshape whose count divides at every size, sizes that fit on each axis
 alone and on no assignment together, and the guards that become shorter.
@@ -37,13 +37,13 @@ def test_joint_axes_never_fit() -> None:
     result = run_mypy(FIXTURES / "bad_smt_joint_axes.py")
     errors = _errors_by_line(result)
     assert sorted(errors) == [15, 19, 23, 27, 31, 35], result.stdout
-    given = "given the other axes"
-    assert f"trailing axis 0: N+2 vs 2 {given} (shapes (N, N+2) vs (2, 2))" in errors[15][0], result.stdout
-    assert f"where shapes disagree: broadcast shapes disagree at trailing axis 0: N+2 vs 2 {given}" in errors[19][0]
-    assert f"target shape (2, 2): N+2 vs 2 at trailing axis 0 {given}" in errors[23][0], result.stdout
-    assert "tensordot contracted dimensions disagree: A-B vs 3 given the other summed sizes" in errors[27][0]
-    assert f"concatenate dimension 1 differs: A-B vs 3 {given}" in errors[31][0], result.stdout
-    assert "matmul batch dimensions disagree: (N, N+2) vs (2, 2)" in errors[35][0], result.stdout
+    both = "N vs 2 at trailing axis 1 and N+2 vs 2 at trailing axis 0 never fit at once"
+    assert f"broadcast shapes disagree: {both} (shapes (N, N+2) vs (2, 2))" in errors[15][0], result.stdout
+    assert f"where shapes disagree: broadcast shapes disagree: {both}" in errors[19][0], result.stdout
+    assert f"target shape (2, 2): {both}" in errors[23][0], result.stdout
+    assert "tensordot contracted dimensions disagree: A+B vs 10 and A-B vs 3 never fit at once" in errors[27][0]
+    assert "concatenate dimensions differ: A+B vs 10 at axis 0 and A-B vs 3 at axis 1 never" in errors[31][0]
+    assert f"batch dimensions disagree: (N, N+2) vs (2, 2) (broadcast shapes disagree: {both})" in errors[35][0]
     # numpy raises at every size the calls were made with.
     assert _run_fixture("bad_smt_joint_axes.py") == ["open pairs run"]
 

@@ -589,8 +589,11 @@ def _repair(text: str, name: str, lowered: _Lowered) -> FunctionRepair | None:
         return None  # it fits
     source = Source(text)
     lineno = lowered.fn.lineno
-    if not found:
-        return _output_repair(text, name, lowered, source)
+    if all(isinstance(edit, EdgeEdit) for repair in found for edit in repair.edits):
+        # Where every step runs as it is, the last shape alone is wrong: the change goes to the `return`.
+        at_return = _output_repair(text, name, lowered, source)
+        if not found or (at_return is not None and at_return.edits):
+            return at_return
     words = tuple(_words(lowered, repair) for repair in found)
     if len(found) > 1:
         return FunctionRepair(name, lineno, found=words, skipped=f"{len(found)} edits would do")
@@ -622,21 +625,23 @@ def _candidates(lowered: _Lowered) -> list[GraphRepair] | None:
         changes = [(_changes(lowered, repair), repair) for repair in found if repair.edits]
         sound = [(change, repair) for change, repair in changes if change is not None]
         smallest: dict[frozenset[Change], GraphRepair] = {}
-        for change, repair in sound:
+        for change, repair in sorted(sound, key=lambda item: _reshapes(item[1])):
             if not any(other < change for other, _ in sound):
                 smallest.setdefault(change, repair)
         if any(_EITHER_WAY in change for change in smallest):
             return []
-        # `keepdims=True` keeps what was summed. Another axis sums other
-        # numbers, and is the answer only when nothing else is.
-        same_values = [repair for change, repair in smallest.items() if not any(map(_is_other_axis, change))]
-        if same_values:
-            return same_values
-        if any(_another_axis_fits(lowered, repair) for repair in smallest.values()):
+        kept, sums_others = _likeliest(lowered, list(smallest.values()))
+        if sums_others and any(_another_axis_fits(lowered, repair) for repair in kept):
             return []
-        if smallest:
-            return list(smallest.values())
+        if kept:
+            return kept
     return []
+
+
+def _reshapes(repair: GraphRepair) -> int:
+    """How many ``reshape`` calls the adapters of a repair have: ``squeeze(2)`` says more than ``reshape((N, K))``."""
+    adapters = [edit.adapter for edit in repair.edits if isinstance(edit, EdgeEdit)]
+    return sum(step.op is AdapterOp.RESHAPE for adapter in adapters for step in adapter.steps)
 
 
 _AXIS_RULES = frozenset({
@@ -644,11 +649,6 @@ _AXIS_RULES = frozenset({
     "moveaxis", "transpose",
 })
 _REDUCES = ("reduce_shape", "arg_reduce", "cumulative")
-
-
-def _is_other_axis(change: Change) -> bool:
-    """Whether a change makes a reduction run over another axis."""
-    return change[0] == "step" and change[2] in _REDUCES and change[3] == "axis"
 
 
 def _another_axis_fits(lowered: _Lowered, repair: GraphRepair) -> bool:
@@ -693,6 +693,76 @@ _KEEPS_AXES = frozenset({"like", "clip", "cumulative", "partition", "argpartitio
 def _annotated(annotation: ast.expr | None, shape: Shape) -> Axes:
     text = "" if annotation is None else ast.unparse(annotation)
     return written_axes(text, _dims(shape), _size_name)
+
+
+def _likeliest(lowered: _Lowered, found: Sequence[GraphRepair]) -> tuple[list[GraphRepair], bool]:
+    """The repairs to choose from, and whether they make a reduction run over another axis.
+
+    An edit of what is written comes before a call that is added:
+    ``keepdims=True`` before ``[:, None]`` on the sum. Another axis sums
+    other numbers, and is the answer only when nothing else is. A call
+    is not added where a reduction then runs over other axes: a
+    ``swapaxes`` on ``x`` changes what a ``mean(axis=0)`` two lines down
+    averages, and no shape shows it.
+    """
+    edits = [repair for repair in found if all(isinstance(edit, StepEdit) for edit in repair.edits)]
+    same_axes = [repair for repair in edits if not _has_other_axis(repair)]
+    if same_axes:
+        return same_axes, False
+    before = _reduced_axes(lowered, _runs_until(lowered))
+    for repair in found:
+        if repair not in edits:
+            after = _reduced_axes(lowered, repair)
+            if all(after.get(i, parts) == parts for i, parts in before.items()):
+                same_axes.append(repair)
+    return (same_axes, False) if same_axes else (edits, True)
+
+
+def _has_other_axis(repair: GraphRepair) -> bool:
+    """Whether an edit gives a reduction another axis."""
+    return any(
+        key == "axis"
+        for edit in repair.edits if isinstance(edit, StepEdit) and edit.after.rule in _REDUCES
+        for key, _, _ in _written_changes(repair, edit)
+    )
+
+
+def _runs_until(lowered: _Lowered) -> GraphRepair | None:
+    """The steps before the first one that does not fit, with their shapes. None when the first does not."""
+    chain = lowered.chain
+    for count in range(len(chain.steps) if chain is not None else 0, 0, -1):
+        assert chain is not None
+        fitted = _fits(lowered, Chain(inputs=chain.inputs, steps=chain.steps[:count]))
+        if fitted is not None:
+            return fitted
+    return None
+
+
+def _reduced_axes(lowered: _Lowered, repair: GraphRepair | None) -> dict[int, tuple[Part, ...]]:
+    """The parts that each reduction of the function runs over, by its step there. One not known is left out."""
+    if repair is None:
+        return {}
+    held = _axes_of_values(repair, lowered.input_axes)
+    found: dict[int, tuple[Part, ...]] = {}
+    for i, step in enumerate(repair.chain.steps):
+        if step.rule not in _REDUCES:
+            continue
+        axes = held[next(_refs(step.args)).to]
+        axis = dict(step.kwargs).get("axis")
+        over = axis if isinstance(axis, tuple) else (axis,)
+        if axes is None or any(a is not None and not -len(axes) <= a < len(axes) for a in over):
+            continue
+        put_in = sum(
+            len(edit.adapter.steps) for edit in repair.edits if isinstance(edit, EdgeEdit) and _place(repair, edit) < i
+        )
+        found[i - put_in] = tuple(part for a in over for part in (sum(axes, ()) if a is None else axes[a]))
+    return found
+
+
+def _place(repair: GraphRepair, edit: EdgeEdit) -> int:
+    """Where the step that an adapter feeds stands in the repaired chain."""
+    earlier = (own for own in repair.edits if isinstance(own, EdgeEdit) and own.consumer <= edit.consumer)
+    return edit.consumer + sum(len(own.adapter.steps) for own in earlier) - 1
 
 
 def _axes_of_values(repair: GraphRepair, inputs: Mapping[str, Axes]) -> dict[str | int, Axes | None]:
@@ -778,7 +848,7 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
         if isinstance(edit, EdgeEdit):
             axes = held[edit.source_ref.to] or ()
             moved = axes_after(axes, edit.adapter.steps)
-            if moved is None or cuts_closed(moved) or _accumulates_over_another(repair, edit, held):
+            if moved is None or cuts_closed(moved):
                 return None
             out.add(("adapter", edit.consumer, edit.arg_index, moved, edit.adapter.result))
             if choose_adapter(lowered.library, _shape_of(repair, edit.source_ref), edit.adapter.result, axes) is None:
@@ -790,21 +860,13 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
             if moved is None or cuts_closed(moved):
                 return None
         rank = _axis_rank(repair, edit)
+        if edit.after.rule in ("swapaxes", "moveaxis") and len({_from_front(a, rank) for a in edit.after.args[1:]}) == 1:
+            return None  # an axis swapped with itself: the call does nothing
         out.update(
             ("step", edit.step, edit.after.rule, key, _from_front(new, rank))
             for key, _, new in _written_changes(repair, edit)
         )
     return frozenset(out)
-
-
-def _accumulates_over_another(repair: GraphRepair, edit: EdgeEdit, held: Mapping[str | int, Axes | None]) -> bool:
-    """Whether an adapter puts another axis where ``cumsum(axis=1)`` runs. The shape does not show it."""
-    consumer = repair.chain.steps[edit.consumer + len(edit.adapter.steps)]
-    axis = dict(consumer.kwargs).get("axis")
-    if consumer.rule != "cumulative" or not isinstance(axis, int):
-        return False
-    before, after = held[edit.source_ref.to], held[next(_refs(consumer.args)).to]
-    return before is None or after is None or before[axis] != after[axis]
 
 
 def _shape_of(repair: GraphRepair, ref: Ref) -> tuple[Dim, ...]:
@@ -1019,7 +1081,8 @@ def _operand_node(lowered: _Lowered, edit: EdgeEdit) -> ast.expr | None:
         return None
     first, *rest = edit.arg_index if isinstance(edit.arg_index, tuple) else (edit.arg_index,)
     place = rest[0] if rest else first
-    return given[place] if place < len(given) else None
+    # An operand a step has by name is not one `_guards` writes.
+    return given[place] if isinstance(place, int) and place < len(given) else None
 
 
 def _ref_of(lowered: _Lowered, node: ast.AST) -> Ref | None:

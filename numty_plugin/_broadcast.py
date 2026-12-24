@@ -66,6 +66,7 @@ from ._linalg import (
 )
 from ._values import _value_refused
 from ._guards import _asked
+from ._joint import _broadcast_conflict
 from ._broadcast_core import (
     _datetime_scalar_dtype, _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name,
     _broadcast_operand, _rank_in_doubt_dims, _report_run_doubts,
@@ -107,6 +108,11 @@ def _broadcast_result(
         return [_rule_dim(size, held) for size in answer.value], None
     if isinstance(answer, Refused):
         refusal = answer.refusal
+        if refusal.axis is None and not refusal.sizes:
+            return None, (
+                f"broadcast shapes disagree: {_broadcast_conflict(_sr.broadcast, (a, b), (left, right))} "
+                f"(shapes {_dims_str(a)} vs {_dims_str(b)})"
+            )
         if refusal.axis is None:
             # Two shapes over one `*Ts` that disagree before it.
             x, y = (_rule_dim(size, held) for size in refusal.sizes)
@@ -909,6 +915,11 @@ def _broadcast_to_compatible(
             s, t = (_rule_dim(size, held) for size in refusal.sizes)
             axis = None if refusal.axis is None else -refusal.axis - 1
             message = _broadcast_to_clash(arr_dims, dims, s, t, axis)
+        elif refusal.kind == "broadcast-to":
+            message = (
+                f"broadcast_to of shape {_dims_str(arr_dims)} is incompatible with target shape {_dims_str(dims)}: "
+                f"{_broadcast_conflict(_sr.broadcast_to, (arr_dims, dims), (source, target))}"
+            )
         else:
             return False
         ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)

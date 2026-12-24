@@ -25,16 +25,26 @@ from shaperules.forms import PolyForm
 
 
 def _never_equal_pair(sizes: tuple[object, ...]) -> bool:
-    """Whether a broadcast refusal's pair of sizes can never be equal (e.g. N vs N-1)."""
+    """Whether a broadcast refusal's pair of sizes can never be equal, by its terms alone (N vs N-1).
+
+    `N*N` is never `N+1` either, which takes a proof over the whole
+    numbers. That pair stays a `[numty-names]` report (issue 595): at
+    N = 1 the sizes are 1 and 2, and the broadcast runs.
+    """
     if len(sizes) != 2:
         return False
     a, b = sizes
     if not isinstance(a, (int, str, PolyForm, AnyDim)) or not isinstance(b, (int, str, PolyForm, AnyDim)):
         return False
+    a, b = _sd.dim(a), _sd.dim(b)
+    if isinstance(a, PolyForm) and isinstance(b, PolyForm):
+        return _sf.provably_ne(a, b)
     return _sd.unequal(a, b)
+
 
 from ._forms import _forms_provably_ne
 from ._guards import _asked, _one_there, _site_facts
+from ._joint import _broadcast_conflict
 from ._bindings import _same_operand
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import _NO_LOOP, _promote_strong, _promote_weak, _result_type, _ufunc_dtype
@@ -358,6 +368,15 @@ def _broadcast_columns(
         return [_rule_dim(size, held) for size in answer.value]
     if isinstance(answer, Refused):
         axis = answer.refusal.axis
+        if axis is None and not answer.refusal.sizes:
+            asked = [tuple(_rule_size(d, held) for d in shape) for shape in shapes]
+            ctx.api.fail(
+                f"{op} shapes disagree: broadcast shapes disagree: "
+                f"{_broadcast_conflict(_sr.broadcast, shapes, asked)} (shapes {listing})",
+                ctx.context,
+                code=NUMTY_BROADCAST,
+            )
+            return None
         if axis is None:
             x, y = (_rule_dim(size, held) for size in answer.refusal.sizes)
             ctx.api.fail(
