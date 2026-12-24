@@ -5,7 +5,7 @@ A type checker reports a shape error where two shapes meet. The mistake is often
 ```python
 import numpy as np
 
-from numty import F64
+from numty import F64, I64
 
 
 def layer_norm(x: F64["B N"]) -> F64["B N"]:
@@ -18,7 +18,7 @@ def scores(q: F64["N D"], k: F64["K D"]) -> F64["N K"]:
     return q @ k / np.sqrt(k.shape[1])
 
 
-def busiest(x: F64["T H B"]) -> F64["H"]:
+def busiest(x: F64["T H B"]) -> I64["H"]:
     peak = x.max(axis=2)
     return peak.argmax(axis=1)
 ```

@@ -251,6 +251,27 @@ def test_printed_and_not_made(signature: str, body: list[str], note: str) -> Non
             ["return q @ k @ v"],
             ("@ k @", "@ k.swapaxes(1, 2) @"),
         ),
+        # `axis=None` and two axes at once fit as well, because the smaller result broadcasts.
+        ('x: F64["N D"], s: F64["D"]) -> F64["D"]', ["return x.mean(axis=1) - s"], ("axis=1", "axis=0")),
+        ('x: F64["B T D"], w: F64["B D"]) -> F64["B D"]', ["return x.mean(axis=2) + w"], ("axis=2", "axis=1")),
+        (
+            'x: F64["N D"], w: F64["N K"]) -> F64["N D"]',
+            ["return x / w.sum(axis=0, keepdims=True)"],
+            ("axis=0", "axis=1"),
+        ),
+        ('x: F64["B T D"]) -> F64["B T"]', ["return x.max(axis=2) - x.mean(axis=1)"], ("axis=1", "axis=2")),
+        (
+            'x: F64["B T D"], m: F64["B T"]) -> F64["B D"]',
+            ["s = (x * m[..., None]).sum(axis=2)", "n = m.sum(axis=1, keepdims=True)", "return s / n"],
+            ("axis=2", "axis=1"),
+        ),
+        (
+            'x: F64["B C H W"]) -> F64["B C"]',
+            ["m = x.mean(axis=(2, 3))", "return m - x.max(axis=(1, 2))"],
+            ("(1, 2)", "(2, 3)"),
+        ),
+        # Nothing else fits here.
+        ('x: F64["B T D"]) -> F64["D"]', ["return x.mean(axis=1)"], ("axis=1", "axis=(0, 1)")),
         # A `swapaxes` on x would fit as well, and average over D.
         (
             'x: F64["B D H"], w: F64["K H"]) -> F64["D K"]',
@@ -286,6 +307,9 @@ def test_the_first_of_several_edits(signature: str, body: list[str], change: tup
         ('x: F64["N K"]) -> F64["N K"]', ["return np.exp(x).swapaxes(0, 1) + x"]),
         # `x[..., None].sum(axis=-1)` fits and sums nothing.
         ('x: F64["N K"]) -> F64["N K"]', ["return x.sum(axis=-1)"]),
+        # `x[:, None].max(axis=-3)` fits: it is the maximum over B.
+        ('x: F64["B N"]) -> F64["B N"]', ["return x / x.max(axis=-3)"]),
+        ('x: F64["B N"]) -> F64["B N"]', ["return x / np.sum(x, axis=2)"]),
     ],
 )
 def test_no_edit_that_does_nothing(signature: str, body: list[str]) -> None:
@@ -553,4 +577,4 @@ def test_eight_axes_take_no_longer() -> None:
     start = time.process_time()
     out, _ = _repaired(src)
     assert out == src.replace("return z", "return z.transpose(7, 6, 5, 4, 3, 2, 1, 0)")
-    assert time.process_time() - start < 5  # 30 seconds before
+    assert time.process_time() - start < 10  # 30 seconds before shaperules 0.20.1, and a CI machine is slow

@@ -242,7 +242,8 @@ def _matmul_result(
     if any(doubt.kind == "matmul-core" for doubt in answer.doubts):
         never = _batch_never_fits(_sr.matmul, left, right, left[-1], right[inner], answer)
         if never is not None:
-            return None, _matmul_batch_clash(batch_a, batch_b, _given_inner(batch_a, batch_b, never, x, y))
+            lead = left[: len(batch_a)], right[: len(batch_b)]
+            return None, _matmul_batch_clash(batch_a, batch_b, _given_inner(batch_a, batch_b, never, lead, x, y))
         _report_contracted(
             ctx, x, y, f"matmul inner dimensions (shapes {_dims_str(a)} vs {_dims_str(b)})"
         )
@@ -302,9 +303,16 @@ def _batch_conflict(
 
 
 def _given_inner(
-    batch_a: list[int | Type], batch_b: list[int | Type], refusal: Refusal, x: int | Type, y: int | Type
+    batch_a: list[int | Type], batch_b: list[int | Type], refusal: Refusal,
+    asked: tuple[Sequence[Any], Sequence[Any]], x: int | Type, y: int | Type,
 ) -> str:
-    """The cause of a stack mismatch that the inner sizes `x` and `y` settle."""
+    """The cause of a stack mismatch that the inner sizes `x` and `y` settle.
+
+    `asked` is the two stacks as the rule takes them. Where they never
+    broadcast whatever `x` is, the inner sizes are not the cause.
+    """
+    if refusal.axis is None and isinstance(_asked(_sr.broadcast, *map(tuple, asked)), Refused):
+        return _batch_conflict(batch_a, batch_b, asked)
     place = "" if refusal.axis is None else (
         f"broadcast shapes disagree at trailing axis {-refusal.axis - 1}: "
         f"{_dim_str(batch_a[refusal.axis])} vs {_dim_str(batch_b[refusal.axis])} "
@@ -629,7 +637,7 @@ def _product_result(
         never = _batch_never_fits(getattr(_sr, op), left, right, core[0], core[1], answer)
         if never is not None:
             x, y = (_rule_dim(size, held) for size in core)
-            cause = _given_inner(a[:-1], b[:-1], never, x, y)
+            cause = _given_inner(a[:-1], b[:-1], never, (left[:-1], right[:-1]), x, y)
             return None, _matmul_batch_clash(a[:-1], b[:-1], cause).replace("matmul", op, 1)
     undecided = False
     for doubt in answer.doubts:

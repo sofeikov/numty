@@ -715,7 +715,23 @@ def _likeliest(lowered: _Lowered, found: Sequence[GraphRepair]) -> tuple[list[Gr
             after = _reduced_axes(lowered, repair)
             if all(after.get(i, parts) == parts for i, parts in before.items()):
                 same_axes.append(repair)
-    return (same_axes, False) if same_axes else (edits, True)
+    if same_axes:
+        return same_axes, False
+    # A larger tuple or `axis=None` leaves a smaller result, which can fit only because it broadcasts.
+    return [repair for repair in edits if not _reduces_more(repair)] or edits, True
+
+
+def _reduces_more(repair: GraphRepair) -> bool:
+    """Whether an edit makes a reduction run over more axes than the source writes."""
+    def count(step: Step, rank: int) -> int:
+        axis = dict(step.kwargs).get("axis")
+        return rank if axis is None else len(axis) if isinstance(axis, tuple) else 1
+
+    return any(
+        count(edit.after, rank) > count(edit.before, rank)
+        for edit in repair.edits if isinstance(edit, StepEdit) and edit.after.rule in _REDUCES
+        for rank in (_axis_rank(repair, edit) or 0,)
+    )
 
 
 def _has_other_axis(repair: GraphRepair) -> bool:
@@ -853,6 +869,8 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
             fed = repair.chain.steps[edit.consumer + len(edit.adapter.steps)]
             if fed.rule in _MOVES_AXES and edit.adapter.result.count(1) > _shape_of(repair, edit.source_ref).count(1):
                 return None  # `w[:, None].swapaxes(0, 1)`: the added axis is only there to be moved
+            if fed.rule in _REDUCES and not _has_axis(fed, len(_shape_of(repair, edit.source_ref))):
+                return None  # `x[:, None].max(axis=-3)`: the added axis is only there to be counted
             out.add(("adapter", edit.consumer, edit.arg_index, moved, edit.adapter.result))
             if choose_adapter(lowered.library, _shape_of(repair, edit.source_ref), edit.adapter.result, axes) is None:
                 out.add(_EITHER_WAY)
@@ -871,6 +889,12 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
             for key, _, new in _written_changes(repair, edit)
         )
     return frozenset(out)
+
+
+def _has_axis(step: Step, rank: int) -> bool:
+    """Whether an array of a rank has each axis a reduction names."""
+    axis = dict(step.kwargs).get("axis")
+    return all(a is None or -rank <= a < rank for a in (axis if isinstance(axis, tuple) else (axis,)))
 
 
 def _shape_of(repair: GraphRepair, ref: Ref) -> tuple[Dim, ...]:

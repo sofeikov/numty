@@ -36,9 +36,10 @@ def _conflict(columns: Sequence[tuple[str, Sequence[int | Type]]], question: Cal
         rest = [j for j in kept if j != i]
         if rest and _refused(question(rest)):
             kept = rest
-    said = [f"{' vs '.join(map(_dim_str, _different(columns[i][1])))} {columns[i][0]}".rstrip() for i in kept]
-    if not said:
+    if not kept or not _refused(question(kept)):
+        # An axis that is left out rules the sizes out: `N-6` is no size below N = 6.
         return "no sizes fit every axis at once"
+    said = [f"{' vs '.join(map(_dim_str, _different(columns[i][1])))} {columns[i][0]}".rstrip() for i in kept]
     listing = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
     rule, args = question(kept)
     by_test = "" if isinstance(rule(*args), Refused) else " given the size test above"

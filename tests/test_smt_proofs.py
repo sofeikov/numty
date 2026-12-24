@@ -48,6 +48,35 @@ def test_joint_axes_never_fit() -> None:
     assert _run_fixture("bad_smt_joint_axes.py") == ["open pairs run"]
 
 
+def test_the_axes_a_joint_conflict_names() -> None:
+    result = run_mypy(FIXTURES / "bad_joint_sizes.py")
+    errors = {line: found[0] for line, found in _errors_by_line(result).items()}
+    both = "N vs 2 at trailing axis {} and N+2 vs 2 at trailing axis {} never fit at once"
+    expected = {
+        "stack": "stack dimensions differ: M+N vs 10 at axis 0 and -M+N vs 3 at axis 1 never fit at once",
+        "vecdot": f"(broadcast shapes disagree: {both.format(1, 0)})",
+        "open_axis": f"broadcast shapes disagree: {both.format(2, 1)} (shapes (N, N+2, K) vs (2, 2, M))",
+        "under_a_test": "M+N vs 7 and 2*M+N vs 12 never fit at once given the size test above",
+        "too_short": "broadcast shapes disagree: no sizes fit every axis at once (shapes",
+        "inner_in_doubt": f"(broadcast shapes disagree: {both.format(1, 0)})",
+        "inner_decides": "(N, M) vs (2, 2) (given the inner dimensions M+N and 5 are equal)",
+    }
+    # Each error is on the last line of its function.
+    lines = (FIXTURES / "bad_joint_sizes.py").read_text().splitlines()
+    names: dict[int, str] = {}
+    for i, text in enumerate(lines, 1):
+        if text.startswith("def "):
+            names[i] = text[4:].split("(")[0]
+    where = {names[max(start for start in names if start < line)]: text for line, text in errors.items()}
+    assert where.keys() == expected.keys(), result.stdout
+    for name, text in expected.items():
+        assert text in where[name], result.stdout
+    assert ("size test" in result.stdout) == ("size test" in where["under_a_test"])
+    assert result.stdout.count("size test") == 1
+    # numpy raises at every size the calls were made with.
+    assert _run_fixture("bad_joint_sizes.py") == ["no_test runs"]
+
+
 _CHECKED = """\
 import numpy as np
 from numty import F64
