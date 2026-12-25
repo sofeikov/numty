@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from mypy.errorcodes import MISC, ErrorCode
+from mypy.nodes import IndexExpr
+from mypy.types import UnionType, get_proper_type
 
 from ._memo import expression_type
 from ._trace import _numty_strict, _trace_event
@@ -366,6 +368,55 @@ def _quiet_type(
     """
     with ctx.api.msg.filter_errors():
         return expression_type(ctx.api, expr)
+
+
+def _split_types(ctx: object) -> dict[Expression, Type]:
+    """The types mypy gives some arguments for the overload it is trying.
+
+    For a call with a union argument mypy tries the overloads with the
+    whole types first, and then with each combination of the members.
+    """
+    overrides = getattr(getattr(getattr(ctx, "api", None), "expr_checker", None), "type_overrides", None)
+    return overrides if isinstance(overrides, dict) else {}
+
+
+def _whole_type(ctx: FunctionContext | MethodContext | FunctionSigContext, expr: Expression) -> Type:
+    """`_quiet_type` of an expression, a whole union also where mypy is trying one member of it."""
+    overrides = _split_types(ctx)
+    held = overrides.pop(expr, None)
+    try:
+        return _quiet_type(ctx, expr)
+    finally:
+        if held is not None:
+            overrides[expr] = held
+
+
+def _whole_arg_type(ctx: FunctionContext | MethodContext, tp: Type, expr: Expression | None) -> Type:
+    """The type of an argument before mypy split its union, `tp` where it did not.
+
+    The members of two unions pair index-wise, and the hook of a split
+    call gets every combination of them. With the whole types each of
+    these calls gives the one paired answer.
+    """
+    return tp if expr is None or expr not in _split_types(ctx) else _whole_type(ctx, expr)
+
+
+def _object_expr(ctx: FunctionContext | MethodContext) -> Expression | None:
+    """The object of a method call: `a` in `a.clip(b)` and `a[b]`."""
+    context: object = ctx.context
+    if isinstance(context, IndexExpr):
+        return context.base
+    return getattr(getattr(context, "callee", None), "expr", None)
+
+
+def _whole_object_type(ctx: MethodContext) -> Type:
+    """The union the object of a method call is of, `ctx.type` where it is none.
+
+    mypy calls the hook of the method once for each member.
+    """
+    owner = _object_expr(ctx)
+    whole = ctx.type if owner is None else _whole_type(ctx, owner)
+    return whole if isinstance(get_proper_type(whole), UnionType) else ctx.type
 
 
 def _checked_operand(ctx: MethodSigContext, expr: Expression) -> tuple[Type, bool]:

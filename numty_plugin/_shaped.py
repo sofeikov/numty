@@ -26,9 +26,8 @@ from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._library import is_array_class as _is_array_class
-from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
+from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed, _whole_arg_type
 from ._dtypes import _WEAK_DEFAULT
-from ._memo import expression_type
 from ._rules import AnyDim, Known, Run, _names, _sr
 from ._types import (
     _dim_add2, _dim_add_const, _dim_div, _dim_eq, _dim_mul_const, _dim_value, _dims_fit_intp,
@@ -1050,10 +1049,8 @@ def append_function_hook(ctx: FunctionContext) -> Type:
     axis_pair = _formal_pair(ctx, "axis")
     if axis_pair is None and len(pairs) > 2:
         axis_pair = pairs[2]
-    # Union arguments reach the hook one member pair at a time, every
-    # member of `arr` with every member of `values`. `np.append(1 - y, y)`
-    # with `y` a union has co-derived arguments, so each call gives the
-    # members paired index-wise (issue 331), as other union inputs do.
+    # `np.append(1 - y, y)` with `y` a union has co-derived arguments: the
+    # members pair index-wise (issue 331), as other union inputs do.
     # Not in a loop body (see _in_loop_body): `out = np.append(out, row)`.
     if not _in_loop_body(ctx):
         whole = [_whole_arg_type(ctx, tp, expr) for tp, expr in pairs[:2]]
@@ -1061,17 +1058,6 @@ def append_function_hook(ctx: FunctionContext) -> Type:
         if dist is not None:
             return dist
     return _append_types(ctx, pairs[0][0], pairs[1][0], axis_pair)
-
-
-def _whole_arg_type(ctx: FunctionContext, tp: Type, expr: Expression | None) -> Type:
-    """The type of an argument expression before mypy split its union."""
-    if expr is None:
-        return tp
-    try:
-        return expression_type(ctx.api, expr)
-    except Exception:
-        _swallowed(ctx, "_whole_arg_type")
-        return tp
 
 
 def _append_parts(ctx: FunctionContext, tp: Type) -> tuple[list[int | Type], Type] | None:

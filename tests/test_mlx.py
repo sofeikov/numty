@@ -513,3 +513,10 @@ def f(x: mx.array) -> None:
     monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
     result = _mypy(tmp_path / "cache", path)
     assert "error" not in result.stdout and "numty.mlx.Array[Any, Any]" in result.stdout, result.stdout
+
+
+def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
+    result = _mypy(tmp_path, FIXTURES / "union_one_source.py")
+    assert list(_by_line(result.stdout, "error: ")) == [19], result.stdout
+    revealed = _by_line(result.stdout, "Revealed type is ")[17]
+    assert "[D-1, D-1]" in revealed and "[D, D]" in revealed and "D-1, D]" not in revealed, result.stdout

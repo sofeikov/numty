@@ -915,3 +915,9 @@ def test_python_numbers_by_value(tmp_path: Path) -> None:
         "ok OverflowError OverflowError RuntimeError RuntimeError RuntimeError RuntimeError OverflowError",
         "torch.int64",
     ]
+
+
+def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
+    result = _mypy(tmp_path, FIXTURES / "union_one_source.py")
+    assert list(_errors(result)) == [20], result.stdout
+    assert _reveals(result) == {17: f'"{_t(F32, "N-1", "N-1")[1:-1]} | {_t(F32, "N", "N")[1:-1]}"'}, result.stdout

@@ -10,19 +10,25 @@ from collections.abc import Callable
 from mypy.nodes import ComparisonExpr, Expression, OpExpr
 from mypy.plugin import FunctionContext, MethodContext, MethodSigContext
 from mypy.subtypes import is_same_type
-from mypy.types import AnyType, Type, get_proper_type
+from mypy.types import AnyType, TupleType, Type, get_proper_type
 
-from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _quiet_type, _swallowed
+from ._errors import (
+    NUMTY_BROADCAST, NUMTY_SHAPE, _object_expr, _quiet_type, _split_types, _swallowed, _whole_arg_type,
+    _whole_type,
+)
 from ._bindings import _same_operand
 from ._types import (
     _has_unpack, _is_scalar_member, _mask_pair_in, _named_pair_in, _parts_or_unpack, _scalar_union_members,
     _union_members, _union_results,
 )
+from ._sources import _one_source
 from ._reshape import _movable_parts
 from ._matmul import _contraction_parts, _matmul_result
 from ._broadcast import _inplace_check
 from ._index_sources import _augmented_target
 
+
+_AnyContext = FunctionContext | MethodContext | MethodSigContext
 
 # Operator symbol for each reflected method that mypy calls on the right
 # operand: `a - b` is `b.__rsub__(a)`, `a < b` is `b.__gt__(a)`.
@@ -57,12 +63,32 @@ def _reflected_name(fullname: str) -> str | None:
     return None
 
 
-def _shape_clash(left: Type, right: Type, matmul: bool) -> str | None:
+# In the place of the expression in the keys of mypy's cache.
+_CLASH = object()
+
+
+def _shape_clash(ctx: _AnyContext, left: Type, right: Type, matmul: bool) -> str | None:
     """The message of a provable shape mismatch of `left <op> right`, else None.
 
     A dry run: no error is reported and no unknown is made. Shapes with
     `Unpack[Ts]` are read too (issue #264).
+
+    mypy asks for each pair of members many times over in a chain of
+    operators. An answer is kept as `_memo` keeps one: in mypy's cache,
+    which mypy empties after each statement. The place is a part of the
+    question: the tests that hold there can decide the answer.
     """
+    kept = getattr(getattr(ctx.api, "expr_checker", None), "expr_cache", None)
+    if not isinstance(kept, dict):
+        return _find_shape_clash(left, right, matmul)
+    key = (_CLASH, left, right, matmul, ctx.context)
+    if key not in kept:
+        kept[key] = _find_shape_clash(left, right, matmul)
+    message: str | None = kept[key]
+    return message
+
+
+def _find_shape_clash(left: Type, right: Type, matmul: bool) -> str | None:
     from numty_plugin import _broadcast_result
     if matmul:
         parts_a, parts_b = _contraction_parts(left, right)
@@ -85,7 +111,7 @@ def _members_or_self(tp: Type) -> list[Type]:
     return _array_union(tp) or [tp]
 
 
-def _union_verdict(left: Type, right: Type, matmul: bool) -> str | None:
+def _union_verdict(ctx: _AnyContext, left: Type, right: Type, matmul: bool) -> str | None:
     """One message for `left <op> right` when a union of arrays cannot fit.
 
     Issue #265. The operation is an error when a member of the left
@@ -95,11 +121,11 @@ def _union_verdict(left: Type, right: Type, matmul: bool) -> str | None:
     the members of two unions can be paired.
     """
     for member in _members_or_self(left):
-        messages = [_shape_clash(member, other, matmul) for other in _members_or_self(right)]
+        messages = [_shape_clash(ctx, member, other, matmul) for other in _members_or_self(right)]
         if all(message is not None for message in messages):
             return messages[0]
     for other in _members_or_self(right):
-        messages = [_shape_clash(member, other, matmul) for member in _members_or_self(left)]
+        messages = [_shape_clash(ctx, member, other, matmul) for member in _members_or_self(left)]
         if all(message is not None for message in messages):
             return messages[0]
     return None
@@ -189,7 +215,7 @@ def _paired_member(ctx: MethodContext) -> Type | None:
     return None
 
 
-def _names_clash(left: Type, right: Type, matmul: bool) -> bool:
+def _names_clash(ctx: _AnyContext, left: Type, right: Type, matmul: bool) -> bool:
     """Whether `left <op> right` pairs two sizes that differ: a `[numty-names]` report, or a mismatch by default.
 
     Not where a shape is not known.
@@ -207,30 +233,105 @@ def _names_clash(left: Type, right: Type, matmul: bool) -> bool:
             return True
         inner = (a.pop(), b.pop(-2 if len(b) > 1 else -1))
         a, b = [*a[:-1], inner[0]], [*b[:-1], inner[1]]
-    return _shape_clash(left, right, matmul) is not None or _named_pair_in(a, b) or _mask_pair_in(a, b)
+    return _shape_clash(ctx, left, right, matmul) is not None or _named_pair_in(a, b) or _mask_pair_in(a, b)
 
 
-def _index_partner(member: Type, own: Type, other: Type, matmul: bool) -> Type | None:
+def _operator_sides(call: object) -> tuple[Expression, Expression] | None:
+    """The two operand expressions of an operator, None for a chained comparison."""
+    if isinstance(call, OpExpr):
+        return call.left, call.right
+    if isinstance(call, ComparisonExpr) and len(call.operands) == 2:
+        return call.operands[0], call.operands[1]
+    return None
+
+
+def _index_partner(
+    ctx: FunctionContext | MethodContext, member: Type, own: Type, other: Type, matmul: bool
+) -> Type | None:
     """The member of the right union `other` in the place `member` has in the left one, `own`.
 
     None when the two unions do not pair place by place.
 
-    `if skip: x = x[ok]; y = y[ok]` makes both unions in one branch, so
-    `(N, D)` never meets `(K,)`, as in `np.multiply(x, y)`. mypy asks for
-    each pair. Only where a cross pair would be a names report and the
-    pairs of one place are none: a mismatch in the pair of any place is
+    They do when both operands are made of one variable. Else, `if skip:
+    x = x[ok]; y = y[ok]` makes both unions in one branch, so `(N, D)`
+    never meets `(K,)`, as in `np.multiply(x, y)`. mypy asks for each
+    pair. Only where a cross pair would be a names report and the pairs
+    of one place are none: a mismatch in the pair of any place is
     reported as before.
     """
-    mine, theirs = _union_members(own), _union_members(other)
-    if mine is None or theirs is None or len(mine) != len(theirs) or len(mine) < 2:
+    mine, theirs = _array_union(own), _array_union(other)
+    if mine is None or theirs is None or len(mine) != len(theirs):
+        return None
+    sides = _operator_sides(ctx.context)
+    if sides is None or not _one_source(ctx, sides, len(mine)):
+        if _union_members(own) is None or _union_members(other) is None:
+            return None
+        if any(_names_clash(ctx, one, two, matmul) for one, two in zip(mine, theirs)):
+            return None
+        pairs = [(one, two) for i, one in enumerate(mine) for j, two in enumerate(theirs) if i != j]
+        if not any(_names_clash(ctx, one, two, matmul) for one, two in pairs):
+            return None
+    return next((two for one, two in zip(mine, theirs) if is_same_type(one, member)), None)
+
+
+def _holds_array_union(tp: Type) -> bool:
+    proper = get_proper_type(tp)
+    if isinstance(proper, TupleType):
+        return any(_union_members(item) is not None for item in proper.items)
+    return _union_members(proper) is not None
+
+
+def _at_place(tp: Type, place: int, width: int) -> Type:
+    """The member of a union of `width` arrays in one place, in the items of a tuple too; any other type as it is."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, TupleType):
+        return proper.copy_modified(items=[_at_place(item, place, width) for item in proper.items])
+    members = _union_members(proper)
+    return tp if members is None or len(members) != width else members[place]
+
+
+def paired_members_hook(ctx: FunctionContext | MethodContext, hook: Callable[..., Type]) -> Type:
+    """A numpy call whose operands are made of one union variable: their members pair place by place.
+
+    mypy calls the hook of a method once for each member of the object,
+    with the whole unions as arguments, and it splits the unions given to
+    an overloaded function into every combination. `np.dot(y[:, None],
+    y[None, :])` and `A[np.arange(len(A)), A.argmax(axis=1)]` never see
+    two members of one variable.
+    """
+    try:
+        arg_types = _paired_arg_types(ctx)
+    except Exception:
+        _swallowed(ctx, "paired_members_hook")
+        arg_types = None
+    return hook(ctx if arg_types is None else ctx._replace(arg_types=arg_types))
+
+
+def _paired_arg_types(ctx: FunctionContext | MethodContext) -> list[list[Type]] | None:
+    """The argument types at the place of the member mypy has picked, None where they do not pair."""
+    args = [(tp, expr) for types, exprs in zip(ctx.arg_types, ctx.args) for tp, expr in zip(types, exprs)]
+    split = _split_types(ctx)
+    if not any(expr in split or _holds_array_union(tp) for tp, expr in args):
+        return None
+    unions = [(tp, whole, expr) for tp, expr in args if _holds_array_union(whole := _whole_arg_type(ctx, tp, expr))]
+    owner = _object_expr(ctx)
+    if isinstance(ctx, MethodContext) and owner is not None:
+        unions.insert(0, (ctx.type, _whole_type(ctx, owner), owner))
+    # The first operand that mypy has split says which place this is.
+    picked, whole, _ = next((u for u in unions if _union_members(u[1]) and _union_members(u[0]) is None), (None,) * 3)
+    members = None if picked is None or whole is None else _union_members(whole)
+    if picked is None or members is None:
+        return None
+    exprs = [expr for _, whole, expr in unions if _holds_array_union(whole)]
+    places = [place for place, member in enumerate(members) if is_same_type(member, picked)]
+    if len(exprs) < 2 or len(places) != 1 or not _one_source(ctx, exprs, len(members)):
         return None
 
-    if any(_names_clash(one, two, matmul) for one, two in zip(mine, theirs)):
-        return None
-    pairs = [(one, two) for i, one in enumerate(mine) for j, two in enumerate(theirs) if i != j]
-    if not any(_names_clash(one, two, matmul) for one, two in pairs):
-        return None
-    return next((two for one, two in zip(mine, theirs) if is_same_type(one, member)), None)
+    def paired(tp: Type, expr: Expression) -> Type:
+        out = _at_place(_whole_arg_type(ctx, tp, expr), places[0], len(members))
+        return tp if _union_members(out) is not None else out
+
+    return [[paired(tp, expr) for tp, expr in zip(types, exprs)] for types, exprs in zip(ctx.arg_types, ctx.args)]
 
 
 def _augmented_verdict(ctx: FunctionContext | MethodContext, target: Type, value: Type) -> Type | None:
@@ -294,11 +395,11 @@ def _union_pair_hook(
                 return hook(ctx._replace(arg_types=[[paired], *ctx.arg_types[1:]]))
             operands = _operator_operands(ctx, None, ctx.type, ctx.arg_types[0][0])
             if operands is not None:
-                message = _union_verdict(operands[0], operands[1], "matmul" in name)
+                message = _union_verdict(ctx, operands[0], operands[1], "matmul" in name)
                 if message is not None:
                     _union_fail(ctx, message, name)
                     return ctx.default_return_type
-                partner = _index_partner(ctx.type, *operands, "matmul" in name)
+                partner = _index_partner(ctx, ctx.type, *operands, "matmul" in name)
                 if partner is not None:
                     return hook(ctx._replace(arg_types=[[partner], *ctx.arg_types[1:]]))
     except Exception:
@@ -351,8 +452,8 @@ def _union_reflected_hook(
         if members is None:
             return ctx.default_return_type
         matmul = name == "__rmatmul__"
-        partner = _index_partner(left, *operands, matmul)
-        if partner is not None:
+        partner = _index_partner(ctx, left, *operands, matmul)
+        if partner is not None and _parts_or_unpack(partner):
             members = [partner]
         first: str | None = None
         fits: list[Type] = []
@@ -362,7 +463,7 @@ def _union_reflected_hook(
                 if isinstance(get_proper_type(member), AnyType):
                     anys.append(member)
                 continue
-            message = _shape_clash(left, member, matmul)
+            message = _shape_clash(ctx, left, member, matmul)
             if message is None:
                 fits.append(member)
             elif first is None:
@@ -372,7 +473,7 @@ def _union_reflected_hook(
             return ctx.default_return_type
         if not fits:
             if first is not None:
-                _union_fail(ctx, _union_verdict(operands[0], operands[1], matmul) or first, name)
+                _union_fail(ctx, _union_verdict(ctx, operands[0], operands[1], matmul) or first, name)
             return ctx.default_return_type
         if solve is None:
             return ctx.default_return_type
@@ -416,6 +517,6 @@ def _union_signature_clash(ctx: MethodSigContext, matmul: bool) -> bool:
         right = _quiet_type(ctx, right_expr)
         for member in _members_or_self(left):
             for other in _members_or_self(right):
-                if _shape_clash(member, other, matmul) is not None:
+                if _shape_clash(ctx, member, other, matmul) is not None:
                     return True
     return False

@@ -13,6 +13,7 @@ from mypy import api
 
 import numty_plugin._hooks as hooks
 import numty_plugin._memo as memo
+import numty_plugin._unions as unions
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -202,3 +203,35 @@ def test_the_types_are_those_of_a_run_that_keeps_nothing(tmp_path: Path) -> None
     anew = _mypy(path, tmp_path / "anew", "--allow-redefinition", "--disable-expression-cache")
     assert kept == anew
     assert hooks.expression_type is memo.expression_type
+
+
+NEVILLE = '''\
+from typing import TypeVar
+
+from numty import F64
+
+N = TypeVar("N", bound=int)
+
+
+def neville(x: F64[N], y: F64[N], t: float) -> float:
+    p = y
+    for k in range(1, len(x)):
+        p = ((t - x[k:]) * p[:-1] + (x[:-k] - t) * p[1:]) / (x[:-k] - x[k:])
+    return float(p[0])
+'''
+
+
+def test_a_pair_of_members_is_asked_once_in_a_statement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    real = unions._find_shape_clash
+
+    def counted(left: Any, right: Any, matmul: bool) -> str | None:
+        asked.append(f"{left} {right}")
+        return real(left, right, matmul)
+
+    monkeypatch.setattr(unions, "_find_shape_clash", counted)
+    path = tmp_path / "neville.py"
+    path.write_text(NEVILLE)
+    assert "Success" in _mypy(path, tmp_path / "cache", "--allow-redefinition")
+    # The statement is checked a few times, in each pass over the loop.
+    assert 0 < len(asked) < 8 * len(set(asked)), (len(asked), len(set(asked)))

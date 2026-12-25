@@ -51,6 +51,7 @@ from ._broadcast_core import (
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._guards import _any_below_zero, _asked, _site_facts
 from ._joint import _broadcast_conflict, _summed_conflict
+from ._sources import _one_source
 from ._rules import AnyDim, Dim, Doubt, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _sr
 from ._types import _rule_dim, _rule_size, _same_own_size
 from ._reshape import (
@@ -703,6 +704,17 @@ def _contraction_clash(left: Type, right: Type, op: str) -> str | None:
     return _matmul_result(dims_a, dims_b, None)[1]
 
 
+def _contraction_places(
+    ctx: FunctionContext | MethodContext | FunctionSigContext, left: Type, right: Type
+) -> list[tuple[Type, Type]] | None:
+    """The pairs of members of two union operands made of one variable, which never vary apart, else None."""
+    members_a, members_b = _contraction_members(left), _contraction_members(right)
+    exprs = _operand_exprs(ctx)
+    if members_a is None or members_b is None or exprs is None or len(members_a) != len(members_b):
+        return None
+    return list(zip(members_a, members_b)) if _one_source(ctx, exprs, len(members_a)) else None
+
+
 def _union_contraction_verdict(left: Type, right: Type, op: str) -> str | None:
     """One message when a member of the left operand fits no member of the right (issue 352).
 
@@ -743,6 +755,9 @@ def _solve_union_contraction(
     # `(5, 1) | (5, 2)`, so filterpy's `x + dot(B, u)` with the default
     # `u=0` is checked against `x`. For matmul, which refuses a scalar,
     # that member's pairs stay open (Any).
+    places = _contraction_places(ctx, left, right)
+    if places is not None:
+        return _union_results([_member_solve(solve, a, b, op) for a, b in places])
     message = _union_contraction_verdict(left, right, op)
     if message is not None:
         ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)
@@ -884,7 +899,11 @@ def _contraction_signature(ctx: FunctionSigContext, op: str) -> FunctionLike:
             # fails each overload as well (issue 364). mypy reports it
             # when it checks the arguments.
             return widened
-        if op == "dot" and _union_contraction_verdict(left, right, op) is not None:
+        places = _contraction_places(ctx, left, right) or []
+        if op == "dot" and (
+            _union_contraction_verdict(left, right, op) is not None
+            or any(_contraction_clash(a, b, op) is not None for a, b in places)
+        ):
             return widened
         if op == "matmul":
             return widened if _matmul_reports(ctx, left, right) else sig

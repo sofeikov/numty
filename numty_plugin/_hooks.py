@@ -93,7 +93,7 @@ from ._types import (
     _mask_pair_in, _named_pair_in, _names_enabled, _unpack_shape,
 )
 from ._unions import (
-    _UNION_PAIR_METHODS, _reflected_name, _union_pair_hook, _union_reflected_hook,
+    _UNION_PAIR_METHODS, _reflected_name, _union_pair_hook, _union_reflected_hook, paired_members_hook,
     _union_signature_clash,
 )
 from ._values import value_checked_method
@@ -1062,6 +1062,8 @@ class NumtyPlugin(Plugin):
         hook = masked_function_hook(fullname, self._function_hook(fullname))
         if hook is not None and fullname in _DISPLAY_FUNCTIONS:
             hook = displays_as_arrays_hook(hook, reports=_DISPLAY_FUNCTIONS[fullname])
+        if hook is not None and fullname.startswith("numpy."):
+            hook = partial(paired_members_hook, hook=hook)
         hook = _guard_mixed(fullname, hook) or held_call_hook(fullname, _NUMPY_FUNCTION_HOOKS)
         return self._failed_overload_hook(fullname, hook)
 
@@ -1123,6 +1125,8 @@ class NumtyPlugin(Plugin):
         if hook is not None and short in _UNION_PAIR_METHODS:
             # Issue #265: one error for an operator on a union of arrays.
             hook = partial(_union_pair_hook, hook=hook, name=short)
+        elif hook is not None and fullname.startswith("numpy."):
+            hook = partial(paired_members_hook, hook=hook)
         return self._failed_overload_hook(fullname, _guard_mixed(fullname, hook), method=True)
 
     def _failed_overload_hook(

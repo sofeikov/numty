@@ -10,7 +10,9 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._library import LIB
-from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _past_overload_trial, _swallowed
+from ._errors import (
+    NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _past_overload_trial, _swallowed, _whole_object_type,
+)
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve, _fold_int,
     _has_unpack, _int_value, _named_sizes_differ, _names_enabled, _ndarray_parts, _ndarray_type,
@@ -54,6 +56,7 @@ if TYPE_CHECKING:
     
 
 # Runtime-only (bodies check isinstance / read arg kinds).
+from mypy.subtypes import is_same_type
 from mypy.nodes import (
     ARG_POS, AssignmentExpr, CallExpr, ConditionalExpr, EllipsisExpr, Expression, IndexExpr, IntExpr, ListExpr,
     MemberExpr, NameExpr, SliceExpr, StarExpr, TupleExpr, UnaryExpr, Var,
@@ -1099,7 +1102,11 @@ def _check_index_positions(
     members = _union_members(tp)
     if members is not None:
         # An index assigned in both branches of an `if`: each member has
-        # its own record (issue 319). The first report is enough.
+        # its own record (issue 319). The first report is enough. Members of
+        # the array and of the index pair index-wise.
+        owners = _union_members(_whole_object_type(ctx)) or []
+        if len(owners) == len(members):
+            members = [m for owner, m in zip(owners, members) if is_same_type(owner, ctx.type)] or members
         for member in members:
             if _check_index_positions(ctx, (member, expr), size, axis, dims):
                 return True
@@ -1565,10 +1572,18 @@ def ufunc_at_method_hook(ctx: MethodContext) -> Type:
     target, so index errors are reported.
     """
     pairs = _all_positionals(ctx)
-    if len(pairs) == 2:
-        _getitem_types(ctx, pairs[0][0], pairs[1])
-    elif len(pairs) == 3:
-        _check_write(ctx, pairs[0][0], pairs[1], pairs[2])
+    if len(pairs) not in (2, 3):
+        return ctx.default_return_type
+    target, index = pairs[0][0], pairs[1]
+    # A union index pairs index-wise with a union target.
+    paired = _union_members(target) is not None and _distribute_solve(
+        [target, index[0]], lambda t, i: _getitem_types(ctx, t, (i, index[1]))
+    )
+    if not paired:
+        if len(pairs) == 2:
+            _getitem_types(ctx, target, index)
+        else:
+            _check_write(ctx, target, index, pairs[2])
     return ctx.default_return_type
 
 

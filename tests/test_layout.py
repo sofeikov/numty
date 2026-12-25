@@ -539,6 +539,7 @@ _LAYERS = (
     "_bindings",
     "_types",
     "_joint",
+    "_sources",
     "_repairs",
     "_callbind",
     "_adapter_notes",
