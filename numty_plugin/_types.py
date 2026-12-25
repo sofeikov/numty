@@ -34,6 +34,7 @@ from ._forms import (
     _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_never_equal, _forms_provably_eq,
     _forms_provably_ne, _is_unknown_fullname, _linear_coeffs,
 )
+from ._memo import expression_type
 from ._rules import Dim, Run, _compared, _run
 from ._exprs import (
     _expr_constituents, _expr_str, _form_of, _normalize_ns, _seen_vars,
@@ -1029,7 +1030,7 @@ def _target_is_union(ctx: MethodContext) -> bool:
     if not isinstance(stmt.lvalue, (NameExpr, MemberExpr)):
         return False
     try:
-        return isinstance(get_proper_type(ctx.api.get_expression_type(stmt.lvalue)), UnionType)
+        return isinstance(get_proper_type(expression_type(ctx.api, stmt.lvalue)), UnionType)
     except Exception:
         _swallowed(ctx, "_target_is_union")
         return True
@@ -1209,7 +1210,7 @@ def _rank_mismatch_notes(
             isinstance(get_proper_type(d), TypeVarType) for s in declared for d in s.items
         ):
             continue
-        actual = _fixed_shape(ctx.api.get_expression_type(ctx.args[i][0]))
+        actual = _fixed_shape(expression_type(ctx.api, ctx.args[i][0]))
         if actual is None or any(len(s.items) == len(actual.items) for s in declared):
             continue
         name = sig.arg_names[i]
@@ -1663,11 +1664,11 @@ def _int_expr_dim(ctx: MethodContext | FunctionContext, expr: Expression | None,
     if isinstance(expr, CallExpr):
         callee = expr.callee
         if isinstance(callee, NameExpr) and callee.fullname == "builtins.len" and len(expr.args) == 1:
-            parts = _ndarray_parts(ctx.api.get_expression_type(expr.args[0]))
+            parts = _ndarray_parts(expression_type(ctx.api, expr.args[0]))
             if parts is not None and parts[0] and isinstance(parts[0][0], (int, TypeVarType)):
                 return parts[0][0]
         return None
-    tp = get_proper_type(ctx.api.get_expression_type(expr))
+    tp = get_proper_type(expression_type(ctx.api, expr))
     if isinstance(tp, TypeVarType):
         return tp  # `x.shape[i]`: a named size or a formula
     if not isinstance(expr, NameExpr) or not isinstance(tp, Instance) or tp.type.fullname != INT_FULLNAME:

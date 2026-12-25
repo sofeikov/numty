@@ -33,6 +33,7 @@ from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
 
 from ._exprs import _EXPR_PREFIX, _expr_forms, _expr_ids, _expr_str, _form_of
+from ._memo import expression_type
 
 _SINGLE = (ARG_POS, ARG_OPT, ARG_NAMED, ARG_NAMED_OPT)
 
@@ -218,7 +219,7 @@ def widen_protocol_formals(sig: CallableType, ctx: FunctionSigContext | MethodSi
                 or not proper.type.is_protocol
             ):
                 continue
-            actual = get_proper_type(ctx.api.get_expression_type(ctx.args[i][0]))
+            actual = get_proper_type(expression_type(ctx.api, ctx.args[i][0]))
             if not isinstance(actual, Instance) or actual.type.is_protocol or not actual.args:
                 continue
             widened = _class_for_protocol(actual, proper)

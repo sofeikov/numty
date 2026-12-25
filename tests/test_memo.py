@@ -1,0 +1,204 @@
+"""An operand is checked once for each state of the names in it (numty_plugin/_memo.py).
+
+Two sides of one promise: a chain of operators over a conditional
+expression costs a few calls for each operator, and an operand whose
+names are narrowed or bound again between two uses is still read anew.
+"""
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mypy import api
+
+import numty_plugin._hooks as hooks
+import numty_plugin._memo as memo
+
+ROOT = Path(__file__).resolve().parent.parent
+
+CHAINS = '''\
+import numpy as np
+
+from numty import F64
+
+
+def lin(x: F64["a b"], w: F64["b c"]) -> F64["a c"]:
+    return x @ w
+
+
+def f(x: F64["n d"], y: F64["n d"], w: F64["d d"], c: bool) -> None:
+    reveal_type({0})
+'''
+
+
+def _mypy(path: Path, cache: Path, *flags: str) -> str:
+    out, err, _ = api.run([str(path), "--config-file", str(ROOT / "mypy.ini"), "--cache-dir", str(cache), *flags])
+    assert not err, err
+    return out.replace(str(path), "case.py")
+
+
+@pytest.mark.parametrize(
+    ("short", "long", "flags"),
+    [
+        ("((x if c else y) - 1.0) / 2.0", "((((x if c else y) - 1.0) / 2.0 * 3.0 + y) / 2.0 - 1.0) * 5.0 + y", []),
+        ("lin(lin(x if c else y, w), w)", "lin(lin(lin(lin(lin(lin(x if c else y, w), w), w), w), w), w)", []),
+        (
+            "np.array([r * 2.0 for r in x]) * 3.0",
+            "((np.array([r * 2.0 for r in x]) * 3.0 + 1.0) / 2.0 - 1.0) * 5.0 + 1.0",
+            ["--allow-redefinition"],
+        ),
+    ],
+    ids=["operators", "calls", "comprehension"],
+)
+def test_a_chain_costs_a_few_calls_for_each_level(
+    short: str, long: str, flags: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The long chain has two to three times the levels of the short one: the calls must not multiply."""
+    calls = 0
+    real = memo.expression_type
+
+    def counted(checker: Any, expr: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        assert calls < 5000, "the operands of a chain are checked again at each level"
+        return real(checker, expr)
+
+    for module in ("_errors", "_callbind", "_callsite", "_hooks", "_types"):
+        monkeypatch.setattr(f"numty_plugin.{module}.expression_type", counted)
+    found = []
+    for name, chain in (("short", short), ("long", long)):
+        calls = 0
+        path = tmp_path / f"{name}.py"
+        path.write_text(CHAINS.replace("{0}", chain))
+        out = _mypy(path, tmp_path / "cache", *flags)
+        assert "Revealed type is" in out and "error" not in out, out
+        found.append(calls)
+    assert 0 < found[1] < 12 * found[0], found
+
+
+NARROWED = '''\
+import numpy as np
+
+from numty import F64
+
+
+def conditional(x: F64[3, 4], m: F64[4] | None, c: bool) -> None:
+    reveal_type(((m if m is not None else x) - 1.0) * 2.0)
+    reveal_type(((x[0] if c else x[1]) - 1.0) * x)
+    reveal_type(m is not None and (m * 2.0) + x)
+    reveal_type(m is None or (m * 2.0) + x[0])
+
+
+def walrus(x: F64[3, 4], y: F64[4]) -> None:
+    reveal_type((w := x) * 2.0 + w)
+    reveal_type(((v := x[:, 0]) + 1.0) * (v := x[:, 1]) + v)
+
+
+def comprehension(xs: list[F64[4]], x: F64[3, 5]) -> None:
+    reveal_type([r * 2.0 + r for r in x][0] * 3.0)
+    reveal_type([r * 2.0 + r for r in xs][0] * 3.0)
+    reveal_type(np.stack([(r if r.sum() > 0 else -r) * 2.0 for r in x]))
+
+
+def in_lambda(x: F64[3, 4], y: F64[4]) -> None:
+    reveal_type((lambda r: r * 2.0 + r)(x) + 1.0)
+    reveal_type((lambda r: r * 2.0 + r)(y) + 1.0)
+
+
+def bound_later(x: F64[3, 4], c: bool) -> None:
+    b = None
+    if c:
+        b = x
+    reveal_type((b if b is not None else x[0]) * 2.0)
+    parts = []
+    parts.append((x if c else x + 1.0) * 2.0)
+    reveal_type(parts[0] * (parts[0] if c else x))
+
+
+def wrong(x: F64[3, 4], y: F64[3, 4], z: F64[5, 4], c: bool) -> None:
+    ((x if c else y) - 1.0) + z
+    ((x if c else y) - z) * 2.0
+'''
+REDEFINED = '''\
+from numty import F64
+
+
+def loop(x: F64[3, 4], y: F64[4], c: bool) -> None:
+    a = x
+    for _ in range(3):
+        reveal_type((a if c else a * 2.0) * 3.0)
+        a = a.sum(axis=0)
+        reveal_type((a if c else a * 2.0) * 3.0)
+        a = x
+    a = y
+    reveal_type((a if c else a * 2.0) * 3.0)
+    reveal_type((a := x) * 2.0 + a * 3.0)
+'''
+# Without a cache each operator costs ten times its operand: one operator each.
+ONE_OPERATOR = '''
+
+def once(x: F64[3, 4], m: F64[4] | None, xs: list[F64[4]], c: bool) -> None:
+    reveal_type((m if m is not None else x) - 1.0)
+    reveal_type(m is not None and m * 2.0)
+    reveal_type((w := x) * w)
+    reveal_type([r * 2.0 for r in xs][0] * [r * 2.0 for r in x][0])
+    reveal_type((lambda r: r * 2.0)(x) + 1.0)
+    b = None
+    if c:
+        b = x
+    reveal_type((b if b is not None else x[0]) * 2.0)
+'''
+
+
+def _short(out: str) -> list[str]:
+    """`line: sizes of each array` for a revealed type, `line: message` for an error."""
+    short = []
+    for text in out.splitlines():
+        head = re.match(r"case\.py:(\d+): (note|error): (.*)", text)
+        if head is None:
+            continue
+        line, kind, said = head.groups()
+        if kind == "error":
+            short.append(f"{line}: {said}")
+        elif said.startswith("Revealed"):
+            shapes = re.findall(r"ndarray\[tuple\[((?:[^][]|\[[^]]*\])*)\]", said)
+            rest = "".join(re.findall(r"Literal\[(?:True|False)\] \| ", said))
+            short.append(f"{line}: {rest}" + " | ".join(re.sub(r"Literal\[(\d+)\]", r"\1", s) for s in shapes))
+    return short
+
+
+def test_an_operand_is_read_in_the_state_it_stands_in(tmp_path: Path) -> None:
+    path = tmp_path / "narrowed.py"
+    path.write_text(NARROWED)
+    clash = "broadcast shapes disagree at trailing axis 1: 3 vs 5 (shapes (3, 4) vs (5, 4))  [numty-broadcast]"
+    assert _short(_mypy(path, tmp_path / "cache")) == [
+        "7: 4 | 3, 4",
+        "8: 3, 4",
+        "9: Literal[False] | 3, 4",
+        "10: Literal[True] | 4",
+        "14: 3, 4",
+        "15: 3",
+        "19: 5",
+        "20: 4",
+        "21: 3, 5",
+        "25: 3, 4",
+        "26: 4",
+        "33: 3, 4 | 4",
+        "36: 3, 4",
+        f"40: {clash}",
+        f"41: {clash}",
+    ]
+    path = tmp_path / "redefined.py"
+    path.write_text(REDEFINED)
+    assert _short(_mypy(path, tmp_path / "cache", "--allow-redefinition")) == [
+        "7: 3, 4", "9: 4", "12: 4", "13: 3, 4",
+    ]
+
+
+def test_the_types_are_those_of_a_run_that_keeps_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "case.py"
+    path.write_text(REDEFINED + ONE_OPERATOR)
+    kept = _mypy(path, tmp_path / "kept", "--allow-redefinition")
+    anew = _mypy(path, tmp_path / "anew", "--allow-redefinition", "--disable-expression-cache")
+    assert kept == anew
+    assert hooks.expression_type is memo.expression_type

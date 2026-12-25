@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_ANNOTATION, NUMTY_BROADCAST, _CANARY_BY_MODULE, _swallowed, _warn_startup
 from ._errors import _checked_operand, _quiet_type
+from ._memo import expression_type
 from ._trace import _numty_strict
 from ._state import STATE
 
@@ -500,7 +501,7 @@ class NumtyPlugin(Plugin):
                 call.arg_names,
                 wrapped.arg_kinds,
                 wrapped.arg_names,
-                lambda i: ctx.api.get_expression_type(call.args[i]),
+                lambda i: expression_type(ctx.api, call.args[i]),
             )
             args = [[call.args[i] for i in actuals] for actuals in formal_to_actual]
             return self.method_signature_hook(fullname, ctx._replace(args=args, default_signature=wrapped))
@@ -1450,7 +1451,7 @@ def _reshape_signature_hook(ctx: MethodSigContext) -> FunctionLike:
             if kind != ARG_POS:
                 continue
             try:
-                tp = ctx.api.get_expression_type(expr)
+                tp = expression_type(ctx.api, expr)
             except Exception:
                 _swallowed(ctx, "_reshape_signature_hook")
                 return ctx.default_signature

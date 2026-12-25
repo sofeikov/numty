@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
+from ._memo import expression_type
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
@@ -1252,7 +1253,7 @@ def _display_types(ctx: FunctionContext | MethodContext, name: str) -> list[Type
     if pair is None:
         return None
     if isinstance(pair[1], (ListExpr, TupleExpr)):
-        items = [ctx.api.get_expression_type(item) for item in pair[1].items]
+        items = [expression_type(ctx.api, item) for item in pair[1].items]
         return None if any(item is None for item in items) else items
     proper = get_proper_type(pair[0])
     return list(proper.items) if isinstance(proper, TupleType) else None

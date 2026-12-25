@@ -17,6 +17,7 @@ from ._dtypes import (
 )
 from ._forms import _form_has_unknown
 from ._bindings import _value_of_local_bound_once, _value_of_rebound_name, _value_of_rebound_target
+from ._memo import expression_type
 from ._types import (
     DTYPE_FULLNAME, _dim_eq, _dim_mul_const, _distribute_solve, _fold_dim_expr,
     _fold_int, _has_unpack, _is_scalar_member, _ndarray_parts, _ndarray_type,
@@ -185,7 +186,7 @@ def _indexed_scalar(ctx: FunctionContext | MethodContext, expr: Expression | Non
     if not isinstance(expr, IndexExpr):
         return None
     try:
-        base = ctx.api.get_expression_type(expr.base)
+        base = expression_type(ctx.api, expr.base)
         parts = _ndarray_parts(base) if base is not None else None
         if parts is None:
             return None
@@ -194,7 +195,7 @@ def _indexed_scalar(ctx: FunctionContext | MethodContext, expr: Expression | Non
         if len(items) != len(parts[0]):
             return None
         for item in items:
-            tp = get_proper_type(ctx.api.get_expression_type(item))
+            tp = get_proper_type(expression_type(ctx.api, item))
             if not isinstance(tp, Instance):
                 return None
             if tp.type.fullname != "builtins.int" and not any(b.fullname == "numpy.integer" for b in tp.type.mro):
@@ -357,7 +358,7 @@ def _solve_asarray(ctx: FunctionContext) -> Type:
     if isinstance(proper, TupleType):
         elems = list(zip(proper.items, [None] * len(proper.items)))
     elif isinstance(expr, (ListExpr, TupleExpr)):
-        checked = [ctx.api.get_expression_type(e) for e in expr.items]
+        checked = [expression_type(ctx.api, e) for e in expr.items]
         if any(t is None for t in checked):
             return ctx.default_return_type
         elems = list(zip([t for t in checked if t is not None], expr.items))
@@ -496,7 +497,7 @@ def _display_shape(
     for item_expr in exprs:
         assert item_expr is not None
         try:
-            item_tp = ctx.api.get_expression_type(item_expr)
+            item_tp = expression_type(ctx.api, item_expr)
         except Exception:
             _swallowed(ctx, "_display_shape")
             return None
@@ -622,7 +623,7 @@ def _asarray_dynamic(
     if isinstance(expr, ListComprehension):
         item = _element_expr_type(ctx, expr.generator.left_expr)
     elif expr is not None and _list_call_arg(expr) is not None and _is_dynamic_seq_type(tp):
-        rechecked = get_proper_type(ctx.api.get_expression_type(expr))
+        rechecked = get_proper_type(expression_type(ctx.api, expr))
         proper = rechecked if isinstance(rechecked, Instance) and rechecked.args else get_proper_type(tp)
         item = proper.args[0] if isinstance(proper, Instance) and proper.args else None
     elif (

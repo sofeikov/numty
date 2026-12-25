@@ -54,6 +54,7 @@ from ._jax import ARRAY_API, ARRAY_API_BUILTINS, ARRAY_API_MODULE, JAX_ATTRIBUTE
 from ._library import LIB, NAMESPACE_FULLNAME, NDARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, canonical
 from ._linalg import _dtype_family
 from ._matmul import _product_solution, _solve_vec_gufunc
+from ._memo import expression_type
 from ._reshape import (
     _dtype_fullname, _fold_flag, _formal_pair, _is_none_type, _known_rank_parts, _parse_axis_arg,
 )
@@ -515,7 +516,7 @@ def _sequence_items(ctx: FunctionContext) -> list[Type]:
     expr = group[0] if group else None
     if isinstance(expr, (ListExpr, TupleExpr)):
         try:
-            return [ctx.api.get_expression_type(item) for item in expr.items]
+            return [expression_type(ctx.api, item) for item in expr.items]
         except Exception:
             _swallowed(ctx, "_sequence_items")
             return []

@@ -24,6 +24,7 @@ from mypy.types import (
 from ._library import LIB, MLX_DTYPE_NAMES, TORCH_DTYPE_NAMES
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _report_unsolved, _swallowed, _trial_failed
+from ._memo import expression_type
 from ._state import STATE
 from ._trace import _numty_trace_path, _trace_event
 from ._dtypes import (
@@ -309,7 +310,7 @@ def _undegraded_args(
                 continue
             STATE.recheck_depth += 1
             try:
-                fresh = ctx.api.get_expression_type(expr)
+                fresh = expression_type(ctx.api, expr)
             except Exception:
                 _swallowed(ctx, "_undegraded_args")
                 continue
@@ -1215,7 +1216,7 @@ def _comprehension_parts(
     if count is None:
         return None
     try:
-        item_tp = ctx.api.get_expression_type(gen.left_expr)
+        item_tp = expression_type(ctx.api, gen.left_expr)
     except Exception:
         _swallowed(ctx, "_comprehension_parts")
         return None
@@ -1270,7 +1271,7 @@ def _sequence_parts(
     if isinstance(list_expr, ListExpr):
         items: list[tuple[list[int | Type], Type]] = []
         for item_expr in list_expr.items:
-            item_tp = ctx.api.get_expression_type(item_expr)
+            item_tp = expression_type(ctx.api, item_expr)
             if item_tp is None:
                 return None
             parts = read(item_tp)
@@ -1321,7 +1322,7 @@ def _sequence_variants(
             item_exprs = [None] * len(item_types)
     elif isinstance(list_expr, ListExpr):
         for item_expr in list_expr.items:
-            item_tp = ctx.api.get_expression_type(item_expr)
+            item_tp = expression_type(ctx.api, item_expr)
             if item_tp is None:
                 return None
             item_types.append(item_tp)
@@ -1368,7 +1369,7 @@ def _display_list_dtype(
             has_float = True
             continue
         try:
-            tp = ctx.api.get_expression_type(e)
+            tp = expression_type(ctx.api, e)
         except Exception:
             _swallowed(ctx, "_display_list_dtype")
             return None
@@ -1460,7 +1461,7 @@ def _element_expr_type(ctx: FunctionContext, expr: Expression) -> Type | None:
     # Read before the re-check, which overwrites the stored type.
     stored = lookup(expr) if lookup is not None else None
     try:
-        tp: Type | None = ctx.api.get_expression_type(expr)
+        tp: Type | None = expression_type(ctx.api, expr)
     except Exception:
         _swallowed(ctx, "_element_expr_type")
         tp = None
@@ -1508,7 +1509,7 @@ def _dynamic_item_type(ctx: FunctionContext, tp: Type, expr: Expression | None) 
         items = []
         for side in sides:
             with ctx.api.msg.filter_errors():
-                side_tp = ctx.api.get_expression_type(side)
+                side_tp = expression_type(ctx.api, side)
             item = _dynamic_item_type(ctx, side_tp, side)
             if item is None:
                 return None
@@ -1531,7 +1532,7 @@ def _dynamic_item_type(ctx: FunctionContext, tp: Type, expr: Expression | None) 
     ):
         local = _local_list_expr(ctx, expr.base)
         if local is not None:
-            elem_types = [ctx.api.get_expression_type(e) for e in local.items]
+            elem_types = [expression_type(ctx.api, e) for e in local.items]
             if elem_types and all(t is not None for t in elem_types):
                 return UnionType.make_union([t for t in elem_types if t is not None])
     return elem

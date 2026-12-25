@@ -15,6 +15,7 @@ from ._forms import _extreme_of, _form_has_unknown
 from ._dtypes import (
     _GENERIC_KIND, _NAME_OF_KIND_SIZE,
 )
+from ._memo import expression_type
 from ._types import (
     TUPLE_FULLNAME, _check_dim_eq, _dim_add2, _dim_eq, _dim_str, _dims_provably_ne, _extreme_dim, _has_unpack,
     _int_value, _distribute_solve, _ndarray_parts, _ndarray_type, _report_mask_names, _report_names,
@@ -678,7 +679,7 @@ def _norm_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
             return ctx.default_signature
         x_expr = ctx.args[x_idx][0]
         try:
-            x_tp = ctx.api.get_expression_type(x_expr)
+            x_tp = expression_type(ctx.api, x_expr)
         except Exception:
             _swallowed(ctx, "_norm_signature_hook")
             return ctx.default_signature
@@ -694,7 +695,7 @@ def _norm_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
             return ctx.default_signature
         ord_expr = ord_exprs[0]
         try:
-            ord_tp = ctx.api.get_expression_type(ord_expr)
+            ord_tp = expression_type(ctx.api, ord_expr)
         except Exception:
             _swallowed(ctx, "_norm_signature_hook")
             return ctx.default_signature
@@ -712,7 +713,7 @@ def _norm_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
                 return ctx.default_signature
             # _parse_axis_arg needs (type, expr); get type for the axis expr.
             try:
-                axis_tp = ctx.api.get_expression_type(axis_exprs[0])
+                axis_tp = expression_type(ctx.api, axis_exprs[0])
             except Exception:
                 _swallowed(ctx, "_norm_signature_hook")
                 return ctx.default_signature
@@ -762,7 +763,7 @@ def _linalg_cross_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
             return ctx.default_signature
         ranks = []
         for exprs in ctx.args[:2]:
-            parts = _ndarray_parts(ctx.api.get_expression_type(exprs[0]))
+            parts = _ndarray_parts(expression_type(ctx.api, exprs[0]))
             if parts is None or _dtype_base(parts[1]) not in ("i", "u", "f", "c"):
                 return ctx.default_signature
             ranks.append(len(parts[0]))

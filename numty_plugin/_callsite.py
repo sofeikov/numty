@@ -32,6 +32,7 @@ from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
 from ._indexing import _recorded_for_operand
+from ._memo import expression_type
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _dims_str, _fixed_shape, _has_unpack,
     _info_mentions_array, _mentions_ndarray, _names_enabled, _ndarray_parts, _parts_or_unpack,
@@ -153,7 +154,7 @@ def _relax_dynamic_formals(sig: CallableType, ctx: FunctionSigContext | MethodSi
                 shape = get_proper_type(formal.args[0])
                 if not isinstance(shape, TupleType):
                     continue
-                actual = _known_rank_parts(ctx.api.get_expression_type(ctx.args[i][0]))
+                actual = _known_rank_parts(expression_type(ctx.api, ctx.args[i][0]))
                 if actual is None or len(shape.items) != len(actual[0]):
                     continue
                 items = list(shape.items)
@@ -584,7 +585,7 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
                 continue
             actual_expr = args[i][0]
             try:
-                actual_tp = ctx.api.get_expression_type(actual_expr)
+                actual_tp = expression_type(ctx.api, actual_expr)
             except Exception:
                 _swallowed(ctx, "_report_index_call_site")
                 continue

@@ -527,6 +527,7 @@ def test_eager_submodule_imports_and_no_top_level_facade() -> None:
 _LAYERS = (
     "_state",
     "_library",
+    "_memo",
     "_trace",
     "_errors",
     "_dtypes",

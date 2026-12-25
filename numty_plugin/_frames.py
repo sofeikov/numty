@@ -24,6 +24,7 @@ from mypy.types import AnyType, CallableType, Instance, Type, TypeOfAny, get_pro
 
 from ._library import is_array_class as _is_array_class
 from ._errors import _swallowed
+from ._memo import expression_type
 from ._types import DTYPE_FULLNAME, INT_FULLNAME, _ndarray_type
 from ._reshape import _construct_dtype, _formal_pair, _is_none_type
 
@@ -52,7 +53,7 @@ POLARS_SERIES = "polars.series.series.Series"
 
 
 def _is_series(ctx: MethodContext, expr: Expression) -> bool:
-    tp = get_proper_type(ctx.api.get_expression_type(expr))
+    tp = get_proper_type(expression_type(ctx.api, expr))
     return isinstance(tp, Instance) and tp.type.fullname == POLARS_SERIES
 
 
@@ -80,7 +81,7 @@ def _visible_cast(ctx: MethodContext) -> str | None:
         or not receiver.args
     ):
         return None
-    target = get_proper_type(ctx.api.get_expression_type(receiver.args[0]))
+    target = get_proper_type(expression_type(ctx.api, receiver.args[0]))
     if isinstance(target, CallableType):
         # `pl.Float64`, the class, arrives as its constructor.
         target = get_proper_type(target.ret_type)

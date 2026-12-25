@@ -25,6 +25,7 @@ from mypy.types import (
 
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
+from ._memo import expression_type
 from ._unknowns import _fresh_own_size
 from shaperules import forms as _sf
 from ._forms import _as_name, _joined, _names, _substitute
@@ -219,7 +220,7 @@ def _actual_type(
     """The type of an actual argument, or the member `overrides` gives it."""
     if overrides and expr in overrides:
         return overrides[expr]
-    return ctx.api.get_expression_type(expr)
+    return expression_type(ctx.api, expr)
 
 
 def _actual_members(tp: Type) -> list[Type] | None:
@@ -254,7 +255,7 @@ def _union_actual_variants(
             continue
         expr = ctx.args[i][0]
         try:
-            members = _actual_members(ctx.api.get_expression_type(expr))
+            members = _actual_members(expression_type(ctx.api, expr))
         except Exception:
             _swallowed(ctx, "_union_actual_variants")
             continue
@@ -338,7 +339,7 @@ def _pairs_for_actual(
             if isinstance(el, StarExpr):
                 continue
             try:
-                el_tp = ctx.api.get_expression_type(el)
+                el_tp = expression_type(ctx.api, el)
             except Exception:
                 _swallowed(ctx, "_pairs_for_actual")
                 continue
@@ -348,7 +349,7 @@ def _pairs_for_actual(
             out.extend(_align_pair(fname, edims, el_parts[0]))
         return out
     try:
-        actual_tp = ctx.api.get_expression_type(actual_expr)
+        actual_tp = expression_type(ctx.api, actual_expr)
     except Exception:
         _swallowed(ctx, "_pairs_for_actual")
         return []
@@ -619,7 +620,7 @@ def _loose_bindings(
         if j >= len(ctx.args) or len(ctx.args[j]) != 1:
             continue
         fparts = _parts_or_unpack(_strip_optional(formal))
-        actual = get_proper_type(ctx.api.get_expression_type(ctx.args[j][0]))
+        actual = get_proper_type(expression_type(ctx.api, ctx.args[j][0]))
         if fparts is None or not (
             isinstance(actual, Instance) and _is_array_class(actual.type.fullname) and len(actual.args) == 2
         ):
@@ -829,7 +830,7 @@ def _callsite_expr_bindings(
         if len(actuals) != 1:
             continue
         try:
-            actual_tp = ctx.api.get_expression_type(actuals[0])
+            actual_tp = expression_type(ctx.api, actuals[0])
         except Exception:
             _swallowed(ctx, "_callsite_expr_bindings")
             continue
@@ -894,7 +895,7 @@ def _callsite_expr_bindings(
         ):
             continue
         try:
-            size = _dim_value(ctx.api.get_expression_type(ctx.args[i][0]))
+            size = _dim_value(expression_type(ctx.api, ctx.args[i][0]))
         except Exception:
             _swallowed(ctx, "_callsite_expr_bindings")
             continue
@@ -929,7 +930,7 @@ def _callsite_expr_bindings(
         if len(actuals) != 1:
             continue
         try:
-            actual_tp = ctx.api.get_expression_type(actuals[0])
+            actual_tp = expression_type(ctx.api, actuals[0])
         except Exception:
             _swallowed(ctx, "_callsite_expr_bindings")
             continue
@@ -988,7 +989,7 @@ def _nt_int_bindings(
             continue
         tvar = get_proper_type(formal)
         try:
-            actual = ctx.api.get_expression_type(ctx.args[i][0])
+            actual = expression_type(ctx.api, ctx.args[i][0])
         except Exception:
             _swallowed(ctx, "_nt_int_bindings")
             continue
@@ -1808,7 +1809,7 @@ def _relax_free_unpack(ctx: FunctionSigContext | MethodSigContext, position: int
         isinstance(expr, TupleExpr) and not any(isinstance(item, StarExpr) for item in expr.items)
     ):
         return None
-    if not _free_unpack(ctx.api.get_expression_type(expr)):
+    if not _free_unpack(expression_type(ctx.api, expr)):
         return None
     loose = AnyType(TypeOfAny.special_form)
     any_tuple = ctx.api.named_generic_type(TUPLE_FULLNAME, [loose])

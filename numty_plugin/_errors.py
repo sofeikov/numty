@@ -1,6 +1,6 @@
 """Error codes + exception policy + startup gates (Phase 2, #196).
 
-Depends only on ._trace (+ mypy.errorcodes at runtime). Facade seam:
+Depends only on ._memo and ._trace (+ mypy.errorcodes at runtime). Facade seam:
 _installed_numpy_version stays in __init__.py (tests patch it via the
 facade; plugin() must see the patch). Pure helpers (_parse_version_tuple,
 _mypy_version_warning, _numpy_version_warning) live here.
@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from mypy.errorcodes import MISC, ErrorCode
 
+from ._memo import expression_type
 from ._trace import _numty_strict, _trace_event
 
 if TYPE_CHECKING:
@@ -364,7 +365,7 @@ def _quiet_type(
     errors when it checks the operand itself.
     """
     with ctx.api.msg.filter_errors():
-        return ctx.api.get_expression_type(expr)
+        return expression_type(ctx.api, expr)
 
 
 def _checked_operand(ctx: MethodSigContext, expr: Expression) -> tuple[Type, bool]:
@@ -378,7 +379,7 @@ def _checked_operand(ctx: MethodSigContext, expr: Expression) -> tuple[Type, boo
     inside it) leaves mypy's own `[operator]` check of the operand type.
     """
     with ctx.api.msg.filter_errors(save_filtered_errors=True) as watcher:
-        tp = ctx.api.get_expression_type(expr)
+        tp = expression_type(ctx.api, expr)
     reports = any(
         info.code is not None and info.code.code.startswith("numty") for info in watcher.filtered_errors()
     )
