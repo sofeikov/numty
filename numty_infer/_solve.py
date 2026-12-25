@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 import itertools
 import keyword
-from collections.abc import Iterable, Iterator, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from dataclasses import replace
 from typing import Any
 
@@ -169,6 +169,8 @@ def _choose_canonical_names(
             elif stated is not None:
                 solved_dims[m] = stated
 
+    solved_dims.update(dict.fromkeys(_not_told_apart(fc, classes, find, solved_dims), sr.ANY))
+
     used: set[str] = set(forbidden) | set(keyword.kwlist) | {"int"}
     used |= {name for size in declared.values() if isinstance(size, PolyForm) for name in sr.forms.names(size)}
     fallback_iter = iter(_FALLBACK_NAMES)
@@ -208,7 +210,31 @@ def _choose_canonical_names(
             rename[m] = chosen
 
     # A size solved from another axis, `y__0 == 2*x__0`, is written with that axis's own size.
-    return rename, {axis: _with_sizes(size, declared) for axis, size in solved_dims.items()}
+    sizes = {**{axis: size for axis, size in solved_dims.items() if isinstance(size, AnyDim)}, **declared}
+    return rename, {axis: _with_sizes(size, sizes) for axis, size in solved_dims.items()}
+
+
+def _not_told_apart(
+    fc: FunctionChain, classes: Mapping[str, list[str]], class_of: Callable[[str], str], solved: Mapping[str, Dim]
+) -> Iterator[str]:
+    """The axes that can need the size of an axis of another parameter, in an operation that was not followed.
+
+    ``p[np.arange(len(y)), y]`` takes a ``y`` as long as ``p``. Two names say that the sizes differ, so
+    ``y`` gets ``int``, unless a call shows that they do differ or the function has a name for the size.
+    """
+    named = {name: axis for axis, name in reversed(fc.preferred_names.items())}  # the first axis of each name
+    for group in fc.unread:
+        earlier: set[str] = set()
+        for param in group:
+            own = [axis for axis in fc.param_axis_names[param] if class_of(axis) not in earlier]
+            for axis in own if earlier else ():
+                members = classes[class_of(axis)]
+                if not any(m in solved or named.get(fc.preferred_names.get(m, "")) == m for m in members) and not any(
+                    axis in call and all(call.get(other, call[axis]) != call[axis] for other in earlier)
+                    for call in fc.seen_calls
+                ):
+                    yield from members
+            earlier.update(map(class_of, own))
 
 
 def _cases(condition: Condition, facts: sr.Facts) -> Iterator[sr.Facts]:
@@ -510,10 +536,10 @@ def _with_extra_equalities(
             if stretched:
                 solved.update(dict.fromkeys(stretched, sr.ANY))
                 continue
-            held = {axis: size for axis in sr.forms.names(diff) if (size := solved.get(axis)) is not None}
-            if any(not isinstance(size, (int, PolyForm)) for size in held.values()):
+            if any(isinstance(solved.get(axis), AnyDim) for axis in sr.forms.names(diff)):
                 continue
-            size = sr.forms.substitute(diff, held)  # type: ignore[arg-type]
+            held = {axis: size for axis, size in solved.items() if isinstance(size, (int, PolyForm))}
+            size = sr.forms.substitute(diff, held)
             terms = dict(size.terms)
             if len(terms) == 2 and set(terms.values()) == {1, -1} and all(len(f) == 1 and f[0] in order for f in terms):
                 same.append(frozenset(str(factors[0]) for factors in terms))

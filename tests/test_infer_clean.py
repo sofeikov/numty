@@ -102,9 +102,111 @@ _NUMPY = {
         "x: F64[int], y: F64[n])",
         "f(np.ones((2, 2)), np.ones(6))",
     ),
+    # `p[rows, y]` is not followed, and takes a `y` as long as `p`.
+    "positions": Case(
+        "def f(p, y):\n    return -np.log(p[np.arange(len(y)), y]).mean()",
+        ("f(np.ones((4, 3)), np.zeros(4, dtype=np.int64))",),
+        'p: F64["n m"], y: I64[int])',
+        "f(np.ones(4), np.zeros(4, dtype=np.int64))",
+    ),
+    "positions_that_have_their_own_size": Case(
+        "def f(p, y):\n    return p[y, 0]",
+        ("f(np.ones((4, 3)), np.zeros(6, dtype=np.int64))",),
+        'p: F64["n m"], y: I64[k])',
+        "f(np.ones(4), np.zeros(6, dtype=np.int64))",
+    ),
+    "mask": Case(
+        "def f(x, m):\n    return x[m > 0]",
+        (_ones((4,), (4,)),),
+        "x: F64[n], m: F64[int])",
+    ),
+    "optional_mask": Case(
+        "def f(x, mask=None):\n    n, m = x.shape\n    if mask is not None:\n        x = x * mask\n    return x.sum()",
+        (_ones((4, 3), (4, 3)),),
+        'x: F64["n m"], mask: F64["int int"] | None = None)',
+    ),
+    "blocks": Case(
+        "def f(a, b):\n    return np.block([[a, b]])",
+        (_ones((4, 3), (4, 2)),),
+        'a: F64["n m"], b: F64["int k"])',
+        _ones((4, 3), (4, 3, 2)),
+    ),
+    "loop": Case(
+        "def f(x, w):\n    t = 0.0\n    for row in x:\n        t = t + row @ w\n    return t",
+        (_ones((2, 3), (3,)),),
+        'x: F64["n m"], w: F64[int])',
+        _ones((2, 3), (3, 1, 1)),
+    ),
+    "a_branch_that_reads_one_of_them": Case(
+        "def f(x, w):\n    if x[0, 0] > 1:\n        print(x[0])\n    return x.sum(axis=0), w.sum(axis=0)",
+        (_ones((2, 3), (3, 4)),),
+        'x: F64["n m"], w: F64["k p"])',
+    ),
+    # The parts of a returned tuple run in each call, and so does the argument of `float`.
+    "pair": Case(
+        "def f(y, t0):\n    z = y * 2.0\n    return z, np.where(y > 0, y, t0)",
+        (_ones((4,), (4,)),),
+        "y: F64[n], t0: F64[n])",
+        _ones((4,), (5,)),
+    ),
+    "plain_number": Case(
+        "def f(x, w):\n    return float((x @ w).sum())",
+        (_ones((2, 3), (3, 4)),),
+        'x: F64["n m"], w: F64["m k"])',
+        _ones((2, 3), (2, 4)),
+    ),
+    "a_function_that_is_not_followed": Case(
+        "def g(x, w):\n    for _ in range(2):\n        x = x * w\n    return x\n\n\n"
+        "def f(x, w):\n    return g(x, w)",
+        (_ones((2, 3), (2, 3)),),
+        'x: F64["n m"], w: F64["int int"])',
+    ),
+    # One label is one size.
+    "product": Case(
+        'def f(a, b):\n    return np.einsum("ij,jk->ik", a, b)',
+        (_ones((4, 3), (3, 5)),),
+        'a: F64["i j"], b: F64["j k"]) -> F64["i k"]',
+        _ones((4, 3), (4, 5)),
+    ),
+    "bilinear": Case(
+        'def f(u, w, v):\n    return np.einsum("bi, ij, bj -> b", u, w, v)',
+        (_ones((5, 2), (2, 3), (5, 3)),),
+        'u: F64["b i"], w: F64["i j"], v: F64["b j"]) -> F64[b]',
+        _ones((5, 2), (2, 3), (4, 3)),
+    ),
+    "attention": Case(
+        'def f(q, k, v):\n    s = np.einsum("btd,bsd->bts", q, k)\n    return np.einsum("bts,bsd->btd", s, v)',
+        (_ones((2, 5, 3), (2, 4, 3), (2, 4, 6)),),
+        'q: F64["b t d"], k: F64["b s d"], v: F64["b s n"]) -> F64["b t n"]',
+        _ones((2, 5, 3), (2, 4, 3), (2, 5, 6)),
+    ),
+    "diagonal": Case(
+        'def f(a):\n    return np.einsum("ii->i", a)',
+        (_ones((3, 3)),),
+        'a: F64["i i"]) -> F64[i]',
+        _ones((3, 4)),
+    ),
+    "label_of_size_one": Case(
+        'def f(a, b):\n    return np.einsum("ij,ij->ij", a, b)',
+        (_ones((5, 2), (1, 2)),),
+        'a: F64["i j"], b: F64["int j"])',
+        _ones((5, 2), (1, 2, 2)),
+    ),
+    "total": Case(
+        'def f(a, b):\n    return np.einsum("i,i", a, b)',
+        (_ones((5,), (5,)),),
+        "a: F64[i], b: F64[i])",
+        _ones((5,), (4,)),
+    ),
 }
 
 _TORCH = {
+    "attention": Case(
+        'def f(q, k):\n    return torch.einsum("btd,bsd->bts", q, k).softmax(-1)',
+        ("f(torch.ones(2, 5, 3), torch.ones(2, 4, 3))",),
+        'q: F32["b t d"], k: F32["b s d"]) -> F32["b t s"]',
+        "f(torch.ones(2, 5, 3), torch.ones(2, 4, 6))",
+    ),
     "stack_of_a_result": Case(
         "def f(x, mu):\n    return torch.stack([x, x - mu])",
         ("f(torch.ones(4, 2), torch.ones(1, 2))",),

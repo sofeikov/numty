@@ -13,6 +13,7 @@ Extracts:
 from __future__ import annotations
 
 import ast
+import builtins
 import sys
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -29,6 +30,7 @@ from ._bindings import (
     child_blocks,
     comprehension_names,
     default_values,
+    evaluated_parts,
     hides_arguments,
     in_scope,
     is_generator,
@@ -211,6 +213,8 @@ class FunctionChain:
     repeated: frozenset[str] = frozenset()
     # For each call of the function: internal axis name -> the size that it gives, where it is known.
     seen_calls: tuple[Mapping[str, int], ...] = ()
+    # Parameters that one operation reads together and that is not followed: `p[rows, y]`. It can need equal sizes.
+    unread: tuple[tuple[str, ...], ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -982,6 +986,35 @@ def _keeps_axes(value: ast.expr, name: str, aliases: LibAliases) -> bool:
     ) and _keeps_axes(value.func.value, name, aliases)
 
 
+def _function_name(node: ast.AST, aliases: LibAliases) -> str | None:
+    """The function of an array library that ``node`` is: ``stack`` for ``np.stack``."""
+    return (
+        attr_of_dotted(node, aliases.np)
+        or attr_of_dotted(node, aliases.jnp)
+        or attr_of_dotted(node, aliases.torch)
+        or attr_of_dotted(node, aliases.mx)
+        or array_api_function(node, aliases)
+    )
+
+
+def _is_einsum(node: ast.AST, aliases: LibAliases) -> bool:
+    return _function_name(node, aliases) == "einsum"
+
+
+def _einsum_labels(call: ast.Call) -> tuple[list[str], str] | None:
+    """The labels of each operand of ``einsum("ij,jk->ik", a, b)``, and those of the result: ``ij``, ``jk``, ``ik``."""
+    spec = call.args[0] if call.args else None
+    if not isinstance(spec, ast.Constant) or not isinstance(spec.value, str):
+        return None
+    left, stated, result = spec.value.replace(" ", "").partition("->")
+    terms = left.split(",")
+    if len(terms) != len(call.args) - 1 or not all(map(str.isalpha, terms)):
+        return None
+    if not stated:
+        result = "".join(sorted(label for label in set(left) - {","} if left.count(label) == 1))
+    return (terms, result) if set(result) <= set(left) - {","} and len(set(result)) == len(result) else None
+
+
 def _extract_body_cues(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     param_names: set[str],
@@ -1036,13 +1069,7 @@ def _extract_body_cues(
         return None
 
     def _array_func(node: ast.AST) -> str | None:
-        return (
-            attr_of_dotted(node, aliases.np)
-            or attr_of_dotted(node, aliases.jnp)
-            or attr_of_dotted(node, aliases.torch)
-            or attr_of_dotted(node, aliases.mx)
-            or array_api_function(node, aliases)
-        )
+        return _function_name(node, aliases)
 
     for node in _walk_without_nested_defs(fn):
         # 1. `b, c, h, w = x.shape` or `b, c, h, w = x.size()`
@@ -1127,17 +1154,12 @@ def _extract_body_cues(
                     if isinstance(perm, tuple):
                         state_rank(node.args[0].id, len(perm), node)
             # 4. `np.einsum` / `jnp.einsum` / `torch.einsum` -> exact ranks + dim names!
-            elif _array_func(node.func) == "einsum" and len(node.args) >= 2:
-                if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                    spec = node.args[0].value.replace(" ", "")
-                    lhs = spec.split("->", 1)[0]
-                    terms = lhs.split(",")
-                    if len(terms) == len(node.args) - 1 and all("..." not in t and t.isalpha() for t in terms):
-                        for term, arg in zip(terms, node.args[1:]):
-                            if is_param(arg):
-                                state_rank(arg.id, len(term), node)
-                                for i, ch in enumerate(term):
-                                    axis_names.setdefault((arg.id, i), ch)
+            elif _is_einsum(node.func, aliases) and (labels := _einsum_labels(node)) is not None:
+                for term, arg in zip(labels[0], node.args[1:]):
+                    if is_param(arg):
+                        state_rank(arg.id, len(term), node)
+                        for i, ch in enumerate(term):
+                            axis_names.setdefault((arg.id, i), ch)
             # 5. `concatenate` / `cat` / `concat` / `stack` -> equal ranks
             elif _array_func(node.func) in ("concatenate", "cat", "concat", "stack") and node.args:
                 if isinstance(node.args[0], (ast.List, ast.Tuple)):
@@ -1343,6 +1365,9 @@ def lower_function(
     known_callees = callee_defs or {}
     known_layers = class_layers or {}
     inline_stack: list[str] = [fn.name]
+    # The calls in this function that are being followed into, and the ones that were, to their end.
+    inlined: list[ast.Call] = []
+    followed: set[int] = set()
     cur_aliases = aliases
     # Names that a nested function can give another value at any call.
     shared: set[str] = set()
@@ -1357,6 +1382,9 @@ def lower_function(
     # `x.copy()`: a NumPy array gives an array and a NumPy number a number, also when there are no axes.
     same_kind: set[int] = set()
     repeated: set[str] = set()
+    # The operations that are not followed, and the expressions that `lower_expr` has read.
+    unread: list[ast.AST] = []
+    read: set[int] = set()
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
@@ -1636,6 +1664,34 @@ def lower_function(
         return _UNRESOLVED
 
     def lower_expr(expr: ast.AST) -> Ref | tuple[Any, ...] | None:
+        """The array that ``expr`` gives, None when its shape is not known. What it needs of the sizes is added."""
+        read.add(id(expr))
+        ref = lower_known(expr)
+        if ref is None:
+            parts = evaluated_parts(expr)
+            for part in parts:
+                if id(part) not in read:
+                    lower_expr(part)
+            not_followed(expr)
+            for part in ast.iter_child_nodes(expr):
+                if part not in parts:  # a side of `a if c else b`
+                    for node in _walk_without_nested_defs(part):
+                        not_followed(node)
+        return ref
+
+    def not_followed(node: ast.AST) -> None:
+        """Note that nothing is known of what ``node`` needs, if it is an operation on arrays."""
+        if isinstance(node, ast.Assign):
+            if not any(isinstance(target, ast.Subscript) for target in node.targets):
+                return
+        elif not isinstance(node, _OPERATIONS) or id(node) in followed or number(node) is not None:
+            return
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in _BUILTINS and node.func.id not in known_callees:
+                return
+        unread.append(inlined[0] if inlined else node)
+
+    def lower_known(expr: ast.AST) -> Ref | tuple[Any, ...] | None:
         if isinstance(expr, ast.Name):
             return env.get(expr.id)
 
@@ -2087,6 +2143,9 @@ def lower_function(
                 if other is not None:
                     return lower_product(m, recv, other)
             return None
+
+        if _is_einsum(call.func, cur_aliases) and len(call.args) > 1:
+            return lower_einsum(call)
 
         # 2a''. `nn.relu(x)` and the other `mlx.nn` activation functions
         if isinstance(call.func, ast.Attribute) and cur_aliases.mlx_nn is not None and call.args:
@@ -2605,6 +2664,7 @@ def lower_function(
         dim_env = bound_dims
         cur_aliases = inside
         inline_stack.append(callee_name)
+        inlined.append(call)
         inlined_returns: list[Ref | tuple[Any, ...] | None] = []
         try:
             for cstmt in callee_fn.body:
@@ -2629,10 +2689,42 @@ def lower_function(
                     return None
         finally:
             inline_stack.pop()
+            inlined.pop()
             env, dim_env, cur_aliases, (numbers, shared) = saved_env, saved_dims, saved_aliases, saved_names
-        if len(inlined_returns) == 1:
-            return inlined_returns[0]
-        return None
+        followed.add(id(call))
+        return inlined_returns[0] if len(inlined_returns) == 1 else None
+
+    def lower_einsum(call: ast.Call) -> Ref | None:
+        """``einsum("ij,jk->ik", a, b)``: the operands with an axis for each label are broadcast and summed."""
+        found = [lower_expr(operand) for operand in call.args[1:]]
+        parsed = _einsum_labels(call)
+        if parsed is None:
+            return None
+        terms, result = parsed
+        labels = result + "".join(dict.fromkeys(label for term in terms for label in term if label not in result))
+        operands: list[Any] = []
+        for term, ref in zip(terms, found):
+            sizes = sizes_of_ref(ref)
+            if sizes is not None and len(sizes) == len(term):
+                own: dict[str, Any] = {}
+                for label, size in zip(term, sizes):
+                    if own.setdefault(label, size) != size:  # `ii->i`, where a size of 1 is not repeated
+                        add_step(Step("concatenate", [(own[label], 1), (size, 1)], axis=1))
+                operands.append(tuple(own.get(label, 1) for label in labels))
+            elif ref is not None and axes_counts(ref) == {len(term)} == {len(set(term))}:
+                turned = add_step(Step("transpose", ref, tuple(term.index(label) for label in labels if label in term)))
+                key = tuple(slice(None) if label in term else None for label in labels)
+                operands.append(add_step(Step("index", turned, key)))
+        if operands:
+            out = add_step(Step("broadcast", *operands))
+        if len(operands) < len(terms):
+            return None
+        followed.add(id(call))
+        summed = tuple(range(len(result), len(labels)))
+        out = add_step(Step("reduce_shape", "sum", out, axis=summed), promote_all([dtype_of(ref) for ref in found]))
+        if not result and library == "numpy" and isinstance(out.to, int):
+            number_steps.add(out.to)
+        return out
 
     def lower_clip(
         array: Ref | tuple[Any, ...], pos_args: list[ast.expr], keywords: list[ast.keyword], library: str = library
@@ -2748,6 +2840,7 @@ def lower_function(
         lose(walrus_names(stmt))
         if isinstance(stmt, ast.Assign):
             assign(stmt.targets, stmt.value)
+            not_followed(stmt)
         elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
             assign([stmt.target], stmt.value)
         elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
@@ -2778,7 +2871,12 @@ def lower_function(
                     lose([name])
                 else:
                     env[name] = ref
+        elif isinstance(stmt, ast.AugAssign):
+            lower_expr(stmt.value)
+            not_followed(stmt)
         elif isinstance(stmt, ast.Expr):
+            if isinstance(stmt.value, ast.Call) and _function_name(stmt.value.func, aliases) is None:
+                followed.add(id(stmt.value))  # `log(x, y)` gives nothing that says something of the sizes
             lower_expr(stmt.value)
         elif isinstance(stmt, ast.Assert):
             facts = _extract_assert_facts(stmt.test, sizes_of, facts)
@@ -2805,6 +2903,8 @@ def lower_function(
                     return_dtypes.append(dtype_of(r))
         elif child_blocks(stmt) and not isinstance(stmt, _NESTED):
             incomplete_reasons.append(f"line {stmt.lineno}: control flow ({type(stmt).__name__}) not yet lowered")
+            for node in _walk_without_nested_defs(stmt):
+                not_followed(node)
             if returns_inside(stmt):
                 return_non_array = True
         if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
@@ -2843,10 +2943,67 @@ def lower_function(
         same_kind=frozenset(same_kind),
         repeated=frozenset(repeated),
         seen_calls=_seen_calls(callsites, param_axis_names),
+        unread=_read_together(fn, unread, array_params),
     ), None
 
 
 _UNRESOLVED = object()
+
+
+# What can need equal sizes of the arrays in it. An assignment to `x[key]` can too.
+_OPERATIONS = (ast.BinOp, ast.Compare, ast.Subscript, ast.Call, ast.AugAssign)
+_BUILTINS = frozenset(dir(builtins))
+
+
+def _values_in(node: ast.AST) -> set[str]:
+    """The names in ``node`` that say what its value is made of. A size, as in ``x.shape[0]``, is made of no array."""
+    if isinstance(node, ast.Name):
+        return {node.id}
+    if isinstance(node, ast.Attribute) and node.attr in ("shape", "ndim", "dtype", "size", "device"):
+        return set()
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id in ("len", "range"):
+            return set()
+        return {sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name)}  # `np.arange(len(x))` has a size of `x`
+    return set[str]().union(*map(_values_in, ast.iter_child_nodes(node)))
+
+
+def _read_together(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, nodes: Iterable[ast.AST], params: Sequence[str]
+) -> tuple[tuple[str, ...], ...]:
+    """The parameters that the values in each of ``nodes`` are made of, where they are more than one."""
+    made_of: dict[str, set[str]] = {name: {name} for name in params}
+    pairs = [
+        (_values_in(ast.Tuple(targets)), _values_in(value))
+        for node in ast.walk(fn) for targets, value in _values_given(node)
+    ]
+    grown = True
+    while grown:
+        grown = False
+        for targets, sources in pairs:
+            found = set[str]().union(*(made_of.get(name, ()) for name in sources))
+            for name in targets:
+                if not found <= made_of.setdefault(name, set()):
+                    made_of[name] |= found
+                    grown = True
+    groups = {
+        tuple(param for param in params if any(param in made_of.get(name, ()) for name in names))
+        for names in map(_values_in, nodes)
+    }
+    return tuple(sorted(group for group in groups if len(group) > 1))
+
+
+def _values_given(node: ast.AST) -> list[tuple[list[ast.expr], ast.expr]]:
+    """The targets that ``node`` binds and the expression that their values come from."""
+    if isinstance(node, ast.Assign):
+        return [(node.targets, node.value)]
+    if isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+        return [] if node.value is None else [([node.target], node.value)]
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return [([node.target], node.iter)]
+    if isinstance(node, ast.withitem):
+        return [] if node.optional_vars is None else [([node.optional_vars], node.context_expr)]
+    return []
 
 
 def _seen_calls(
