@@ -295,3 +295,19 @@ def test_a_size_that_no_argument_gives_is_unknown() -> None:
         "(3, 3) (3, 1) (3, 1) (3, 1) (3, 1) (3, 2)", "(3, 2) (3, 1)",
         "(3, 1) (3, 1) (3, 1) (3, 1) 1 (3, 1) (3, 1)", "(3, 1)", "(3, 2)", "(5, 2)",
     ]
+
+
+def test_a_lambda_next_to_a_container() -> None:
+    # The size that `xs: list[F64[N]]` gives was `Any` in the whole call.
+    _check_marked("lambda_after_container.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "lambda_after_container.py")).values()
+    assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["Literal[4]"]] * 4
+    assert _run_fixture("lambda_after_container.py") == [*["(4,)"] * 4, "(2,) (4,) 0"]
+
+
+def test_a_local_function_that_uses_no_outer_array() -> None:
+    # Its `N` was the `N` of the `F64["N D"]` around it, so `map(unit, rows)` was refused for rows of size `D`.
+    _check_marked("local_functions_of_their_own.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "local_functions_of_their_own.py")).values()
+    assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["D"]] * 3
+    assert _run_fixture("local_functions_of_their_own.py") == [*["(3,)"] * 3, "(2,) (3,) True (4,)", "1 (4,)"]
