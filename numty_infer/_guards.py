@@ -760,6 +760,10 @@ _FACTS_OF_ARRAY = frozenset({"shape", "ndim", "size", "dtype", "device"})
 # Functions that ask nothing of the shape of their arguments.
 _TYPE_TESTS = frozenset({"isinstance", "hasattr", "callable", "type", "id"})
 _TAKE_ANYTHING = frozenset({"len", "print", "repr", "str", "range", "enumerate"})
+_TAKE_ANYTHING_NP = frozenset({
+    "array_equal", "can_cast", "iscomplexobj", "isrealobj", "isscalar", "issubdtype", "may_share_memory", "ndim",
+    "result_type", "shape", "shares_memory", "size",
+})
 # Steps of PyTorch that give another view of the same memory, and steps that keep the order of the axes in it.
 _VIEW_RULES = frozenset({"index", "transpose", "swapaxes", "moveaxis", "expand_dims", "squeeze", "broadcast_to"})
 _ORDER_RULES = frozenset({"transpose", "swapaxes", "moveaxis"})
@@ -1360,13 +1364,13 @@ def _eval_block(
                 add_step(Step("concatenate", [(1, a), (1, b)], axis=0))
         return True
 
-    def masked(ref: Ref | None, call: ast.Call) -> Ref | None:
+    def masked(ref: Ref | None, call: ast.Call) -> Any:
         """The result ``ref`` of a function of NumPy that computes only ``where`` a mask is true."""
         where = _kwarg(call, "where")
         if ref is None or where is None or number(where):
             return ref
         mask = lower_expr(where)
-        return _UNRESOLVED if mask is None else add_step(Step("broadcast", ref, mask))  # type: ignore[return-value]
+        return _UNRESOLVED if mask is None else add_step(Step("broadcast", ref, mask))
 
     def read_view(call: ast.Call, tensor: Ref, shape: Shape) -> None:
         """Note a ``view`` that PyTorch refuses for a tensor whose axes are not in the order of the memory."""
@@ -1644,6 +1648,8 @@ def _eval_block(
             sl = expr.slice
             if base is None:
                 if not _reads_only_sizes(sl, set(env)):  # `np.r_[x, y]`
+                    if trace is None:
+                        lower_expr(sl)
                     incomplete_reasons.append(f"line {expr.lineno}: `{ast.unparse(expr)}`")
                 return None
             if isinstance(sl, ast.Tuple):
@@ -1674,8 +1680,9 @@ def _eval_block(
         return None if trace is not None else lower_parts(expr)
 
     def takes_by_name(call: ast.Call) -> bool:
-        """Whether a keyword argument holds a tracked array, and not only a size of one."""
-        return any(not _reads_only_sizes(keyword.value, set(env)) for keyword in call.keywords)
+        """Whether a keyword argument holds a tracked array, and not only a size or the dtype of one."""
+        given = [keyword.value for keyword in call.keywords if keyword.arg not in ("dtype", "like", "out")]
+        return any(not _reads_only_sizes(value, set(env)) for value in given)
 
     def lower_call(call: ast.Call) -> Ref | None:
         # Builtin `len(x)` / `print(...)` / `x.size(...)` don't raise shape errors on arrays.
@@ -1933,6 +1940,8 @@ def _eval_block(
                 if arg is not None:
                     swapped = fn_name == "matrix_transpose"
                     return add_step(Step("moveaxis", arg, -1, -2) if swapped else Step("like", arg))
+        if fn_name in _TAKE_ANYTHING_NP and trace is None:
+            return lower_parts(call)
         if fn_name is not None:
             res = _lower_np_call(
                 fn_name,
@@ -2140,7 +2149,9 @@ def _eval_block(
             ref = lower_expr(stmt.value)
             if isinstance(stmt.target, ast.Subscript) and not isinstance(stmt.op, ast.MatMult):
                 write(stmt.target, stmt.value, ref, ref is None and number(stmt.value))
-            elif ref is not None or isinstance(stmt.target, ast.Subscript) and lower_expr(stmt.target.value) is not None:
+            elif ref is not None or (
+                isinstance(stmt.target, ast.Subscript) and lower_expr(stmt.target.value) is not None
+            ):
                 incomplete_reasons.append(f"line {stmt.lineno}: `{ast.unparse(stmt)}`")
 
         elif isinstance(stmt, ast.Expr):

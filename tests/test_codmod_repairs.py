@@ -568,6 +568,22 @@ def test_torch_words(tmp_path: Path) -> None:
     assert run.stdout == "torch.Size([2, 3]) torch.Size([2, 4]) torch.Size([2, 4, 5, 3])\n", run.stderr
 
 
+@pytest.mark.parametrize(
+    ("last", "repaired"),
+    [("z.view", False), ("z.reshape", True), ("z.contiguous().view", True), ("z.clone().view", False)],
+)
+def test_no_transpose_before_a_view(last: str, repaired: bool) -> None:
+    src = (
+        "import torch\nfrom numty.torch import F32\n\n\n"
+        'def f(x: F32["B N M"], y: F32["B M N"]) -> F32["B N*M"]:\n'
+        "    z = y - x\n"
+        f"    return {last}(x.shape[0], -1)\n"
+    )
+    out, notes = _repaired(src)
+    assert out == (src.replace("y - x", "y.transpose(1, 2) - x") if repaired else src)
+    assert len(notes) == repaired
+
+
 def test_an_axis_the_array_does_not_have() -> None:
     src = _function('x: F64["N D"], w: F64["K D"]) -> F64["N K"]', "return x @ w.swapaxes(2, 1)")
     out, notes = _repaired(src)
