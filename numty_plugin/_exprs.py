@@ -9,6 +9,7 @@ imported lazily through the facade (a top-level import would cycle)
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING
 
@@ -16,7 +17,7 @@ from mypy.types import AnyType, Type, TypeOfAny, TypeVarId, TypeVarLikeType, Typ
 
 from ._errors import _swallowed
 from shaperules import forms as _sf
-from ._forms import _as_name, _extreme_of, _joined, _names
+from ._forms import _as_name, _extreme_of, _is_unknown_fullname, _joined, _names, _one_mask
 from shaperules.forms import PolyForm
 
 from ._forms import _eval_form
@@ -27,7 +28,7 @@ from mypy.types import (
 )
 
 if TYPE_CHECKING:
-    from mypy.plugin import AttributeContext, FunctionContext, MethodContext, MethodSigContext
+    from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 
 def _iter_tvarlikes_lazy(tp: Type) -> Iterator[TypeVarLikeType]:
     # lazy: _iter_tvarlikes lives in _types; a top-level import would cycle.
@@ -155,11 +156,40 @@ def _form_of(d: int | Type) -> PolyForm | None:
     form = _expr_forms.get(d.fullname)
     if form is not None:
         return form
-    return _form_from_fullname(d.fullname)
+    form = _form_from_fullname(d.fullname)
+    if form is not None:
+        _learn_names(d.name, form)
+    return form
+
+
+def _learn_names(text: str, form: PolyForm) -> None:
+    """Take the display names of the unknowns in `form` from `text`, the name of the variable it came with.
+
+    A variable read from mypy's cache holds the formula as it was printed
+    where it was made (`?U@15-1`), and the unknown in it by its key only.
+    The formula is printed again with a group in the place of each such
+    unknown, and read against the text.
+    """
+    unnamed = [name for name in _names(form) if _is_unknown_fullname(name) and name not in _unknown_names]
+    if not unnamed:
+        return
+    places = {name: f"<{i}>" for i, name in enumerate(unnamed)}
+    pattern = ""
+    seen: set[str] = set()
+    for i, part in enumerate(re.split(r"<(\d+)>", _expr_str(form, places))):
+        if i % 2 == 0:
+            pattern += re.escape(part)
+        else:
+            pattern += f"(?P=u{part})" if part in seen else f"(?P<u{part}>[?][?@.\\w]+)"
+            seen.add(part)
+    found = re.fullmatch(pattern, text)
+    if found is not None:
+        for i, name in enumerate(unnamed):
+            _unknown_names[name] = found[f"u{i}"]
 
 
 def _current_scope_vars(
-    ctx: FunctionContext | MethodContext | AttributeContext | MethodSigContext,
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
 ) -> dict[str, TypeVarType]:
     """TypeVars visible in the current call's actual types, by fullname.
 
@@ -218,13 +248,20 @@ def _enclosing_scope_vars(ctx: object) -> dict[str, TypeVarType]:
     return found
 
 
-def _short_var(fullname: str) -> str:
-    """Display name for a var: ?U name when unknown, `max(M, N)` for a larger of sizes, else the short name."""
+def _short_var(fullname: str, shown: Mapping[str, str] | None = None) -> str:
+    """Display name for a var: ?U name when unknown, `max(M, N)` for a larger of sizes, else the short name.
+
+    `shown` gives other names to use first.
+    """
     inner = _extreme_of(fullname)
     if inner is not None:
         kind, args = inner
-        return f"{kind}({', '.join(_expr_str(arg) for arg in args)})"
-    return _unknown_names.get(fullname) or fullname.rsplit(".", 1)[-1]
+        return f"{kind}({', '.join(_expr_str(arg, shown) for arg in args)})"
+    if shown is not None and fullname in shown:
+        return shown[fullname]
+    if _is_unknown_fullname(fullname):
+        return _unknown_names.get(fullname) or "?U"
+    return fullname.rsplit(".", 1)[-1]
 
 
 def _resolve_dim(d: int | Type, ns: str | None = None) -> PolyForm | None:
@@ -243,21 +280,41 @@ def _resolve_dim(d: int | Type, ns: str | None = None) -> PolyForm | None:
             return form
         key_ns = ns if ns is not None else _normalize_ns(getattr(getattr(d, "id", None), "namespace", "") or "")
         _seen_vars[(key_ns, d.fullname)] = d
+        if _is_unknown_fullname(d.fullname):
+            # From mypy's cache, the variable alone says how it prints.
+            _unknown_names.setdefault(d.fullname, d.name)
         return _sf.atom(d.fullname)
     return None
 
 
-def _expr_str(form: PolyForm) -> str:
+def _expr_str(form: PolyForm, shown: Mapping[str, str] | None = None) -> str:
     """Readable dim formula: 2*N+3, N-1, (N+1)//2, N//2+1, H*D, M*N+M.
 
     Unknowns print by their display name (?U@line); their fullname is an
-    internal site key that must never reach a message.
+    internal site key that must never reach a message. `shown` gives
+    other names to use first.
     """
-    return _sf.format_form(form, _short_var)
+    return _sf.format_form(form, lambda name: _short_var(name, shown))
+
+
+def _expr_id(fullname: str) -> TypeVarId:
+    """The id of the variable for the formula `fullname`: one per canonical form.
+
+    A formula over the count of a mask has one id before and after a write
+    into the mask, as the count has (`_unknowns._fresh_mask_count`).
+    """
+    key = _one_mask(fullname)
+    vid = _expr_ids.get(key)
+    if vid is None:
+        vid = _expr_ids[key] = TypeVarId.new(0)
+    return vid
 
 
 def _expr_var(
-    ctx: FunctionContext | MethodContext | AttributeContext | MethodSigContext, op: str, index: int, form: PolyForm
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    op: str,
+    index: int,
+    form: PolyForm,
 ) -> TypeVarType:
     """Mint (or reuse) the variable denoting a dim expression (issue #32).
 
@@ -277,10 +334,7 @@ def _expr_var(
     line = ctx.context.line
     column = ctx.context.column
     fullname = f"__numty_expr__.{form!r}"
-    vid = _expr_ids.get(fullname)
-    if vid is None:
-        vid = TypeVarId.new(0)
-        _expr_ids[fullname] = vid
+    vid = _expr_id(fullname)
     _expr_forms[fullname] = form
     upper = ctx.api.named_generic_type("builtins.int", [])
     obj = TypeVarType(
@@ -312,7 +366,7 @@ def _expr_var(
 
 
 def _materialize_dim(
-    ctx: FunctionContext | MethodContext | AttributeContext,
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
     op: str,
     index: int,
     form: PolyForm,

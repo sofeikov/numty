@@ -51,15 +51,15 @@ These come from shaperules' MLX rules; its [MLX guide](https://sofeikov.github.i
 
 - **Defaults.** `mx.zeros((2, 3))` is float32 and `mx.arange(5)` int32. A Python int beside an array is int32, and `int32` or `int64` with `float32` gives `float32`.
 - **Positions** from `argmax`, `argmin` and `argsort` are `uint32`.
-- **Products.** `matmul`, `@`, `inner` and `tensordot` take floats only.
-- **Indexing.** A boolean index is refused. `x[7]` of an axis of 5 is taken, unchecked, as MLX takes it, and reported as nothing.
-- **Axes.** An array with no axes takes no axis: `mx.zeros(()).sum(axis=0)` is reported. `moveaxis` moves one axis.
+- **Products.** `matmul`, `@`, `inner` and `tensordot` take floats only. `vecdot` and `einsum` take any dtype, and one that sums integers widens them as `mx.sum` does: `mx.vecdot` of two int8 arrays is int32. An `einsum` that sums integers of two dtypes can depend on the order MLX adds them up in, and has an unknown dtype then.
+- **Indexing.** A boolean index is refused. `x[7]` of an axis of 5 is taken, unchecked, as MLX takes it, and reported as nothing. In a tuple (`x[7, :]`) MLX refuses it, and so does numty.
+- **Axes.** An array with no axes takes no axis: `mx.zeros(()).sum(axis=0)` is reported. `moveaxis` moves one axis. `roll` takes one int as the shift of every axis.
 
 ## What is checked
 
-The `mlx.core` functions and array methods with a NumPy counterpart: the constructors, the ufuncs and operators, reshaping and joining, the reductions, indexing, `where`, `clip`, `take` and the products. `mx.max` is NumPy's `amax`, `mx.abs` its `absolute`. `mx.random.normal`, `uniform`, `truncated_normal`, `gumbel` and `laplace` give an array of the shape asked. `sigmoid`, `erf`, `erfinv`, `rsqrt`, `softmax` and `stop_gradient` keep a float array's shape and dtype. `@mx.compile` keeps the function's signature, so a call of a compiled function is checked as a call of the function.
+The `mlx.core` functions and array methods with a NumPy counterpart: the constructors, the ufuncs and operators, reshaping and joining, the reductions, indexing, `where`, `clip`, `take` and the products. `mx.max` is NumPy's `amax`, `mx.abs` its `absolute`. `mx.random.normal`, `uniform`, `truncated_normal`, `gumbel` and `laplace` give an array of the shape asked, float32 unless `dtype=` names another. `sigmoid`, `erf`, `erfinv`, `rsqrt`, `softmax` and `stop_gradient` keep a float array's shape and dtype. `@mx.compile` keeps the function's signature, so a call of a compiled function is checked as a call of the function.
 
-`tests/test_mlx.py` type-checks about 125 expressions with numty and evaluates each with MLX on the CPU; their shapes, dtypes and refusals agree.
+`tests/test_mlx.py` type-checks about 250 expressions with numty and evaluates each with MLX on the CPU; their shapes, dtypes and refusals agree.
 
 ## Layers: `mlx.nn`
 

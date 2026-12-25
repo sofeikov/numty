@@ -219,7 +219,8 @@ def arange_function_hook(ctx: FunctionContext) -> Type:
     # positional is the stop (`arange(10)`, `arange(10, step=2)`).
     step_p = _formal_pair(ctx, "step")
     stop_p = _formal_pair(ctx, "stop")
-    first_pos = pairs[0] if pairs else None
+    # `start=` by name too: JAX and MLX declare it so. NumPy takes it, but its stubs refuse it.
+    first_pos = pairs[0] if pairs else _formal_pair(ctx, "start")
     if first_pos is None and stop_p is None and step_p is None:
         ordered: list[tuple[Type, Expression | None] | None] = list(pairs)
         by_name = False

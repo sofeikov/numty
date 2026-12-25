@@ -6,6 +6,7 @@ patch. NUMTY/_swallowed from _errors direct.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._library import LIB
@@ -17,7 +18,7 @@ from ._types import (
     _report_names, _scalar_union_members, _union_members,
 )
 from ._heads import (
-    _index_dims_match, _index_on, _index_record_exact, _index_recorded_exceeds, _recorded_at_site, _recorded_index_on,
+    _declared_index_record, _index_record_of, _index_recorded_eq, _index_recorded_exceeds,
 )
 import ast
 
@@ -25,15 +26,14 @@ from ._returns import _module_ast
 from ._casts import _report_cast
 from ._index_sources import (
     _FromEnd, _is_size_bound, _product_slice, _sliced_size, _strided_count, _symbolic_slice,
-    _tuple_target_value,
 )
 from ._unknowns import _fresh_mask_count
 from ._ops import flatnonzero_function_hook
 from ._shaped import _along_axis_dims
 from ._broadcast_core import _inplace_never_fits
 from ._bindings import (
-    _assignment_lines, _bound_in_loop, _count_var_assignments, _enclosing_func, _mask_var_key, _single_rvalue,
-    _value_of_rebound_name,
+    _bound_in_loop, _bound_values, _count_var_assignments, _enclosing_func, _mask_var_key, _scope_statements,
+    _single_rvalue, _value_of_rebound_name, _writes_before,
 )
 from ._types import _int_expr_dim, _rule_back, _rule_dim, _rule_size
 from ._rules import Dim, Known, Refusal, Refused, Run, Unknown, _sr
@@ -55,8 +55,8 @@ if TYPE_CHECKING:
 
 # Runtime-only (bodies check isinstance / read arg kinds).
 from mypy.nodes import (
-    ARG_POS, CallExpr, EllipsisExpr, Expression, IndexExpr, IntExpr, ListExpr, NameExpr, OpExpr, SliceExpr, StarExpr,
-    TupleExpr, UnaryExpr,
+    ARG_POS, AssignmentExpr, CallExpr, ConditionalExpr, EllipsisExpr, Expression, IndexExpr, IntExpr, ListExpr,
+    MemberExpr, NameExpr, SliceExpr, StarExpr, TupleExpr, UnaryExpr, Var,
 )
 from mypy.types import (
     AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnionType, UnpackType, get_proper_type,
@@ -79,17 +79,6 @@ def _mask_repeats(ctx: MethodContext | FunctionContext, mask_expr: Expression | 
     except Exception:
         _swallowed(ctx, "_mask_repeats")
         return True
-
-
-def _recorded_on_lines(module: str, lines: list[int], idims: list[int | Type]) -> int | Type | None:
-    """The one record, among those lines, of an array with exactly this shape."""
-    found = [
-        second
-        for line in lines
-        for first, second in _index_on.get(f"{module}@{line}", [])
-        if first is not None and _index_dims_match(first, idims)
-    ]
-    return found[0] if len(found) == 1 else None
 
 
 def _own_index_annotation(func_node: object | None, varname: str, var_line: int) -> tuple[bool, bool, object | None]:
@@ -115,7 +104,7 @@ def _own_index_annotation(func_node: object | None, varname: str, var_line: int)
         else:
             from mypy.nodes import AssignmentStmt as _AssignmentStmt
 
-            for stmt in getattr(getattr(func_node, "body", None), "body", []) or []:
+            for stmt in _scope_statements(func_node):
                 if not isinstance(stmt, _AssignmentStmt):
                     continue
                 if getattr(stmt, "line", -1) != var_line:
@@ -226,89 +215,166 @@ def _selection_base(
 
 def _recorded_for_operand(
     ctx: MethodContext | FunctionSigContext,
-    module: str,
     func_node: object | None,
     expr: Expression | None,
     idims: list[int | Type],
     depth: int = 0,
-) -> int | Type | str | None:
+    same_shape: bool = False,
+) -> tuple[int | Type | str, bool] | None:
     """The size an index operand's values are positions on, else None.
 
-    Order: an Index[...] annotation on the operand's own parameter or
-    local wins (name-keyed, so same-line parameters stay distinct);
-    a reassigned variable bails (its record is stale: `clip`/`- 1`
-    clear the positions); otherwise the producer line entries apply
-    (direct calls, single-assignment stores). Anything ambiguous stays
-    silent. Never raises.
+    The flag says that the operand holds every position below that size
+    (`arange(n)`, `argsort(x)`). Then a size above the axis is a certain
+    IndexError. Every other record (`searchsorted`, `argmax`,
+    `flatnonzero`, an `Index[...]` annotation, a selection) is an upper
+    bound on the values, so an overrun is only possible.
+
+    The record is that of the call that made the values, and no other
+    one: a call or an operator around it changed them (issue 315). A
+    name has the record of the value it was given (`_recorded_for_name`).
+    A copy and a selection hold the values of their base. Anything
+    ambiguous stays silent. Never raises.
     """
     try:
-        if isinstance(expr, IndexExpr) and depth < 4:
+        if expr is None or depth > 6 or len(idims) != 1:
+            return None
+        if isinstance(expr, NameExpr):
+            return _recorded_for_name(ctx, func_node, expr, idims, depth, same_shape)
+        if isinstance(expr, AssignmentExpr):
+            return _recorded_for_operand(ctx, func_node, expr.value, idims, depth + 1, same_shape)
+        if isinstance(expr, ConditionalExpr):
+            return _one_recorded(ctx, func_node, [(expr.if_expr, False), (expr.else_expr, False)], idims, depth)
+        if isinstance(expr, IndexExpr):
             base = _selection_base(ctx, expr)
             if base is not None:
-                return _recorded_for_operand(ctx, module, func_node, base[0], base[1], depth + 1)
-        if not isinstance(expr, NameExpr):
-            return _recorded_index_on(ctx, idims, expr)
-        varname = expr.name
-        if not varname or varname in ("True", "False", "None"):
+                found = _recorded_for_operand(ctx, func_node, base[0], base[1], depth + 1)
+                return None if found is None else (found[0], found[1] and _is_whole_slice(expr.index))
+            # One array of a tuple of them: `np.nonzero(x)[0]`.
+            return _recorded_part(ctx, expr.base, idims)
+        if not isinstance(expr, CallExpr):
             return None
-        node = getattr(expr, "node", None)
-        if type(node).__name__ != "Var":
-            return _recorded_index_on(ctx, idims, expr)
-        var_line = getattr(node, "line", 0) or 0
-        use_line = getattr(expr, "line", 0) or 0
-        if func_node is None:
-            _, func_node = _enclosing_func(ctx, use_line or var_line)
-        count, is_param = _count_var_assignments(func_node, varname)
-        if is_param:
-            if count >= 1:
-                return None
-        elif count > 1:
-            return None
-        has_ann, is_index, ann = _own_index_annotation(func_node, varname, var_line or use_line)
-        if is_index:
-            # The annotation site is unique per parameter even on one
-            # shared `def` line; the analyzed record was stored there.
-            # Without one (warm cache, odd spelling), the spelled name
-            # still matches by string.
-            if ann is not None:
-                aline = getattr(ann, "line", 0) or 0
-                acol = getattr(ann, "column", 0) or 0
-                rec = _recorded_at_site(ctx, module, aline, acol)
-                if rec is not None:
-                    return rec
-            return _ann_recorded_name(ann)
-        if has_ann:
-            # A non-Index annotation carries no record (plain I64 stays
-            # silent even where a producer record shares the line).
-            return None
-        # The record is the assigned call's own, not that of a call
-        # nested in it: `idx = np.clip(np.searchsorted(a, v), 0, n - 1)`
-        # and `np.minimum(np.searchsorted(a, v), n - 1)` changed the
-        # values, as a rebinding would (issue 315).
-        # A tuple target pairs the name with one item of the display
-        # (`r, c = a, np.arange(5)`): that item's record, not the line's.
-        rvalue = _single_rvalue(func_node, varname)
-        paired = _tuple_target_value(ctx, node) if rvalue is None else None
-        if isinstance(paired, (NameExpr, IndexExpr)) and depth < 4:
-            return _recorded_for_operand(ctx, module, func_node, paired, idims, depth + 1)
-        if paired is not None and not isinstance(paired, (CallExpr, OpExpr)):
-            return None
-        rvalue = rvalue or paired
-        if isinstance(rvalue, (CallExpr, OpExpr)):
-            return _recorded_at_site(ctx, module, getattr(rvalue, "line", 0) or 0, getattr(rvalue, "column", 0) or 0)
-        found = _recorded_index_on(ctx, idims, expr)
-        if found is None:
-            # A name assigned in several branches: the record of the
-            # assignment that gave this shape, whichever line it is on.
-            found = _recorded_on_lines(module, _assignment_lines(func_node, varname), idims)
-        return found
+        record = _index_record_of(ctx, expr, idims, same_shape)
+        if record is not None:
+            return record.size, record.exact
+        callee = expr.callee
+        if isinstance(callee, MemberExpr) and callee.name in ("astype", "copy"):
+            return _recorded_for_operand(ctx, func_node, callee.expr, idims, depth + 1, same_shape)
+        return None
     except Exception:
         _swallowed(ctx, "_recorded_for_operand")
-        try:
-            return _recorded_index_on(ctx, idims, expr)
-        except Exception:
-            _swallowed(ctx, "_recorded_for_operand")
+        return None
+
+
+def _is_whole_slice(index: Expression) -> bool:
+    """`[:]` or `[::-1]`: every element of the axis."""
+    if not isinstance(index, SliceExpr) or index.begin_index is not None or index.end_index is not None:
+        return False
+    return index.stride is None or _fold_int(index.stride) in (1, -1)
+
+
+def _recorded_part(
+    ctx: MethodContext | FunctionSigContext, expr: Expression, idims: list[int | Type]
+) -> tuple[int | Type | str, bool] | None:
+    """The record of the array of shape `idims` in the tuple a call returned (`np.nonzero(m)`)."""
+    lookup = getattr(ctx.api, "lookup_type_or_none", None)
+    tp = lookup(expr) if lookup is not None and isinstance(expr, CallExpr) else None
+    if tp is None or not isinstance(get_proper_type(tp), TupleType):
+        return None
+    record = _index_record_of(ctx, expr, idims, same_shape=True)
+    return None if record is None else (record.size, record.exact)
+
+
+def _one_recorded(
+    ctx: MethodContext | FunctionSigContext,
+    func_node: object | None,
+    values: list[tuple[Expression, bool]],
+    idims: list[int | Type],
+    depth: int,
+) -> tuple[int | Type | str, bool] | None:
+    """The one size recorded by the values a name may hold, else None.
+
+    With several values, each is read for its own shape only: the branch
+    that gave an array of this shape is the one that made the positions.
+    """
+    several = len(values) > 1
+    found = [
+        _recorded_part(ctx, value, idims)
+        if unpacked
+        else _recorded_for_operand(ctx, func_node, value, idims, depth + 1, several)
+        for value, unpacked in values
+    ]
+    records = [record for record in found if record is not None]
+    if not records:
+        return None
+    first = records[0][0]
+    for size, _ in records[1:]:
+        if isinstance(size, str) or isinstance(first, str):
+            if size != first:
+                return None
+        elif not _index_recorded_eq(size, first):
             return None
+    return first, any(exact for _, exact in records)
+
+
+def _recorded_for_name(
+    ctx: MethodContext | FunctionSigContext,
+    func_node: object | None,
+    expr: NameExpr,
+    idims: list[int | Type],
+    depth: int,
+    same_shape: bool,
+) -> tuple[int | Type | str, bool] | None:
+    """`_recorded_for_operand` of a variable.
+
+    An Index[...] annotation on the variable's own parameter or local
+    wins. A variable bound again has no record (`clip` and `- 1` clear
+    the positions), nor has one written in place before this use
+    (`idx[idx == n] = n - 1`, `out=idx`), by its own name or by another
+    one of the same array (`base` after `idx = base`). A name assigned in several
+    branches has the record of the one that gave this shape.
+    """
+    varname = expr.name
+    node = expr.node
+    if varname in ("True", "False", "None") or not isinstance(node, Var):
+        return None
+    use_line = expr.line or 0
+    var_line = node.line or 0
+    if func_node is None:
+        _, func_node = _enclosing_func(ctx, use_line or var_line)
+    module = getattr(ctx.api, "tree", None)
+    scope = func_node if func_node is not None else module
+    count, is_param = _count_var_assignments(scope, varname, deep=True)
+    if not count and not is_param and scope is not module:
+        # A variable of the function around this one, or of the module.
+        _, outer = _enclosing_func(ctx, var_line)
+        scope = outer if outer is not None else module
+    count, is_param = _count_var_assignments(scope, varname)
+    if is_param:
+        if count >= 1:
+            return None
+    elif count > 1:
+        return None
+    has_ann, is_index, ann = _own_index_annotation(scope, varname, var_line or use_line)
+    if is_index:
+        # The annotation site is unique per parameter even on one
+        # shared `def` line; the analyzed record was stored there.
+        # Without one (warm cache, odd spelling), the spelled name
+        # still matches by string.
+        if ann is not None:
+            record = _declared_index_record(ctx, ann)
+            if record is not None:
+                return record.size, record.exact
+        spelled = _ann_recorded_name(ann)
+        return None if spelled is None else (spelled, False)
+    if has_ann and scope is not module:
+        # A non-Index annotation carries no record (plain I64 stays silent).
+        return None
+    if _writes_before(scope, expr):
+        return None
+    values = _bound_values(scope, node)
+    if len(values) == 1 and not values[0][1]:
+        return _recorded_for_operand(ctx, None, values[0][0], idims, depth + 1, same_shape)
+    return _one_recorded(ctx, None, values, idims, depth)
 
 
 def _mask_count_for(ctx: MethodContext, mask_expr: Expression | None, dim: int) -> Type:
@@ -611,12 +677,15 @@ def _take_in_bounds(
 
     clip/wrap remap any index, so only a literal 'raise' mode, or one
     provably absent (the callee names a mode formal left unbound), is
-    checked.
+    checked. JAX fills by default and has no 'raise': there only an
+    axis of size 0 has nothing to take.
     """
     if not isinstance(size, int) or "mode" not in ctx.callee_arg_names:
         return True
+    if LIB.jax and size:
+        return True
     mode = _formal_pair(ctx, "mode")
-    if mode is not None and _string_value(mode[0]) != "raise":
+    if mode is not None and not LIB.jax and _string_value(mode[0]) != "raise":
         return True
     values = _take_index_values(pair)
     for value in values or []:
@@ -1044,16 +1113,15 @@ def _check_index_positions(
     if len(idims) != 1:
         return False
     try:
-        tree = getattr(ctx.api, "tree", None)
-        module = getattr(tree, "fullname", "") or ""
         use_line = getattr(expr, "line", 0) or getattr(ctx.context, "line", 0) or 0
         _, func_node = _enclosing_func(ctx, use_line)
-        recorded = span if span is not None else _recorded_for_operand(ctx, module, func_node, expr, list(idims))
+        found = (span, True) if span is not None else _recorded_for_operand(ctx, func_node, expr, list(idims))
     except Exception:
         _swallowed(ctx, "_check_index_positions")
         return False
-    if recorded is None:
+    if found is None:
         return False
+    recorded, certain = found
     if isinstance(recorded, str):
         # The annotation spelled a bare size name the analyzed record
         # missed (warm cache, odd spelling): match by name. Same name
@@ -1084,8 +1152,9 @@ def _check_index_positions(
         # `Index[...]` annotation give an upper bound on the values, so
         # `a[np.searchsorted(a, v)]` is wrong only when a value is above
         # `a[-1]`, and code that clips, guards or fixes the positions in
-        # place is right. That report is under the numty-names code.
-        certain = span is not None or _index_record_exact(ctx, expr, recorded)
+        # place is right. That report is under the numty-names code, and so
+        # is every one under JAX and MLX, which take such an array.
+        certain = certain and not (LIB.jax or LIB.mlx)
         if not certain and not _names_enabled(ctx):
             return False
         ctx.api.fail(
@@ -1258,6 +1327,15 @@ def _index_refusal(
     ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST if kind == "index-broadcast" else NUMTY_AXIS)
 
 
+def _may_be_empty(block: Sequence[int | Type], arrays: Sequence[Sequence[int | Type]]) -> bool:
+    """Whether index arrays that broadcast to `block` can hold no positions: a length of 2 or more fits no 0."""
+    return any(
+        not (isinstance(d, int) and d > 0) and not _dims_provably_ne(d, 0)
+        and not any(len(a) >= k and isinstance(size := a[-k], int) and size > 1 for a in arrays)
+        for k, d in enumerate(reversed(block), 1)
+    )
+
+
 def _solve_getitem(
     ctx: MethodContext,
     dims: list[int | Type],
@@ -1358,7 +1436,16 @@ def _solve_getitem(
                 held[stand_in] = _slice_length(ctx, axis, size, item, pairs[n][1] if n < len(pairs) else None)
                 sizes[axis] = stand_in
                 key.append(slice(None))
-        answer = _sr.index(tuple(sizes), tuple(key))
+        # MLX takes an integer past the end alone (`x[7]`) and not in a tuple (`x[7, :]`).
+        alone = len(key) == 1 and not isinstance(get_proper_type(pair[0]), TupleType)
+        if block is not None and _may_be_empty(block, [item[1] for item in items if item[0] == "fancy"]):
+            # Positions of unknown number on an axis of size 0 are right where
+            # there are none. The shape is then that of an axis of any size.
+            for n, item in enumerate(items):
+                axis = axes[n] if axes is not None else None
+                if item[0] == "fancy" and axis is not None and sizes[axis] == 0:
+                    sizes[axis] = _sr.fresh("s")
+        answer = _sr.index(tuple(sizes), key[0] if alone else tuple(key))
     except (TypeError, ValueError):
         # An index array or mask over a `*Ts` (shaperules takes none yet).
         return ctx.default_return_type

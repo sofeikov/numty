@@ -309,6 +309,24 @@ def library_cases() -> list[tuple[str, str]]:
             f"jnp.convolve({vector}, jnp.ones((2,), dtype=jnp.float16))", f"jnp.cross({vector}, {vector})",
             f"jnp.linalg.cross({vector}, {vector})", f"jnp.cross({vector}, jnp.ones((3,), dtype=jnp.int32))",
             f"jnp.angle({wide})", f"jnp.gradient({wide}, axis=1)", f"{wide}[..., [0, 3]]", f"{wide}[0, [1, 9]]",
+            f"jnp.sinc({wide})", f"jnp.i0({wide})", f"jnp.trapezoid({wide})", f"jnp.trapezoid({wide}, dx=0.5)",
+            f"jnp.trapezoid({wide}, jnp.ones((3,), dtype=jnp.float16))", f"jnp.interp({wide}, {vector}, {vector})",
+            f"jnp.interp({vector}, jnp.ones((3,), dtype=jnp.float16), {vector})", f"{vector} - {vector}",
+            f"jnp.cumulative_sum({wide}, axis=0)", f"jnp.cumulative_sum({vector}, include_initial=True)",
+            f"jnp.cumulative_sum({vector}, dtype=jnp.int8)", f"jnp.cumulative_prod({vector})",
+            f"jnp.sum({wide}, promote_integers=False)", f"jnp.prod({wide}, 0, promote_integers=False)",
+            f"{wide}.sum(1, promote_integers=False)", f"{wide}.sum(promote_integers=False, dtype=jnp.int16)",
+            f"jnp.argsort({wide}, axis=1, dtype=jnp.int16)", f"jnp.argsort({wide}, dtype=None)",
+            f"jnp.matmul({wide}, {vector}, preferred_element_type=jnp.float32)",
+            f"jnp.matmul({wide}, {square}, preferred_element_type=None)",
+            f"jnp.dot({square}, {square}, preferred_element_type=jnp.float32)",
+            f"jnp.inner({square}, {vector}, preferred_element_type=jnp.float32)",
+            f"jnp.vdot({vector}, {vector}, preferred_element_type=jnp.float32)",
+            f"jnp.vecdot({square}, {vector}, preferred_element_type=jnp.float32)",
+            f"jnp.tensordot({wide}, {square}, 1, preferred_element_type=jnp.float32)",
+            f"jnp.einsum('ij,jk->ik', {square}, {square}, preferred_element_type=jnp.float32)",
+            f"jnp.convolve({vector}, {vector}, preferred_element_type=jnp.float32)",
+            f"jnp.correlate({vector}, {vector}, preferred_element_type=jnp.float32)",
         ):
             cases.append((expr, "library"))
     for expr in (
@@ -325,6 +343,19 @@ def library_cases() -> list[tuple[str, str]]:
         "jnp.ones((3,), jnp.int32) + 1.5", "jnp.ones((3,), jnp.int8) + jnp.ones((3,), jnp.uint8)",
         "jnp.ones((3,), jnp.int32) + jnp.ones((3,), jnp.uint32)",
         "jnp.ones((3,), jnp.float16) + jnp.ones((3,), jnp.int32)",
+        # `start` by keyword, and the length `total_repeat_length` gives.
+        "jnp.arange(start=1, stop=5)", "jnp.arange(stop=5, start=1, step=2)", "jnp.arange(start=0.5, stop=3)",
+        "jnp.arange(1, stop=5)", "jnp.arange(stop=5)", "jnp.repeat(jnp.ones((4, 3)), 2, axis=0, total_repeat_length=5)",
+        "jnp.repeat(jnp.ones((4, 3)), 2, total_repeat_length=9)",
+        "jnp.repeat(jnp.ones((4, 3)), jnp.array([1, 2, 0, 1]), axis=0, total_repeat_length=5)",
+        "jnp.repeat(jnp.ones((4, 3)), 2, axis=1, total_repeat_length=None)",
+        "jnp.repeat(jnp.ones((4, 3)), 2, axis=2, total_repeat_length=5)",
+        "jnp.ones((4, 3)).repeat(2, 0, total_repeat_length=3)",
+        "jnp.vsplit(jnp.ones(3), 3)", "jnp.vsplit(jnp.ones(3), [1])", "jnp.vsplit(jnp.ones(3), 2)",
+        "jnp.vsplit(jnp.ones(()), 1)", "jnp.vsplit(jnp.ones((4, 3)), 2)",
+        "jnp.roll(jnp.ones((4, 3)), 1, (0, 1))", "jnp.roll(jnp.ones((4, 3)), (1, 2), 0)",
+        "jnp.roll(jnp.ones((4, 3)), (1, 2, 3), (0, 1))",
+        "jnp.concatenate([jnp.ones(0), jnp.ones((4, 3))])", "jnp.hstack([jnp.ones(0), jnp.ones((4, 3))])",
     ):
         cases.append((expr, "library"))
     return cases

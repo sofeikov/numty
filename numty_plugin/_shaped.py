@@ -28,6 +28,7 @@ from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAn
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _WEAK_DEFAULT
+from ._memo import expression_type
 from ._rules import AnyDim, Known, Run, _names, _sr
 from ._types import (
     _dim_add2, _dim_add_const, _dim_div, _dim_eq, _dim_mul_const, _dim_value, _dims_fit_intp,
@@ -1067,7 +1068,7 @@ def _whole_arg_type(ctx: FunctionContext, tp: Type, expr: Expression | None) -> 
     if expr is None:
         return tp
     try:
-        return ctx.api.get_expression_type(expr)
+        return expression_type(ctx.api, expr)
     except Exception:
         _swallowed(ctx, "_whole_arg_type")
         return tp

@@ -19,6 +19,7 @@ from ._dtypes import (
     _NO_LOOP, _REFUSED, _SAME, _WEAK_DEFAULT, _reduction_dtype, _ufunc_dtype, _ufunc_method_result,
 )
 from ._forms import _form_has_unknown, _is_unknown_fullname
+from ._memo import expression_type
 from ._rules import (
     Refusal, Refused, _axis_argument, _carry, _normalized_axis, _reduction_answer, _rule_dims, _sr,
 )
@@ -790,7 +791,7 @@ def _fold_index_bound(
     value = _fold_int(expr)
     if value is None and isinstance(expr, MemberExpr):
         try:
-            bound_tp = ctx.api.get_expression_type(expr)
+            bound_tp = expression_type(ctx.api, expr)
         except Exception:
             _swallowed(ctx, "_fold_index_bound")
             bound_tp = None

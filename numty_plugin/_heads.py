@@ -6,19 +6,19 @@ from __future__ import annotations
 
 import ast
 import keyword
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, cast
 
 from ._library import LIB
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
-    _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_of, _implicit_scope_vars,
+    _expr_constituents, _expr_forms, _expr_id, _expr_str, _form_names, _form_of, _implicit_scope_vars,
     _iter_tvarlikes, _normalize_ns, _seen_vars,
 )
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 from ._forms import _as_name, _extreme, _joined, _never_size
-from ._state import STATE
+from ._state import STATE, IndexRecord
 from ._types import (
     INT_FULLNAME, _dim_eq, _dim_str, _dim_value,
 )
@@ -41,12 +41,12 @@ def _is_fam_int_name(fullname: str) -> bool:
 
 if TYPE_CHECKING:
     from mypy.nodes import Expression
-    from mypy.plugin import AnalyzeTypeContext, FunctionContext, FunctionSigContext, MethodContext
+    from mypy.plugin import AnalyzeTypeContext, FunctionContext, MethodContext
     from mypy.tvar_scope import TypeVarLikeScope
     from mypy.types import Type, TypeVarLikeType
 
 from mypy.nodes import (
-    Context, Expression, FuncDef, NameExpr, TypeAlias, TypeInfo, TypeVarExpr, TypeVarLikeExpr, Var,
+    Context, Expression, FuncDef, TypeAlias, TypeInfo, TypeVarExpr, TypeVarLikeExpr, Var,
 )
 from mypy.semanal_shared import SemanticAnalyzerInterface
 from mypy.typeanal import TypeAnalyser
@@ -685,10 +685,7 @@ def _fam_expr(
     if existing is not None:
         _note_overload_late(ctx, analyzer, existing)
         return existing
-    vid = _expr_ids.get(fullname)
-    if vid is None:
-        vid = TypeVarId.new(0)
-        _expr_ids[fullname] = vid
+    vid = _expr_id(fullname)
     _expr_forms[fullname] = form
     display = _expr_str(form)
     upper = cast(TypeAnalyser, ctx.api).named_type("builtins.int", [], node.line, node.column)
@@ -902,6 +899,38 @@ def _scope_reuse(scope: TypeVarLikeScope, cached: TypeVarLikeType | None, fullna
     return True
 
 
+def _outer_size(
+    analyzer: TypeAnalyser, scope: TypeVarLikeScope, fullname: Callable[[str], str]
+) -> TypeVarType | None:
+    """The size a function around the one being analyzed names in its signature, else None.
+
+    A nested function sees the sizes of the function around it: mypy
+    binds a bare `N` of both to one variable. The words of a string spec
+    are bound late, and only in the scope of the signature, so the
+    signatures of the functions around are read. `fullname` gives the
+    name of the size there from the function's namespace.
+    """
+    here = _normalize_ns(scope.namespace)
+    for func in reversed(getattr(analyzer.api, "function_stack", None) or []):
+        tp = get_proper_type(getattr(func, "type", None))
+        namespace = getattr(func, "fullname", None) or ""
+        if namespace == here or not isinstance(tp, CallableType):
+            continue
+        wanted = fullname(namespace)
+        for formal in [*tp.arg_types, tp.ret_type]:
+            for tv in _iter_tvarlikes(formal):
+                if tv.fullname == wanted and isinstance(tv, TypeVarType):
+                    return tv
+                if wanted in _form_names(tv):
+                    # Named inside a formula only (`F64["n-1"]`).
+                    kept = _implicit_scope_vars.get((namespace, wanted)) or _implicit_scope_vars.get(
+                        (namespace, wanted.rsplit(".", 1)[-1])
+                    )
+                    if isinstance(kept, TypeVarType) and kept.fullname == wanted:
+                        return kept
+    return None
+
+
 def _fam_bind_declared(
     ctx: AnalyzeTypeContext,
     analyzer: TypeAnalyser,
@@ -920,8 +949,13 @@ def _fam_bind_declared(
     in each made two sizes that print alike (issue 324): `d: F64[T]` in
     the body was not the `T` of the parameter. Keep the object per
     (function, fullname), like an implicit dim (issue #145), and reuse
-    it wherever the function names the word again.
+    it wherever the function names the word again. In a nested function a
+    size of the function around it is that function's.
     """
+    outer = _outer_size(analyzer, scope, lambda _: fullname)
+    if outer is not None:
+        scope.bind_existing(outer)
+        return outer
     key = (_normalize_ns(scope.namespace), fullname)
     cached = _implicit_scope_vars.get(key)
     if _scope_reuse(scope, cached, fullname):
@@ -1057,6 +1091,9 @@ def _fam_ensure_implicit(
     existing = scope.get_binding(fullname)
     if existing is not None:
         return existing
+    outer = _outer_size(analyzer, scope, lambda around: f"__numty_implicit__.{around}.{word}")
+    if outer is not None:
+        return outer
     # Same function, different scope tree (signature vs body): reuse
     # the signature's object instead of minting a lookalike.
     cached = _implicit_scope_vars.get(key)
@@ -1261,7 +1298,7 @@ def _fam_applied(
 # different *named* size is a [numty-names] error, and anything
 # unrecorded or ambiguous stays silent.
 _index_on = STATE.index_on
-_index_exact = STATE.index_exact
+_index_declared = STATE.index_declared
 
 
 def _index_module(ctx: object) -> str:
@@ -1288,34 +1325,21 @@ def _index_recorded_eq(a: int | Type, b: int | Type) -> bool:
     return isinstance(a, TypeVarType) and isinstance(b, TypeVarType) and a.fullname == b.fullname
 
 
-def _index_tag(recorded: int | Type) -> str:
-    """A hashable name for a recorded size: the int, or the variable's fullname."""
-    return str(recorded) if isinstance(recorded, int) else getattr(recorded, "fullname", "")
+def _call_records(ctx: object, call: Expression) -> list[IndexRecord]:
+    """The records of a call, to read or to add to.
 
-
-def _index_record_exact(ctx: object, expr: Expression | None, recorded: int | Type) -> bool:
-    """Whether the operand's record says it holds every position below `recorded`.
-
-    True for a direct `arange(n)` / `argsort(x)` operand and for a name
-    stored from one. Then a recorded size above the axis is a certain
-    IndexError. Every other record (`searchsorted`, `argmax`,
-    `flatnonzero`, an `Index[...]` annotation) is an upper bound on the
-    values, so the same comparison only says that an overrun is possible.
+    A call is known by its place from start to end. The start alone does
+    not name it: `np.arange(n) % m` starts where `np.arange(n)` does. The
+    node does not either: mypy checks a function over a constrained type
+    variable once per constraint, on a copy of its body.
     """
-    try:
-        module = _index_module(ctx)
-        tag = _index_tag(recorded)
-        keys = []
-        if expr is not None:
-            keys.append(f"{module}@{expr.line}@{expr.column}")
-        if isinstance(expr, NameExpr):
-            line = getattr(expr.node, "line", None)
-            if isinstance(line, int):
-                keys.append(f"{module}@{line}")
-        return any((key, tag) in _index_exact for key in keys)
-    except Exception:
-        _swallowed(ctx, "_index_record_exact")
-        return False
+    module = _index_module(ctx)
+    statements = getattr(getattr(getattr(ctx, "api", None), "tree", None), "defs", None)
+    kept = _index_on.get(module)
+    if kept is None or kept[0] is not statements:
+        kept = (statements, {})
+        _index_on[module] = kept
+    return kept[1].setdefault((call.line, call.column, call.end_line or 0, call.end_column or 0), [])
 
 
 def _record_index_on(
@@ -1326,11 +1350,10 @@ def _record_index_on(
 ) -> None:
     """Remember that a dims-shaped int array holds positions on `recorded`.
 
-    Best-effort and silent: anything that cannot be keyed (a multi-dim
-    result, a non-size dim, a non-size recorded) is ignored. The exact
-    producer-call site serves direct uses (`d[np.argsort(x)]`); line
-    entries serve stored results (`rows = ...; d[rows]`) and Index[...]
-    annotations. Duplicate (recheck/overload) records collapse.
+    Best-effort and silent: a multi-dim result, a non-size dim and a
+    non-size recorded are ignored. The record belongs to the producer
+    itself, a call or an Index[...] annotation. Duplicate
+    (recheck/overload) records of a call collapse.
     """
     try:
         if dims is not None and (
@@ -1339,100 +1362,43 @@ def _record_index_on(
             return
         if not isinstance(recorded, (int, TypeVarType)):
             return
-        module = _index_module(ctx)
-        context = ctx.context
-        site_key = f"{module}@{context.line}@{context.column}"
-        if exact:
-            _index_exact.add((site_key, _index_tag(recorded)))
-            if dims is not None:
-                _index_exact.add((f"{module}@{context.line}", _index_tag(recorded)))
-        bucket = _index_on.get(site_key)
-        if bucket is None:
-            bucket = []
-            _index_on[site_key] = bucket
-        if not any(first is None and _index_recorded_eq(second, recorded) for first, second in bucket):
-            bucket.append((None, recorded))
-        if dims is not None:
-            line_key = f"{module}@{context.line}"
-            entries = _index_on.get(line_key)
-            if entries is None:
-                entries = []
-                _index_on[line_key] = entries
-            if not any(
-                first is not None
-                and _index_dims_match(first, dims)
-                and _index_recorded_eq(second, recorded)
-                for first, second in entries
-            ):
-                entries.append((list(dims), recorded))
+        made = IndexRecord(None if dims is None else list(dims), recorded, exact)
+        if not isinstance(ctx.context, Expression):
+            _index_declared[_index_module(ctx), ctx.context.line, ctx.context.column] = made
+            return
+        entries = _call_records(ctx, ctx.context)
+        for i, old in enumerate(entries):
+            same = old.dims is None if dims is None else old.dims is not None and _index_dims_match(old.dims, dims)
+            if same and _index_recorded_eq(old.size, recorded):
+                entries[i] = old._replace(exact=old.exact or exact)
+                return
+        entries.append(made)
     except Exception:
         _swallowed(ctx, "_record_index_on")
 
 
-def _recorded_index_on(
-    ctx: MethodContext | FunctionSigContext, dims: list[int | Type], expr: Expression | None
-) -> int | Type | None:
-    """The size a 1-d fancy-index operand's values are positions on, else None.
+def _index_record_of(
+    ctx: object, call: Expression, dims: Sequence[int | Type], same_shape: bool = False
+) -> IndexRecord | None:
+    """The one size a call recorded, else None.
 
-    Exact call-site records serve direct producer calls; line entries
-    serve stored results and Index[...] annotations (matched by shape, so
-    entries that name no shape match nothing). Zero or several matches
-    stay silent.
+    With several records the one of an array of shape `dims` is meant:
+    each array of `np.nonzero(m)` is on an axis of its own. With
+    `same_shape` a single record is held to that too. Several sizes stay
+    silent.
     """
-    try:
-        if len(dims) != 1 or not all(isinstance(d, (int, TypeVarType)) for d in dims):
-            return None
-        module = _index_module(ctx)
-        if expr is not None:
-            seen = _index_on.get(f"{module}@{expr.line}@{expr.column}")
-            if seen:
-                first = [second for first, second in seen if first is None]
-                if len(first) == 1:
-                    return first[0]
-                if first:
-                    return None
-        line = None
-        if isinstance(expr, NameExpr):
-            node = expr.node
-            raw = getattr(node, "line", None)
-            if isinstance(raw, int):
-                line = raw
-        if line is None:
-            return None
-        found = [
-            second
-            for first, second in _index_on.get(f"{module}@{line}", [])
-            if first is not None and _index_dims_match(first, dims)
-        ]
-        if len(found) != 1:
-            return None
-        return found[0]
-    except Exception:
-        _swallowed(ctx, "_recorded_index_on")
+    found = _call_records(ctx, call)
+    if same_shape or len(found) > 1:
+        found = [r for r in found if r.dims is not None and _index_dims_match(r.dims, dims)]
+    if not found or not all(_index_recorded_eq(r.size, found[0].size) for r in found):
         return None
+    return found[0]
 
 
-def _recorded_at_site(ctx: object, module: str, line: int, column: int) -> int | Type | None:
-    """The recorded positions-on size stored at one source site, else None.
-
-    Annotation sites are unique per parameter even on one shared `def`
-    line, so two Index parameters with the same count resolve
-    independently (issue #286). Zero or several shapeless records at
-    the site stay silent. Never raises.
-    """
-    try:
-        if line <= 0:
-            return None
-        seen = _index_on.get(f"{module}@{line}@{column}")
-        if not seen:
-            return None
-        first = [second for first, second in seen if first is None]
-        if len(first) != 1:
-            return None
-        return first[0]
-    except Exception:
-        _swallowed(ctx, "_recorded_at_site")
-        return None
+def _declared_index_record(ctx: object, annotation: object) -> IndexRecord | None:
+    """The size an Index[...] annotation declares, else None."""
+    place = getattr(annotation, "line", 0) or 0, getattr(annotation, "column", 0) or 0
+    return _index_declared.get((_index_module(ctx), *place))
 
 
 def _index_recorded_exceeds(rec: int | Type, size: int | Type) -> bool:

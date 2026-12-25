@@ -24,6 +24,7 @@ from mypy.types import (
 from ._library import LIB, MLX_DTYPE_NAMES, TORCH_DTYPE_NAMES
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _report_unsolved, _swallowed, _trial_failed
+from ._memo import expression_type
 from ._state import STATE
 from ._trace import _numty_trace_path, _trace_event
 from ._dtypes import (
@@ -41,7 +42,9 @@ from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
     _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _is_extreme_call, _report_names,
-    _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _dims_fit_intp,
+    _dtype_of_array,
+    _count_of_one_mask, _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name,
+    _union_members, _union_results, _dims_fit_intp,
     INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
 from ._returns import _return_any_for_dynamic
@@ -57,7 +60,7 @@ from ._types import (
 )
 from ._sequences import (
     _builder_seq_shape, _list_length, _list_of_shape, _list_sum_sides, _local_list_expr, _promote_join_dtypes,
-    _union_item_parts,
+    _union_item_parts, _without_empty,
 )
 from ._reshape import (
     _construct_dtype, _is_mixed_shape, _is_numpy_scalar, _is_plain_int, _literal_positions, _ndarrays_in,
@@ -309,7 +312,7 @@ def _undegraded_args(
                 continue
             STATE.recheck_depth += 1
             try:
-                fresh = ctx.api.get_expression_type(expr)
+                fresh = expression_type(ctx.api, expr)
             except Exception:
                 _swallowed(ctx, "_undegraded_args")
                 continue
@@ -840,6 +843,9 @@ def _named_dtype(ctx: FunctionContext | MethodContext) -> Type | None:
     jax_name = _jax_dtype_name(expr)
     if jax_name is not None:
         return _construct_dtype(ctx, jax_name)
+    held = _dtype_of_array(ctx, expr)
+    if held is not None and _dtype_fullname(held) is not None:
+        return held
     if isinstance(proper, LiteralType) and isinstance(proper.value, str):
         name = _DTYPE_STRINGS.get(proper.value)
         if name is not None:
@@ -1165,9 +1171,7 @@ def tri_function_hook(ctx: FunctionContext) -> Type:
     arange(N) and its columns arange(-k, M-k), both empty then.
     """
     pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    n = _builder_single_dim(pairs[0])
+    n = _builder_single_dim(pairs[0] if pairs else _formal_pair(ctx, "N"))
     if n is None:
         return ctx.default_return_type
     m_pair = _formal_pair(ctx, "M")
@@ -1215,7 +1219,7 @@ def _comprehension_parts(
     if count is None:
         return None
     try:
-        item_tp = ctx.api.get_expression_type(gen.left_expr)
+        item_tp = expression_type(ctx.api, gen.left_expr)
     except Exception:
         _swallowed(ctx, "_comprehension_parts")
         return None
@@ -1270,7 +1274,7 @@ def _sequence_parts(
     if isinstance(list_expr, ListExpr):
         items: list[tuple[list[int | Type], Type]] = []
         for item_expr in list_expr.items:
-            item_tp = ctx.api.get_expression_type(item_expr)
+            item_tp = expression_type(ctx.api, item_expr)
             if item_tp is None:
                 return None
             parts = read(item_tp)
@@ -1321,7 +1325,7 @@ def _sequence_variants(
             item_exprs = [None] * len(item_types)
     elif isinstance(list_expr, ListExpr):
         for item_expr in list_expr.items:
-            item_tp = ctx.api.get_expression_type(item_expr)
+            item_tp = expression_type(ctx.api, item_expr)
             if item_tp is None:
                 return None
             item_types.append(item_tp)
@@ -1368,7 +1372,7 @@ def _display_list_dtype(
             has_float = True
             continue
         try:
-            tp = ctx.api.get_expression_type(e)
+            tp = expression_type(ctx.api, e)
         except Exception:
             _swallowed(ctx, "_display_list_dtype")
             return None
@@ -1460,7 +1464,7 @@ def _element_expr_type(ctx: FunctionContext, expr: Expression) -> Type | None:
     # Read before the re-check, which overwrites the stored type.
     stored = lookup(expr) if lookup is not None else None
     try:
-        tp: Type | None = ctx.api.get_expression_type(expr)
+        tp: Type | None = expression_type(ctx.api, expr)
     except Exception:
         _swallowed(ctx, "_element_expr_type")
         tp = None
@@ -1508,7 +1512,7 @@ def _dynamic_item_type(ctx: FunctionContext, tp: Type, expr: Expression | None) 
         items = []
         for side in sides:
             with ctx.api.msg.filter_errors():
-                side_tp = ctx.api.get_expression_type(side)
+                side_tp = expression_type(ctx.api, side)
             item = _dynamic_item_type(ctx, side_tp, side)
             if item is None:
                 return None
@@ -1531,7 +1535,7 @@ def _dynamic_item_type(ctx: FunctionContext, tp: Type, expr: Expression | None) 
     ):
         local = _local_list_expr(ctx, expr.base)
         if local is not None:
-            elem_types = [ctx.api.get_expression_type(e) for e in local.items]
+            elem_types = [expression_type(ctx.api, e) for e in local.items]
             if elem_types and all(t is not None for t in elem_types):
                 return UnionType.make_union([t for t in elem_types if t is not None])
     return elem
@@ -1729,7 +1733,7 @@ def _concat_merge(
                 # Issue 333: a name against an unknown is the name, as
                 # the items must agree there; two unknowns, or two names
                 # (reported under the numty-names code), are an unknown.
-                kept = _kept_name(out[i], d)
+                kept = _kept_name(out[i], d) or _count_of_one_mask(ctx, out[i], d)
                 if kept is None:
                     _report_names(
                         ctx, out[i], d, f"{op} dimension {i} (shapes {_dims_str(out)} vs {_dims_str(dims)})"
@@ -1869,11 +1873,14 @@ def _stack_items(
     if dtype is None:
         return ctx.default_return_type
     promoted = [_stack_promote(dims, kind) for dims, _ in items]
-    if len({len(dims) for dims in promoted}) != 1:
-        return _ranks_differ(ctx, kind, promoted)
     norm = axis
     if kind == "hstack":
+        # By the first item's rank, also where that item is left out:
+        # torch joins `hstack([torch.empty(0), a, b])` along axis 0.
         norm = 0 if len(promoted[0]) == 1 else 1
+        promoted = [_stack_promote(dims, kind) for dims, _ in _without_empty(items)]
+    if len({len(dims) for dims in promoted}) != 1:
+        return _ranks_differ(ctx, kind, promoted)
     if norm >= len(promoted[0]):
         return ctx.default_return_type
     return _concat_merge(

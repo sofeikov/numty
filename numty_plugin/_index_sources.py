@@ -1,6 +1,5 @@
-"""_index_sources.py — sizes and records an index reads from its source code
-(issue 333): the size of a slice whose bounds or step are sizes, and the
-value a name was given by a tuple target (`r, c = a, b`). Kept out of
+"""_index_sources.py — sizes an index reads from its source code (issue
+333): the size of a slice whose bounds or step are sizes. Kept out of
 _indexing.py, which is near the 2000-line limit. Top-level imports go to
 earlier layers only (tests/test_layout.py, _LAYERS); a function-local
 facade import is used only for a monkeypatch seam (_LAZY_SEAMS).
@@ -9,10 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from mypy.nodes import (
-    AssignmentStmt, Block, Expression, ListExpr, NameExpr, OperatorAssignmentStmt, OpExpr, SliceExpr, StarExpr,
-    TupleExpr, UnaryExpr,
-)
+from mypy.nodes import Block, Expression, NameExpr, OperatorAssignmentStmt, OpExpr, SliceExpr, UnaryExpr
 from mypy.types import Type, TypeVarType
 
 from ._bindings import _single_rvalue_of
@@ -20,7 +16,7 @@ from shaperules import forms as _sf
 from ._forms import _names as _size_names
 from shaperules.forms import PolyForm
 
-from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_coeffs
+from ._forms import _form_has_unknown, _is_extreme_fullname, _is_unknown_fullname, _linear_coeffs
 from ._rules import AnyDim, Known, Run, Unknown, _names, _sr
 from ._types import _int_expr_dim, _rule_size
 
@@ -40,6 +36,16 @@ def _never_positive(form: PolyForm) -> bool:
     return high is not None and high <= 0
 
 
+def _counts_from_end(form: PolyForm) -> bool:
+    """At most 0 with every size at least 1, and below it once they are larger: `-K`, `1-K`, `-2`.
+
+    `2-K` is not: it is a place from the front for `K` of 1, and one from
+    the end for `K` of 3.
+    """
+    below = [coeff for mono, coeff in form.terms if mono]
+    return all(coeff < 0 for coeff in below) and _sf.constant(form) + sum(below) <= 0 and form != _sf.ZERO
+
+
 def _fits_long_axis(form: PolyForm) -> bool:
     """At least 0 once the sizes are large enough, with no name subtracted.
 
@@ -49,6 +55,55 @@ def _fits_long_axis(form: PolyForm) -> bool:
     if _sf.lower_bound(form) is None:
         return False
     return _sf.constant(form) >= 0 or any(mono for mono, _ in form.terms)
+
+
+def _is_plain_axis(form: PolyForm) -> bool:
+    """A size of names alone, with nothing taken from them: `N`, `M+1`, `N*C`, and not `N-K+1`, `N//2` or `?U`."""
+    plain = all(
+        isinstance(atom, str) and not _is_unknown_fullname(atom) and not _is_extreme_fullname(atom)
+        for mono, _ in form.terms
+        for atom in mono
+    )
+    return plain and any(mono for mono, _ in form.terms) and _never_negative(form)
+
+
+def _is_one_name_back(form: PolyForm) -> bool:
+    """`-K` or `1-K`: one name taken away, once."""
+    return [(len(mono), coeff) for mono, coeff in form.terms if mono] == [(1, -1)]
+
+
+def _placed(whole: PolyForm, bound: PolyForm, negated: bool) -> tuple[PolyForm, bool] | None:
+    """Where a slice bound stands on the axis, and whether it counts from the front; None when that is not known.
+
+    `x[:b]` takes the elements before `b`, so its length is the place of
+    `b`: shaperules' `slice_length` gives it where one form holds for
+    every size, as it does for a bound past an end (`N+1` on `N` stands
+    at `N`). Any other bound is assumed inside the axis, and one that is
+    0 or less, or is written with a minus (`-k`), counts from the end:
+    `1-K` stands at `N-K+1`. One that is before the start for
+    every size stands at 0 (`-N` on `N-K+1`). One that may be before it
+    is assumed inside an axis of plain names alone, and unknown on any
+    other: `-N` on the count of a mask, or on 6, can be clipped. An
+    `int` variable may be negative, so a bound with one proves no clip.
+    """
+    if not _form_has_unknown(bound):
+        answer = _sr.slice_length(whole, slice(None, bound))
+        if isinstance(answer, Known) and not isinstance(answer.value, AnyDim):
+            return _sf.const(answer.value) if isinstance(answer.value, int) else answer.value, True
+    if negated or _counts_from_end(bound):
+        place = _sf.add(whole, bound)
+        if _form_has_unknown(bound) or _sf.as_constant(bound) is not None:
+            return place, False
+        if not _counts_from_end(bound):
+            return None  # `-(n - m)` counts from the front for the larger `m`
+        if _never_negative(place):
+            return place, False
+        if _never_positive(place) or _counts_from_end(place):
+            return _sf.ZERO, True
+        return (place, False) if _is_plain_axis(whole) and _is_one_name_back(bound) else None
+    if _sf.lower_bound(bound) is None and _sf.upper_bound(bound) is not None:
+        return None
+    return bound, True
 
 
 class _FromEnd:
@@ -106,7 +161,7 @@ def _sliced_size(
             return None
         bounds.append(bound if isinstance(bound, int) else None)
     held: dict[object, int | Type] = {}
-    axis = _rule_size(size, held)
+    axis = _rule_size(size, held, sizing=True)
     if isinstance(axis, Run):
         return None
     answer = _sr.slice_length(axis, slice(*bounds))
@@ -139,9 +194,11 @@ def _symbolic_slice(
 ) -> int | Type | None:
     """The size of `a[b:e]` with a bound that is a size, else None.
 
-    `e - b`, with the axis size for a missing end and a negative literal
-    counted from the end. This holds when the bounds are inside the
-    axis; numpy clips them otherwise. So the answer is given when an
+    `e - b`, with the axis size for a missing end. A bound past the end
+    for every size stands at the end (`x[1:n+1]` on `N` is `N-1`), and a
+    bound that is 0 or less counts from the end (`x[k-1:1-k]` is
+    `N-2*K+2`), as a negative literal does: see `_placed`. This holds
+    when the bounds are inside the axis; numpy clips them otherwise. So the answer is given when an
     `int` variable is left in it (such a size is an unknown, nothing is
     proved from it, and it is compared only under the numty-names code:
     `N-?k` against `N-?k+1` are 1 apart; `x[i:i + 1]` is 1, and `x[:-k]`
@@ -164,26 +221,26 @@ def _symbolic_slice(
     if whole is None:
         return None
 
-    def position(bound: object, missing: PolyForm) -> PolyForm | None:
+    def position(bound: object, missing: PolyForm) -> tuple[PolyForm, bool] | None:
         if bound == "missing":
-            return missing
+            return missing, True
         if isinstance(bound, bool):
             return None
         if isinstance(bound, int):
-            return _sf.const(bound) if bound >= 0 else _sf.add(whole, _sf.const(bound))
-        if isinstance(bound, Type):
-            return _resolve_dim(bound)
-        if isinstance(bound, _FromEnd):
+            form = _sf.const(bound)
+        elif isinstance(bound, Type):
+            form = _resolve_dim(bound)
+        elif isinstance(bound, _FromEnd):
             form = _resolve_dim(bound.dim)
-            if form is None or not _form_has_unknown(form):
-                return None
-            return _sf.sub(whole, form)
-        return None
+            form = None if form is None else _sf.neg(form)
+        else:
+            return None
+        return None if form is None else _placed(whole, form, isinstance(bound, _FromEnd))
 
-    lo = position(begin, _sf.ZERO)
-    hi = position(end, whole)
-    if lo is None or hi is None:
+    first, last = position(begin, _sf.ZERO), position(end, whole)
+    if first is None or last is None:
         return None
+    (lo, lo_from_front), hi = first, last[0]
     form = _sf.sub(hi, lo)
     # An `int` variable in a bound (`x[i:i + 1]`, `R[s:s + len(z)]`, issue
     # 359) is assumed inside the axis, as for `x[m:]`, also where it
@@ -191,10 +248,12 @@ def _symbolic_slice(
     # `X[i:i + 32]` in a batching loop is clipped on the last batch, as
     # `X[:32]` may be, and only a 1 broadcasts where it is wrong.
     if not _form_has_unknown(form) and (_form_has_unknown(lo) or _form_has_unknown(hi)):
-        if _sf.as_constant(form) not in (None, 1):
+        if _sf.as_constant(form) not in (None, 1) or _never_positive(form):
             return None
     elif not _form_has_unknown(form):
-        if not _fits_long_axis(lo) or _never_positive(form):
+        # From the end to a place that can be before the start (`x[-k:k]`
+        # is empty on a long axis): the width must hold for long sizes too.
+        if not _fits_long_axis(lo if lo_from_front else form) or _never_positive(form):
             return None
     return _materialize_dim(ctx, "slice", dim, form)
 
@@ -234,7 +293,7 @@ def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceEx
     variable times a size, which cancels from the difference. The rule is
     `_symbolic_slice`'s for a bound with an `int` variable in it: such a
     bound is assumed inside the axis, and a constant width other than 1
-    gives no answer. A negative literal bound counts from the end and is
+    gives no answer. A bound that is 0 or less counts from the end and is
     left to `_symbolic_slice`.
     """
     from numty_plugin import _materialize_dim
@@ -244,7 +303,7 @@ def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceEx
     lo, hi = _bound_form(ctx, expr.begin_index), _bound_form(ctx, expr.end_index)
     if lo is None or hi is None:
         return None
-    if any((_sf.as_constant(bound) or 0) < 0 for bound in (lo, hi)):
+    if _counts_from_end(lo) or _counts_from_end(hi):
         return None
     if not any(_is_unknown_fullname(name) for name in (*_size_names(lo), *_size_names(hi))):
         return None
@@ -290,10 +349,8 @@ def _strided_count(ctx: MethodContext | FunctionContext, dim: int, size: int | T
     return None
 
 
-def _tuple_targets(
-    stmts: object, out: dict[int, list[AssignmentStmt]], aug: dict[int, list[OperatorAssignmentStmt]]
-) -> None:
-    """Collect the assignments with a tuple target, and the `x <op>= y` statements, by line, at any depth.
+def _augmented_statements(stmts: object, out: dict[int, list[OperatorAssignmentStmt]]) -> None:
+    """Collect the `x <op>= y` statements by line, at any depth.
 
     A plain walk: mypy's compiled `TraverserVisitor` cannot be subclassed
     from a plugin. Statement bodies are reached through the attributes
@@ -305,40 +362,19 @@ def _tuple_targets(
     if not isinstance(stmts, list):
         return
     for stmt in stmts:
-        if isinstance(stmt, AssignmentStmt) and any(isinstance(lv, (TupleExpr, ListExpr)) for lv in stmt.lvalues):
-            out.setdefault(stmt.line, []).append(stmt)
         if isinstance(stmt, OperatorAssignmentStmt):
-            aug.setdefault(stmt.line, []).append(stmt)
+            out.setdefault(stmt.line, []).append(stmt)
         for attr in ("body", "else_body", "finally_body", "defs", "handlers", "bodies"):
             inner = getattr(stmt, attr, None)
             for block in inner if isinstance(inner, list) else [inner]:
                 if isinstance(block, Block):
-                    _tuple_targets(block, out, aug)
+                    _augmented_statements(block, out)
         func = getattr(stmt, "func", None)
         if func is not None and isinstance(getattr(func, "body", None), Block):
-            _tuple_targets(func.body, out, aug)
+            _augmented_statements(func.body, out)
 
 
-_TARGETS: dict[
-    int, tuple[object, dict[int, list[AssignmentStmt]], dict[int, list[OperatorAssignmentStmt]]]
-] = {}
-
-
-def _statements(
-    ctx: object,
-) -> tuple[dict[int, list[AssignmentStmt]], dict[int, list[OperatorAssignmentStmt]]] | None:
-    """The tuple-target assignments and the `x <op>= y` statements of the checked file, by line."""
-    tree = getattr(getattr(ctx, "api", None), "tree", None)
-    if tree is None:
-        return None
-    cached = _TARGETS.get(id(tree))
-    if cached is None or cached[0] is not tree:
-        by_line: dict[int, list[AssignmentStmt]] = {}
-        aug: dict[int, list[OperatorAssignmentStmt]] = {}
-        _tuple_targets(getattr(tree, "defs", None), by_line, aug)
-        cached = (tree, by_line, aug)
-        _TARGETS[id(tree)] = cached
-    return cached[1], cached[2]
+_AUGMENTED: dict[int, tuple[object, dict[int, list[OperatorAssignmentStmt]]]] = {}
 
 
 def _augmented_target(ctx: object, expr: object) -> bool:
@@ -350,34 +386,14 @@ def _augmented_target(ctx: object, expr: object) -> bool:
     """
     if not isinstance(expr, OpExpr):
         return False
-    found = _statements(ctx)
-    if found is None:
+    tree = getattr(getattr(ctx, "api", None), "tree", None)
+    if tree is None:
         return False
-    return any(stmt.lvalue is expr.left and stmt.rvalue is expr.right for stmt in found[1].get(expr.line, []))
-
-
-def _tuple_target_value(ctx: object, node: object) -> Expression | None:
-    """The value a tuple target gave a variable, from a display on the right (issue 333).
-
-    `r, c = np.array([...]), np.arange(5)` gives `r` the first item, so
-    `r` holds none of the positions `np.arange(5)` does. None when the
-    variable was not bound by a tuple target, or the value is no display
-    of as many items.
-    """
-    line = getattr(node, "line", 0) or 0
-    found = _statements(ctx) if line > 0 else None
-    if found is None:
-        return None
-    for stmt in found[0].get(line, []):
-        rvalue = stmt.rvalue
-        if not isinstance(rvalue, (TupleExpr, ListExpr)):
-            continue
-        for lv in stmt.lvalues:
-            if not isinstance(lv, (TupleExpr, ListExpr)) or len(lv.items) != len(rvalue.items):
-                continue
-            if any(isinstance(i, StarExpr) for i in (*lv.items, *rvalue.items)):
-                continue
-            for target, value in zip(lv.items, rvalue.items):
-                if isinstance(target, NameExpr) and target.node is node:
-                    return value
-    return None
+    # The daemon puts the new statements of an edited module in the old tree object.
+    cached = _AUGMENTED.get(id(tree))
+    if cached is None or cached[0] is not tree.defs:
+        by_line: dict[int, list[OperatorAssignmentStmt]] = {}
+        _augmented_statements(tree.defs, by_line)
+        cached = (tree.defs, by_line)
+        _AUGMENTED[id(tree)] = cached
+    return any(stmt.lvalue is expr.left and stmt.rvalue is expr.right for stmt in cached[1].get(expr.line, []))

@@ -123,7 +123,10 @@ def namespace_name(scope: Sequence[object]) -> str | None:
 
 
 def _edited(text: str, edit: _sr.Edit, xp: str | None) -> str | None:
-    """An operand after one edit, as code. None for a function of an Array API namespace with no known name."""
+    """An operand after one edit, as code of the library being checked.
+
+    None for a function of an Array API namespace with no known name.
+    """
     axes = edit.axes
     if LIB.strict:
         # The Array API has these as functions of `xp`, and takes a key that names every axis or has a `...`.
@@ -138,16 +141,20 @@ def _edited(text: str, edit: _sr.Edit, xp: str | None) -> str | None:
         if edit.kind == "move-axis":
             return f"{xp}.moveaxis({text}, {axes[0]}, {axes[1]})"
         return f"{xp}.squeeze({text}, axis={axes[0]})"
+    # torch and MLX take no NumPy array: `np.expand_dims` of a tensor raises.
+    module = "jnp" if LIB.jax else "mx" if LIB.mlx else "np"
     if edit.kind == "add-axis":
         if axes[0] == -1:
             return f"{text}[..., None]"
         if axes[0] == 0:
             return f"{text}[None]"
-        return f"np.expand_dims({text}, {axes[0]})"
+        return f"{text}.unsqueeze({axes[0]})" if LIB.torch else f"{module}.expand_dims({text}, {axes[0]})"
     if edit.kind == "swap-axes":
         return f"{text}.swapaxes({axes[0]}, {axes[1]})"
     if edit.kind == "move-axis":
-        return f"np.moveaxis({text}, {axes[0]}, {axes[1]})"
+        if LIB.torch:
+            return f"{text}.movedim({axes[0]}, {axes[1]})"
+        return f"{module}.moveaxis({text}, {axes[0]}, {axes[1]})"
     return f"{text}.squeeze({axes[0]})"
 
 

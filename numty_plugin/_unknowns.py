@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 from typing import TYPE_CHECKING
 
 from mypy.types import AnyType, TypeOfAny, TypeVarId, TypeVarType
 
 from ._errors import _swallowed
-from ._forms import _REPEATS_MARK, _is_own_size_fullname, _is_unknown_fullname
+from ._forms import (
+    _ONCE_MARK, _REPEATS_MARK, _is_own_size_fullname, _is_rewritten_fullname, _is_single_site_fullname,
+    _is_unknown_fullname, _one_mask,
+)
 from ._state import STATE
 
 if TYPE_CHECKING:
@@ -52,15 +56,19 @@ def _is_single_site(a: int | Type) -> bool:
     Its site ran once, so every use is one size: `q` and `r` of one
     `np.linalg.qr` share it. One minted where it repeats stays unproved.
     """
-    return isinstance(a, TypeVarType) and a.fullname in STATE.single_site_unknowns
+    return isinstance(a, TypeVarType) and _is_single_site_fullname(a.fullname)
 
 
 def _is_one_size_unknown(a: int | Type) -> bool:
     """An unknown that is one size on every use: a site that ran once or an own size.
 
-    Not one minted in a loop or a comprehension (issues #63, 328).
+    Not one minted in a loop or a comprehension (issues #63, 328). The
+    count of a mask that a loop writes is one size in each pass, and an
+    operation on it (`X[keep].T @ X[keep]`) is read as one of one pass.
     """
-    return _is_single_site(a) or (isinstance(a, TypeVarType) and _is_own_size_fullname(a.fullname))
+    return _is_single_site(a) or (
+        isinstance(a, TypeVarType) and (_is_own_size_fullname(a.fullname) or _is_rewritten_fullname(a.fullname))
+    )
 
 
 def _unknown_display_name(module: str, line: int, fullname: str) -> str:
@@ -161,14 +169,13 @@ def _fresh_unknown(
     module = getattr(tree, "fullname", "") or ""
     line = ctx.context.line
     column = ctx.context.column
-    key = f"{module}_{line}_{column}_{role}_{index}"
+    mark = "" if _in_repeated_code(ctx) else _ONCE_MARK
+    key = f"{module}_{line}_{column}_{role}_{index}{mark}"
     vid = _unknown_ids.get(key)
     if vid is None:
         vid = TypeVarId.new(0)
         _unknown_ids[key] = vid
     fullname = f"__numty_unknown__.{key}"
-    if fullname not in STATE.single_site_unknowns and not _in_repeated_code(ctx):
-        STATE.single_site_unknowns.add(fullname)
     upper = ctx.api.named_generic_type("builtins.int", [])
     return TypeVarType(
         name=_unknown_display_name(module, line, fullname),
@@ -201,13 +208,19 @@ def _fresh_mask_count(
     `N-1` against `N` is (issue 328). `repeats` says the variable is
     bound in a loop or a comprehension, where it holds a mask per run:
     then nothing is proved from the count.
+
+    The key ends with the writes into the mask before the use
+    (`_bindings._count_writes`). The counts of one mask have one id,
+    whatever was written: mypy compares sizes by the id, and
+    `sel = x[keep]` in a loop that writes into `keep` is right. The
+    plugin compares them by their full names, which differ.
     """
     tree = getattr(ctx.api, "tree", None)
     module = getattr(tree, "fullname", "") or ""
     line = ctx.context.line
     column = ctx.context.column
     mark = _REPEATS_MARK if repeats else ""
-    key = f"{module}_maskcount_{var_key}{mark}"
+    key = _one_mask(f"{module}.maskcount_{var_key}{mark}")
     vid = _unknown_ids.get(key)
     if vid is None:
         vid = TypeVarId.new(0)
@@ -227,6 +240,16 @@ def _fresh_mask_count(
 
 
 _OWN_SIZE_MARK = ".ownsize_"
+# In the name key of an unknown that an attribute holds (`self.sel = x[x > 0]`).
+_HELD_MARK = "heldunknown_"
+
+
+def _held_origin(a: int | Type) -> str | None:
+    """The attribute and the site of an unknown read from an attribute, without the object it is of, else None."""
+    found = re.search(rf"{_HELD_MARK}([^'\",\s()]+)", a.fullname) if isinstance(a, TypeVarType) else None
+    return found[1] if found else None
+
+
 _own_size_per_line: dict[tuple[str, int, str], int] = {}
 
 

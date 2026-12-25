@@ -17,7 +17,8 @@ from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BROADCAST, NUMTY_NAMES, _swallowed
 from ._rules import Doubt, Known, Refused, Run, Unknown, _run, _sr
 from ._types import (
-    _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _names_enabled, _report_mask_names, _report_names,
+    _clash_dim, _count_of_one_mask, _dim_str, _kept_name, _named_sizes_differ, _names_enabled,
+    _report_mask_names, _report_names,
     _rule_dim, _rule_size,
 )
 from shaperules import AnyDim, dims as _sd, forms as _sf
@@ -230,6 +231,9 @@ def _doubtful_axis(
     kept = _kept_name(x, y)
     if kept is not None:
         return kept
+    count = _count_of_one_mask(ctx, x, y)
+    if count is not None:
+        return count
     clash = _named_sizes_differ(x, y) or _clash_dim(x) or _clash_dim(y)
     return _fresh_unknown(ctx, "clash" if clash else "bcast", k)
 

@@ -45,6 +45,7 @@ d = mx.zeros((4, 3), dtype=mx.float64)
 k = mx.zeros((4, 3), dtype=mx.int32)
 q = mx.zeros((4, 3), dtype=mx.int64)
 u = mx.zeros((4, 3), dtype=mx.uint8)
+i8 = mx.zeros((4, 3), dtype=mx.int8)
 cx = mx.zeros((4, 3), dtype=mx.complex64)
 m = a > 0
 i = mx.arange(6)
@@ -123,9 +124,32 @@ EXPRESSIONS = [
     "mx.linalg.cholesky(mx.eye(4))", "mx.fft.fft(a)", "mx.fft.ifft(c, axis=1)", "mx.fft.rfft(a)",
     "mx.fft.rfft(c, n=8)", "mx.fft.irfft(mx.fft.rfft(a))", "mx.fft.irfft(mx.fft.rfft(a), n=7)",
     "mx.fft.fft(a, n=6, axis=0)", "mx.arange(10, step=None)", "mx.split(a, 2)[0]",
+    # Keywords in MLX's spelling.
+    "mx.eye(3, 4)", "mx.eye(3, m=2)", "mx.eye(n=3, m=2)", "mx.tri(3, m=4)", "mx.tri(n=3, m=4)",
+    "mx.eye(n=3)", "mx.tri(n=3)", "mx.identity(n=3)", "mx.arange(start=1, stop=5)",
+    "mx.zeros((3,), dtype=h.dtype)", "a.astype(h.dtype)", "mx.random.normal((4, 3), dtype=h.dtype)",
+    "mx.arange(stop=5, start=1, step=2)", "mx.arange(start=1.0, stop=5)",
+    # A Python number has no axes, and MLX broadcasts it as an array.
+    "mx.broadcast_to(1.0, (2, 3))", "mx.broadcast_to(1, (2, 3))", "mx.broadcast_to(True, (2, 3))",
+    "mx.broadcast_to(1j, (2, 3))", "mx.broadcast_to(mx.array(2.5), (2, 3))",
+    # A sampler gives float32, whatever its bounds are.
+    "mx.random.normal((4, 3), loc=v)", "mx.random.uniform(0.0, v, (4, 3))",
+    "mx.random.normal((4, 3), loc=d, scale=2.0)",
+    "mx.random.normal((4, 3), dtype=mx.float16, loc=v)", "mx.random.laplace((4, 3), loc=1.0)",
+    # Subtraction of two bools, and the dtype of a sum of small integers.
+    "m - m", "m - True", "mx.subtract(m, m)", "mx.vecdot(u, u)", "mx.vecdot(m, m)", "mx.vecdot(k, k)",
+    "mx.vecdot(a, a)",
+    "mx.vecdot(i8, i8)", "mx.vecdot(i8, u)", "mx.vecdot(i8, i8, axis=0)", "mx.vecdot(h, h)",
+    "mx.einsum('ij->i', i8)", "mx.einsum('ij->ji', i8)", "mx.einsum('ij->', u)", "mx.einsum('ij,ij->ij', i8, i8)",
+    "mx.einsum('ij->j', m)", "mx.einsum('ij->i', h)",
+    # Operands of two integer dtypes, added up before or after their product.
+    "mx.einsum('ij,kl->i', i8, u)", "mx.einsum('ij,kj->kj', u, i8)", "mx.einsum('ij,kj->kj', i8, u)",
+    "mx.einsum('ij,kl->', u64, m)", "mx.einsum('ij,kl->i', i8, k)", "mx.einsum('ij,kl->', i8, i8)",
+    "mx.einsum('ij,kl->i', h, i8)", "mx.einsum('ij,kl,mn->i', u, u, i8)", "mx.einsum('ij,i->i', i8, u[:, 0])",
     "nn.Identity()(a)", "nn.Identity()(k)", "lin(h)", "lin(k)",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
+    "mx.vecdot(i8, mx.zeros((4, 5), dtype=mx.int8))", "mx.broadcast_to(v, (3, 4))",
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
     "a + mx.ones((5,))", "c @ a", "mx.einsum('ij,jk->ik', k, k.T)", "mx.argsort(z)", "mx.sort(z)",
     "mx.cumsum(z, axis=0)", "lin(b)", "ln(b)",
@@ -229,6 +253,11 @@ def test_known_types(tmp_path: Path) -> None:
         "nn.MultiHeadAttention(3, 1)(c, c, c)", "mx.searchsorted(i, k)", "c.flatten(0, 1)",
         "mx.split(a, 2)[0]", "mx.split(c, [2], axis=1)[0]", "mx.topk(a, 2)", "mx.linalg.inv(mx.eye(3))",
         "mx.fft.irfft(mx.fft.rfft(a), n=7)",
+        "mx.eye(3, m=2)", "mx.tri(3, m=4)", "mx.arange(start=1, stop=5)", "mx.broadcast_to(1.0, (2, 3))",
+        "mx.random.normal((4, 3), loc=v)", "mx.random.uniform(0.0, v, (4, 3))", "m - m", "mx.subtract(m, m)",
+        "mx.vecdot(i8, i8)", "mx.vecdot(u, u)", "mx.vecdot(m, m)", "mx.einsum('ij->i', i8)",
+        "mx.eye(n=3, m=2)", "mx.eye(n=3)", "mx.tri(n=3, m=4)", "mx.identity(n=3)", "a.astype(h.dtype)",
+        "mx.einsum('ij,kl->i', i8, k)", "mx.einsum('ij,kl->', i8, i8)", "mx.einsum('ij,kl->i', h, i8)",
     ]
     source = PRELUDE + "".join(f"reveal_type({expr})\n" for expr in must)
     path = tmp_path / "known.py"
@@ -238,6 +267,59 @@ def test_known_types(tmp_path: Path) -> None:
     for n, expr in enumerate(must):
         shape, dtype = _numty_type(reveals.get(start + n, ""))
         assert shape is not None and dtype is not None, (expr, reveals.get(start + n))
+
+
+def test_roll_shifts_and_axes(tmp_path: Path) -> None:
+    """One int rolls every axis named, more shifts than axes run, and fewer are refused, as in MLX."""
+    path = tmp_path / "rolls.py"
+    path.write_text(
+        "import mlx.core as mx\n"
+        "a = mx.zeros((4, 3))\n"
+        "reveal_type(mx.roll(a, 1, (0, 1)))  # type: ignore[arg-type]\n"
+        "reveal_type(mx.roll(a, (1, 2), (0, 1)))  # type: ignore[arg-type]\n"
+        "reveal_type(mx.roll(a, (1, 2), 0))  # type: ignore[arg-type]\n"
+        "mx.roll(a, (1,), (0, 1))  # type: ignore[arg-type]\n"
+        "reveal_type(mx.roll(a, (), 0))  # type: ignore[arg-type]\n"
+        "reveal_type(mx.roll(a, 1, ()))  # type: ignore[arg-type]\n"
+        "mx.roll(a, (), (0, 1))  # type: ignore[arg-type]\n"
+    )
+    result = _mypy(tmp_path / "cache", path)
+    reveals = _by_line(result.stdout, "Revealed type is")
+    assert {line: _numty_type(reveals[line]) for line in reveals} == {
+        3: ((4, 3), "float32"), 4: ((4, 3), "float32"), 5: ((4, 3), "float32"),
+        7: ((4, 3), "float32"), 8: ((4, 3), "float32"),
+    }, result.stdout
+    errors = _by_line(result.stdout, ": error: ")
+    assert errors == {
+        6: "roll shift has 1 entries for 2 axes (shift (1,), axis (0, 1), shape (4, 3))  [numty-axis]",
+        9: "roll shift has 0 entries for 2 axes (shift (), axis (0, 1), shape (4, 3))  [numty-axis]",
+    }, result.stdout
+    a = mx.zeros((4, 3))
+    for shift, axes in ((1, (0, 1)), ((1, 2), (0, 1)), ((1, 2), 0), ((), 0), (1, ())):
+        assert mx.roll(a, shift, axes).shape == (4, 3)
+    for few in ((1,), ()):
+        with pytest.raises(ValueError):
+            mx.roll(a, few, (0, 1))
+
+
+def test_integer_past_the_end(tmp_path: Path) -> None:
+    """MLX takes an integer past the end alone, and refuses one in a tuple."""
+    path = tmp_path / "past.py"
+    taken, refused = ("v[7]", "a[-9]", "a[1]"), ("a[4, 0]", "a[(4,)]", "a[4, :]")
+    prelude = "import mlx.core as mx\nv = mx.zeros((5,))\na = mx.zeros((4, 3))\n"
+    path.write_text(prelude + "".join(f"reveal_type({expr})\n" for expr in (*taken, *refused)))
+    result = _mypy(tmp_path / "cache", path)
+    reveals, errors = _by_line(result.stdout, "Revealed type is"), _by_line(result.stdout, ": error: ")
+    scope: dict[str, object] = {}
+    exec(prelude, scope)  # noqa: S102 - the arrays the expressions name
+    # The shapes only: the value of `v[7]` is read past the array.
+    for line, expr in enumerate(taken, 4):
+        assert _numty_type(reveals[line])[0] == eval(expr, scope).shape, result.stdout  # noqa: S307
+    for expr in refused:
+        with pytest.raises(ValueError):
+            eval(expr, scope)  # noqa: S307
+    assert sorted(errors) == [7, 8, 9], result.stdout
+    assert all("index 4 is out of range for axis 0 with size 4" in text for text in errors.values()), result.stdout
 
 
 def test_recurrent_no_bias_is_none(tmp_path: Path) -> None:
@@ -367,3 +449,67 @@ def test_linear_layer(tmp_path: Path) -> None:
         17: "Linear expects last dimension 784, got 100 (shape (32, 100))  [numty-shape]",
         19: "Linear expects last dimension 64, got 128 (shape (8, 128))  [numty-shape]",
     }, result.stdout
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_caller_that_imports_no_mlx(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call reads the arrays of a callee from the cache, or from another process (`mypy -n`)."""
+    (tmp_path / "lib.py").write_text('''\
+import mlx.core as mx
+
+from numty.mlx import F32
+
+
+def lin(x: F32["b i"], w: F32["i o"]) -> F32["b o"]:
+    return x @ w
+
+
+def data() -> tuple[F32[3, 4], F32[5, 7]]:
+    return mx.zeros((3, 4)), mx.zeros((5, 7))
+''')
+    use = tmp_path / "use.py"
+    use.write_text('''\
+from lib import *
+
+x, w = data()
+reveal_type(len(x))
+try:
+    lin(x, w)
+except ValueError:
+    print("raises")
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    cold = _mypy(tmp_path / "cache", use)
+    use.write_text(use.read_text() + "# edit\n")
+    warm = _mypy(tmp_path / "cache", use)
+    assert "call-site shape conflict for 'i': 4 (argument 'x', axis 1) vs 5 (argument 'w', axis 0)" in cold.stdout
+    assert 'Revealed type is "Literal[3]?"' in cold.stdout, cold.stdout
+    assert warm.stdout == cold.stdout
+    run = subprocess.run(
+        [sys.executable, "-c", "reveal_type = print; exec(open('use.py').read())"], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    assert run.stdout.split()[-1:] == ["raises"], run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_mlx_array_annotation_in_a_worker(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`mx.array` is read as numty's class in a process that did not parse the file."""
+    path = tmp_path / "plain.py"
+    path.write_text('''\
+import mlx.core as mx
+
+from numty.mlx import F32
+
+
+def norm(x: F32["b k"]) -> F32["b k"]:
+    return x
+
+
+def f(x: mx.array) -> None:
+    norm(x)
+    reveal_type(x)
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    result = _mypy(tmp_path / "cache", path)
+    assert "error" not in result.stdout and "numty.mlx.Array[Any, Any]" in result.stdout, result.stdout

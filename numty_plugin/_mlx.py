@@ -30,16 +30,17 @@ from mypy.types import (
     get_proper_type,
 )
 
-from shaperules import Refused
+from shaperules import Known, Refused
 
 from ._broadcast import _ufunc_types
+from ._dtypes import _promote_strong
 from ._errors import NUMTY_SHAPE
 from ._jax import (
     JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, MLX, _carrier, activation_hook, flavored_hook, random_hook, unknown_array,
     widened,
 )
 from ._jax import MLX_MODULE as MLX_MODULE
-from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, mlx_mode
+from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, file_imports, mlx_mode
 from ._reshape import _construct_dtype, _dtype_fullname, _is_none_type
 from ._torch_layers import _dim_to_type, _named_arg
 from ._types import _dim_value, _dims_str, _parts_or_unpack
@@ -104,8 +105,11 @@ MLX_FLOAT_KEEPS = frozenset({"sigmoid", "erf", "erfinv", "rsqrt", "stop_gradient
 # of that shape. Solved as `zeros(shape, dtype)`.
 MLX_SAMPLERS = frozenset({"normal", "uniform", "truncated_normal", "gumbel", "laplace"})
 # Constructors whose result NumPy's solvers type by NumPy's defaults when
-# no dtype is named: MLX makes float32 and int32 there.
-_CONSTRUCTORS = frozenset({"zeros", "ones", "full", "eye", "identity", "arange", "linspace", "array", "asarray", "tri"})
+# no dtype is named: MLX makes float32 and int32 there. `broadcast_to`
+# makes an array of a Python number too.
+_CONSTRUCTORS = frozenset({
+    "zeros", "ones", "full", "eye", "identity", "arange", "linspace", "array", "asarray", "tri", "broadcast_to",
+})
 _NARROW = {"numpy.float64": "numpy.float32", "numpy.int64": "numpy.int32", "numpy.complex128": "numpy.complex64"}
 # MLX downcasts foreign (NumPy) float64/complex128 arrays to 32-bit, while keeping int64.
 _NARROW_FOREIGN = {"numpy.float64": "numpy.float32", "numpy.complex128": "numpy.complex64"}
@@ -113,6 +117,8 @@ _NARROW_FOREIGN = {"numpy.float64": "numpy.float32", "numpy.complex128": "numpy.
 _ARG_RENAMES: dict[str, dict[str, str]] = {
     "full": {"vals": "fill_value"},
     "repeat": {"array": "a"},
+    "eye": {"n": "N", "m": "M"},
+    "tri": {"n": "N", "m": "M"},
 }
 
 # Methods of `mlx.core.array` solved by the `numpy.ndarray` method of the same name.
@@ -264,14 +270,21 @@ def _narrowed(ctx: Any, tp: Type, table: dict[str, str] = _NARROW) -> Type:
     return tp
 
 
-def constructor_hook(hook: Callable[..., Type]) -> Callable[..., Type]:
-    """A constructor: NumPy's answer, with MLX's default float and int where no dtype is named."""
+def constructor_hook(hook: Callable[..., Type], *, keeps_dtype: bool = True) -> Callable[..., Type]:
+    """A constructor: NumPy's answer, with MLX's default float and int where no dtype is named.
+
+    Args:
+        hook: NumPy's solver.
+        keeps_dtype: Whether an array argument gives the result its
+            dtype. False for the samplers of `mx.random`, which take
+            arrays as bounds and as the key and still return float32.
+    """
 
     def solved(ctx: FunctionContext) -> Type:
         result = hook(ctx)
         if result is ctx.default_return_type or _names_dtype(ctx):
             return result
-        source = _array_source(ctx)
+        source = _array_source(ctx) if keeps_dtype else None
         if source == "mlx":
             return result
         return _narrowed(ctx, result, _NARROW_FOREIGN if source == "foreign" else _NARROW)
@@ -398,12 +411,31 @@ def _arange_hook(numpy: Callable[..., Type]) -> Callable[..., Type]:
     return solved
 
 
-# The products MLX takes for floats only: an integer or bool operand is refused.
-_PRODUCTS = {"matmul": "matmul", "__matmul__": "matmul", "inner": "inner", "tensordot": "tensordot"}
+# The products whose element types MLX has its own rule for: all but
+# `vecdot` take floats only, and `vecdot` adds small integers in 32 bits.
+_PRODUCTS = {
+    "matmul": "matmul", "__matmul__": "matmul", "inner": "inner", "tensordot": "tensordot", "vecdot": "vecdot",
+}
+
+
+def _in_dtype(ctx: Any, tp: Type, name: str | None) -> Type:
+    """An array type with another dtype, by its numpy name (`int32`), None for not known.
+
+    Another type is returned as it is.
+    """
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance) or proper.type.fullname != MLX_ARRAY_FULLNAME or len(proper.args) != 2:
+        return tp
+    if name is None:
+        return proper.copy_modified(args=[proper.args[0], AnyType(TypeOfAny.special_form)])
+    if _dtype_fullname(proper.args[1]) == "numpy." + name:
+        return tp
+    dtype = _dtype_named(ctx, "numpy." + name)
+    return tp if dtype is None else proper.copy_modified(args=[proper.args[0], dtype])
 
 
 def _product_guard(op: str, hook: Callable[..., Type]) -> Callable[..., Type]:
-    """A product of two arrays whose element types MLX has no loop for: reported, as MLX raises."""
+    """A product of two arrays: in the dtype MLX gives, and reported where MLX has no loop for the element types."""
 
     def solved(ctx: FunctionContext | MethodContext) -> Type:
         operands: list[Type] = [ctx.type] if isinstance(ctx, MethodContext) else []
@@ -420,17 +452,16 @@ def _product_guard(op: str, hook: Callable[..., Type]) -> Callable[..., Type]:
         if answer is not None and isinstance(answer, Refused):
             ctx.api.fail(f"MLX's {op} takes floats only: {names[0]} and {names[1]}", ctx.context, code=NUMTY_SHAPE)
             return AnyType(TypeOfAny.from_error)
-        return hook(ctx)
+        result = hook(ctx)
+        return _in_dtype(ctx, result, answer.value) if isinstance(answer, Known) else result
 
     return solved
 
 
-def _einsum_contracts(subscripts: str) -> bool:
-    """Whether an einsum subscript contracts an index across multiple operands."""
+def _einsum_summed(subscripts: str) -> dict[str, int]:
+    """The letters an einsum subscript sums over, each with the number of operands it is in."""
     lhs, sep, rhs = subscripts.replace(" ", "").partition("->")
     inputs = lhs.split(",")
-    if len(inputs) < 2:
-        return False
     seen_in: dict[str, int] = {}
     for term in inputs:
         for ch in {c for c in term if c.isalpha()}:
@@ -444,7 +475,57 @@ def _einsum_contracts(subscripts: str) -> bool:
                 if c.isalpha():
                     total[c] = total.get(c, 0) + 1
         out = {c for c, count in total.items() if count == 1}
-    return any(count >= 2 and ch not in out for ch, count in seen_in.items())
+    return {ch: count for ch, count in seen_in.items() if ch not in out}
+
+
+def _einsum_contracts(subscripts: str) -> bool:
+    """Whether an einsum subscript contracts an index across multiple operands."""
+    return any(count >= 2 for count in _einsum_summed(subscripts).values())
+
+
+def _summed_dtype(ctx: FunctionContext, result: Type, subscripts: str, operands: list[Type]) -> Type:
+    """An einsum that sums over a letter, in the dtype MLX's `sum` gives: int8 is added up in int32.
+
+    MLX adds up an operand's own letters before the product or after it,
+    in an order of its choice: int8 and uint8 give int64 one way and
+    int32 the other. The dtype is claimed where both ways give one.
+    """
+    with mlx_mode():
+        held = [_parts_or_unpack(tp) for tp in operands]
+        names = [None if parts is None else _dtype_fullname(parts[1]) for parts in held]
+    given = [name for name in names if name is not None]
+    if len(given) < len(names):
+        return _in_dtype(ctx, result, None)
+    if any(name.startswith(("numpy.float", "numpy.complex")) for name in given):
+        return result
+    letters = _einsum_summed(subscripts).keys()
+    summed = [bool(letters & set(term)) for term in subscripts.partition("->")[0].split(",")]
+    return _in_dtype(ctx, result, _sum_of_product(given, summed))
+
+
+def _sum_of_product(names: list[str], summed: list[bool]) -> str | None:
+    """The dtype of a product of integer arrays summed over letters of the `summed` ones, None where it is not known."""
+    with mlx_mode():
+        def total(name: str | None) -> str | None:
+            answer = None if name is None else LIB.facade().reduce_dtype("sum", name[len("numpy."):])
+            return "numpy." + answer.value if isinstance(answer, Known) else None
+
+        if len(set(names)) == 1:
+            found = {total(names[0])}
+        elif len(names) == 2:
+            first = [total(name) if own else name for name, own in zip(names, summed)]
+            later: list[tuple[str | None, str | None]] = [(names[0], names[1])]
+            if all(summed):
+                later += [(first[0], names[1]), (names[0], first[1])]
+            found = {_promoted(first[0], first[1]), *(total(_promoted(*pair)) for pair in later)}
+        else:
+            found = {None}
+    name = found.pop()
+    return None if found or name is None else name[len("numpy."):]
+
+
+def _promoted(a: str | None, b: str | None) -> str | None:
+    return None if a is None or b is None else _promote_strong(a, b)
 
 
 def _einsum_guard(hook: Callable[..., Type]) -> Callable[..., Type]:
@@ -453,6 +534,8 @@ def _einsum_guard(hook: Callable[..., Type]) -> Callable[..., Type]:
     def solved(ctx: FunctionContext) -> Type:
         sub_expr = ctx.args[0][0] if ctx.args and ctx.args[0] else None
         operands = ctx.arg_types[1] if len(ctx.arg_types) >= 2 else []
+        if isinstance(sub_expr, StrExpr) and not _einsum_contracts(sub_expr.value) and _einsum_summed(sub_expr.value):
+            return _summed_dtype(ctx, hook(ctx), sub_expr.value, operands)
         if not isinstance(sub_expr, StrExpr) or len(operands) < 2 or not _einsum_contracts(sub_expr.value):
             return hook(ctx)
         names: list[str] = []
@@ -785,7 +868,7 @@ class MlxRouter:
                 return None
             zeros = self._numpy("zeros")
             sampler = random_hook(zeros)
-            return None if sampler is None else mlx_hook(constructor_hook(sampler))
+            return None if sampler is None else mlx_hook(constructor_hook(sampler, keeps_dtype=False))
         if not fullname.startswith(MLX_CORE) or fullname.count(".") != 2:
             return None
         short = fullname[len(MLX_CORE):]
@@ -864,8 +947,7 @@ def mlx_annotation_hook(ctx: Any) -> Type:
     analyzer = ctx.api
     semanal = getattr(analyzer, "api", None)
     plain = analyzer.named_type(MLX_BASE_FULLNAME, [], ctx.context.line, ctx.context.column)
-    module = getattr(semanal, "cur_mod_id", "")
-    if ctx.type.args or module not in LIB.mlx_files:
+    if ctx.type.args or not file_imports(semanal, imports_mlx):
         return plain
     made = unknown_array(semanal, MLX)
     return plain if made is None else made

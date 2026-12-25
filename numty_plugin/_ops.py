@@ -10,7 +10,7 @@ from mypy.nodes import Expression, ListExpr, NameExpr, OpExpr, StarExpr, TupleEx
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
-from ._library import is_array_class as _is_array_class
+from ._library import LIB, is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _DTYPE_INFO
 from ._rules import Dim, Known, Refused, Run, Unknown, _sr
@@ -46,7 +46,7 @@ from ._reshape import (
 from ._reshape import (
     _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only,
 )
-from ._builders import _default_dtype, _scalar_spec
+from ._builders import _builder_single_dim, _default_dtype, _scalar_spec
 from ._linalg import (
     _string_value,
 )
@@ -65,23 +65,38 @@ def _check_each_axis(
 def _roll_shift_matches(
     ctx: FunctionContext, dims: list[int | Type], axis: list[int] | None | str
 ) -> bool:
-    """roll: shift and axis sequences must broadcast, else a loud error.
+    """roll: shift and axis sequences must fit each other, else a loud error.
 
-    numpy broadcasts shift against axis, so equal lengths or a length of
-    one on either side pass; anything else always raises.
+    numpy and JAX broadcast shift against axis, so equal lengths or a
+    length of one on either side pass; anything else always raises.
+    torch wants one shift for each axis, and one shift alone without
+    an axis, which an empty tuple of axes is too. MLX takes one int for
+    every axis and leaves out the shifts past the last axis; fewer
+    shifts than axes raise, but for no shift at all on one int axis.
     """
-    if not isinstance(axis, list):
+    if LIB.torch and (axis in ("absent", "none") or axis == []):
+        axes = 1
+    elif isinstance(axis, list):
+        axes = len(axis)
+    else:
         return True
     found = _hook_pair(ctx, "a", "shift", 1)
     if found is None or isinstance(found, str):
         return True
     tp, expr = found
     shift = _shape_from_arg(tp, expr)
-    if shift is None or len(shift) == len(axis) or 1 in (len(shift), len(axis)):
+    if shift is None or len(shift) == axes:
         return True
+    if LIB.mlx:
+        many = isinstance(expr, (TupleExpr, ListExpr)) or isinstance(get_proper_type(tp), TupleType)
+        fits = len(shift) > axes or not many or (not shift and axes == 1)
+    else:
+        fits = not LIB.torch and 1 in (len(shift), axes)
+    if fits:
+        return True
+    over = f"axis {tuple(axis)}, " if isinstance(axis, list) else ""
     ctx.api.fail(
-        f"roll shift has {len(shift)} entries for {len(axis)} axes "
-        f"(shift {tuple(shift)}, axis {tuple(axis)}, shape {_dims_str(dims)})",
+        f"roll shift has {len(shift)} entries for {axes} axes (shift {tuple(shift)}, {over}shape {_dims_str(dims)})",
         ctx.context,
         code=NUMTY_AXIS,
     )
@@ -779,6 +794,57 @@ def _repeat_solve(
     return _ndarray_type(ctx, out, dtype)
 
 
+def _repeat_to_length(
+    ctx: FunctionContext | MethodContext,
+    dims: list[int | Type],
+    dtype: Type,
+    repeats: tuple[Type, Expression | None],
+    axis: int | None,
+    total: tuple[Type, Expression | None],
+) -> Type:
+    """`jnp.repeat(x, n, total_repeat_length=k)`: `k` entries along the axis, whatever the counts add up to.
+
+    JAX cuts the repeated values off at `k`, or repeats the last one. An
+    axis of size 0 has none to repeat and stays 0. A `k` that cannot be
+    read leaves the size unknown.
+    """
+    from numty_plugin import _fresh_unknown
+    target = 0
+    if axis is not None:
+        found = _check_axis(ctx, "repeat axis", axis, dims, zero_d=True)
+        if found is None:
+            return ctx.default_return_type
+        target = found
+    entries = _repeat_display(repeats)
+    if entries is not None and len(entries) != 1 and _repeat_display_size(ctx, dims, axis, entries) is None:
+        return ctx.default_return_type
+    size: int | Type | None = _builder_single_dim(total)
+    if size is None and total[1] is not None:
+        size = _builder_fold_dim_expr(ctx, total[1], target)
+    if dims and 0 in (dims if axis is None else [dims[target]]):
+        size = 0
+    if isinstance(size, int) and size < 0:
+        return ctx.default_return_type
+    if size is None or _is_plain_int(size):
+        size = _fresh_unknown(ctx, "repeat", target)
+    out = [size] if axis is None or not dims else [size if i == target else d for i, d in enumerate(dims)]
+    return _ndarray_type(ctx, out, dtype)
+
+
+def _repeated(
+    ctx: FunctionContext | MethodContext,
+    dims: list[int | Type],
+    dtype: Type,
+    repeats: tuple[Type, Expression | None],
+    axis: int | None,
+) -> Type:
+    """The repeat of an array, to the length JAX is told where `total_repeat_length` is given."""
+    total = _formal_pair(ctx, "total_repeat_length")
+    if total is not None and not _is_none_type(total[0]):
+        return _repeat_to_length(ctx, dims, dtype, repeats, axis, total)
+    return _repeat_solve(ctx, dims, dtype, repeats, axis)
+
+
 def repeat_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -805,7 +871,7 @@ def repeat_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
     if found_repeats is None:
         return ctx.default_return_type
-    return _repeat_solve(ctx, dims, dtype, found_repeats, axis)
+    return _repeated(ctx, dims, dtype, found_repeats, axis)
 
 
 def repeat_method_hook(ctx: MethodContext) -> Type:
@@ -843,7 +909,7 @@ def repeat_method_hook(ctx: MethodContext) -> Type:
             axis = parsed[0]
         else:
             return ctx.default_return_type
-    return _repeat_solve(ctx, dims, dtype, repeats_pair, axis)
+    return _repeated(ctx, dims, dtype, repeats_pair, axis)
 
 
 def _pad_side(
@@ -1050,7 +1116,8 @@ def split_function_hook(ctx: FunctionContext, op: str = "split") -> Type:
     from numty_plugin import _fresh_unknown
     if not pairs:
         return ctx.default_return_type
-    need = {"vsplit": 2, "hsplit": 1, "dsplit": 3}.get(op, 0)
+    # JAX splits a vector with `vsplit`, where numpy and torch want two axes.
+    need = {"vsplit": 1 if LIB.jax else 2, "hsplit": 1, "dsplit": 3}.get(op, 0)
     known = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
     if known is not None and not _has_unpack(known[0]) and len(known[0]) < need:
         # numpy raises ValueError ("vsplit only works on arrays of 2 or more dimensions").

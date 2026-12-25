@@ -20,6 +20,7 @@ from shaperules import dtypes as _numpy_rules
 from ._library import DTYPES as _rules
 from ._library import LIB
 from ._library import canonical as _canonical
+from ._library import jax_x64
 from ._library import library_cache as cache
 
 _NUMPY = "numpy."
@@ -432,6 +433,20 @@ def _ufunc_method_result(name: str, family: str | None, exact: str | None) -> st
 
 
 
+def _integers_as_float(fullname: str | None) -> str | None:
+    """The float type of a function that reads an integer array as floats (`trapezoid`), None when not known.
+
+    float64 in numpy, whatever the integer. JAX with 64-bit types on goes
+    by its width, as its `sin` does: float32 below 64 bits.
+
+    Args:
+        fullname: The integer dtype's fullname, None when its width is not known.
+    """
+    if not LIB.jax or not jax_x64():
+        return "numpy.float64"
+    return None if fullname is None else _ufunc_dtype("sin", [("strong", fullname)])
+
+
 # The reductions numpy also spells another way: `amax` is `max`, and the
 # array API's `cumulative_sum` has the dtype of `cumsum`.
 _REDUCTION_ALIASES = {"amax": "max", "amin": "min", "cumulative_sum": "cumsum", "cumulative_prod": "cumprod"}
@@ -456,7 +471,10 @@ def _reduction_dtype(op: str, fullname: str) -> str | None:
     if rule_name is None:
         return None
     base = op.removeprefix("nan")
-    answer = _rules.reduce_dtype(_REDUCTION_ALIASES.get(base, base), rule_name)
+    # JAX adds up small integers in `cumulative_sum` as `sum` does (int8
+    # to int32), and in `cumsum` keeps their type.
+    alias = "sum" if LIB.jax and base == "cumulative_sum" else _REDUCTION_ALIASES.get(base, base)
+    answer = _rules.reduce_dtype(alias, rule_name)
     if isinstance(answer, Known):
         return _NUMPY + answer.value
     return _REFUSED if isinstance(answer, Refused) else None

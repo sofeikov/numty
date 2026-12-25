@@ -319,12 +319,12 @@ def test_generic_calls_agree_with_the_signature(tmp_path: Path) -> None:
     findings, stats = d.check(cases, tmp_path)
     assert not findings, "\n".join(str(f) for f in findings)
     sizes = len(d.SIZE_ASSIGNMENTS)
-    # Four are solved exactly; `unsolved` (P need not be even) and
-    # `capture` (the caller's N+1 is also the callee's dim) are unknown.
-    assert stats["agree: exact shape"] == 4 * sizes, stats
+    # Five are solved exactly, `capture` too, where the caller's N+1 meets the
+    # callee's own N. `unsolved` (P need not be even) is unknown.
+    assert stats["agree: exact shape"] == 5 * sizes, stats
     assert stats["agree: partial or no claim"] + stats.get(
         "numpy raises, not flagged (unprovable)", 0
-    ) == 2 * sizes, stats
+    ) == sizes, stats
 
 
 def test_ts_helper_binds_variadic_segment() -> None:

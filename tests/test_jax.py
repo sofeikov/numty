@@ -276,6 +276,83 @@ def test_documented_examples(tmp_path: Path) -> None:
     }, result.stdout
 
 
+def test_arguments_jax_has_and_numpy_does_not(tmp_path: Path) -> None:
+    # A keyword NumPy lacks (`preferred_element_type`, `promote_integers`,
+    # `total_repeat_length`, the `dtype` of argsort), and the answers
+    # where JAX's rule is another than NumPy's.
+    fixture = FIXTURES / "arguments.py"
+    result = _mypy(fixture, tmp_path)
+    u8 = f"numpy.dtype[numpy.unsignedinteger[{_NBIT}_8Bit]]"
+    u32 = f"numpy.dtype[numpy.unsignedinteger[{_NBIT}_32Bit]]"
+    i16 = f"numpy.dtype[numpy.signedinteger[{_NBIT}_16Bit]]"
+    pieces = f'"list[{_arr(F32, 1)[1:-1]}]"'
+    assert _reveals(result) == {
+        11: _arr(F32, 4, 4),
+        12: _arr(F32, 4, 4),
+        13: _arr(u8),
+        14: _arr(u8, 3),
+        15: _arr(i16, 4, 3),
+        16: _arr(u32),
+        18: _arr(F32, 5, 3),
+        19: _arr(F32, 9),
+        21: _arr(I32, 4),
+        22: _arr(I32, 2),
+        24: _arr(I32, 4, 3),
+        25: _arr(u32, 4, 3),
+        26: _arr(F32, 4, 3),
+        27: _arr(F32, 4),
+        28: _arr(F32, 4, 3),
+        30: pieces,
+    }, result.stdout
+    assert _errors(result) == {
+        32: ["vsplit cannot divide axis 0 of size 3 into 2 equal sections (shape (3,))  [numty-shape]"],
+        33: ["vsplit needs at least 1 dimension, got shape ()  [numty-shape]"],
+        34: ["matmul inner dimensions disagree: 3 vs 4  [numty-shape]"],
+        35: ["sum axis 2 is out of range for 2 dimensions (shape (4, 3))  [numty-axis]"],
+        36: ["repeat axis 2 is out of range for 2 dimensions (shape (4, 3))  [numty-axis]"],
+    }, result.stdout
+    # In x64 mode an int32 still gives float32 here, and a sum widens to 64 bits.
+    wide = _reveals(_mypy(fixture, tmp_path, x64=True))
+    assert wide[24] == _arr(I64, 4, 3), wide
+    assert wide[26] == _arr(F32, 4, 3), wide
+    assert wide[27] == _arr(F32, 4), wide
+
+
+def test_sizes_and_dtypes_read_from_another_array(tmp_path: Path) -> None:
+    # `total_repeat_length=2 * n` is the size it says, but for an axis of
+    # size 0, which JAX returns as it is; `x.dtype` is the dtype of `x`.
+    import jax.numpy as jnp
+
+    result = _mypy(FIXTURES / "named_sizes.py", tmp_path)
+    f16 = f"numpy.dtype[numpy.floating[{_NBIT}_16Bit]]"
+
+    def named(shape: str, dtype: str = F32) -> str:
+        return f'"{A}[tuple[{shape}], {dtype}]"'
+
+    assert _reveals(result) == {
+        15: named("2*N, M"),
+        16: named("N, M+1"),
+        17: named("M*N//2"),
+        18: named("?U@18, M"),
+        24: named("N, N", f16),
+        25: named("N, M", f16),
+        26: named("N, M"),
+        31: _arr(F32, 0, 3),
+        32: _arr(F32, 0, 5),
+        33: _arr(F32, 0),
+        34: _arr(F32, 3, 4),
+    }, result.stdout
+    assert _errors(result) == {
+        19: ["reshape changes total size: 2*M*N -> M*N (shapes (2*N, M) vs (N, M))  [numty-shape]"],
+    }, result.stdout
+    none, x, h = jnp.zeros((0, 3)), jnp.ones((4, 3)), jnp.ones((4, 3), dtype=jnp.float16)
+    assert jnp.repeat(none, 2, axis=0, total_repeat_length=5).shape == (0, 3)
+    assert jnp.repeat(none, 2, axis=1, total_repeat_length=5).shape == (0, 5)
+    assert none.repeat(2, total_repeat_length=5).shape == (0,)
+    assert jnp.repeat(x, 2, axis=0, total_repeat_length=8).shape == (8, 3)
+    assert jnp.tensordot(h, h.T, 1, preferred_element_type=h.dtype).dtype == jnp.float16
+
+
 def test_x64_mode(tmp_path: Path) -> None:
     # JAX_ENABLE_X64 is the variable JAX reads. Set for the mypy run, the
     # defaults are float64 and int64 and a 64-bit type stays one.
@@ -305,6 +382,70 @@ def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     warm = _mypy(FIXTURES / name, tmp_path)
     assert "INTERNAL ERROR" not in cold.stdout + cold.stderr + warm.stdout + warm.stderr
     assert warm.stdout == cold.stdout
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_caller_that_imports_no_jax(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call reads the arrays of a callee from the cache, or from another process (`mypy -n`)."""
+    (tmp_path / "lib.py").write_text('''\
+import jax.numpy as jnp
+
+from numty.jax import F32
+
+
+def lin(x: F32["b i"], w: F32["i o"]) -> F32["b o"]:
+    return x @ w
+
+
+def data() -> tuple[F32[3, 4], F32[5, 7]]:
+    return jnp.zeros((3, 4)), jnp.zeros((5, 7))
+''')
+    use = tmp_path / "use.py"
+    use.write_text('''\
+from lib import *
+
+x, w = data()
+reveal_type(len(x))
+try:
+    lin(x, w)
+except TypeError:
+    print("raises")
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    cold = _mypy(use, tmp_path / "cache")
+    use.write_text(use.read_text() + "# edit\n")
+    warm = _mypy(use, tmp_path / "cache")
+    assert "call-site shape conflict for 'i': 4 (argument 'x', axis 1) vs 5 (argument 'w', axis 0)" in cold.stdout
+    assert 'Revealed type is "Literal[3]?"' in cold.stdout, cold.stdout
+    assert warm.stdout == cold.stdout
+    run = subprocess.run(
+        [sys.executable, "-c", "reveal_type = print; exec(open('use.py').read())"], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    assert run.stdout.split()[-1:] == ["raises"], run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_jax_array_annotation_in_a_worker(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`jax.Array` is read as numty's class in a process that did not parse the file."""
+    path = tmp_path / "plain.py"
+    path.write_text('''\
+import jax
+
+from numty.jax import F32
+
+
+def norm(x: F32["b k"]) -> F32["b k"]:
+    return x
+
+
+def f(x: jax.Array) -> None:
+    norm(x)
+    reveal_type(x)
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    result = _mypy(path, tmp_path / "cache")
+    assert "error" not in result.stdout and "numty.jax.Array[Any, Any]" in result.stdout, result.stdout
 
 
 def _seeds() -> list[int]:
@@ -425,6 +566,35 @@ def test_allowlists_name_real_functions() -> None:
     assert not [name for name in _jax.JAX_RANDOM if not hasattr(jax.random, name)]
     array = jnp.zeros((1,))
     assert not [name for name in _jax.JAX_METHODS if not (hasattr(np.ndarray, name) and hasattr(array, name))]
+
+
+def test_positions_past_the_end(tmp_path: Path) -> None:
+    # `take` fills by default and an index array is clamped. JAX raises
+    # only for a position on an axis of size 0.
+    path = tmp_path / "past.py"
+    source = (
+        "import jax.numpy as jnp\n"
+        "a = jnp.ones((4, 3))\n"
+        "reveal_type(jnp.take(a, 99, axis=1))\n"
+        "reveal_type(a.take(99, axis=0))\n"
+        "reveal_type(jnp.take(a, 99))\n"
+        "jnp.take(jnp.ones((0, 3)), 0, axis=0)\n"
+        "a[jnp.arange(5)]\n"
+    )
+    path.write_text(source)
+    result = _mypy(path, tmp_path)
+    assert _reveals(result) == {3: _arr(F32, 4), 4: _arr(F32, 3), 5: _arr(F32)}, result.stdout
+    assert _errors(result) == {
+        6: ["take index 0 is out of bounds for axis 0 of size 0 (shape (0, 3))  [numty-axis]"],
+        7: ["index positions on 5 used on axis 0 of size 4 (shape (4, 3)): they may run past the axis  [numty-names]"],
+    }, result.stdout
+    import jax.numpy as jnp
+
+    a = jnp.ones((4, 3))
+    assert jnp.take(a, 99, axis=1).shape == (4,) and a.take(99, axis=0).shape == (3,) and jnp.take(a, 99).shape == ()
+    assert a[jnp.arange(5)].shape == (5, 3)
+    with pytest.raises(IndexError):
+        jnp.take(jnp.ones((0, 3)), 0, axis=0)
 
 
 def test_python_numbers_by_value(tmp_path: Path) -> None:

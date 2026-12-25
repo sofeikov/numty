@@ -27,23 +27,23 @@ if TYPE_CHECKING:
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from shaperules import forms as _sf
-from ._forms import _as_name, _extreme, _names, _substitute
+from ._forms import _ANY_TIME, _as_name, _at_any_time, _extreme, _masks_in, _names, _one_mask, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import (
-    _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_never_equal, _forms_provably_eq,
-    _forms_provably_ne, _is_unknown_fullname, _linear_coeffs,
+    _DYNAMIC_MARK, _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_never_equal, _forms_provably_eq,
+    _forms_provably_ne, _is_rewritten_fullname, _is_unknown_fullname, _linear_coeffs,
 )
+from ._memo import expression_type
 from ._rules import Dim, Run, _compared, _run
 from ._exprs import (
-    _expr_constituents, _expr_str, _form_of, _normalize_ns, _seen_vars,
+    _expr_constituents, _expr_str, _expr_var, _form_of, _normalize_ns, _ns_of_ctx, _seen_vars,
 )
 from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
-from ._library import is_array_class as _is_array_class
+from ._library import LIB, is_array_class as _is_array_class
 from ._guards import _equal_there, _site_facts
-from ._state import STATE
-from ._unknowns import _is_single_site
+from ._unknowns import _fresh_mask_count, _held_origin, _is_single_site, _unknown_names
 
 INT_FULLNAME = "builtins.int"
 TUPLE_FULLNAME = "builtins.tuple"
@@ -199,6 +199,41 @@ def _named_size(d: int | Type) -> bool:
     return form is not None and not _form_has_unknown(form)
 
 
+def _count_of_one_mask(
+    ctx: FunctionContext | MethodContext, x: int | Type, y: int | Type
+) -> int | Type | None:
+    """The size for two counts of one mask that a write may stand between, or one formula over them, else None.
+
+    It proves nothing in the plugin. mypy has one type for all the counts
+    of a mask, so `r = r - y[keep]` is taken where `r = x[keep]` is.
+    """
+    from numty_plugin import _resolve_dim
+    if not (isinstance(x, TypeVarType) and isinstance(y, TypeVarType)):
+        return None
+    a, b = _resolve_dim(x), _resolve_dim(y)
+    if a is None or b is None or not any(".maskcount_" in name for name in _names(a)):
+        return None
+    counts = {name: _sf.atom(_one_mask(name)) for name in (*_names(a), *_names(b)) if ".maskcount_" in name}
+    if _substitute(a, counts) != _substitute(b, counts):
+        return None
+    if a == b and not any(map(_is_rewritten_fullname, _names(a))):
+        return None
+    late = {name: _at_any_time(name) for name in _names(a) if ".maskcount_" in name}
+    for name, any_time in late.items():
+        _unknown_names.setdefault(any_time, _unknown_names.get(name, "?U"))
+    if x.fullname in late:
+        return x.copy_modified(fullname=late[x.fullname])
+    held = {any_time: _fresh_mask_count(ctx, any_time.split(".maskcount_", 1)[1]) for any_time in late.values()}
+    only = _as_name(a)
+    if only is not None:
+        return held[late[only]]
+    size = _expr_var(ctx, "count", 0, _substitute(a, {name: _sf.atom(late[name]) for name in late}))
+    # A later `?U-1` plus 1 is the count itself.
+    known = _expr_constituents.setdefault(size.fullname, {})
+    known.update({(_ns_of_ctx(ctx), name): count for name, count in held.items()})
+    return size
+
+
 def _kept_name(x: int | Type, y: int | Type) -> int | Type | None:
     """The named side of a pair of sizes that must match, when the other is not known (issue 333).
 
@@ -300,8 +335,8 @@ def _is_mask_count_dim(d: int | Type) -> str | None:
     return None
 
 
-# A free return name -> the unknowns that took it in the body (see
-# `_returns._name_born_sizes`): `sel = x[keep]`, returned as `F64[K]`,
+# A free return name -> the unknowns that took it in the body, a mask
+# count by its mask (see `_returns._name_born_sizes`): `sel = x[keep]`, returned as `F64[K]`,
 # is `(K,)`, and `K` is the count of `keep`.
 _OWN_NAME_OF: dict[TypeVarId, set[str]] = {}
 
@@ -313,7 +348,9 @@ def _same_own_size(a: int | Type, b: int | Type) -> bool:
     (issue 352): `q` and `r` of one `np.linalg.qr` share their size.
 
     Also a free name against the unknown that took it: `sel * y[keep]`
-    with `sel = x[keep]` named `K` is one count on both sides.
+    with `sel = x[keep]` named `K` is one count on both sides. A write
+    into `keep` is no difference here: the two sizes may be equal, and
+    the operation needs them to be.
     """
     if not isinstance(a, TypeVarType) or not isinstance(b, TypeVarType):
         return False
@@ -321,13 +358,13 @@ def _same_own_size(a: int | Type, b: int | Type) -> bool:
     ib = _is_mask_count_dim(b)
     if ia is not None and ia == ib:
         return True
-    if b.fullname in _OWN_NAME_OF.get(a.id, ()) or a.fullname in _OWN_NAME_OF.get(b.id, ()):
+    if _one_mask(b.fullname) in _OWN_NAME_OF.get(a.id, ()) or _one_mask(a.fullname) in _OWN_NAME_OF.get(b.id, ()):
         return True
     # One site unknown minted where it runs once (issue 352): `q @ r`.
     return a.fullname == b.fullname and _is_single_site(a)
 
 
-def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim | Run:
+def _rule_size(d: int | Type, held: dict[object, int | Type], sizing: bool = False) -> Dim | Run:
     """A dim of the plugin's as a size for a shaperules rule that compares sizes.
 
     A literal is itself and a named size or a formula over names is its
@@ -337,6 +374,11 @@ def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim | Run:
     nothing is proven from them. A `*Ts` is its run of axes. `held`
     remembers the object behind each size, for `_rule_dim` to bring the
     answer back.
+
+    With `sizing` the caller takes a size from the answer and no refusal:
+    then the count of a mask that is written goes in as itself, so
+    `x[keep][1:]` before a write into `keep` and after it is one formula,
+    which a local can hold in turn.
     """
     from numty_plugin import _resolve_dim
     if isinstance(d, int) and d >= 0:
@@ -347,7 +389,7 @@ def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim | Run:
         return run
     # A negative literal is no size (see `_carry`): a name of its own.
     form = _resolve_dim(d) if isinstance(d, TypeVarType) else None
-    if form is not None and _form_has_site_unknown(form):
+    if form is not None and _form_has_site_unknown(form, sizing):
         form = None
     size = _compared(form)
     if isinstance(size, int):
@@ -398,10 +440,15 @@ def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
     A mask count against a named size, or two different masks' counts,
     must be equal where they meet (broadcast, assignment, call) and are
     reported with the code on. The same mask variable is the same count.
-    Generic unknowns, literals, `int` and `Any` never count.
+    Generic unknowns, literals, `int` and `Any` never count, and neither
+    does a generic unknown that an attribute holds (`self.x = x[keep]`
+    and `self.y = y[keep]` may have one size). It counts only against
+    the same attribute of another object: `p.sel` and `q.sel`.
     """
     from numty_plugin import _resolve_dim
     if _same_own_size(a, b):
+        return False
+    if _held_origin(a) != _held_origin(b):
         return False
     ma = _is_mask_count_dim(a)
     mb = _is_mask_count_dim(b)
@@ -411,9 +458,11 @@ def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
         # One size against itself plus a constant (`?K-1` and `?K-2`) is
         # not two names (issue 328): a mismatch, or `_unknown_offset`'s.
         fa, fb = _resolve_dim(a), _resolve_dim(b)
-        if fa is not None and fb is not None and _sf.as_constant(_sf.sub(fa, fb)) is not None:
-            return False
-        return True
+        if fa is None or fb is None:
+            return True
+        # Nor are the counts of one mask before and after a write into it
+        # (`keep[i] = False`): how far apart they are is not known.
+        return _sf.as_constant(_sf.sub(fa, fb)) is None and not _masks_in(fa) & _masks_in(fb)
     other: int | Type | None = None
     if ma is not None:
         other = b
@@ -491,6 +540,9 @@ def _unknown_offset(a: int | Type, b: int | Type) -> int:
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None or _sf.as_constant(fa) is not None or not _form_has_unknown(fa):
+        return 0
+    if any(_ANY_TIME in name for name in _names(fa)):
+        # A write can stand between any two uses of the mask.
         return 0
     return _sf.as_constant(_sf.sub(fa, fb)) or 0
 
@@ -576,16 +628,10 @@ def _dim_add2(
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None:
-        u = _fresh_unknown(ctx, op, index)
-        if (
-            isinstance(u, TypeVarType)
-            and (
-                (_is_plain_int_dim(a) and (_is_plain_int_dim(b) or (fb is not None and not _form_has_unknown(fb))))
-                or (_is_plain_int_dim(b) and fa is not None and not _form_has_unknown(fa))
-            )
-        ):
-            STATE.dynamic_unknowns.add(u.fullname)
-        return u
+        dynamic = (
+            _is_plain_int_dim(a) and (_is_plain_int_dim(b) or (fb is not None and not _form_has_unknown(fb)))
+        ) or (_is_plain_int_dim(b) and fa is not None and not _form_has_unknown(fa))
+        return _fresh_unknown(ctx, op + _DYNAMIC_MARK if dynamic else op, index)
     return _materialize_dim(ctx, op, index, _sf.add(fa, fb))
 
 
@@ -873,6 +919,21 @@ def _parts_or_unpack(tp: Type) -> tuple[list[int | Type], Type] | None:
     return prefix + [unpack] + suffix, dtype
 
 
+def _dtype_of_array(ctx: FunctionContext | MethodContext, expr: Expression | None) -> Type | None:
+    """The dtype of `x` for the expression `x.dtype`, else None.
+
+    torch and MLX type it as their one class of dtypes, which does not
+    say which one it is. NumPy's stubs do say it, so there it is None.
+    """
+    if not LIB.carriers or not isinstance(expr, MemberExpr) or expr.name != "dtype":
+        return None
+    lookup = getattr(ctx.api, "lookup_type_or_none", None)
+    owner = get_proper_type(lookup(expr.expr)) if lookup is not None else None
+    if not isinstance(owner, Instance) or len(owner.args) != 2 or not _is_array_class(owner.type.fullname):
+        return None
+    return owner.args[1]
+
+
 def _has_unpack(dims: list[int | Type]) -> bool:
     """Whether a dims list carries a *Ts unpack item."""
     return any(isinstance(d, UnpackType) for d in dims)
@@ -1029,7 +1090,7 @@ def _target_is_union(ctx: MethodContext) -> bool:
     if not isinstance(stmt.lvalue, (NameExpr, MemberExpr)):
         return False
     try:
-        return isinstance(get_proper_type(ctx.api.get_expression_type(stmt.lvalue)), UnionType)
+        return isinstance(get_proper_type(expression_type(ctx.api, stmt.lvalue)), UnionType)
     except Exception:
         _swallowed(ctx, "_target_is_union")
         return True
@@ -1209,7 +1270,7 @@ def _rank_mismatch_notes(
             isinstance(get_proper_type(d), TypeVarType) for s in declared for d in s.items
         ):
             continue
-        actual = _fixed_shape(ctx.api.get_expression_type(ctx.args[i][0]))
+        actual = _fixed_shape(expression_type(ctx.api, ctx.args[i][0]))
         if actual is None or any(len(s.items) == len(actual.items) for s in declared):
             continue
         name = sig.arg_names[i]
@@ -1663,11 +1724,11 @@ def _int_expr_dim(ctx: MethodContext | FunctionContext, expr: Expression | None,
     if isinstance(expr, CallExpr):
         callee = expr.callee
         if isinstance(callee, NameExpr) and callee.fullname == "builtins.len" and len(expr.args) == 1:
-            parts = _ndarray_parts(ctx.api.get_expression_type(expr.args[0]))
+            parts = _ndarray_parts(expression_type(ctx.api, expr.args[0]))
             if parts is not None and parts[0] and isinstance(parts[0][0], (int, TypeVarType)):
                 return parts[0][0]
         return None
-    tp = get_proper_type(ctx.api.get_expression_type(expr))
+    tp = get_proper_type(expression_type(ctx.api, expr))
     if isinstance(tp, TypeVarType):
         return tp  # `x.shape[i]`: a named size or a formula
     if not isinstance(expr, NameExpr) or not isinstance(tp, Instance) or tp.type.fullname != INT_FULLNAME:

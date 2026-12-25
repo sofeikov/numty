@@ -18,6 +18,7 @@ from shaperules.cases import compare
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _quiet_type, _swallowed
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname
+from ._memo import expression_type
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._exprs import _expr_str
 
@@ -875,8 +876,8 @@ def _contraction_signature(ctx: FunctionSigContext, op: str) -> FunctionLike:
         if not isinstance(call, CallExpr) or call.arg_kinds[:2] != [ARG_POS, ARG_POS]:
             return sig
         with ctx.api.msg.filter_errors() as watcher:
-            left = ctx.api.get_expression_type(call.args[0])
-            right = ctx.api.get_expression_type(call.args[1])
+            left = expression_type(ctx.api, call.args[0])
+            right = expression_type(ctx.api, call.args[1])
         widened = sig.copy_modified(arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types])
         if watcher.has_new_errors():
             # An operand reports (a nested `np.dot` that does not fit): it

@@ -37,6 +37,7 @@ from shaperules import forms as sf
 from shaperules.forms import PolyForm, evaluate
 
 import numty_plugin as p
+from numty_plugin._forms import _counts_apart
 from tests import differential as d
 
 # Fullnames, as the plugin stores them; messages show the last segment.
@@ -174,6 +175,54 @@ def test_provably_ne_fires_where_it_should() -> None:
         assert not p._forms_provably_ne(sf.sub(own, one), sf.sub(sf.scale(own, 2), one))
         repeated = sf.atom(p._UNKNOWN_PREFIX + key + _REPEATS_MARK)
         assert not p._forms_provably_ne(sf.sub(repeated, one), sf.sub(repeated, sf.const(2)))
+
+
+def test_a_written_mask_has_counts_that_prove_nothing_in_a_loop() -> None:
+    """A write with one place in the code order gives a count of its own; any other proves nothing."""
+    from numty_plugin._forms import _one_mask
+
+    mask = p._UNKNOWN_PREFIX + "maskcount_m::f::keep"
+    one = sf.const(1)
+    for label, proves in ((".written2", True), (".written2in1", False), (".writtenanytime", False)):
+        count = sf.atom(mask + label)
+        assert p._forms_provably_ne(sf.sub(count, one), count) is proves, label
+        assert _one_mask(mask + label) == mask
+    assert not p._forms_provably_ne(sf.sub(sf.atom(mask + ".written2"), one), sf.atom(mask))
+
+
+def test_an_unknown_says_what_it_is_in_its_name() -> None:
+    """mypy's cache keeps the name of an unknown and nothing else of it."""
+    from numty_plugin._forms import _form_has_clash, _is_dynamic_fullname, _is_single_site_fullname
+
+    site = p._UNKNOWN_PREFIX + "m_4_2_bcast_0"
+    assert _is_single_site_fullname(site + ".once") and not _is_single_site_fullname(site)
+    for key in ("ownsize_m_1_2_t.K", "maskcount_m::f::keep", "intvar_m::f::n"):
+        assert not _is_single_site_fullname(p._UNKNOWN_PREFIX + key)
+    assert not _is_single_site_fullname("m.N") and not _is_dynamic_fullname(site)
+    dynamic = p._UNKNOWN_PREFIX + "m_4_2_concatenate.dynamic_0"
+    assert _is_dynamic_fullname(dynamic) and _is_dynamic_fullname(dynamic + ".once")
+    clash = p._UNKNOWN_PREFIX + "m_4_2_clash_0"
+    assert _form_has_clash(sf.atom(clash)) and _form_has_clash(sf.atom(clash + ".once"))
+
+
+def test_a_printed_formula_names_the_unknowns_in_it() -> None:
+    """A formula read from the cache prints as it did where it was made; no key reaches a message."""
+    from numty_plugin._exprs import _learn_names
+
+    names = [p._UNKNOWN_PREFIX + key for key in ("t_9_1_a_0", "t_9_1_b_0")]
+    a, b = map(sf.atom, names)
+    form = sf.add(sf.mul(a, sf.atom("t.N")), sf.add(sf.scale(b, 2), sf.add(sf.floor_div(a, 2), sf.const(-1))))
+    try:
+        assert "t_9_1" not in p._expr_str(form)
+        shown = p._expr_str(form, dict(zip(names, ("?U@9", "?p.?U@11b"))))
+        _learn_names("N+1", form)
+        assert not any(name in p._unknown_names for name in names)
+        _learn_names(shown, form)
+        assert [p._unknown_names[name] for name in names] == ["?U@9", "?p.?U@11b"]
+        assert p._expr_str(form) == shown
+    finally:
+        for name in names:
+            p._unknown_names.pop(name, None)
 
 
 # --------------------------------------------------------------------------
@@ -434,3 +483,25 @@ def test_size_formulas_mean_what_python_says(seed: int, tmp_path: Path) -> None:
             assert got == expected, (formula, shape[1], env)
         solved += 1
     assert solved >= 150, (solved, refused)
+
+
+def test_counts_apart_against_numbers() -> None:
+    # `_counts_apart` says that no sizes make two element counts equal:
+    # held to the counts themselves for every pair of sizes in reach.
+    b, d = sf.atom("B"), sf.atom("D")
+    sizes = [
+        sf.const(2), sf.const(3), sf.const(8), b, d, sf.floor_div(d, 2), sf.floor_div(d, 8), sf.floor_div(b, 3),
+        sf.add(sf.floor_div(d, 2), sf.const(1)), sf.floor_div(sf.add(d, sf.const(1)), 2),
+        sf.floor_div(sf.add(b, d), 2), sf.add(d, sf.const(1)),
+    ]
+    values = [{"B": m, "D": n} for m in range(1, 13) for n in range(1, 40)]
+    pairs = [sf.mul(x, y) for i, x in enumerate(sizes) for y in sizes[i:]]
+    counts = {form: [evaluate(form, at) for at in values] for form in pairs}
+    apart = 0
+    for i, old in enumerate(pairs):
+        for new in pairs[i + 1:]:
+            if _counts_apart(old, new, frozenset({"B", "D"})):
+                apart += 1
+                equal = [at for at, m, n in zip(values, counts[old], counts[new]) if m == n and m != 0]
+                assert not equal, (sf.format_form(old), sf.format_form(new), equal[0])
+    assert apart > 100

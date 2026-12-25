@@ -13,6 +13,7 @@ from mypy.nodes import Expression, ListExpr, StarExpr, TupleExpr
 from mypy.plugin import FunctionContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
+from ._dtypes import _integers_as_float
 from ._errors import NUMTY_SHAPE, _past_overload_trial
 from ._types import (
     _dim_add_const, _dim_eq, _dim_str, _dims_provably_ne, _fold_int, _has_unpack, _int_value, _ndarray_parts,
@@ -355,10 +356,11 @@ def trapezoid_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
         dtype = promoted
     if _dtype_base(dtype) in ("b", "i", "u"):
-        f64 = _construct_dtype(ctx, "numpy.float64")
-        if f64 is None:
+        made = _integers_as_float(_dtype_fullname(dtype))
+        floats = None if made is None else _construct_dtype(ctx, made)
+        if floats is None:
             return ctx.default_return_type
-        dtype = f64
+        dtype = floats
     return _maybe_scalar(ctx, dims[:ax] + dims[ax + 1 :], dtype)
 
 

@@ -417,6 +417,87 @@ def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     assert warm.stdout == cold.stdout
 
 
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_caller_that_imports_no_torch(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call reads the arrays of a callee from the cache, or from another process (`mypy -n`)."""
+    (tmp_path / "lib.py").write_text('''\
+import torch
+from torch import nn
+
+from numty.torch import F32
+
+
+def lin(x: F32["b i"], w: F32["i o"]) -> F32["b o"]:
+    return x @ w
+
+
+def data() -> tuple[F32[3, 4], F32[5, 7]]:
+    return torch.zeros(3, 4), torch.zeros(5, 7)
+
+
+class Enc(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fc = nn.Linear(4, 8)
+
+    def forward(self, x: F32["b 4"]) -> F32["b 8"]:
+        return self.fc(x)
+''')
+    use = tmp_path / "use.py"
+    use.write_text('''\
+from lib import *
+
+x, w = data()
+reveal_type(len(x))
+reveal_type(Enc()(x))
+try:
+    Enc()(w)
+except RuntimeError:
+    print("raises")
+try:
+    lin(x, w)
+except RuntimeError:
+    print("raises")
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    cold = _mypy(tmp_path / "cache", use)
+    use.write_text(use.read_text() + "# edit\n")
+    warm = _mypy(tmp_path / "cache", use)
+    assert "call-site shape conflict for 'i': 4 (argument 'x', axis 1) vs 5 (argument 'w', axis 0)" in cold.stdout
+    assert 'Revealed type is "Literal[3]?"' in cold.stdout, cold.stdout
+    assert _reveals(cold)[5] == _t(F32, 3, 8)
+    assert 'Argument 1 to "forward" of "Enc" has incompatible type' in cold.stdout, cold.stdout
+    assert warm.stdout == cold.stdout
+    run = subprocess.run(
+        [sys.executable, "-c", "reveal_type = print; exec(open('use.py').read())"], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    assert run.stdout.split()[-1:] == ["raises"], run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_torch_tensor_annotation_in_a_worker(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`torch.Tensor` is read as numty's class in a process that did not parse the file."""
+    path = tmp_path / "plain.py"
+    path.write_text('''\
+import torch
+
+from numty.torch import F32
+
+
+def norm(x: F32["b k"]) -> F32["b k"]:
+    return x
+
+
+def f(x: torch.Tensor) -> None:
+    norm(x)
+    reveal_type(x)
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    result = _mypy(tmp_path / "cache", path)
+    assert "error" not in result.stdout and "numty.torch.Tensor[Any, Any]" in result.stdout, result.stdout
+
+
 def _seeds() -> list[int]:
     spec = os.environ.get("NUMTY_TORCH_SEEDS", "1-2")
     lo, _, hi = spec.partition("-")
@@ -724,6 +805,92 @@ def test_model_demo_torch(tmp_path: Path) -> None:
     assert set(errors) == {45, 51}, result.stdout
     assert any("[arg-type]" in m for m in errors[45]), result.stdout
     assert any("[arg-type]" in m for m in errors[51]), result.stdout
+
+
+def test_calls_torch_answers_otherwise(tmp_path: Path) -> None:
+    # `cat` leaves out a tensor of shape (0,), `masked_fill` broadcasts
+    # with its mask, `softmax` takes a dtype, `expand_as` is held to
+    # broadcast_to's rule, and the note names torch's own calls.
+    result = _mypy(tmp_path, FIXTURES / "arguments.py")
+    assert _reveals(result) == {
+        18: _t(F32, 4, 3),
+        19: _t(F32, 4, 3),
+        20: _t(F32, 4, 3),
+        21: _t(F32, 0),
+        23: _t(F32, 4, 3),
+        24: _t(F32, 4, 3),
+        25: _t(F32, 4, 3),
+        26: UNKNOWN,
+        28: _t(F64, 4, 3),
+        29: _t(F64, 4, 3),
+        30: _t(F32, 4, 3),
+        31: UNKNOWN,
+        33: _t(F32, 4, 3),
+        34: _t(F32, 2, 6),
+        35: _t(F32, 12),
+        36: _t(F32, 4, 3),
+        44: f'"{T}[Any, {F32}]"',
+    }, result.stdout
+    errors = _errors(result)
+    assert errors[40][:2] == [
+        "broadcast at trailing axis 1 (shapes (N, M, K) vs (N, K)): M and N are different names  [numty-names]",
+        "note: y.unsqueeze(-2) in place of y gives (N, M, K), the declared shape",
+    ], result.stdout
+    del errors[40]
+    assert errors == {
+        47: ["cat dimension 1 differs: 5 vs 3 (shapes (4, 5) vs (4, 3))  [numty-shape]"],
+        48: ["hstack ranks differ: (4, 3), (3,)  [numty-shape]"],
+        49: [
+            "masked_fill shapes disagree: broadcast shapes disagree at trailing axis 0: 3 vs 4 "
+            "(shapes (4, 3) vs (4,))  [numty-broadcast]"
+        ],
+        50: ["expand_as of shape (4, 3) cannot broadcast to fewer dimensions (3,)  [numty-shape]"],
+        51: ["view_as changes total size: 12 -> 10 (shapes (4, 3) vs (2, 5))  [numty-shape]"],
+        52: ["reshape_as changes total size: 12 -> 5 (shapes (4, 3) vs (5,))  [numty-shape]"],
+        53: ["roll shift has 2 entries for 1 axes (shift (1, 2), shape (4, 3))  [numty-axis]"],
+        54: ["roll shift has 1 entries for 2 axes (shift (1,), axis (0, 1), shape (4, 3))  [numty-axis]"],
+        55: ["roll shift has 2 entries for 1 axes (shift (1, 2), axis (0,), shape (4, 3))  [numty-axis]"],
+    }, result.stdout
+
+
+def test_expand_with_minus_one(tmp_path: Path) -> None:
+    # -1 keeps an axis, one of a plain `int` size too. An empty tuple of
+    # axes is no axis to `roll`, and `x.dtype` is the dtype of `x`.
+    import torch
+
+    result = _mypy(tmp_path, FIXTURES / "expand.py")
+    f16 = F32.replace("32Bit", "16Bit")
+
+    def named(shape: str, dtype: str = F32) -> str:
+        return f'"{T}[tuple[{shape}], {dtype}]"'
+
+    assert _reveals(result) == {
+        15: named("B, int, D"),
+        16: named("Literal[4], int, D"),
+        17: named("int, int, D"),
+        18: named("Literal[1], Literal[7], D"),
+        23: named("Literal[3], B, int"),
+        34: named("N, D"),
+        35: named("N, D", f16),
+        36: named("D", f16),
+        37: named("Literal[3]", f16),
+        38: named("N, D", "Any"),
+        42: _t(F32, 2, 3),
+        43: _t(F32, 5, 2, 3),
+        44: _t(F32, 2, 3),
+        45: _t(F32, 2, 3),
+    }, result.stdout
+    assert _errors(result) == {
+        46: ["roll shift has 2 entries for 1 axes (shift (1, 2), axis (), shape (2, 3))  [numty-axis]"],
+        47: [
+            "expand of shape (2, 3) is incompatible with target shape (4, 4): 2 vs 4 at trailing axis 1  [numty-shape]"
+        ],
+    }, result.stdout
+    a = torch.ones(2, 3)
+    assert a.unsqueeze(1).expand(-1, 3, -1).shape == (2, 3, 3)
+    assert a.expand([-1, 3]).shape == a.roll((1,), dims=()).shape == torch.roll(a, 1, ()).shape == (2, 3)
+    with pytest.raises(RuntimeError):
+        torch.roll(a, (1, 2), ())
 
 
 def test_python_numbers_by_value(tmp_path: Path) -> None:

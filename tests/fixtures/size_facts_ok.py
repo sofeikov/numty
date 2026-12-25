@@ -117,3 +117,29 @@ def dead(x: F64[N], y: F64[M]) -> None:
 def empty(x: F64[N], y: F64[M]) -> None:
     if x.shape[0] == 0:
         x.reshape(y.shape[0])
+
+
+def after_elif(x: F64[N], y: F64[M]) -> F64[N]:
+    if len(x) < len(y):
+        raise ValueError
+    elif len(x) > len(y):
+        raise ValueError
+    return x + y
+
+
+def after_guard(x: F64[N], y: F64[M], flag: bool) -> F64[N]:
+    if not flag:
+        return x
+    elif len(x) == len(y):
+        print(x)
+    else:
+        return x
+    return x + y
+
+
+def assert_in_else(x: F64[N], y: F64[M], flag: bool) -> F64[N]:
+    if not flag:
+        return x
+    else:
+        assert len(x) == len(y)
+    return x + y

@@ -10,6 +10,7 @@ from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE
 from ._errors import (
     _swallowed,
 )
+from ._memo import expression_type
 from ._types import (
     _dim_eq, _dim_str, _dims_provably_ne, _mask_counts_differ, _named_sizes_differ, _names_enabled,
     _ndarray_parts, _ndarray_type, _parts_or_unpack, _report_mask_names, _report_names,
@@ -295,7 +296,7 @@ def _einsum_names_clash(ctx: FunctionSigContext, operand_exprs: list[Expression]
         return False
     label_size: dict[str, int | Type] = {}
     for expr, term in zip(operand_exprs, terms):
-        tp = ctx.api.get_expression_type(expr)
+        tp = expression_type(ctx.api, expr)
         part = _ndarray_parts(tp) or _known_rank_parts(tp) or _parts_or_unpack(tp)
         parsed = _parse_einsum_term(term)
         if part is None or parsed is None:
@@ -345,7 +346,7 @@ def _einsum_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
         shapes: list[list[int | Type]] = []
         for expr in operand_exprs:
             try:
-                tp = ctx.api.get_expression_type(expr)
+                tp = expression_type(ctx.api, expr)
             except Exception:
                 _swallowed(ctx, "_einsum_signature_hook")
                 return ctx.default_signature

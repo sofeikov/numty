@@ -407,3 +407,99 @@ def test_formula_annotations_cold_warm_parity() -> None:
         assert "error" not in cold.stdout, cold.stdout
         for shape in ("tuple[P*Q]", "tuple[P//2+1]", "tuple[max(P, Q)-1]", "tuple[Literal[6]]"):
             assert shape in cold.stdout, cold.stdout
+
+
+UNKNOWN_LIB = '''\
+from typing import Generic, TypeVar
+
+import numpy as np
+
+from numty import F64
+
+K = TypeVar("K", bound=int)
+N = TypeVar("N", bound=int)
+
+
+class Sel(Generic[N]):
+    def __init__(self, x: F64[N]) -> None:
+        self.s = x[x > 0]
+        self.each = [x[x > i] for i in range(2)][0]
+
+
+def first(x: F64[6]) -> F64[K]:
+    return x[:4]  # type: ignore[return-value]
+
+
+x: F64[6] = np.arange(6.0)
+vals, counts = np.unique(x, return_counts=True)
+less = first(x)[1:]
+kept = x[x > 1]
+both = np.concatenate([x[x > 1][1:], x[x > 2][1:]])
+extra = int(x.sum()) - 15
+padded = np.concatenate([x, np.zeros(extra)])
+'''
+
+UNKNOWN_USE = '''\
+from typing import TypeVar
+
+import numpy as np
+
+from lib import Sel, both, counts, kept, less, padded, vals, x
+from numty import F64
+
+M = TypeVar("M", bound=int)
+
+p = Sel(x)
+
+
+def back(y: F64[M]) -> F64[M]:
+    return padded + 1.0
+
+
+for run in (
+    lambda: p.s[1:] + p.s,
+    lambda: np.diff(vals) + counts,
+    lambda: less + less[1:],
+    lambda: np.append(both, 1.0) + both,
+    lambda: p.each[1:] + p.each,
+    lambda: back(x),
+    lambda: kept + kept,
+):
+    try:
+        run()
+        print("runs")
+    except ValueError:
+        print("ValueError")
+'''
+
+
+def test_unknown_sizes_read_from_the_cache(tmp_path: Path) -> None:
+    """What an unknown size is, and how it prints, comes back with it from the cache or another process.
+
+    Minted where it runs once, it is one size on every use, and not where
+    it is minted in a comprehension. A sum with a plain `int` fits a
+    declared name at a return. A formula over one prints `?U@line`, not
+    the key inside.
+    """
+    (tmp_path / "lib.py").write_text(UNKNOWN_LIB)
+    (tmp_path / "use.py").write_text(UNKNOWN_USE)
+    cold = _run_mypy_files(tmp_path, tmp_path / "cache", "use.py")
+    with open(tmp_path / "use.py", "a") as fh:
+        fh.write("# edit\n")
+    warm = _run_mypy_files(tmp_path, tmp_path / "cache", "use.py")
+    workers = _run_mypy_files(tmp_path, tmp_path / "workers", "use.py", "-n", "2")
+    assert cold.stdout == warm.stdout, f"--- cold ---\n{cold.stdout}\n--- warm ---\n{warm.stdout}"
+    assert cold.stdout == workers.stdout, f"--- cold ---\n{cold.stdout}\n--- workers ---\n{workers.stdout}"
+    errors = {line.split(":")[1]: line for line in cold.stdout.splitlines() if ": error:" in line}
+    assert sorted(errors, key=int) == ["18", "19", "20", "21"], cold.stdout
+    assert "?p.?U@13-1 vs ?p.?U@13" in errors["18"] and "[numty-broadcast]" in errors["18"]
+    assert "?U@22-1 and ?U@22 are 1 apart" in errors["19"]
+    assert "?K@23-1 vs ?K@23-2" in errors["20"]
+    assert "?U@25b+?U@25d+1 and ?U@25b+?U@25d are 1 apart" in errors["21"]
+
+    run = subprocess.run(
+        [sys.executable, "use.py"], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True, text=True, timeout=120,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.split() == ["ValueError"] * 5 + ["runs"] * 2

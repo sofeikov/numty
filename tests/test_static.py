@@ -1453,7 +1453,7 @@ def test_callsite_formula_returns() -> None:
     # `2*M+2` solves N = 2*M+1; before, N stayed unbound and the
     # callee's `N` leaked into the result as the caller's own `N`
     # (`N+M+1` came back as `M+2*N+1`), or as `Never`. What cannot be
-    # solved, or cannot be told from the callee's own dim, is unknown.
+    # solved is unknown.
     result = run_mypy(FIXTURES / "callsite_formula_ok.py")
     assert result.returncode == 0, result.stdout
     f64 = "numpy.ndarray[tuple[{}], numpy.dtype[numpy.float64]]"
@@ -1461,7 +1461,7 @@ def test_callsite_formula_returns() -> None:
         36: f'"{f64.format("2*M+1, 3*M+N+2")}"',
         37: f'"{f64.format("N+2, N+3")}"',
         38: f'"{f64.format("N+1, N+2")}"',
-        39: f'"{f64.format("?U@39, Literal[2]")}"',
+        39: f'"{f64.format("N+1, Literal[2]")}"',
         40: f'"{f64.format("?U@40, ?U@40b")}"',
         41: f'"{f64.format("Literal[3], Literal[7]")}"',
     }, result.stdout
@@ -3503,6 +3503,45 @@ def test_reshape_symbolic_total_mismatch() -> None:
     assert len(errors) == 2, result.stdout
     assert "reshape changes total size: N+1 -> N" in errors[0], result.stdout
     assert "reshape changes total size: N+2 -> N" in errors[1], result.stdout
+
+
+def test_reshape_to_a_floor_division_that_can_be_exact() -> None:
+    # `d // 8` is `d / 8` where 8 divides d, so (B, D) to (B, 8, D//8)
+    # is the usual split of heads and runs. The literal factors of the
+    # two totals (1 and 8) do not decide it.
+    result = run_mypy(FIXTURES / "reshape_floor_division_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        22: f'"{_ND}[tuple[B, Literal[8], D//8], {_F64}]"',
+        23: f'"{_ND}[tuple[B, D//2, Literal[2]], {_F64}]"',
+        34: f'"{_ND}[tuple[Literal[2], (D+1)//2], {_F64}]"',
+    }, result.stdout
+    assert _run_fixture("reshape_floor_division_ok.py") == [
+        "(4, 8, 2)", "(4, 8, 2)", "(4, 8, 2) (2, 2, 3, 2)", "(2, 3)", "(3, 1) (9, 1) (3,)",
+    ]
+
+
+def test_reshape_to_a_floor_division_that_never_fits() -> None:
+    # 2*(D//4) is short of D, 4*(D//2) is past it or, for a D of 1, 0,
+    # and D//2 rows of 3 are never D//2 rows of 2, with or without the
+    # other axes of a half spectrum. No size of the input but an empty
+    # one makes these work, so they are reported.
+    result = run_mypy(FIXTURES / "bad_reshape_floor_division.py")
+    errors = _errors_by_line(result)
+    totals = {
+        15: "3*(D//2) -> 2*(D//2)",
+        20: "B*D -> 2*B*(D//4)",
+        25: "B*D -> 4*B*(D//2)",
+        30: "3*B*(H//2)*(H//2)+3*B*(H//2) -> B*(H//2)*(H//2)+B*(H//2)",
+        35: "3*B*(H//2)*(H//2)+3*B*(H//2) -> 4*B*(H//2)*(H//2)+4*B*(H//2)",
+        40: "3*D*(B//2)+3*(B//2) -> 4*D*(B//2)+4*(B//2)",
+        45: "3*(D//2) -> D//2+1",
+        50: "3*B*(D//2) -> 4*max(B, H)*B*(D//2)",
+    }
+    assert sorted(errors) == sorted(totals), result.stdout
+    for line, total in totals.items():
+        assert f"reshape changes total size: {total} (shapes" in errors[line][0], result.stdout
+    assert _run_fixture("bad_reshape_floor_division.py") == ["266 of 266 raise"]
 
 
 def test_reshape_total_sums_monos_divs() -> None:
@@ -7079,6 +7118,15 @@ def test_tri_gives_an_empty_axis_for_a_negative_size() -> None:
     assert _run_fixture("tri_negative.py") == ["(0, 0) (2, 0) (0, 3) (3, 0)"]
 
 
+def test_builders_read_their_first_size_by_name() -> None:
+    result = run_mypy(FIXTURES / "builder_sizes_by_name.py")
+    wide = f'"{_ND}[tuple[Literal[3], Literal[4]], {_F64}]"'
+    square = f'"{_ND}[tuple[Literal[3], Literal[3]], {_F64}]"'
+    assert reveals_by_line(result) == {12: wide, 13: square, 14: wide, 15: square}, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("builder_sizes_by_name.py") == ["(3, 4)", "(3, 3)", "(3, 4)", "(3, 3)"]
+
+
 def test_histogram2d_and_histogramdd_report_bins_below_1() -> None:
     # A literal count of bins below 1, one for every axis or one of a
     # display, kept the stubs' answer without a report; numpy raises.
@@ -10562,8 +10610,9 @@ def test_index_overrun_certain_or_possible() -> None:
     # index holds every position below it (`arange`, `argsort`). For
     # `searchsorted`, `argmax` and `flatnonzero` the size is an upper
     # bound on the values: the usual ways to use such positions safely
-    # (fix in place, `out=`, a guard, values known to be in range) are
-    # clean, and the possible overrun is a numty-names report (on by default).
+    # (a guard, values known to be in range) are clean, and the possible
+    # overrun is a numty-names report (on by default). Positions fixed in
+    # place (an item assignment, `out=`) keep no record.
     fixture = FIXTURES / "bad_index_overrun.py"
     off = _errors_by_line(run_mypy(fixture, flags=NAMES_OFF))
     assert sorted(off) == [13, 14, 16], off
@@ -10572,7 +10621,7 @@ def test_index_overrun_certain_or_possible() -> None:
     assert "index positions on 5 used on axis 0 of size 3 (shape (3,))" in off[13][0], off
     assert "index positions on N+1 used on axis 0 of size N (shape (N,))" in off[14][0], off
     on = _errors_by_line(run_mypy(fixture, flags=("--enable-error-code", "numty-names")))
-    possible = [22, 23, 25, 31, 37, 43, 48, 56]
+    possible = [22, 23, 25, 43, 48, 56]
     assert sorted(on) == sorted([13, 14, 16, *possible]), on
     for line in possible:
         assert len(on[line]) == 1, on
@@ -13293,3 +13342,164 @@ def test_issues_590_591_bad() -> None:
             'expected "ndarray[tuple[Literal[2], N], dtype[float64]]")  [return-value]'
         ],
     }, result.stdout
+
+
+def test_slice_bounds_past_an_end_or_from_the_end() -> None:
+    # `x[1:n+1]` was `(N,)` and `x[k-1:1-k]` had a size below 0: a bound
+    # past the end was not clipped, and one of 0 or less was read from the front.
+    result = run_mypy(FIXTURES / "slice_bounds_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        line: f'"{_ND}[tuple[{size}], {_F64}]"'
+        for line, size in {
+            40: "N", 41: "-K+N+1", 42: "N-3", 43: "K",
+            **{one: f"?U@{one}" for one in (44, 46, 47, 48, 49, 50)}, 45: "?U@45b",
+            56: "N", 57: "N, M", 58: "Literal[3]", 59: "N-2", 60: "?j", 61: "-K+N+1", 62: "?U@62", 63: "?U@63",
+            64: "?j+N", 65: "-K+N+1", 66: "M",
+        }.items()
+    }, result.stdout
+    assert _run_fixture("slice_bounds_ok.py") == [
+        "(4,) (7,)", "(6,) (6,)", "(5,) (3,)", "(8,) (3,) (6,) (6,) (1,)", "(9,) (3,) (7,) (6,) (1,)",
+    ]
+
+
+def test_slice_bounds_bad() -> None:
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_slice_bounds.py"))
+    assert errors == {
+        14: [
+            "broadcast shapes disagree at trailing axis 0: N vs N-1 (shapes (N,) vs (N-1,))  [numty-broadcast]"
+        ],
+        19: [
+            'Incompatible return value type (got "ndarray[tuple[-K+N+1], dtype[float64]]", expected '
+            '"ndarray[tuple[-K+N+2], dtype[float64]]")  [return-value]'
+        ],
+        24: [
+            'Incompatible return value type (got "ndarray[tuple[?U@24, Literal[3]], dtype[float64]]", expected '
+            '"ndarray[tuple[N, Literal[3]], dtype[float64]]")  [return-value]'
+        ],
+        28: [
+            'Incompatible return value type (got "ndarray[tuple[K], dtype[float64]]", expected '
+            '"ndarray[tuple[K+1], dtype[float64]]")  [return-value]'
+        ],
+        34: [
+            "broadcast shapes disagree at trailing axis 0: N vs N-1 (shapes (N,) vs (N-1,))  [numty-broadcast]"
+        ],
+    }, errors
+    assert _run_fixture("bad_slice_bounds.py") == ["ValueError", "ValueError", "(6,) (0, 3) (3,)"]
+
+
+def test_changed_index_positions_keep_no_record() -> None:
+    # `np.arange(n + 1) % n` starts at the column of `np.arange(n + 1)`,
+    # whose record it was given; the parts of `np.unravel_index` and
+    # `divmod` got the record of the call inside.
+    result = run_mypy(FIXTURES / "index_changed_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("index_changed_ok.py") == [
+        "(6,) (9,)", "(7,) (4,)", "(6,) (4,) (2,)", "(5,)", "(12,) (10,)",
+    ]
+
+
+def test_index_positions_followed_to_their_use() -> None:
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_index_producers.py"))
+    literal = "index positions on 5 used on axis 0 of size 3 (shape (3,))  [numty-axis]"
+    named = "index positions on N+1 used on axis 0 of size N (shape (N,))"
+    possible = f"{named}: they may run past the axis  [numty-names]"
+    assert errors == {
+        **{line: [literal] for line in (13, 15, 16, 17, 18, 20, 22, 25, 30, 32, 44, 50, 56)},
+        23: [f"{named}  [numty-axis]"],
+        **{line: [possible] for line in (36, 38, 39)},
+    }, errors
+    assert _run_fixture("bad_index_producers.py") == ["IndexError"] * 3
+
+
+def test_mask_written_in_place_has_another_count() -> None:
+    result = run_mypy(FIXTURES / "mask_written_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("mask_written_ok.py") == ["(2,) (6,)", "(3,) (3,)"]
+    errors = _errors_by_line(run_mypy(FIXTURES / "bad_mask_written.py"))
+    assert sorted(errors) == [14, 17], errors
+    assert all(len(texts) == 1 and texts[0].endswith("[numty-broadcast]") for texts in errors.values()), errors
+    assert _run_fixture("bad_mask_written.py") == ["ValueError"]
+
+
+def test_counts_of_a_written_mask_in_turn() -> None:
+    # The count of each pass was a type of its own: `return x[keep], y[keep]`
+    # and `sel = x[keep]` after a write were errors.
+    for flags in ((), ("--allow-redefinition",)):
+        result = run_mypy(FIXTURES / "mask_written_flow_ok.py", flags=flags)
+        assert result.returncode == 0, result.stdout
+    assert _run_fixture("mask_written_flow_ok.py") == [
+        "[(2,), (2,)] [(2,), (3,), (1,)]", "[(2,), (8, 2), (8,)] (2,)", "[(2,), (2,)]", "(2,) (6,) (6, 3)",
+        "[(2,), (2,)] [(3,), (3,)]",
+    ]
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_mask_written_loop.py"))
+    shapes = "broadcast at trailing axis 0 (shapes"
+    assert errors == {
+        14: [f"{shapes} (?U@14-1,) vs (?U@14,)): ?U@14-1 and ?U@14 are 1 apart  [numty-names]"],
+        15: [f"{shapes} (?U@14,) vs (?U@15,)): ?U@14 and ?U@15 are different names  [numty-names]"],
+        16: [f"{shapes} (?U@14,) vs (N,)): ?U@14 and N are different names  [numty-names]"],
+    }, errors
+    assert _run_fixture("bad_mask_written_loop.py") == ["ValueError"]
+
+
+def test_index_array_on_an_empty_axis() -> None:
+    # An index array of unknown length may be empty, and an empty one is
+    # right on an axis of size 0. Three positions and an integer are not.
+    result = run_mypy(FIXTURES / "index_empty_axis.py")
+    assert reveals_by_line(result) == {
+        18: f'"{_ND}[tuple[Literal[2], ?U@14], {_F64}]"',
+        19: f'"{_ND}[tuple[K, Literal[3]], {_F64}]"',
+        20: f'"{_ND}[tuple[K], {_F64}]"',
+    }, result.stdout
+    assert _messages_by_line(result) == {
+        30: ["an index array indexes axis 0, of size 0 (shape (0, P))  [numty-axis]"],
+        39: [
+            "an index array indexes axis 0, of size 0 (shape (0, 3))  [numty-axis]",
+            "an integer indexes axis 0, of size 0 (shape (0, 3))  [numty-axis]",
+        ],
+        48: ["indexing arrays could not be broadcast together (shape (0, P))  [numty-broadcast]"],
+    }, result.stdout
+    assert _run_fixture("index_empty_axis.py") == [
+        *["(2, 0) (0,)", "(0,) (0,) (0,)", "(0,)"] * 2, *["IndexError"] * 5,
+    ]
+
+
+def test_dmypy_drops_the_index_positions_of_an_edited_line(tmp_path: Path) -> None:
+    # The daemon keeps the plugin's state: the record of `np.arange(5)`
+    # must not outlive the line that made it.
+    dmypy = Path(sys.executable).parent / "dmypy"
+    if not dmypy.exists():
+        pytest.skip("dmypy is not installed")
+    src = tmp_path / "edited.py"
+    made = "np.arange(5)"
+    text = (
+        "import numpy as np\n"
+        "from numty import F64, Index, N, hid\n"
+        "\n"
+        "def f(b: F64[3], x: F64[N], i: Index['N+1', hid]) -> None:\n"
+        f"    idx = {made}\n"
+        "    b[idx]\n"
+        "    x[i]\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "MYPYPATH": str(ROOT)}
+    base = [str(dmypy), "--status-file", str(tmp_path / "dmypy.json")]
+    flags = ["--config-file", str(ROOT / "mypy.ini"), "--cache-dir", str(tmp_path / "cache")]
+
+    def check(source: str) -> str:
+        src.write_text(source)
+        return subprocess.run(
+            [*base, "run", "--", *flags, "edited.py"],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300,
+        ).stdout
+
+    overrun = "index positions on 5 used on axis 0 of size 3"
+    declared = "edited.py:7: error: index positions on N+1 used on axis 0 of size N"
+    try:
+        first = check(text)
+        assert f"edited.py:6: error: {overrun}" in first and declared in first, first
+        edited = check(text.replace(made, "np.array([0, 1, 2, 0, 1])"))
+        assert overrun not in edited and declared in edited, edited
+        again = check(text)
+        assert f"edited.py:6: error: {overrun}" in again and declared in again, again
+    finally:
+        subprocess.run([*base, "stop"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)

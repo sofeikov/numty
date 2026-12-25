@@ -10,7 +10,7 @@ from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ImportBase, ListExpr, MypyFile, OpExpr,
+    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ListExpr, MypyFile, OpExpr,
     OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr,
 )
 from mypy.argmap import map_actuals_to_formals
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_ANNOTATION, NUMTY_BROADCAST, _CANARY_BY_MODULE, _swallowed, _warn_startup
 from ._errors import _checked_operand, _quiet_type
+from ._memo import expression_type
 from ._trace import _numty_strict
 from ._state import STATE
 
@@ -45,7 +46,7 @@ from ._types import (
 from ._adapter_notes import is_watching, stop_watching, watch_analyzer, watch_checker
 from ._callbind import (
     TS_SHAPE_FUNCTIONS, _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _relax_free_unpack,
-    _union_actual_variants, ts_shape_signature_hook,
+    _union_actual_variants, outer_sizes, ts_shape_signature_hook,
 )
 from ._builders import _display_list_dtype, _guard_mixed, _named_dtype
 from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
@@ -84,7 +85,7 @@ from ._heads import (
     _fam_ensure_implicit,
     _fam_expr, _fam_head, _fam_string, _index_head,
 )
-from ._exprs import _iter_tvarlikes
+from ._exprs import _form_names, _iter_tvarlikes
 from ._reshape import _known_rank_parts, _movable_parts
 from ._linalg import _dtype_base
 from ._broadcast_core import _rank_in_doubt
@@ -99,9 +100,11 @@ from ._values import value_checked_method
 from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_index_call_site, minmax_function_hook
 from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
+from ._callsite import FOLDS, folded_sizes_hook
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
-    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, substituted_attribute_hook,
+    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, base_has_formula, fields_with_args,
+    substituted_attribute_hook, with_open_fields,
 )
 from ._returns import _return_sig_for_dynamic
 from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
@@ -112,7 +115,7 @@ from ._table import _NUMPY_FUNCTION_HOOKS
 from ._export import wrap_infer_export
 from ._require import reveal_guard_hook
 from ._guards import at_site
-from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
+from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
     imports_jax as _imports_jax, numpy_hook, user_hook,
@@ -130,7 +133,7 @@ from ._array_api import (
     imports_array_api, strict_head,
 )
 from ._portable import (
-    array_namespace_hook, dtype_signature, field_hook, is_array_namespace, library_signature, loads_array_api,
+    array_namespace_hook, dtype_signature, field_hook, is_array_namespace, library_signature,
     partial_call_hook, partial_hook, strict_module_hook, strict_module_signature,
 )
 
@@ -338,24 +341,7 @@ class NumtyPlugin(Plugin):
             return None
         if fullname.startswith("array_api_strict."):
             return strict_module_signature
-        return self._user_signature(self.callsite_signature_hook)
-
-    @staticmethod
-    def _user_signature(hook: Callable[..., FunctionLike]) -> Callable[..., FunctionLike]:
-        """A signature hook of a user's function, which may be written over `numty.array_api` arrays.
-
-        A caller in another file may name neither that module nor any
-        library but NumPy, and mypy may read the function from its cache,
-        so the build is asked for the module at the call.
-        """
-        checked = user_hook(hook)
-        assert checked is not None
-
-        def solved(ctx: FunctionSigContext | MethodSigContext) -> FunctionLike:
-            LIB.loaded = LIB.loaded or loads_array_api(ctx.api)
-            return checked(ctx)
-
-        return solved
+        return user_hook(self.callsite_signature_hook)
 
     def callsite_signature_hook(self, ctx: FunctionSigContext) -> FunctionLike:
         if isinstance(ctx.context, CallExpr) and overloaded_with_arrays(getattr(ctx.context.callee, "node", None)):
@@ -440,19 +426,19 @@ class NumtyPlugin(Plugin):
         # asks the later plugins itself.
         if not self._method_may_take_array(fullname):
             return None
-        return self._user_signature(partial(self.method_signature_hook, fullname))
+        return user_hook(partial(self.method_signature_hook, fullname))
 
     def _method_may_take_array(self, fullname: str) -> bool:
-        """False when `fullname`'s declared parameters and return mention no ndarray.
+        """False when `fullname`'s declared parameters and return mention no ndarray and no formula.
 
         A cheap, conservative look at the declaration: anything it cannot
         resolve counts as possibly taking an array. The return counts
         (issue 276): `def rows(self) -> I64[E]` names a size nothing
-        binds, and without the hook that size was `Never`.
+        binds, and without the hook that size was `Never`. A formula
+        (`-> Mat["N-1", K]`, or one a base class is written with) needs the
+        class arguments put in, with or without an array.
         """
         class_name, _, method = fullname.rpartition(".")
-        if method in _OPERATOR_DUNDERS:
-            return False  # never noted, see _rank_mismatch_notes
         try:
             sym = self.lookup_fully_qualified(class_name)
         except Exception:
@@ -475,8 +461,14 @@ class NumtyPlugin(Plugin):
             items = tp.items
         else:
             return True
+        if base_has_formula(sym.node, method):
+            return True
         with both_arrays_mode():  # a JAX array or a torch tensor declared with a head counts
-            return any(_mentions_ndarray(arg) for item in items for arg in [*item.arg_types, item.ret_type])
+            return any(
+                _mentions_ndarray(arg) or _has_expr_var(arg)
+                for item in items
+                for arg in [*item.arg_types, item.ret_type]
+            )
 
     def dispatcher_signature_hook(self, fullname: str, ctx: MethodSigContext) -> FunctionLike:
         """A call of a numba-jitted function, checked as a call of the function itself.
@@ -500,7 +492,7 @@ class NumtyPlugin(Plugin):
                 call.arg_names,
                 wrapped.arg_kinds,
                 wrapped.arg_names,
-                lambda i: ctx.api.get_expression_type(call.args[i]),
+                lambda i: expression_type(ctx.api, call.args[i]),
             )
             args = [[call.args[i] for i in actuals] for actuals in formal_to_actual]
             return self.method_signature_hook(fullname, ctx._replace(args=args, default_signature=wrapped))
@@ -532,9 +524,10 @@ class NumtyPlugin(Plugin):
             if isinstance(sig, CallableType):
                 # Substitute receiver class type args into expr dims (e.g. "I+2" -> 5)
                 # before collecting late-bound variables (#560).
-                sig = _subst_method_sig(ctx, sig)
-                class_fullname, _, _ = fullname.rpartition(".")
-                have = {v.fullname for v in sig.variables}
+                class_fullname, _, method = fullname.rpartition(".")
+                sig, fixed = _subst_method_sig(ctx, sig, method)
+                sig = with_open_fields(sig)
+                have = {v.fullname for v in sig.variables} | fixed
                 # Issue #220: a method of a generic class takes an ndarray
                 # with a method dim K and returns G[P, K]. When the receiver
                 # uses a TypeVar from another scope (G[Q, H]), member access
@@ -543,17 +536,19 @@ class NumtyPlugin(Plugin):
                 # -> Never. Only late-bound/FAM vars need adding; receiver
                 # tvars stay free.
                 try:
+                    # `M` of a `Steps["M+1"]` is the caller's too.
                     receiver_names = {
-                        tvar.fullname for tvar in _iter_tvarlikes(ctx.type)
+                        name for tvar in _iter_tvarlikes(ctx.type) for name in (tvar.fullname, *_form_names(tvar))
                     }
                 except Exception:
                     _swallowed(ctx, "method_signature_hook")
                     receiver_names = set()
                 have |= receiver_names
                 missing: list[TypeVarLikeType] = []
+                outer = outer_sizes(sig, ctx)
                 for formal in list(sig.arg_types) + [sig.ret_type]:
                     for tvar in _iter_tvarlikes(formal):
-                        if tvar.fullname in have:
+                        if tvar.fullname in have or tvar.fullname in outer:
                             continue
                         if tvar.fullname in self._fam_late_bound or tvar.fullname.startswith(
                             _LATE_PREFIXES
@@ -581,8 +576,9 @@ class NumtyPlugin(Plugin):
             OverloadedFuncDef,
         )
         # An overloaded method reached through its receiver: no reports
-        # either, its signature is still put in the caller's terms.
-        quiet = overloaded or _overloaded_method(ctx, fullname)
+        # either, its signature is still put in the caller's terms. mypy
+        # tries an operator from both sides, so it has no reports either.
+        quiet = overloaded or _overloaded_method(ctx, fullname) or fullname.rpartition(".")[2] in _OPERATOR_DUNDERS
         if quiet:
             record_overload_start(ctx)
         try:
@@ -649,6 +645,7 @@ class NumtyPlugin(Plugin):
         sig = library_signature(ctx.default_signature, ctx)
         if not isinstance(sig, CallableType) or holds_numpy_function(ctx, _NUMPY_FUNCTION_HOOKS):
             return sig
+        sig = with_open_fields(sig)
         if isinstance(ctx.context, CallExpr) and isinstance(
             ctx.context.callee.node if hasattr(ctx.context.callee, "node") else None,
             OverloadedFuncDef,
@@ -676,9 +673,10 @@ class NumtyPlugin(Plugin):
         is_func = isinstance(callee_node, (FuncDef, Decorator))
         have = {v.fullname for v in sig.variables}
         missing: list[TypeVarLikeType] = []
+        outer = outer_sizes(sig, ctx)
         for formal in list(sig.arg_types) + [sig.ret_type]:
             for tvar in _iter_tvarlikes(formal):
-                if tvar.fullname in have:
+                if tvar.fullname in have or tvar.fullname in outer:
                     continue
                 if tvar.fullname in self._fam_late_bound or tvar.fullname.startswith(
                     _LATE_PREFIXES
@@ -788,7 +786,6 @@ class NumtyPlugin(Plugin):
                 def library_head_hook(
                     ctx: AnalyzeTypeContext, dtype: str | None = dtype, mode: Callable[[], Any] = mode
                 ) -> Type:
-                    LIB.loaded = True
                     with mode():
                         made = self._arr_head(ctx) if dtype is None else self._fam_head(ctx, dtype)
                         return strict_head(ctx, made) if LIB.strict and dtype is None else made
@@ -830,7 +827,8 @@ class NumtyPlugin(Plugin):
             return None
         if fullname in self._bare_tuple_guard:
             return None
-        if not _info_mentions_array(info):
+        typed_dict = info.typeddict_type is not None
+        if not typed_dict and not _info_mentions_array(info):
             # A class whose fields are not analyzed yet (a base class
             # list, `class AR(Model[N, "N-1"])`) still takes a formula
             # as a type argument (issue 358); anything else is mypy's.
@@ -861,13 +859,11 @@ class NumtyPlugin(Plugin):
         if (
             getattr(info, "is_named_tuple", False)
             or getattr(info, "tuple_type", None) is not None
-            or getattr(info, "typeddict_type", None) is not None
+            or typed_dict
         ):
-            if getattr(info, "typeddict_type", None) is not None:
-                return None
 
             def bare_tuple_hook(ctx: AnalyzeTypeContext) -> Type:
-                if not ctx.type.args:
+                if not ctx.type.args and not typed_dict:
                     short = fullname.rsplit(".", 1)[-1]
                     ctx.api.fail(
                         f"{short} used bare (implicit Any); parameterize as "
@@ -877,9 +873,14 @@ class NumtyPlugin(Plugin):
                     )
                 self._bare_tuple_guard.add(fullname)
                 try:
-                    return ctx.api.analyze_type(ctx.type)
+                    analyzed = ctx.api.analyze_type(ctx.type)
                 finally:
                     self._bare_tuple_guard.discard(fullname)
+                try:
+                    return fields_with_args(analyzed)
+                except Exception:
+                    _swallowed(ctx, "bare_tuple_hook")
+                    return analyzed
 
             return bare_tuple_hook
 
@@ -974,30 +975,17 @@ class NumtyPlugin(Plugin):
         The plugin gives `jax.numpy` calls the type `numty.jax.Array`,
         which must be in the build for a file that never names it.
         """
-        if file.fullname.partition(".")[0] in (
-            "jax", "jaxlib", "numty", "torch", "functorch", "torchgen", "mlx", "array_api_strict",
-        ):
+        if file.fullname.partition(".")[0] in LIBRARY_PACKAGES:
             # A library's own modules need nothing of numty's, and a
             # dependency from them would tie it and numty into one cycle.
             return []
-        deps = []
-        for node in file.imports:
-            if not isinstance(node, ImportBase):
-                continue
-            if _imports_jax(node) and file.fullname not in LIB.jax_files:
-                LIB.jax_files.add(file.fullname)
-                deps.append((PRI_MED, JAX_MODULE, -1))
-            if imports_torch(node) and file.fullname not in LIB.torch_files:
-                LIB.torch_files.add(file.fullname)
-                deps.append((PRI_MED, TORCH_MODULE, -1))
-            if imports_mlx(node) and file.fullname not in LIB.mlx_files:
-                LIB.mlx_files.add(file.fullname)
-                deps.append((PRI_MED, MLX_MODULE, -1))
-            if imports_array_api(node) and file.fullname not in LIB.strict_files:
-                LIB.strict_files.add(file.fullname)
-                deps.append((PRI_MED, ARRAY_API_MODULE, -1))
-        LIB.loaded = LIB.loaded or bool(deps)
-        return deps
+        libraries = (
+            (_imports_jax, JAX_MODULE), (imports_torch, TORCH_MODULE), (imports_mlx, MLX_MODULE),
+            (imports_array_api, ARRAY_API_MODULE),
+        )
+        return [
+            (PRI_MED, module, -1) for names, module in libraries if any(names(node) for node in file.imports)
+        ]
 
     @at_site
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
@@ -1099,7 +1087,7 @@ class NumtyPlugin(Plugin):
         self._ensure_startup_check(fullname)
         hook = masked_attribute_hook(fullname, self._attribute_hook(fullname))
         return _guard_mixed(
-            fullname, hook, strict_reports=hook is not substituted_attribute_hook
+            fullname, hook, strict_reports=getattr(hook, "func", None) is not substituted_attribute_hook
         )
 
     @at_site
@@ -1114,7 +1102,7 @@ class NumtyPlugin(Plugin):
             return self._array_api.method(fullname)
         if fullname == "functools.partial.__call__":
             return partial_call_hook
-        if LIB.torch_files and fullname.endswith(".__call__"):
+        if fullname.endswith(".__call__"):
             called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module
             if called is not None:
                 return called
@@ -1172,6 +1160,8 @@ class NumtyPlugin(Plugin):
             return divmod_function_hook
         if fullname in ("builtins.max", "builtins.min"):
             return minmax_function_hook
+        if fullname in FOLDS:
+            return partial(folded_sizes_hook, fullname=fullname)
         reflected = _reflected_name(fullname)
         if reflected is not None:
             # Issues #252, #255, #256: a reflected operator on a union of arrays.
@@ -1213,7 +1203,7 @@ class NumtyPlugin(Plugin):
             "numpy._ArrayOrScalarCommon.mT",
         }:
             return mt_attribute_hook
-        return substituted_attribute_hook
+        return partial(substituted_attribute_hook, fullname=fullname)
 
     def _method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         if fullname == POLARS_SERIES_TO_NUMPY:
@@ -1450,7 +1440,7 @@ def _reshape_signature_hook(ctx: MethodSigContext) -> FunctionLike:
             if kind != ARG_POS:
                 continue
             try:
-                tp = ctx.api.get_expression_type(expr)
+                tp = expression_type(ctx.api, expr)
             except Exception:
                 _swallowed(ctx, "_reshape_signature_hook")
                 return ctx.default_signature

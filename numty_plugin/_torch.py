@@ -39,16 +39,20 @@ from mypy.types import (
 
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._library import (
-    DTYPES, LIB, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_DTYPE_NAMES, TORCH_PARAMETER_FULLNAME,
-    TORCH_TENSOR_FULLNAME,
+    DTYPES, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_DTYPE_NAMES, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME,
+    file_imports,
 )
 from ._library import torch_mode
 from ._types import (
-    INT_FULLNAME, _dims_str, _int_value, _mul_dims, _ndarray_type, _parts_or_unpack, shape_attribute_hook,
+    INT_FULLNAME, _dim_eq, _dim_value, _dims_str, _dtype_of_array, _int_value, _mul_dims, _ndarray_type,
+    _parts_or_unpack, _shape_from_arg, shape_attribute_hook,
 )
+from ._broadcast import _broadcast_shapes
 from ._indexing import _unpack_target_count
 from ._repairs import _message_count, _report_lists
-from ._reshape import _construct_dtype, _dtype_fullname, _dtype_kind_size, _is_none_type, _is_numpy_scalar
+from ._reshape import (
+    _construct_dtype, _dtype_fullname, _dtype_kind_size, _is_none_type, _is_numpy_scalar, _is_plain_int, _movable_parts,
+)
 from ._sequences import ndim_attribute_hook, size_attribute_hook
 from ._jax import TORCH, TORCH_MODULE, _carrier, as_jax, unknown_array, widened
 
@@ -468,8 +472,8 @@ TORCH_INPLACE_OPERATORS = frozenset({
 
 # Methods that return a tensor of the receiver's shape and dtype.
 _KEEPS = frozenset({
-    "clone", "detach", "contiguous", "cpu", "cuda", "pin_memory", "requires_grad_", "masked_fill", "nan_to_num",
-    "share_memory_", "detach_", "conj", "resolve_conj", "resolve_neg",
+    "clone", "detach", "contiguous", "cpu", "cuda", "pin_memory", "requires_grad_", "nan_to_num", "share_memory_",
+    "detach_", "conj", "resolve_conj", "resolve_neg",
 })
 # In-place methods (`x.add_(y)`) return `x` as it was, except these, which
 # change its shape where it stands. The type of `x` cannot follow that.
@@ -554,8 +558,11 @@ def _is_int(tp: Type) -> bool:
     return isinstance(proper, Instance) and proper.type.fullname in (INT_FULLNAME, "torch.SymInt")
 
 
-def dtype_argument(expr: Expression | None) -> str | None:
-    """The numpy name of a dtype written as torch writes it (`torch.float32`, `float`), else None."""
+def dtype_argument(ctx: Any, expr: Expression | None) -> str | None:
+    """The numpy name of a dtype written as torch writes it (`torch.float32`, `float`, `x.dtype`), else None."""
+    held = _dtype_of_array(ctx, expr)
+    if held is not None:
+        return _dtype_fullname(held)
     fullname = getattr(expr, "fullname", None) if isinstance(expr, RefExpr) else None
     if not fullname:
         return None
@@ -774,7 +781,7 @@ def _wide_among(ctx: Any, actuals: Sequence[_Actual], dtype: _Actual | None) -> 
         _leaves(ctx, expr, found)
     named = None
     if dtype is not None and not _is_none_type(dtype[0]):
-        named = dtype_argument(dtype[1])
+        named = dtype_argument(ctx, dtype[1])
         if named is None:
             return None, True
     if named in _WIDE or any(name in _WIDE for name in found):
@@ -901,7 +908,6 @@ def solved(
     def hook(ctx: Any) -> Type:
         if _own(ctx):
             return _default(ctx)
-        LIB.loaded = True
         with torch_mode():
             try:
                 result = solve(ctx)
@@ -943,20 +949,34 @@ def _float_only(tp: Type) -> Type:
     return made.copy_modified(args=[made.args[0], AnyType(TypeOfAny.special_form)])
 
 
+def _asked_size(tp: Type) -> int | Type | None:
+    """One size given to `expand`: an int, a name or a plain `int`, else None."""
+    size = _int_value(tp)
+    if size is not None:
+        return size
+    named, plain = _dim_value(tp), get_proper_type(tp)
+    return plain if named is None and _is_plain_int(plain) else named
+
+
 def _expand(twin: Callable[..., Type | None]) -> Callable[..., Type | None]:
     """`x.expand(2, -1)`: `-1` keeps the axis as it is, which `np.broadcast_to` has no word for."""
 
     def solve(ctx: FunctionContext | MethodContext) -> Type | None:
         bound = _actuals(ctx)
-        parts = _parts_or_unpack(bound["input"][0][0]) if bound and bound.get("input") else None
         sizes = None if bound is None else bound.get("size")
-        if parts is None or not sizes:
+        if bound is None or not bound.get("input") or not sizes:
             return twin(ctx)
         first = get_proper_type(sizes[0][0])
         types = list(first.items) if len(sizes) == 1 and isinstance(first, TupleType) else [tp for tp, _ in sizes]
-        wanted = [_int_value(tp) for tp in types]
+        wanted = [_asked_size(tp) for tp in types]
+        if len(sizes) == 1 and isinstance(sizes[0][1], ListExpr):
+            wanted = list(_shape_from_arg(*sizes[0]) or wanted)
         if -1 not in wanted:
             return twin(ctx)
+        given = bound["input"][0][0]
+        parts = _parts_or_unpack(given) or _movable_parts(given)
+        if parts is None:
+            return None
         dims, lead = parts[0], len(wanted) - len(parts[0])
         if lead < 0 or any(isinstance(dim, UnpackType) for dim in dims):
             return None
@@ -965,7 +985,9 @@ def _expand(twin: Callable[..., Type | None]) -> Callable[..., Type | None]:
             have = dims[at - lead] if at >= lead else None
             if size == -1 and have is not None:
                 out.append(have)
-            elif size is not None and size >= 0 and (have is None or have == 1 or have == size):
+            elif size is None or isinstance(size, int) and size < 0:
+                return None
+            elif have is None or have == 1 or _is_plain_int(have) or _dim_eq(have, size):
                 out.append(size)
             else:
                 return None
@@ -998,7 +1020,7 @@ def _to(ctx: MethodContext) -> Type | None:
         return None
     dtype: Type | None = parts[1]
     if "dtype" in bound and not _is_none_type(bound["dtype"][0][0]):
-        name = dtype_argument(bound["dtype"][0][1])
+        name = dtype_argument(ctx, bound["dtype"][0][1])
         dtype = None if name is None else _construct_dtype(ctx, name)
     elif "other" in bound:
         other = _parts_or_unpack(bound["other"][0][0]) if _is_tensor(bound["other"][0][0]) else None
@@ -1088,14 +1110,31 @@ def _axis(ctx: Any, bound: dict[str, list[_Actual]], rank: int, default: int | N
 
 
 def _activation(ctx: FunctionContext | MethodContext) -> Type | None:
-    """`relu(x)`, `x.softmax(dim)`: a float tensor comes back as it was."""
+    """`relu(x)`, `x.softmax(dim)`: a float tensor comes back as it was.
+
+    `softmax`, `log_softmax` and `softmin` take a `dtype`: the tensor is
+    cast to it first, so the result has it whatever the input's is.
+    """
     bound = _actuals(ctx)
-    kept = _float_kept(bound["input"][0][0]) if bound and "input" in bound else None
-    if kept is None or bound is None or "dim" not in bound:
-        return kept
-    parts = _parts_or_unpack(kept)
-    known = parts is not None and all(_fixed(dim) for dim in parts[0])
-    return kept if parts is not None and known and _axis(ctx, bound, len(parts[0])) is not None else None
+    if bound is None or "input" not in bound:
+        return None
+    given = bound["input"][0][0]
+    cast = "dtype" in bound and not _is_none_type(bound["dtype"][0][0])
+    named = dtype_argument(ctx, bound["dtype"][0][1]) if cast else None
+    if named is None or not named.startswith("numpy.float"):
+        if _float_kept(given) is None or named is not None:
+            return None
+    parts = _parts_or_unpack(given) if _is_tensor(given) else None
+    if "dim" in bound:
+        known = parts is not None and all(_fixed(dim) for dim in parts[0])
+        if parts is None or not known or _axis(ctx, bound, len(parts[0])) is None:
+            return None
+    if not cast:
+        return given
+    dtype = None if named is None else _construct_dtype(ctx, named)
+    return None if parts is None else _tensor(
+        ctx, parts[0], AnyType(TypeOfAny.special_form) if dtype is None else dtype
+    )
 
 
 def _float_kept(tp: Type) -> Type | None:
@@ -1279,16 +1318,48 @@ def _field(index: int) -> Callable[[AttributeContext], Type | None]:
     return solve
 
 
-def _like(ctx: FunctionContext | MethodContext) -> Type | None:
-    """`x.view_as(y)`, `x.expand_as(y)`: the shape of `y`, the dtype of `x`."""
+def _as_other(hook: Callable[..., Type], numpy: str, short: str) -> Callable[..., Type | None]:
+    """`x.view_as(y)`, `x.expand_as(y)`: `x.view(y.shape)`, `x.expand(y.shape)`, so checked as that call.
+
+    Args:
+        hook: The hook of the NumPy function that takes the shape.
+        numpy: The name of that function.
+        short: The torch method.
+    """
+
+    def solve(ctx: MethodContext) -> Type | None:
+        bound = _actuals(ctx)
+        if bound is None or set(bound) != {"input", "other"} or not _is_tensor(ctx.type):
+            return None
+        tp = bound["other"][0][0]
+        other = _parts_or_unpack(tp) if _is_tensor(tp) else None
+        if other is None or _parts_or_unpack(ctx.type) is None:
+            return None
+        shape = _ndarray_type(ctx, other[0], other[1]).args[0]
+        formals = _FORMALS[numpy]
+        call = _numpy_call(ctx, formals, {formals[0]: bound["input"], "shape": [(shape, None)]})
+        before = _message_count(ctx)
+        result = hook(call)
+        _in_torch_words(ctx, before, numpy, short)
+        return None if result is call.default_return_type else as_torch(ctx, result, call)
+
+    return solve
+
+
+def _masked_fill(ctx: FunctionContext | MethodContext) -> Type | None:
+    """`x.masked_fill(mask, value)`: `x` broadcast with the mask, in the dtype of `x`."""
     bound = _actuals(ctx)
-    if bound is None or set(bound) != {"input", "other"}:
+    if bound is None or "input" not in bound or "mask" not in bound:
         return None
-    mine, other = (_parts_or_unpack(bound[name][0][0]) if _is_tensor(bound[name][0][0]) else None
-                   for name in ("input", "other"))
-    if mine is None or other is None:
+    given, mask = bound["input"][0][0], bound["mask"][0][0]
+    mine = _parts_or_unpack(given) if _is_tensor(given) else None
+    other = _parts_or_unpack(mask) if _is_tensor(mask) else None
+    if mine is None:
         return None
-    return _tensor(ctx, other[0], mine[1])
+    if other is None:
+        return _carrier(ctx.api, AnyType(TypeOfAny.special_form), mine[1], TORCH)
+    dims = _broadcast_shapes(ctx, [list(mine[0]), list(other[0])], "masked_fill")
+    return None if dims is None else _tensor(ctx, dims, mine[1])
 
 
 def _from_numpy(ctx: FunctionContext) -> Type | None:
@@ -1395,6 +1466,10 @@ class TorchRouter:
             return lambda ctx: _pair(ctx, values(ctx), where(ctx))
         if short in _OWN:
             return _OWN[short]
+        if short in _AS_OTHER:
+            numpy = _AS_OTHER[short]
+            hook = self._numpy_hook(numpy)
+            return None if hook is None else _as_other(hook, numpy, short)
         if short in ("median", "nanmedian", "cummax", "cummin", "kthvalue", "mode"):
             return None  # a pair of tensors: left to the stubs
         twin = self._twin(short)
@@ -1523,7 +1598,7 @@ class TorchRouter:
                 bare = not any(ctx.arg_types) or _float_kept(ctx.type) is not None
                 return ctx.type if bare else None
             made = plain(ctx)
-            if made is None:
+            if made is None or _parts_or_unpack(made) is None:
                 # The plain operation is not solved: an int or bool `x` may not hold its result.
                 return ctx.type if _float_kept(ctx.type) is not None else None
             return ctx.type if _alike(made, ctx.type) else None
@@ -1616,9 +1691,6 @@ _METHODS: dict[str, Callable[[MethodContext], Type | None]] = {
     "nelement": _count(size_attribute_hook),
     "to": _to,
     "type_as": _to,
-    "view_as": _like,
-    "reshape_as": _like,
-    "expand_as": _like,
     "numpy": _to_numpy,
     "new_zeros": _new,
     "new_ones": _new,
@@ -1635,7 +1707,11 @@ _OWN: dict[str, Callable[..., Type | None]] = {
     "randperm": _random_ints,
     "round": _rounded,
     "one_hot": _one_hot,
+    "masked_fill": _masked_fill,
 }
+# Methods that take a shape from another tensor, by the NumPy function
+# that takes it as an argument.
+_AS_OTHER = {"view_as": "reshape", "reshape_as": "reshape", "expand_as": "broadcast_to"}
 # Twins whose answer torch makes otherwise for some calls.
 _WRAPPED: dict[str, Callable[[Callable[..., Type | None]], Callable[..., Type | None]]] = {
     "expand": _expand,
@@ -1668,8 +1744,7 @@ def torch_annotation_hook(ctx: Any) -> Type:
     analyzer = ctx.api
     semanal = getattr(analyzer, "api", None)
     plain = analyzer.named_type(TORCH_BASE_FULLNAME, [], ctx.context.line, ctx.context.column)
-    module = getattr(semanal, "cur_mod_id", "")
-    if ctx.type.args or module not in LIB.torch_files or _overrides(semanal):
+    if ctx.type.args or not file_imports(semanal, imports_torch) or _overrides(semanal):
         return plain
     made = unknown_array(semanal, TORCH)
     return plain if made is None else made

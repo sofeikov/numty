@@ -29,6 +29,8 @@ from ._library import LIB, NAMESPACE_FULLNAME, is_array_class as _is_array_class
 from ._bindings import _enclosing_func, _single_rvalue, _single_rvalue_of, _value_of_rebound_name, _walk_nodes
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
+from ._memo import expression_type
+from ._rules import Known, _sr
 from ._unknowns import _OWN_SIZE_MARK, _module_ast
 from ._types import (
     _builder_fold_dim_expr, _dim_eq, _enum_member_count, _is_extreme_call, _kept_name, _linear_product,
@@ -46,6 +48,19 @@ _JOIN_FAMILY_RANK = {
     "numpy.floating": 2,
     "numpy.complexfloating": 3,
 }
+
+
+def _without_empty(items: list[tuple[list[int | Type], Type]]) -> list[tuple[list[int | Type], Type]]:
+    """The items a join puts together: the ones of shape `(0,)` left out where the library takes no notice of them.
+
+    torch takes `torch.empty(0)` beside tensors of any rank in `cat` and
+    `hstack`, and joins the others. numpy, JAX and MLX refuse the ranks.
+    The dtype is still the common one of every item.
+    """
+    rest = [item for item in items if list(item[0]) != [0]]
+    if not rest or len(rest) == len(items) or not isinstance(_sr.concatenate([(0,), (1, 1)], 0), Known):
+        return items
+    return rest
 
 
 def _promote_join_dtypes(ctx: FunctionContext | MethodContext, dtypes: list[Type]) -> Type:
@@ -565,7 +580,7 @@ def _list_of_shape(ctx: FunctionContext | MethodContext, expr: Expression | None
 def _tuple_sizes(ctx: FunctionContext | MethodContext, arg: Expression) -> list[int | Type] | None:
     """The sizes of a shape tuple expression (`x.shape`) of fixed length, else None."""
     with ctx.api.msg.filter_errors():
-        tp = ctx.api.get_expression_type(arg)
+        tp = expression_type(ctx.api, arg)
     proper = get_proper_type(tp)
     if not isinstance(proper, TupleType):
         return None
@@ -816,7 +831,7 @@ def _shape_item_dim(ctx: FunctionContext | MethodContext, item: Expression, inde
     item_tp = lookup(item) if lookup is not None else None
     if item_tp is None:
         with ctx.api.msg.filter_errors():
-            item_tp = ctx.api.get_expression_type(item)
+            item_tp = expression_type(ctx.api, item)
     if item_tp is None:
         return None
     dim = _dim_value(item_tp)

@@ -15,7 +15,8 @@ from mypy.types import AnyType, Type, get_proper_type
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _quiet_type, _swallowed
 from ._bindings import _same_operand
 from ._types import (
-    _has_unpack, _is_scalar_member, _parts_or_unpack, _scalar_union_members, _union_members, _union_results,
+    _has_unpack, _is_scalar_member, _mask_pair_in, _named_pair_in, _parts_or_unpack, _scalar_union_members,
+    _union_members, _union_results,
 )
 from ._reshape import _movable_parts
 from ._matmul import _contraction_parts, _matmul_result
@@ -188,6 +189,50 @@ def _paired_member(ctx: MethodContext) -> Type | None:
     return None
 
 
+def _names_clash(left: Type, right: Type, matmul: bool) -> bool:
+    """Whether `left <op> right` pairs two sizes that differ: a `[numty-names]` report, or a mismatch by default.
+
+    Not where a shape is not known.
+    """
+    if matmul:
+        parts_a, parts_b = _contraction_parts(left, right)
+    else:
+        parts_a = _parts_or_unpack(left) or _movable_parts(left)
+        parts_b = _parts_or_unpack(right) or _movable_parts(right)
+    if parts_a is None or parts_b is None:
+        return False
+    a, b = list(parts_a[0]), list(parts_b[0])
+    if matmul:
+        if not a or not b:
+            return True
+        inner = (a.pop(), b.pop(-2 if len(b) > 1 else -1))
+        a, b = [*a[:-1], inner[0]], [*b[:-1], inner[1]]
+    return _shape_clash(left, right, matmul) is not None or _named_pair_in(a, b) or _mask_pair_in(a, b)
+
+
+def _index_partner(member: Type, own: Type, other: Type, matmul: bool) -> Type | None:
+    """The member of the right union `other` in the place `member` has in the left one, `own`.
+
+    None when the two unions do not pair place by place.
+
+    `if skip: x = x[ok]; y = y[ok]` makes both unions in one branch, so
+    `(N, D)` never meets `(K,)`, as in `np.multiply(x, y)`. mypy asks for
+    each pair. Only where a cross pair would be a names report and the
+    pairs of one place are none: a mismatch in the pair of any place is
+    reported as before.
+    """
+    mine, theirs = _union_members(own), _union_members(other)
+    if mine is None or theirs is None or len(mine) != len(theirs) or len(mine) < 2:
+        return None
+
+    if any(_names_clash(one, two, matmul) for one, two in zip(mine, theirs)):
+        return None
+    pairs = [(one, two) for i, one in enumerate(mine) for j, two in enumerate(theirs) if i != j]
+    if not any(_names_clash(one, two, matmul) for one, two in pairs):
+        return None
+    return next((two for one, two in zip(mine, theirs) if is_same_type(one, member)), None)
+
+
 def _augmented_verdict(ctx: FunctionContext | MethodContext, target: Type, value: Type) -> Type | None:
     """`v <op>= w` on a union `v`, for its member `target` (issue 354).
 
@@ -253,6 +298,9 @@ def _union_pair_hook(
                 if message is not None:
                     _union_fail(ctx, message, name)
                     return ctx.default_return_type
+                partner = _index_partner(ctx.type, *operands, "matmul" in name)
+                if partner is not None:
+                    return hook(ctx._replace(arg_types=[[partner], *ctx.arg_types[1:]]))
     except Exception:
         _swallowed(ctx, "_union_pair_hook")
     return hook(ctx)
@@ -303,6 +351,9 @@ def _union_reflected_hook(
         if members is None:
             return ctx.default_return_type
         matmul = name == "__rmatmul__"
+        partner = _index_partner(left, *operands, matmul)
+        if partner is not None:
+            members = [partner]
         first: str | None = None
         fits: list[Type] = []
         anys: list[Type] = []

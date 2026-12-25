@@ -13,14 +13,14 @@ from mypy.errorcodes import ARG_TYPE
 from mypy.expandtype import expand_type_by_instance
 from mypy.maptype import map_instance_to_supertype
 from mypy.nodes import (
-    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, CallExpr, Context, NameExpr, OverloadedFuncDef,
+    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, CallExpr, Context, NameExpr, OverloadedFuncDef, RefExpr,
 )
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 from mypy.subtypes import is_same_type
 from mypy.typeops import make_simplified_union
 from mypy.types import (
-    AnyType, CallableType, Instance, Overloaded, TupleType, Type, TypeOfAny, TypeType, TypeVarTupleType, TypeVarType,
-    UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, Instance, NoneType, Overloaded, TupleType, Type, TypeOfAny, TypeType, TypeVarTupleType,
+    TypeVarType, UnionType, UnpackType, get_proper_type,
 )
 
 from ._library import is_array_class as _is_array_class
@@ -32,14 +32,15 @@ from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
 from ._indexing import _recorded_for_operand
+from ._memo import expression_type
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _dims_str, _fixed_shape, _has_unpack,
     _info_mentions_array, _mentions_ndarray, _names_enabled, _ndarray_parts, _parts_or_unpack,
     _report_mask_names, _report_names, _shape_note_str,
 )
 from ._callbind import (
-    ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _ranked_member, _shape_tvar_formals,
-    _strip_optional, _where,
+    ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _is_int_bound, _ranked_member,
+    _shape_tvar_formals, _strip_optional, _where,
 )
 from ._reshape import _is_plain_int, _known_rank_parts, _scalar_key
 from ._reshape import _is_numpy_scalar
@@ -153,7 +154,7 @@ def _relax_dynamic_formals(sig: CallableType, ctx: FunctionSigContext | MethodSi
                 shape = get_proper_type(formal.args[0])
                 if not isinstance(shape, TupleType):
                     continue
-                actual = _known_rank_parts(ctx.api.get_expression_type(ctx.args[i][0]))
+                actual = _known_rank_parts(expression_type(ctx.api, ctx.args[i][0]))
                 if actual is None or len(shape.items) != len(actual[0]):
                     continue
                 items = list(shape.items)
@@ -584,23 +585,17 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
                 continue
             actual_expr = args[i][0]
             try:
-                actual_tp = ctx.api.get_expression_type(actual_expr)
+                actual_tp = expression_type(ctx.api, actual_expr)
             except Exception:
                 _swallowed(ctx, "_report_index_call_site")
                 continue
             parts = _ndarray_parts(actual_tp)
             if parts is None or len(parts[0]) != 1:
                 continue
-            actual_rec = _recorded_for_operand(
-                ctx,
-                module,
-                None,
-                actual_expr,
-                list(parts[0]),
-            )
-
-            if actual_rec is None or isinstance(actual_rec, bool):
+            found = _recorded_for_operand(ctx, None, actual_expr, list(parts[0]))
+            if found is None:
                 continue
+            actual_rec = found[0]
             if isinstance(actual_rec, int):
                 continue
             if isinstance(actual_rec, str):
@@ -656,6 +651,77 @@ def minmax_function_hook(ctx: FunctionContext) -> Type:
     except Exception:
         _swallowed(ctx, "minmax_function_hook")
         return ctx.default_return_type
+
+
+FOLDS = frozenset({"builtins.sum", "math.prod", "functools.reduce", "itertools.accumulate"})
+# The operators of two integers that give an integer; their stubs return Any.
+_INT_OPERATORS = frozenset(
+    f"_operator.{name}" for name in ("add", "and_", "floordiv", "lshift", "mod", "mul", "or_", "rshift", "sub", "xor")
+)
+
+
+def folded_sizes_hook(ctx: FunctionContext, *, fullname: str) -> Type:
+    """`sum`, `math.prod`, `reduce` and `accumulate` of sizes: an `int`, not the size of one item.
+
+    The stubs give the type of an item, so `sum(len(a) for a in xs)` of
+    `xs: list[F64[N]]` was `N`, and `np.zeros` of it an `(N,)` array. A
+    fold with a function that has a type (`max`, a lambda, a `def`) is
+    solved by mypy: it is a size when the function gives one of its
+    items. A function that returns Any solves nothing, so the size is an
+    `int` for an operator of integers and unknown for any other.
+    """
+    try:
+        whole: Type = ctx.api.named_generic_type(INT_FULLNAME, [])
+        at = {"functools.reduce": 0, "itertools.accumulate": 1}.get(fullname)
+        if at is not None and at < len(ctx.args) and ctx.args[at]:
+            function = ctx.args[at][0]
+            known = isinstance(function, RefExpr) and function.fullname in _INT_OPERATORS
+            if not known and not isinstance(get_proper_type(ctx.arg_types[at][0]), NoneType):
+                if not _returns_any(ctx.arg_types[at][0]):
+                    return ctx.default_return_type
+                whole = AnyType(TypeOfAny.special_form)
+        default = get_proper_type(ctx.default_return_type)
+        if isinstance(default, Instance) and default.type.fullname == "itertools.accumulate":
+            items = [_folded_size(arg, whole) for arg in default.args]
+            if all(item is None for item in items):
+                return default
+            return default.copy_modified(args=[item or arg for item, arg in zip(items, default.args)])
+        return _folded_size(default, whole) or ctx.default_return_type
+    except Exception:
+        _swallowed(ctx, "folded_sizes_hook")
+        return ctx.default_return_type
+
+
+def _returns_any(tp: Type) -> bool:
+    """Whether a call of `tp` gives a value of no known type (a NumPy ufunc does)."""
+    function = get_proper_type(tp)
+    if isinstance(function, Instance) and not function.type.fullname.startswith("numpy."):
+        call = function.type.get_method("__call__")
+        function = get_proper_type(call.type) if call is not None and call.type is not None else function
+    if isinstance(function, Overloaded):
+        return any(_returns_any(item) for item in function.items)
+    if isinstance(function, CallableType):
+        return isinstance(get_proper_type(function.ret_type), AnyType)
+    return True
+
+
+def _folded_size(tp: Type, whole: Type) -> Type | None:
+    """`tp` with `whole` in place of its sizes, or None where it holds no size.
+
+    `sum` adds `Literal[0]` and `math.prod` `Literal[1]` for an empty
+    argument. Next to an item that is no size (an array) it stays.
+    """
+    proper = get_proper_type(tp)
+    members = list(proper.items) if isinstance(proper, UnionType) else [proper]
+
+    def is_size(member: Type) -> bool:
+        value = _dim_value(member)
+        return isinstance(value, int) or (isinstance(value, TypeVarType) and _is_int_bound(value))
+
+    rest = [m for m in members if not is_size(m)]
+    if len(rest) == len(members) or (rest and all(_dim_value(m) in (0, 1) for m in members if m not in rest)):
+        return None
+    return make_simplified_union([whole, *rest])
 
 
 def _overloaded_method(ctx: MethodSigContext, fullname: str) -> bool:

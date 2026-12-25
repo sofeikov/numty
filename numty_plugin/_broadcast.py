@@ -12,6 +12,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
+from ._memo import expression_type
+from ._library import LIB
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
@@ -217,9 +219,13 @@ def subtract_method_hook(ctx: MethodContext, reflected: bool = False) -> Type:
         return ctx.default_return_type
     if _operator_no_loop(ctx, ctx.type, args[0]):
         return ctx.default_return_type
-    if _is_bool_operand(ctx.type) and _is_bool_operand(args[0]):
+    if (
+        _is_bool_operand(ctx.type)
+        and _is_bool_operand(args[0])
+        and isinstance(_sr.ufunc_dtype("subtract", "bool", "bool"), Refused)
+    ):
         # A bool the table has no exact type for (a bool of unknown
-        # value in a family): still two bools.
+        # value in a family): still two bools. MLX subtracts them.
         ctx.api.fail(
             "numpy boolean subtract, the `-` operator, is not supported",
             ctx.context,
@@ -1002,6 +1008,10 @@ def _solve_ufunc(ctx: FunctionContext | MethodContext, name: str, integers: str 
         return ctx.default_return_type
     if _formal_pair(ctx, "where") is not None:
         return ctx.default_return_type
+    if LIB.jax:
+        # JAX makes integers float by their width in every one of these,
+        # as `name` itself does: float32 below 64 bits.
+        integers = None
     dist = _distribute_solve([pairs[0][0]], lambda t: _ufunc_types(ctx, name, t, integers))
     if dist is not None:
         return _apply_out_dtype(ctx, dist)
@@ -1252,7 +1262,7 @@ def _display_types(ctx: FunctionContext | MethodContext, name: str) -> list[Type
     if pair is None:
         return None
     if isinstance(pair[1], (ListExpr, TupleExpr)):
-        items = [ctx.api.get_expression_type(item) for item in pair[1].items]
+        items = [expression_type(ctx.api, item) for item in pair[1].items]
         return None if any(item is None for item in items) else items
     proper = get_proper_type(pair[0])
     return list(proper.items) if isinstance(proper, TupleType) else None

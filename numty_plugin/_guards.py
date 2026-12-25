@@ -187,6 +187,27 @@ def _site_function(path: str, mod: ast.Module, at: _Pos) -> ast.FunctionDef | as
     return inner
 
 
+def _tests_after(block: list[ast.stmt]) -> list[_Test]:
+    """The tests that hold once every statement of `block` has run, outermost first.
+
+    An `if` with one branch that leaves the block ran the other branch to
+    its end, so the tests of that branch hold as well: an `elif` is an
+    `if` in the `else` branch.
+    """
+    tests: list[_Test] = []
+    for stmt in block:
+        if isinstance(stmt, ast.Assert):
+            tests.append(_Test(stmt, True))
+        elif isinstance(stmt, ast.If):
+            if _exits(stmt.body):
+                tests.append(_Test(stmt, False))
+                tests.extend(_tests_after(stmt.orelse))
+            elif _exits(stmt.orelse):
+                tests.append(_Test(stmt, True))
+                tests.extend(_tests_after(stmt.body))
+    return tests
+
+
 def _tests_at(func: ast.FunctionDef | ast.AsyncFunctionDef, at: _Pos) -> list[_Test]:
     """The tests that hold at `at`, outermost first."""
     tests: list[_Test] = []
@@ -195,14 +216,7 @@ def _tests_at(func: ast.FunctionDef | ast.AsyncFunctionDef, at: _Pos) -> list[_T
         idx = next((i for i, stmt in enumerate(block) if _holds(stmt, at)), None)
         if idx is None:
             return tests
-        for before in block[:idx]:
-            if isinstance(before, ast.Assert):
-                tests.append(_Test(before, True))
-            elif isinstance(before, ast.If):
-                if _exits(before.body):
-                    tests.append(_Test(before, False))
-                elif _exits(before.orelse):
-                    tests.append(_Test(before, True))
+        tests.extend(_tests_after(block[:idx]))
         stmt = block[idx]
         if isinstance(stmt, ast.If):
             if _in_block(stmt.body, at):

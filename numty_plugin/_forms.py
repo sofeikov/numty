@@ -22,19 +22,28 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from collections.abc import Callable, Mapping
 from functools import cache
+from itertools import product
 
 from shaperules import Facts, dims as _sd, forms as _sf
 from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
-    "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_as_name", "_eval_form", "_extreme", "_extreme_of", "_extreme_positive",
+    "_ANY_TIME", "_DYNAMIC_MARK", "_ONCE_MARK", "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_WRITTEN_MARK", "_as_name",
+    "_at_any_time",
+    "_eval_form",
+    "_extreme",
+    "_extreme_of", "_extreme_positive",
     "_form_has_clash", "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_never_equal",
     "_forms_provably_eq", "_forms_provably_ne",
-    "_is_extreme_fullname", "_is_own_size_fullname", "_is_site_unknown_fullname", "_is_unknown_fullname",
-    "_joined", "_linear_coeffs", "_linear_in", "_names", "_never_size", "_scaled_name", "_substitute",
+    "_is_dynamic_fullname", "_is_extreme_fullname", "_is_own_size_fullname", "_is_rewritten_fullname",
+    "_is_single_site_fullname",
+    "_is_site_unknown_fullname", "_is_unknown_fullname",
+    "_joined", "_linear_coeffs", "_linear_in", "_masks_in", "_names", "_never_size", "_one_mask", "_scaled_name",
+    "_substitute",
 ]
 
 
@@ -288,6 +297,108 @@ def _form_has_floor(form: PolyForm) -> bool:
     return any(isinstance(atom, Floor) for mono, _ in form.terms for atom in mono)
 
 
+def _first_division(form: PolyForm) -> Floor | None:
+    """A division in a form whose own argument has none, of the largest divisor there, else None."""
+    found: list[Floor] = []
+    for mono, _ in form.terms:
+        for atom in mono:
+            if isinstance(atom, Floor):
+                found.append(_first_division(atom.inner) or atom)
+    return max(found, key=lambda atom: atom.div) if found else None
+
+
+def _factors_decide(old: PolyForm | None, new: PolyForm | None) -> bool:
+    """Whether two element counts with other literal factors are other counts.
+
+    True for two counts with no division. A division hides a factor:
+    `D` elements go into `(8, D//8)` whenever 8 divides `D`. So with one,
+    no sizes of at least 1 may make the counts equal (`_counts_apart`).
+    """
+    if old is None or new is None:
+        return False
+    if not _form_has_floor(old) and not _form_has_floor(new):
+        return True
+    if new.terms and _sd.never_positive(new):
+        # A size asked for is negative, and a -1 is worked out from the others.
+        return False
+    names = frozenset(name for name in (*_sf.names(old), *_sf.names(new)) if _extreme_positive(name))
+    return _counts_apart(old, new, names)
+
+
+# How many remainders `_counts_apart` tries for one pair of counts: enough
+# for the patches of an image, `(H//16, W//16)`.
+_MOST_REMAINDERS = 256
+
+
+@cache
+def _counts_apart(old: PolyForm, new: PolyForm, positive: frozenset[str], budget: int = _MOST_REMAINDERS) -> bool:
+    """Whether two element counts differ for all sizes that leave an element, each `positive` name at least 1.
+
+    `B*D` and `2*B*(D//4)` do. `D` and `3*(D//2)` are both 3 for a `D`
+    of 3, so they do not. The counts are first compared with each
+    division as a size of its own: `3*(D//2)` is never `2*(D//2)`. Where
+    that leaves it open, a name `N` divided by `d` is written `d*N + r`,
+    once for each remainder `r`, which leaves no division to round. Past
+    `budget` remainders the answer is False: not known.
+    """
+    division = _first_division(old) or _first_division(new)
+    if _whole_counts_apart(_with_named_divisions(old), _with_named_divisions(new), positive):
+        return True
+    if division is None:
+        return False
+    names = _sf.names(division.inner)
+    ways = division.div ** len(names)
+    if ways > budget:
+        return False
+    for rests in product(range(division.div), repeat=len(names)):
+        written = {
+            name: _sf.add(_sf.scale(_sf.atom(name), division.div), _sf.const(rest))
+            for name, rest in zip(names, rests)
+        }
+        # `d*N + r` is at least 1 for every `N` where `r` is.
+        low = positive - {name for name, rest in zip(names, rests) if rest}
+        if not _counts_apart(_sf.substitute(old, written), _sf.substitute(new, written), low, budget // ways):
+            return False
+    return True
+
+
+def _with_named_divisions(form: PolyForm) -> PolyForm:
+    """A form with a name in the place of each division."""
+    out = _sf.ZERO
+    for mono, coeff in form.terms:
+        term = _sf.const(coeff)
+        for atom in mono:
+            term = _sf.mul(term, _sf.atom(repr(atom) if isinstance(atom, Floor) else atom))
+        out = _sf.add(out, term)
+    return out
+
+
+def _whole_counts_apart(old: PolyForm, new: PolyForm, positive: frozenset[str]) -> bool:
+    """`_counts_apart` for two counts with no division in them."""
+    difference = _sf.sub(old, new)
+    if not difference.terms:
+        return False
+    if not old.terms or not new.terms:
+        return True
+    # A name in every term of a count is not 0 where the count is not 0.
+    for count in (old, new):
+        positive |= set.intersection(*(set(mono) for mono, _ in count.terms))
+    # Two sizes that differ still differ times a size that is not 0:
+    # `B*(2*N - 1)` is 0 for no `N`, as `2*N - 1` is.
+    shared = Counter(difference.terms[0][0])
+    for mono, _ in difference.terms:
+        shared &= Counter(mono)
+    left = {True: _sf.ZERO, False: _sf.ZERO}
+    for mono, coeff in difference.terms:
+        own = Counter(mono) - Counter({name: n for name, n in shared.items() if name in positive})
+        term = _sf.const(abs(coeff))
+        for name in own.elements():
+            term = _sf.mul(term, _sf.atom(name))
+        left[coeff > 0] = _sf.add(left[coeff > 0], term)
+    one_more = {name: _sf.add(_sf.atom(name), _sf.const(1)) for name in positive}
+    return _sd.unequal(_sf.substitute(left[True], one_more), _sf.substitute(left[False], one_more))
+
+
 _UNKNOWN_PREFIX = "__numty_unknown__."
 
 
@@ -304,7 +415,7 @@ def _form_has_unknown(form: object) -> bool:
 # "clash" in `_broadcast_result`). It marks a pairing that is right only
 # when the names are equal, so a later name does not absorb it (issue 333
 # keeps a name against other unknowns).
-_CLASH_RE = re.compile(r"_\d+_\d+_clash_\d+$")
+_CLASH_RE = re.compile(r"_\d+_\d+_clash_\d+(?:\.once)?$")
 
 
 def _form_has_clash(form: object) -> bool:
@@ -319,6 +430,53 @@ _OWN_SIZE_MARKS = (".maskcount_", ".ownsize_")
 # On one minted where it can stand for several sizes: a call in a loop or
 # a comprehension, a mask variable bound in a loop (issue 328).
 _REPEATS_MARK = ".repeats"
+# On a site unknown whose site runs once: outside a loop, a comprehension
+# or a lambda (issue 352). A mark in the name, like the others, because the
+# name is all of an unknown that comes back from mypy's cache.
+_ONCE_MARK = ".once"
+# At the end of the role of one minted when adding a plain `int` to a known
+# or `int` size (#590): `?U@line` in expressions, treated like `int` at a return.
+_DYNAMIC_MARK = ".dynamic"
+_DYNAMIC_RE = re.compile(r"\.dynamic_\d+(?:\.once)?$")
+
+
+def _is_dynamic_fullname(name: str) -> bool:
+    """An unknown that is a known or `int` size plus a plain `int`."""
+    return _is_unknown_fullname(name) and _DYNAMIC_RE.search(name) is not None
+
+
+# On the count of a mask after a write into it (`keep[i] = False`):
+# `.written2` after the second one. `.written2in1` is a use in loop 1 of
+# the function, which holds a write too: each pass has a count of its
+# own. `.writtenanytime` is a count that a write can change between any
+# two uses: a nested function holds the write, or one local holds counts
+# from before and after it.
+_WRITTEN_MARK = ".written"
+_ANY_TIME = f"{_WRITTEN_MARK}anytime"
+_WRITTEN_RE = re.compile(re.escape(_WRITTEN_MARK) + r"(?:\d+(?:in\d+)?|anytime)")
+_REWRITTEN_RE = re.compile(re.escape(_WRITTEN_MARK) + r"(?:\d+in\d+|anytime)")
+
+
+def _one_mask(name: str) -> str:
+    """The name of a mask count, or of a formula over one, without the writes: which mask it counts."""
+    return _WRITTEN_RE.sub("", name) if ".maskcount_" in name else name
+
+
+def _at_any_time(name: str) -> str:
+    """The name of the count that the mask of the count `name` has before or after any write: it proves nothing."""
+    mask = _one_mask(name)
+    end = _REPEATS_MARK if mask.endswith(_REPEATS_MARK) else ""
+    return mask.removesuffix(end) + _ANY_TIME + end
+
+
+def _masks_in(form: object) -> set[str]:
+    """The mask variables whose counts a form mentions, whatever was written into them."""
+    return {_one_mask(name) for name in _names(form) if ".maskcount_" in name}
+
+
+def _is_rewritten_fullname(name: str) -> bool:
+    """The count of one mask, where a write can stand between two uses with one name."""
+    return ".maskcount_" in name and _REWRITTEN_RE.search(name) is not None
 
 
 def _is_own_size_fullname(name: str) -> bool:
@@ -327,7 +485,13 @@ def _is_own_size_fullname(name: str) -> bool:
         _is_unknown_fullname(name)
         and any(mark in name for mark in _OWN_SIZE_MARKS)
         and not name.endswith(_REPEATS_MARK)
+        and not _is_rewritten_fullname(name)
     )
+
+
+def _is_single_site_fullname(name: str) -> bool:
+    """A site unknown minted outside a loop, a comprehension or a lambda: one evaluation, so one size on every use."""
+    return _is_unknown_fullname(name) and name.endswith(_ONCE_MARK)
 
 
 def _is_site_unknown_fullname(name: str) -> bool:
@@ -335,15 +499,18 @@ def _is_site_unknown_fullname(name: str) -> bool:
     return _is_unknown_fullname(name) and not _is_own_size_fullname(name)
 
 
-def _form_has_site_unknown(form: object) -> bool:
+def _form_has_site_unknown(form: object, except_counts: bool = False) -> bool:
     """Whether a form mentions an unknown that is not one size on every use.
 
     A site unknown (`?U@14`) is named after the line that minted it, and
     one site can stand for several sizes (the items of a comprehension),
     so nothing is proved from it; so is an own size minted in a loop or
-    a comprehension. Any other own size is one size, like a name.
+    a comprehension. Any other own size is one size, like a name. With
+    `except_counts` the count of a mask that is written is no such size.
     """
-    return any(_is_site_unknown_fullname(n) for n in _names(form))
+    return any(
+        _is_site_unknown_fullname(n) and not (except_counts and _is_rewritten_fullname(n)) for n in _names(form)
+    )
 
 
 def _forms_provably_ne(fa: object, fb: object, nonzero: bool = False) -> bool:

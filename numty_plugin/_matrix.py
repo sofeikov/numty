@@ -12,6 +12,7 @@ from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import AnyType, CallableType, FunctionLike, Instance, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
+from ._memo import expression_type
 from ._types import (
     _dim_add2, _dim_add_const, _dim_eq, _distribute_solve, _has_unpack, _int_value, _ndarray_parts, _ndarray_type,
 )
@@ -50,6 +51,13 @@ def _size_arg(
     if dims is None or len(dims) != 1:
         return None
     return dims[0]
+
+
+def _first_size(ctx: FunctionContext, formal: str) -> int | Type | None:
+    """The first size of eye or identity, by position or by name, else None to bail."""
+    pairs = _all_positionals(ctx)
+    pair = pairs[0] if pairs else _formal_pair(ctx, formal)
+    return None if pair is None else _size_arg(ctx, pair)
 
 
 def _builder_dtype(ctx: FunctionContext) -> Type | None:
@@ -91,10 +99,7 @@ def eye_function_hook(ctx: FunctionContext) -> Type:
     N and M may be literals, size TypeVars or arithmetic over sizes, so
     `np.eye(X.shape[1])` is (d, d) and `np.eye(k + 1)` is (d+1, d+1).
     """
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    n = _size_arg(ctx, pairs[0])
+    n = _first_size(ctx, "N")
     if n is None:
         return ctx.default_return_type
     m_pair = _formal_pair(ctx, "M")
@@ -109,10 +114,7 @@ def eye_function_hook(ctx: FunctionContext) -> Type:
 
 def identity_function_hook(ctx: FunctionContext) -> Type:
     """np.identity(n): (n, n), with eye's size rules (issue #58, #330)."""
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    n = _size_arg(ctx, pairs[0])
+    n = _first_size(ctx, "n")
     if n is None:
         return ctx.default_return_type
     return _square_builder(ctx, "identity", n, n)
@@ -348,7 +350,7 @@ def _multi_dot_operands(ctx: FunctionContext | FunctionSigContext) -> list[Opera
     operands: list[Operand] = []
     for item in display.items:
         with ctx.api.msg.filter_errors():
-            parts = _ndarray_parts(ctx.api.get_expression_type(item))
+            parts = _ndarray_parts(expression_type(ctx.api, item))
         if parts is None:
             return None
         operands.append((list(parts[0]), parts[1]))
@@ -406,8 +408,8 @@ def _multi_dot_refused(ctx: FunctionContext) -> str | None:
     last = len(display.items) - 1
     for i, item in enumerate(display.items):
         with ctx.api.msg.filter_errors():
-            parts = _ndarray_parts(ctx.api.get_expression_type(item)) or _known_rank_parts(
-                ctx.api.get_expression_type(item)
+            parts = _ndarray_parts(expression_type(ctx.api, item)) or _known_rank_parts(
+                expression_type(ctx.api, item)
             )
         if parts is None or _has_unpack(parts[0]):
             continue

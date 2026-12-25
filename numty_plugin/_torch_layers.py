@@ -202,7 +202,7 @@ def _layer_dtype(
     if pair is None or _is_none_type(pair[0]):
         return _construct_dtype(ctx, "numpy.float32")
     _, expr = pair
-    name = dtype_argument(expr)
+    name = dtype_argument(ctx, expr)
     if name is None:
         return AnyType(TypeOfAny.special_form)
     prefixes = _FLOAT_OR_COMPLEX_PREFIXES if allow_complex else (_FLOAT_PREFIX,)

@@ -609,6 +609,11 @@ def library_cases() -> list[tuple[str, str]]:
             f"{wide}.clamp_(min=0)", f"{wide}.masked_fill_({wide} > 0, 1)", f"{wide}.copy_({vector})",
             f"{wide}.squeeze_()", f"{wide}.t_()", f"{wide}.relu_()", f"{wide}.sigmoid_()", f"{wide}.neg_()",
             f"{wide}.abs_()", f"{wide}.floor_()", f"{wide}.exp_()", f"{wide}.normal_()", f"{wide}.uniform_()",
+            f"F.softmax({wide}, 0, dtype=torch.float64)", f"F.log_softmax({wide}, dim=1, dtype=torch.float64)",
+            f"{wide}.softmax(0, dtype=torch.float16)", f"torch.softmax({wide}, dim=0, dtype=torch.float32)",
+            f"torch.log_softmax({wide}, 0, dtype=torch.float64)", f"F.softmin({wide}, 0, dtype=torch.float64)",
+            f"F.softmax({wide}, 0, dtype=None)", f"F.softmax({wide}, 5, dtype=torch.float64)",
+            f"F.softmax({wide}, 0, dtype=torch.int64)",
         ):
             cases.append((expr, "library"))
     for expr in (
@@ -731,6 +736,38 @@ def library_cases() -> list[tuple[str, str]]:
         "torch.ones((2, 3), dtype=torch.uint8).clamp(torch.ones((), dtype=torch.int64), torch.ones(3))",
         "torch.ones((), dtype=torch.int8).clamp(max=torch.ones((2, 3), dtype=torch.int64))",
         "torch.ones(2, 3).clamp(torch.ones(4))", "torch.ones((2, 3), dtype=torch.int64).clamp(0.5, 1.5)",
+        # `cat` and `hstack` leave out a tensor of shape (0,).
+        "torch.cat([torch.empty(0), torch.ones(4, 3)])", "torch.cat([torch.ones(4, 3), torch.empty(0)], dim=1)",
+        "torch.cat([torch.empty(0), torch.ones(4, 3), torch.ones(4, 3)], dim=-1)",
+        "torch.cat([torch.empty(0), torch.ones(4, 3)], dim=5)", "torch.cat([torch.empty(0), torch.empty(0)])",
+        "torch.cat([torch.empty(0), torch.empty(0)], 1)", "torch.cat([torch.empty(0), torch.ones(3)])",
+        "torch.cat([torch.empty(0), torch.ones(3)], 1)", "torch.cat([torch.ones(4, 3), torch.ones(3)])",
+        "torch.cat([torch.ones(0, 3), torch.ones(4, 3)])", "torch.cat([torch.ones(0, 5), torch.ones(4, 3)])",
+        "torch.cat([torch.empty(0), torch.ones(4, 3), torch.ones(4, 5)])",
+        "torch.cat([torch.empty(0), torch.ones(4, 3, dtype=torch.int32)])",
+        "torch.hstack([torch.empty(0), torch.ones(4, 3)])", "torch.hstack([torch.ones(4, 3), torch.empty(0)])",
+        "torch.hstack([torch.empty(0), torch.ones(3)])", "torch.hstack([torch.empty(0), torch.empty(0)])",
+        "torch.hstack([torch.ones(4, 3), torch.ones(3)])", "torch.vstack([torch.empty(0), torch.ones(4, 3)])",
+        "torch.stack([torch.empty(0), torch.ones(4, 3)])",
+        # `masked_fill` broadcasts the tensor with the mask.
+        "torch.ones(3).masked_fill(torch.ones(4, 3) > 0, 0)",
+        "torch.masked_fill(torch.ones(4, 3), torch.ones(3) > 0, 0)",
+        "torch.ones(4, 4).masked_fill(torch.ones(2, 4, 4) > 0, 0.0)",
+        "torch.ones(4, 3).masked_fill(torch.ones(4, dtype=torch.bool), 0)",
+        "torch.ones(4, 3).masked_fill(mask=torch.ones(4, 3) > 0, value=0.0)",
+        "torch.ones(4, 3).masked_fill_(torch.ones(3) > 0, 0)", "torch.ones(3).masked_fill_(torch.ones(4, 3) > 0, 0)",
+        # The shape of the other tensor, where the tensor can take it.
+        "torch.ones(4, 3).expand_as(torch.ones(3))", "torch.ones(4, 3).expand_as(torch.ones(4, 1))",
+        "torch.ones(4, 1).expand_as(torch.ones(4, 3))", "torch.ones(()).expand_as(torch.ones(4, 3))",
+        "torch.ones(4, 3).expand_as(torch.ones(2, 4, 3))", "torch.ones(4, 3).view_as(torch.ones(2, 6))",
+        "torch.ones(4, 3).view_as(torch.ones(2, 5))", "torch.ones(4, 3).reshape_as(torch.ones(12))",
+        "torch.ones(4, 3).reshape_as(torch.ones(5))",
+        # One shift for each dim.
+        "torch.roll(torch.ones(4, 3), (1, 2))", "torch.roll(torch.ones(4, 3), 1, (0, 1))",
+        "torch.roll(torch.ones(4, 3), (1, 2), 0)", "torch.roll(torch.ones(4, 3), (1,), 0)",
+        "torch.roll(torch.ones(4, 3), 1, (0,))", "torch.roll(torch.ones(4, 3), (1, 2), (0, 0))",
+        "torch.roll(torch.ones(4, 3), (1,))", "torch.roll(torch.ones(4, 3), [1, 2], [0])",
+        "torch.ones(4, 3).roll((1, 2, 3), (0, 1))", "torch.ones(4, 3).roll(1)",
     ):
         cases.append((expr, "library"))
     return cases
