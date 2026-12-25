@@ -25,7 +25,7 @@ from shaperules.forms import PolyForm
 from ._callbind import _is_plain_int, _parts_with_int, _strip_optional
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
-    _EXPR_PREFIX, _LATE_PREFIXES, _expr_var, _form_names, _form_of, _iter_tvarlikes, _normalize_ns, _ns_of_ctx,
+    _EXPR_PREFIX, _LATE_PREFIXES, _form_names, _form_of, _iter_tvarlikes, _materialize_dim, _normalize_ns, _ns_of_ctx,
     _resolve_dim,
 )
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_single_site_fullname, _is_unknown_fullname
@@ -114,7 +114,7 @@ def _subst_expr_dim(
             proper = get_proper_type(tp)
             if isinstance(proper, TypeVarType) and proper.fullname == only:
                 return proper
-    return _expr_var(ctx, "attr", 0, result)
+    return _materialize_dim(ctx, "attr", 0, result)
 
 
 def _subst_attr_type(
@@ -713,8 +713,17 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type, attr_name: str) -> Type
         return tp
 
 
-def _put_in(ctx: AttributeContext, receiver: Type, name: str, default: Type) -> Type:
-    """The type of the member `name`, with the class arguments of `receiver` or `Any` in its formulas."""
+def _put_in(ctx: AttributeContext, receiver: Type, declarer: str, name: str, default: Type) -> Type:
+    """The type of the member `name`, with the class arguments of `receiver` or `Any` in its formulas.
+
+    `declarer` is the class whose member it is. `super().d`, and mypy's
+    check of an override, read the member of a base class that the class
+    of the receiver has too.
+    """
+    seen = _receiver_instance(receiver)
+    info = next((cls for cls in seen.type.mro if cls.fullname == declarer), None) if seen is not None else None
+    if seen is not None and info is not None:
+        receiver = as_base(ctx, seen, info) or receiver
     sizes = _member_sizes(ctx, receiver, name)
     declared = _declared_type(receiver, name)
     sub: Type | None = None
@@ -767,7 +776,7 @@ def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
                     for member in receiver.relevant_items()
                     if (base := _receiver_instance(member)) is not None and base.type.has_base(owner)
                 ]
-            types = [_put_in(ctx, member, name, default) for member in members]
+            types = [_put_in(ctx, member, owner, name, default) for member in members]
             if types:
                 default = types[0] if len(types) == 1 else make_simplified_union(types)
     except Exception:

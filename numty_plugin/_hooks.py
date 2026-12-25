@@ -85,7 +85,7 @@ from ._heads import (
     _fam_ensure_implicit,
     _fam_expr, _fam_head, _fam_string, _index_head,
 )
-from ._exprs import _iter_tvarlikes
+from ._exprs import _form_names, _iter_tvarlikes
 from ._reshape import _known_rank_parts, _movable_parts
 from ._linalg import _dtype_base
 from ._broadcast_core import _rank_in_doubt
@@ -536,8 +536,9 @@ class NumtyPlugin(Plugin):
                 # -> Never. Only late-bound/FAM vars need adding; receiver
                 # tvars stay free.
                 try:
+                    # `M` of a `Steps["M+1"]` is the caller's too.
                     receiver_names = {
-                        tvar.fullname for tvar in _iter_tvarlikes(ctx.type)
+                        name for tvar in _iter_tvarlikes(ctx.type) for name in (tvar.fullname, *_form_names(tvar))
                     }
                 except Exception:
                     _swallowed(ctx, "method_signature_hook")

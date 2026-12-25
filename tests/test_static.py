@@ -13429,7 +13429,7 @@ def test_counts_of_a_written_mask_in_turn() -> None:
         result = run_mypy(FIXTURES / "mask_written_flow_ok.py", flags=flags)
         assert result.returncode == 0, result.stdout
     assert _run_fixture("mask_written_flow_ok.py") == [
-        "[(2,), (2,)] [(2,), (3,), (1,)]", "[(2,), (8, 2), (8,)] (2,)", "[(2,), (2,)]",
+        "[(2,), (2,)] [(2,), (3,), (1,)]", "[(2,), (8, 2), (8,)] (2,)", "[(2,), (2,)]", "(2,) (6,)",
         "[(2,), (2,)] [(3,), (3,)]",
     ]
     errors = _messages_by_line(run_mypy(FIXTURES / "bad_mask_written_loop.py"))
@@ -13457,9 +13457,10 @@ def test_index_array_on_an_empty_axis() -> None:
             "an index array indexes axis 0, of size 0 (shape (0, 3))  [numty-axis]",
             "an integer indexes axis 0, of size 0 (shape (0, 3))  [numty-axis]",
         ],
+        47: ["indexing arrays could not be broadcast together (shape (0, P))  [numty-broadcast]"],
     }, result.stdout
     assert _run_fixture("index_empty_axis.py") == [
-        *["(2, 0) (0,)", "(0,) (0,) (0,)", "(0,)"] * 2, *["IndexError"] * 4,
+        *["(2, 0) (0,)", "(0,) (0,) (0,)", "(0,)"] * 2, *["IndexError"] * 5,
     ]
 
 

@@ -33,6 +33,7 @@ from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
     "_ANY_TIME", "_DYNAMIC_MARK", "_ONCE_MARK", "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_WRITTEN_MARK", "_as_name",
+    "_at_any_time",
     "_eval_form",
     "_extreme",
     "_extreme_of", "_extreme_positive",
@@ -454,15 +455,18 @@ _WRITTEN_MARK = ".written"
 _ANY_TIME = f"{_WRITTEN_MARK}anytime"
 _WRITTEN_RE = re.compile(re.escape(_WRITTEN_MARK) + r"(?:\d+(?:in\d+)?|anytime)")
 _REWRITTEN_RE = re.compile(re.escape(_WRITTEN_MARK) + r"(?:\d+in\d+|anytime)")
-# Before the mask in the name of a count read from an attribute
-# (`self.a = x[m]`): the object it was read from. Two objects hold two
-# counts. An attribute given another object's (`self.t = s.a`) has both.
-_HOLDER_RE = re.compile(r"(?<=\.maskcount_)(?:held:[^|]*\|)+")
 
 
 def _one_mask(name: str) -> str:
-    """The name of a mask count, or of a formula over one, without the writes and the object: which mask it counts."""
-    return _HOLDER_RE.sub("", _WRITTEN_RE.sub("", name)) if ".maskcount_" in name else name
+    """The name of a mask count, or of a formula over one, without the writes: which mask it counts."""
+    return _WRITTEN_RE.sub("", name) if ".maskcount_" in name else name
+
+
+def _at_any_time(name: str) -> str:
+    """The name of the count that the mask of the count `name` has before or after any write: it proves nothing."""
+    mask = _one_mask(name)
+    end = _REPEATS_MARK if mask.endswith(_REPEATS_MARK) else ""
+    return mask.removesuffix(end) + _ANY_TIME + end
 
 
 def _masks_in(form: object) -> set[str]:

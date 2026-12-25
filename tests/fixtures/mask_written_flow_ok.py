@@ -112,6 +112,44 @@ def queued(x: F64[N], y: F64[N], q: "queue.Queue[object]") -> tuple[F64[K], F64[
     return a, y[keep]
 
 
+def combined(x: F64[N], y: F64[N]) -> F64[K]:
+    keep = x > 0
+    r = x[keep]
+    keep[0] = False
+    r = x[keep]
+    p = y[keep]
+    r = r - p
+    r -= p
+    r = np.where(r > 0, r, p)
+    return np.maximum(r, p)
+
+
+def outliers(X: F64[N, D], y: F64[N]) -> F64[K]:
+    keep = np.ones(len(y), dtype=bool)
+    r = y[keep]
+    for _ in range(3):
+        A = X[keep]
+        p = A @ np.linalg.lstsq(A, r, rcond=None)[0]
+        r = r - p
+        keep[np.argmax(np.abs(r))] = False
+        r = y[keep]
+    return r
+
+
+class Fold:
+    def __init__(self, x: F64[N]) -> None:
+        keep = x > 0
+        self.pred = x[keep]
+
+
+def folds(all_folds: list[Fold], a: Fold, b: Fold) -> None:
+    total = a.pred
+    for fold in all_folds:
+        total = total + fold.pred
+        fold.pred + a.pred
+    a.pred = (a.pred + b.pred) / 2
+
+
 if __name__ == "__main__":
     x, y = np.array([1.0, 2.0, 30.0]), np.zeros(3)
     print([a.shape for a in prune(x, y)], [a.shape for a in early(np.array([1.0, -1.0, 2.0]), y)])
@@ -121,4 +159,6 @@ if __name__ == "__main__":
     pairs(x, y)
     behind_a_name(x, y)
     print([a.shape for a in settle(x, y)])
+    print(combined(x, y).shape, outliers(X, np.arange(9.0) ** 2).shape)
+    folds([Fold(x), Fold(x)], Fold(x), Fold(x))
     print([a.shape for a in written_inside(x, y)], [a.shape for a in queued(x, y, queue.Queue())])

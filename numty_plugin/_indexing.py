@@ -6,6 +6,7 @@ patch. NUMTY/_swallowed from _errors direct.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._library import LIB
@@ -1326,6 +1327,15 @@ def _index_refusal(
     ctx.api.fail(message, ctx.context, code=NUMTY_BROADCAST if kind == "index-broadcast" else NUMTY_AXIS)
 
 
+def _may_be_empty(block: Sequence[int | Type], arrays: Sequence[Sequence[int | Type]]) -> bool:
+    """Whether index arrays that broadcast to `block` can hold no positions: a length of 2 or more fits no 0."""
+    return any(
+        not (isinstance(d, int) and d > 0)
+        and not any(len(a) >= k and isinstance(size := a[-k], int) and size > 1 for a in arrays)
+        for k, d in enumerate(reversed(block), 1)
+    )
+
+
 def _solve_getitem(
     ctx: MethodContext,
     dims: list[int | Type],
@@ -1428,7 +1438,7 @@ def _solve_getitem(
                 key.append(slice(None))
         # MLX takes an integer past the end alone (`x[7]`) and not in a tuple (`x[7, :]`).
         alone = len(key) == 1 and not isinstance(get_proper_type(pair[0]), TupleType)
-        if block is not None and not all(isinstance(d, int) and d > 0 for d in block):
+        if block is not None and _may_be_empty(block, [item[1] for item in items if item[0] == "fancy"]):
             # Positions of unknown number on an axis of size 0 are right where
             # there are none. The shape is then that of an axis of any size.
             for n, item in enumerate(items):

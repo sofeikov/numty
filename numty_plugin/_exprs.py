@@ -366,7 +366,7 @@ def _expr_var(
 
 
 def _materialize_dim(
-    ctx: FunctionContext | MethodContext | AttributeContext,
+    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
     op: str,
     index: int,
     form: PolyForm,

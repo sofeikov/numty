@@ -41,8 +41,17 @@ def bad(i: int, idx: I64[3]) -> None:
             print("IndexError")
 
 
+def beside_two(z: F64[0, P], two: I64[2], one: I64[1], any_number: I64[K]) -> None:
+    z[one, any_number]
+    try:
+        z[two, any_number]  # E: two positions take two at least
+    except IndexError:
+        print("IndexError")
+
+
 if __name__ == "__main__":
     pick(np.ones((2, 3)), np.array([], dtype=np.int64), np.array([], dtype=np.int64))
     pick(np.ones((4, 5)), np.array([], dtype=np.int64), np.array([], dtype=np.int64))
     named(np.ones((0, 4)), np.zeros(2, dtype=np.int64), np.zeros(1, dtype=np.int64))
+    beside_two(np.ones((0, 4)), np.zeros(2, dtype=np.int64), np.zeros(1, dtype=np.int64), np.zeros(0, dtype=np.int64))
     bad(0, np.zeros(3, dtype=np.int64))
