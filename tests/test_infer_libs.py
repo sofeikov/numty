@@ -926,6 +926,12 @@ def test_a_mask_that_the_body_makes_from_a_parameter() -> None:
     body = "    n, d = scores.shape\n    a, b = mask.shape\n{}    return scores.masked_fill(mask, 0.0)\n"
     src = "import torch\n\n\ndef attend(scores, mask):\n" + body
     assert 'mask: Bool["n d"]' in infer_source(src.format(""), default_dtype="F32").source_out
+    inner = "import torch\n\n\ndef hide(x, mask):\n    b, t = mask.shape\n    {}\n"
+    for made in (
+        "return (lambda mask: x.masked_fill(mask, 0.0))(mask == 0)",
+        "return sum(x.masked_fill(mask, 0.0) for mask in (mask == 0, mask == 1))",
+    ):
+        assert 'mask: F32["b t"]' in infer_source(inner.format(made), default_dtype="F32").source_out
     for line in ("mask = mask == 0", "mask = mask.bool()", "mask = ~mask.to(torch.bool)"):
         assert 'mask: F32["n d"]' in infer_source(src.format(f"    {line}\n"), default_dtype="F32").source_out
 
@@ -943,6 +949,16 @@ def test_a_mask_from_lengths(mask: str, given: str, head: str) -> None:
     )
     out = infer_source(src, default_dtype="F32").source_out
     assert f'def hide(scores: F32["b t"], m: {head}) -> F32["b t"]:' in out
+
+
+@pytest.mark.parametrize("made, size", [
+    ("torch.arange(t)", "t"), ("torch.arange(t, device=x.device)", "t"), ("torch.arange(0, end=t)", None),
+    ("torch.arange(1, end=t, step=1)", None), ("torch.arange(t, **options)", None),
+])
+def test_the_length_of_arange(made: str, size: str | None) -> None:
+    src = f"import torch\n\noptions = {{}}\n\n\ndef f(x):\n    b, t = x.shape\n    return {made}\n"
+    out = infer_source(src, default_dtype="F32").source_out
+    assert ("->" not in out) if size is None else (f"-> I64[{size}]:" in out)
 
 
 def test_a_mask_that_a_call_repeats() -> None:

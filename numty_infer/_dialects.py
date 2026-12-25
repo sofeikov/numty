@@ -639,12 +639,17 @@ def rounds(call: ast.Call) -> bool:
 def bool_masks(fn: ast.AST, aliases: LibAliases) -> set[str]:
     """The names that ``fn`` gives to ``masked_fill`` as the mask, which takes only an array of bools."""
     found: set[str] = set()
+    inner: set[str] = set()  # `lambda mask: x.masked_fill(mask, 0)` has a mask of its own
     for node in ast.walk(fn):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and node is not fn:
+            inner |= {sub.arg for sub in ast.walk(node.args) if isinstance(sub, ast.arg)}
+        elif isinstance(node, ast.comprehension):
+            inner |= {sub.id for sub in ast.walk(node.target) if isinstance(sub, ast.Name)}
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "masked_fill":
             mask = argument(node, 0 if attr_of_dotted(node.func, aliases.torch) is None else 1, "mask")
             if isinstance(mask, ast.Name):
                 found.add(mask.id)
-    return found
+    return found - inner
 
 
 def detect_function_library(

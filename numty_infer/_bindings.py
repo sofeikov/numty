@@ -367,12 +367,16 @@ def _calls_around(call: ast.Call, name: str) -> list[ast.expr]:
 
 def _passes_on(helper: ast.FunctionDef) -> bool:
     """Whether the decorator ``helper`` returns what it gets, or calls it with the arguments as they are."""
-    inner = [sub for sub in ast.walk(helper) if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    inner = [
+        sub for sub in ast.walk(helper) if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+    ]
     given = {arg.arg for sub in inner for arg in (*sub.args.posonlyargs, *sub.args.args)}
 
     def is_given(node: ast.expr | None) -> bool:
-        """``fn``, or ``jax.jit(fn)``, which takes the same arguments."""
-        if isinstance(node, ast.Call) and len(node.args) == 1 and _last_name(node.func) in _SAME_CALL:
+        """``fn``, or ``jax.jit(fn)`` or ``partial(fn)``, which take the same arguments."""
+        if isinstance(node, ast.Call) and len(node.args) == 1 and (
+            _last_name(node.func) in _SAME_CALL or (_last_name(node.func) == "partial" and not node.keywords)
+        ):
             node = node.args[0]
         return isinstance(node, ast.Name) and node.id in given
 
@@ -386,11 +390,15 @@ def _passes_on(helper: ast.FunctionDef) -> bool:
         params = [arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args)]
         if fn.args.vararg is not None:
             params.append(f"*{fn.args.vararg.arg}")
-        changed = {name for stmt in fn.body for name in bound_names(stmt)}
+        body = [fn.body] if isinstance(fn, ast.Lambda) else fn.body
+        changed = {name for stmt in body for name in bound_names(stmt)}
         if not params or changed & {name.lstrip("*") for name in params}:
             continue
         for sub in ast.walk(fn):
-            if isinstance(sub, ast.Call) and is_given(sub.func) and [ast.unparse(arg) for arg in sub.args] == params:
+            if not (isinstance(sub, ast.Call) and is_given(sub.func)):
+                continue
+            named = [kw.arg for kw in sub.keywords if isinstance(kw.value, ast.Name) and kw.value.id == kw.arg]
+            if [*(ast.unparse(arg) for arg in sub.args), *(name for name in named if name in params)] == params:
                 return True
     return False
 

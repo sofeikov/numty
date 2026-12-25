@@ -154,6 +154,8 @@ _COMPLEX_HEADS = frozenset({"C64", "C128"})
 _REAL_RESULTS = frozenset({"abs", "absolute", "std", "var", "nanstd", "nanvar", "real", "imag"})
 
 # Constructors that produce a shape directly from their first argument.
+# Options of a torch function that makes an array. None of them changes the shape.
+_ARRAY_OPTIONS = frozenset({"dtype", "device", "layout", "requires_grad", "pin_memory"})
 _SHAPE_CONSTRUCTORS = frozenset({"zeros", "ones", "empty", "full"})
 
 
@@ -2273,7 +2275,7 @@ def lower_function(
                 if shape is not None:
                     return add_step(Step("like", shape), "F32")
                 return None
-            if torch_fn == "arange" and len(call.args) == 1:
+            if torch_fn == "arange" and len(call.args) == 1 and {kw.arg for kw in call.keywords} <= _ARRAY_OPTIONS:
                 shape = resolve_shape_arg([ast.Tuple([call.args[0]], ast.Load())])
                 if shape is not None and not (isinstance(shape[0], int) and shape[0] < 0):
                     return add_step(Step("like", shape), "I64" if _kwarg(call, "dtype") is None else UNKNOWN_DTYPE)

@@ -29,6 +29,9 @@ def _annotated(src: str) -> bool:
     "    def inner(x):\n        return fn(x)\n    return inner\n",
     "    fast = jax.jit(fn)\n    def inner(*args):\n        return fast(*args)\n    return inner\n",
     "    return jax.jit(fn)\n",
+    "    return lambda *a, **k: fn(*a, **k)\n",
+    "    same = functools.partial(fn)\n    return same\n",
+    "    def inner(x):\n        return fn(x=x)\n    return inner\n",
     "    return fn\n",
 ])
 def test_a_decorator_that_passes_the_arguments_on(inner: str) -> None:
@@ -40,6 +43,8 @@ def test_a_decorator_that_passes_the_arguments_on(inner: str) -> None:
     "    def inner(x, *args):\n        x = np.atleast_2d(x)\n        return fn(x, *args)\n    return inner\n",
     "    def inner(x, *args):\n        return fn(np.atleast_2d(x), *args)\n    return inner\n",
     "    fast = jax.vmap(fn)\n    def inner(*args):\n        return fast(*args)\n    return inner\n",
+    "    return lambda x: fn(x[0])\n",
+    "    return functools.partial(fn, np.ones(3))\n",
     "    def inner(*args):\n        print(*args)\n        return fn(args[0][0])\n    return inner\n",
 ])
 def test_a_decorator_that_gives_other_arguments(inner: str) -> None:
