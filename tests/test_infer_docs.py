@@ -44,7 +44,7 @@ def step():
     )
     res = infer_repo([tmp_path], verify=True)
     assert res.verified is True
-    assert res.rounds == 3
+    assert res.rounds == 2
     layers_out = res.files[(tmp_path / "layers.py").resolve()].source_out
     model_out = res.files[(tmp_path / "model.py").resolve()].source_out
     assert 'def linear(x: F32["n m"], w: F32["m k"], b: F32[k]) -> F32["n k"]:' in layers_out

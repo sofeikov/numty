@@ -220,20 +220,31 @@ def _not_told_apart(
     """The axes that can need the size of an axis of another parameter, in an operation that was not followed.
 
     ``p[np.arange(len(y)), y]`` takes a ``y`` as long as ``p``. Two names say that the sizes differ, so
-    ``y`` gets ``int``, unless a call shows that they do differ or the function has a name for the size.
+    ``y`` gets ``int``, unless a call shows that they do differ. When the function has a name for the size
+    of ``y``, ``p`` gets ``int``.
     """
-    named = {name: axis for axis, name in reversed(fc.preferred_names.items())}  # the first axis of each name
+    first = {name: axis for axis, name in reversed(fc.preferred_names.items())}  # the first axis of each name
+
+    def is_named(axis: str) -> bool:
+        return any(m in solved or first.get(fc.preferred_names.get(m, "")) == m for m in classes[class_of(axis)])
+
     for group in fc.unread:
         earlier: set[str] = set()
         for param in group:
             own = [axis for axis in fc.param_axis_names[param] if class_of(axis) not in earlier]
             for axis in own if earlier else ():
-                members = classes[class_of(axis)]
-                if not any(m in solved or named.get(fc.preferred_names.get(m, "")) == m for m in members) and not any(
-                    axis in call and all(call.get(other, call[axis]) != call[axis] for other in earlier)
-                    for call in fc.seen_calls
-                ):
-                    yield from members
+                if not is_named(axis):
+                    if not any(
+                        axis in call and all(call.get(other, call[axis]) != call[axis] for other in earlier)
+                        for call in fc.seen_calls
+                    ):
+                        yield from classes[class_of(axis)]
+                    continue
+                for other in earlier:
+                    if not is_named(other) and not any(
+                        axis in call and other in call and call[other] != call[axis] for call in fc.seen_calls
+                    ):
+                        yield from classes[other]
             earlier.update(map(class_of, own))
 
 
@@ -362,10 +373,7 @@ def _same_size(facts: sr.Facts, a: Dim | Run, b: Dim | Run) -> bool:
 
 def _small_totals(condition: Condition) -> Iterator[frozenset[str]]:
     """The axes in each ``a+b == 1`` and ``a*b == 1`` that ``condition`` states: one of them is 0, or all are 1."""
-    if isinstance(condition, AllOf):
-        for part in condition.parts:
-            yield from _small_totals(part)
-    elif (diff := _difference(condition)) is not None:
+    if (diff := _difference(condition)) is not None:
         sides = [(factors, coeff) for factors, coeff in diff.terms if factors]
         sign = 1 if all(coeff > 0 for _, coeff in sides) else -1
         names = frozenset(sr.forms.names(diff))
@@ -388,6 +396,10 @@ def _difference(condition: Condition) -> PolyForm | None:
 
 def _is_degenerate(condition: Condition, ones: Set[str]) -> bool:
     """Whether ``condition`` sets an input size to 0 or 1. Size 1 is usual for the axes in ``ones``."""
+    if isinstance(condition, AnyOf):
+        return all(_is_degenerate(part, ones) for part in condition.parts)
+    if isinstance(condition, AllOf):
+        return any(_is_degenerate(part, ones) for part in condition.parts)
     return any(size == 0 or (size == 1 and axis not in ones) for axis, size in condition.pins().items()) or any(
         not names <= ones for names in _small_totals(condition)
     )
@@ -411,9 +423,9 @@ def _without_degenerate(condition: Condition, ones: Set[str]) -> Condition:
     return condition
 
 
-def _generic_parts(condition: Condition) -> GuardParts:
-    """The parts of ``condition`` where no size is 0 or 1, or of all of it when it holds nowhere else."""
-    path = Path(when=_without_degenerate(condition, frozenset()), shape=())
+def _generic_parts(condition: Condition, fixed: Set[str]) -> GuardParts:
+    """The parts of ``condition`` where no size is 0 or 1 but those in ``fixed``, or all when it holds nowhere else."""
+    path = Path(when=_without_degenerate(condition, fixed), shape=())
     parts = path.parts(generic=True)
     return path.parts() if parts.other == sr.cases.FALSE else parts
 
@@ -457,12 +469,12 @@ def _axes_of_size_one(
     ``o.expand(n, 5)`` repeats an axis of size 1. An axis that ``x + y``
     repeats counts when a call of the function shows it: ``f(np.ones((4, 3)), np.ones((1, 3)))``.
     """
-    ones = {axis for group in parts.same for axis in group} | set(parts.solved)
+    ones = {axis for group in parts.same for axis in group} | {a for a, size in parts.solved.items() if size != 1}
     ones &= fc.repeated
     for call in fc.seen_calls:
         needed = [axes for path in paths if (axes := _small_axes(path.when, call, seen)) is not None]
         ones.update(axis for axis in min(needed, key=len, default=()) if call.get(axis) == 1)
-    return {axis for axis in ones if parts.solved.get(axis) != 1}
+    return ones
 
 
 # Steps that give an array with no axes for an array, and a number for a NumPy number.
@@ -697,18 +709,21 @@ def solve_function(
         for call in fc.seen_calls:
             for axis, size in call.items():
                 seen.setdefault(axis, set()).add(size)
-        selected = _select_generic_paths(pre.paths)
+        # `np.squeeze(x, 1)` takes a size of 1 only.
+        pins = [path.when.pins() for path in pre.paths]
+        fixed = {axis for axis, size in pins[0].items() if size == 1 and all(other.get(axis) == 1 for other in pins)}
+        selected = _select_generic_paths(pre.paths, fixed)
         # Prefer the generic path when there is a single non-degenerate path.
-        parts = _generic_parts(selected[0].when if len(selected) == 1 else pre.guard)
+        parts = _generic_parts(selected[0].when if len(selected) == 1 else pre.guard, fixed)
         full = _with_extra_equalities(fc, parts, frozenset(), seen)
-        ones = _axes_of_size_one(fc, pre.paths, full, seen)
+        ones = _axes_of_size_one(fc, pre.paths, full, seen) - fixed
         if ones:
-            selected = _select_generic_paths(pre.paths, ones)
-            condition = _without_degenerate(any_of(*(path.when for path in selected)), ones)
+            selected = _select_generic_paths(pre.paths, ones | fixed)
+            condition = _without_degenerate(any_of(*(path.when for path in selected)), ones | fixed)
             parts = Path(when=condition, shape=()).parts()
             full = _with_extra_equalities(fc, parts, ones, seen)
             # What another step says of an axis holds. A name of its own would say that it differs from the others.
-            free = ones - set(parts.solved) - {axis for group in parts.same for axis in group}
+            free = ones - set(parts.solved) - {axis for group in parts.same if not group <= ones for axis in group}
             full = _replace_parts(full, full.same, {**full.solved, **dict.fromkeys(free, sr.ANY)})
         parts = full
         complete = pre.complete and not fc.incomplete_reasons

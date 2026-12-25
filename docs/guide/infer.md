@@ -136,7 +136,7 @@ The sizes that your annotations state are used as they are: `x: F64["N 4"]` with
 
 For `a + b` with no annotations, both arrays get the same sizes. An array that a call gives with size 1 gets `int` there: with `f(np.ones((4, 3)), np.ones((1, 3)))` in the file, `a: F64["n m"]` and `b: F64["int m"]`. `expand` and `broadcast_to` are there to repeat an axis of size 1, so `o.expand(o.shape[0], 5)` gives `o: F32["n int"]` and the return `F32["n 5"]`, whatever the calls are.
 
-Two names say that two sizes differ. In `p[np.arange(len(y)), y]` they cannot, but `numty_infer` does not follow that line. So `y` gets `int` there: `p: F64["n m"]`, `y: I64[int]`. The same goes for `x[m > 0]`, for a function that `numty_infer` does not know, and for an operation in a loop or a branch. A size keeps its name when a call shows that it differs from the sizes of the other array, or when the function names it itself, as in `k = y.shape[0]`.
+Two names say that two sizes differ. In `p[np.arange(len(y)), y]` they cannot, but `numty_infer` does not follow that line. So `y` gets `int` there: `p: F64["n m"]`, `y: I64[int]`. The same goes for `x[m > 0]`, for a function that `numty_infer` does not know, and for an operation in a loop or a branch. A size keeps its name when a call shows that it differs from the sizes of the other array. When the function names it itself, as in `k = y.shape[0]`, the other array gets `int`.
 
 Existing user-written annotations on parameters or returns are never overwritten (unless `--refine` is passed for bare unshaped array annotations).
 

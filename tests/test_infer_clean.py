@@ -71,6 +71,23 @@ _NUMPY = {
         'a: F64["n int"], b: F64["n int"])',
         _ones((6, 2), (5,)),
     ),
+    "square_of_size_one": Case(
+        "def f(x, y):\n    z = y @ y\n    return x * y, z",
+        (_ones((4, 4), (4, 4)), _ones((5, 3), (1, 1))),
+        'x: F64["n m"], y: F64["int int"])',
+        _ones((5, 3), (4,)),
+    ),
+    "one_column_only": Case(
+        "def f(x, y):\n    return np.squeeze(x, 1)[1:] * np.diff(y)",
+        (_ones((4, 1), (4,)),),
+        'x: F64["n 1"], y: F64[n]) -> F64["n-1"]',
+        _ones((4, 2), (4,)),
+    ),
+    "a_joined_array_of_the_other_size": Case(
+        "def f(x, y):\n    x = y + x\n    z = np.concatenate([x, y], axis=0)\n    return z",
+        (_ones((1,), (4, 4)), _ones((1, 1), (2, 2))),
+        'x, y: F64["n m"])',
+    ),
     "equal_sizes": Case(
         "def f(a, b):\n    return a * b",
         (_ones((6, 2), (6, 2)), _ones((6, 1), (6, 1))),
@@ -210,6 +227,13 @@ _NUMPY = {
         (_ones((6, 2), (2,)),),
         'x: F64["k d"], c: F64[d]) -> F64["k d"]',
         _ones((2,), (2,)),
+    ),
+    # The sizes of `y` have names in the body, so `x` gives way.
+    "index_by_a_named_size": Case(
+        "def f(x, y):\n    k = y.shape[0]\n    return x[np.arange(k), 0] * y",
+        (_ones((3, 5), (3,)),),
+        'x: F64["int n"], y: F64[k])',
+        _ones((3,), (3,)),
     ),
     # `f` gets what `g` gets, and `g` gets arrays of one and of two axes.
     "called_through_another_function": Case(

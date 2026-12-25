@@ -1080,18 +1080,29 @@ def _einsum_labels(call: ast.Call) -> tuple[list[str], str] | None:
 
 
 def _broadcast_with(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]
-) -> dict[str, list[tuple[tuple[int, int], set[str]]]]:
-    """For ``x = x - c``: ``x`` with the place from which it can have the axes of ``c`` too, and ``c``."""
-    made_of = _made_of(fn, params)
-    found: dict[str, list[tuple[tuple[int, int], set[str]]]] = {}
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, called_with: Mapping[str, Set[int]]
+) -> dict[str, list[tuple[tuple[int, int], float]]]:
+    """For ``x = x - c``: ``x`` with the place from which it can have the axes of ``c`` too, and their number.
+
+    The number is not known, and so infinite, for ``x - c[None]`` and for an array that the body makes.
+    """
+    made_of = _made_of(fn, called_with)
+    made = set[str]().union(*map(bound_names, fn.body))
+    found: dict[str, list[tuple[tuple[int, int], float]]] = {}
     for node in ast.walk(fn):
         for targets, value in [] if isinstance(node, ast.AugAssign) else _values_given(node):
-            names = {target.id for target in targets if isinstance(target, ast.Name)} & params
+            names = {target.id for target in targets if isinstance(target, ast.Name)} & set(called_with)
             if names and any(isinstance(sub, ast.BinOp) for sub in ast.walk(value)):
-                others = set[str]().union(*(made_of.get(name, ()) for name in _values_in(value)))
+                read = _values_in(value)
+                plain = read <= set(called_with) and not any(
+                    isinstance(sub, (ast.Subscript, ast.Call)) for sub in ast.walk(value)
+                )
                 for name in names:
-                    found.setdefault(name, []).append((_start(value), others - {name}))
+                    others = set[str]().union(*(made_of.get(other, ()) for other in read)) - {name}
+                    if others:
+                        known = plain and not (read - {name}) & made
+                        axes = max(max(called_with[other]) for other in others) if known else float("inf")
+                        found.setdefault(name, []).append((_start(value), axes))
     return found
 
 
@@ -1114,14 +1125,19 @@ def _extract_body_cues(
     # A rank holds for each call only when the code that states it runs in each call.
     for_all = {id(node): given for node, given in run_by_all(fn.body)}
 
-    wider = _broadcast_with(fn, param_names)
+    wider = _broadcast_with(fn, called_with) if len(called_with) > 1 else {}
+
+    def got_axes(name: str, node: ast.AST, rank: int | None = None) -> bool:
+        """Whether the calls show that the parameter got axes from another one before ``node``: ``x = x - c``."""
+        fewest = min(called_with.get(name, {0}))
+        return any(
+            at < _start(node) and (axes > fewest if rank is None else axes >= rank > fewest)
+            for at, axes in wider.get(name, ())
+        )
 
     def state_rank(name: str, rank: int, node: ast.AST) -> bool:
-        """Take ``rank`` for the parameter, unless its calls show that it got axes from another one: ``x = x - c``."""
-        if min(called_with.get(name, {rank})) < rank and any(
-            at < _start(node) and any(max(called_with.get(other, {0})) >= rank for other in others)
-            for at, others in wider.get(name, ())
-        ):
+        """Take ``rank`` for the parameter, unless it has got axes that it did not come with."""
+        if got_axes(name, node, rank):
             return False
         if for_all.get(id(node), "") in (None, name):
             stated.setdefault(name, set()).add(rank)
@@ -1206,7 +1222,7 @@ def _extract_body_cues(
                 elif (p := is_param_ndim(right)) is not None and (r := _int_literal(left)) is not None and r >= 0:
                     state_rank(p, r, node)
                 elif (p1 := is_param_shape(left)) is not None and (p2 := is_param_shape(right)) is not None:
-                    if for_all.get(id(node), "") is None:
+                    if for_all.get(id(node), "") is None and not got_axes(p1, node) and not got_axes(p2, node):
                         equal_groups.append({p1, p2})
 
         # 2b. `if x.ndim != 3: raise ValueError(...)` or `if a.ndim != 2 or b.ndim != 2: raise ...`
@@ -1252,7 +1268,7 @@ def _extract_body_cues(
             # 5. `concatenate` / `cat` / `concat` / `stack` -> equal ranks
             elif _array_func(node.func) in ("concatenate", "cat", "concat", "stack") and node.args:
                 if isinstance(node.args[0], (ast.List, ast.Tuple)):
-                    pnames = {elt.id for elt in node.args[0].elts if is_param(elt)}
+                    pnames = {elt.id for elt in node.args[0].elts if is_param(elt) and not got_axes(elt.id, elt)}
                     if len(pnames) >= 2 and for_all.get(id(node), "") is None:
                         equal_groups.append(pnames)
 
@@ -3036,7 +3052,7 @@ def lower_function(
         same_kind=frozenset(same_kind),
         repeated=frozenset(repeated),
         seen_calls=_seen_calls(callsites, param_axis_names),
-        unread=_read_together(fn, unread, array_params),
+        unread=_read_together(fn, unread, array_params) if unread and len(array_params) > 1 else (),
     ), None
 
 
