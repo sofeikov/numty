@@ -1044,6 +1044,27 @@ def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
     ]
 
 
+def test_a_layer_that_is_set_again_and_is_the_same(tmp_path: Path) -> None:
+    """`net = net.to(device)`, one constructor in two branches, a parameter of the same sizes, and two names alike."""
+    path = FIXTURES / "layers_set_again.py"
+    result = _mypy(tmp_path, path)
+    linear = "Linear expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"
+    errors = _errors(result)
+    assert "[assignment]" in errors.pop(59)[0], result.stdout
+    assert errors == {
+        54: [linear],
+        55: [linear],
+        56: [linear],
+        57: ["broadcast shapes disagree at trailing axis 0: 4 vs 5 (shapes (4,) vs (3, 5))  [numty-broadcast]"],
+        58: [linear, '"None" not callable  [misc]'],
+        62: [linear],
+    }, result.stdout
+    assert _script(path) == [
+        "torch.Size([3, 2]) torch.float64",
+        "torch.Size([2, 4]) torch.Size([2, 4]) torch.Size([3, 4]) torch.Size([3])",
+    ]
+
+
 def test_layer_parameters_after_a_cast_and_without_affine(tmp_path: Path) -> None:
     """`half`, `double`, `float` and `to` give the parameters a dtype, and `affine=False` gives none."""
     path = FIXTURES / "layer_parameters.py"

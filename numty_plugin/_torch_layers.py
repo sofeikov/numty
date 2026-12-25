@@ -21,9 +21,9 @@ from mypy.types import (
     get_proper_type,
 )
 
-from ._bindings import _another_layer_later
+from ._bindings import OTHER_DTYPE, SAME_LAYER, other_layer
 from ._errors import NUMTY_AXIS, NUMTY_NAMES, NUMTY_SHAPE, NUMTY_VALUE, _quiet_type
-from ._jax import TORCH, TORCH_MODULE, _carrier
+from ._jax import TORCH, TORCH_MODULE, _carrier, unknown_parameter
 from ._reshape import _construct_dtype, _dtype_fullname, _fold_bool, _is_none_type, _known_rank_parts
 from ._spatial import spatial_out_dim
 from ._torch import (
@@ -366,16 +366,12 @@ def _linear_bias(ctx: AttributeContext) -> Type | None:
 def _parameter_init(ctx: FunctionContext) -> Type | None:
     """`nn.Parameter(data=...)` -> `numty.torch.Parameter[Shape, DType]` preserving data's shape & dtype."""
     given = _named_arg(ctx, "data", 0)
-    if given is None or _is_none_type(given[0]):
-        return _torch_carrier(
-            ctx.api, "Parameter", [AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form)]
-        )
-    proper = get_proper_type(given[0])
-    if isinstance(proper, Instance) and _is_tensor(proper) and len(proper.args) == 2:
-        return _torch_carrier(ctx.api, "Parameter", [proper.args[0], proper.args[1]])
-    return _torch_carrier(
-        ctx.api, "Parameter", [AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form)]
-    )
+    proper = None if given is None else get_proper_type(given[0])
+    if not isinstance(proper, Instance) or not _is_tensor(proper) or len(proper.args) != 2 or (
+        other_layer(ctx, makes_type=True) != SAME_LAYER
+    ):
+        return unknown_parameter(ctx.api)  # one of the parameters that a name gets may have another shape
+    return _torch_carrier(ctx.api, "Parameter", [proper.args[0], proper.args[1]])
 
 
 # ---------------------------------------------------------------------------
@@ -1383,12 +1379,18 @@ def _layer_cast(name: str) -> Callable[[MethodContext], Type | None]:
 
 
 def one_binding_hook(constructor: Callable[..., Type], *, holds_layers: bool = False) -> Callable[..., Type]:
-    """The hook of a layer's constructor: its carrier, or the plain class for a layer that is replaced or changed."""
+    """The hook of a layer's constructor: its carrier, or the plain class for a layer that is replaced or changed.
+
+    A layer that a cast replaces (`net = net.half()`) keeps its sizes.
+    """
 
     def hook(ctx: FunctionContext) -> Type:
         made = constructor(ctx)
         plain = ctx.default_return_type
-        return plain if made is not plain and _another_layer_later(ctx, holds_layers=holds_layers) else made
+        other = SAME_LAYER if made is plain else other_layer(ctx, holds_layers=holds_layers)
+        if other == OTHER_DTYPE:
+            return _recast(made, AnyType(TypeOfAny.special_form))
+        return made if other == SAME_LAYER else plain
 
     return hook
 
@@ -1400,7 +1402,9 @@ def _layers_called(ctx: MethodContext) -> list[Type]:
     if isinstance(callee, MemberExpr) and callee.name == "forward":
         callee = callee.expr
     layer = None if callee is None else get_proper_type(_quiet_type(ctx, callee))
-    return list(layer.items) if isinstance(layer, UnionType) else [ctx.type]
+    if not isinstance(layer, UnionType):
+        return [ctx.type]
+    return [item for item in layer.items if not isinstance(get_proper_type(item), NoneType)]  # mypy reports a None
 
 
 def one_of_layers_hook(
@@ -1547,7 +1551,8 @@ class TorchLayerRouter(TorchRouter):
     def function(self, fullname: str) -> Callable[..., Type] | None:
         ctor = _CONSTRUCTORS.get(fullname)
         if ctor is not None:
-            return one_binding_hook(solved(ctor, bail=_default), holds_layers=ctor is _sequential_init)
+            hook = solved(ctor, bail=_default)
+            return hook if ctor is _parameter_init else one_binding_hook(hook, holds_layers=ctor is _sequential_init)
         return super().function(fullname)
 
     def method(self, fullname: str) -> Callable[..., Type] | None:
