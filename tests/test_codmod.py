@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -409,6 +410,37 @@ def test_unpack_leaves_risky_forms_alone() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("element", "unrolled"),
+    [
+        ("[v + x for x in xs]", False),  # binds the name of an item
+        ("(lambda x: x + v)(1)", False),
+        ("[v + t for t in xs]", True),
+        ("(lambda t: t * v)", False),  # reads the last `v` when it is called
+        ("(t * v for t in xs)", False),
+        ("sum(t * v for t in xs)", True),
+        ("sorted(xs + [v], key=lambda t: -t)", True),
+        ("(t for t in xs + [v])", True),
+        ('f"{v=}"', False),
+    ],
+)
+def test_unpack_mapped_keeps_the_values(element: str, unrolled: bool) -> None:
+    src = f"""\
+def f(xs, x, y):
+    a, b = ({element} for v in (x, y))
+    return [part(1) if callable(part) else part if isinstance(part, (int, str)) else list(part) for part in (a, b)]
+"""
+    out, warnings = codemod_source(src, unpack_displays=True)
+    assert warnings == []
+    assert (out != src) is unrolled
+    values = []
+    for code in (src, out):
+        names: dict[str, Any] = {}
+        exec(code, names)
+        values.append(names["f"]([1, 2], 10, 20))
+    assert values[0] == values[1]
+
+
 def _run_mypy(path: Path) -> "subprocess.CompletedProcess[str]":
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     return subprocess.run(
@@ -549,7 +581,7 @@ def test_rewrites_keep_surrounding_text() -> None:
         "\n"
         "x = np.zeros(3)\n"
         "y = x + x  # keep me\n"
-        "a, b = (  # pair\n"
+        "a, b = (\n"
         "    v for v in (x, y)\n"
         ")  # type: ignore[misc]\n"
         "c, = tuple([x  # only\n"
@@ -568,6 +600,31 @@ def test_rewrites_keep_surrounding_text() -> None:
         "c, = (x,  # only\n"
         ")\n"
     )
+
+
+def test_a_comment_inside_a_rewritten_expression() -> None:
+    src = (
+        "import numpy as np\n"
+        "x = np.zeros(3)\n"
+        "y = (x  # left\n"
+        "     + x)  # right\n"
+        "a, b = (  # pair\n"
+        "    v for v in (x, y)\n"
+        ")\n"
+        "c, d = (\n"
+        "    abs(v)  # type: ignore[arg-type]\n"
+        "    for v in (x, y)\n"
+        ")\n"
+        "e, = (v for v in (x,  # kept with the display\n"
+        "))\n"
+    )
+    out, warnings = codemod_source(src, self_ops=True, unpack_displays=True)
+    assert out == src.replace("(v for v in (x,  # kept with the display\n))", "(x,  # kept with the display\n)")
+    assert warnings == [
+        "line 3: self-ops skipped: a comment inside the expression",
+        "line 5: unpack-displays skipped: a comment inside the expression",
+        "line 8: unpack-displays skipped: a comment inside the expression",
+    ]
 
 
 def test_readme_norm_still_checks_after_codmod(tmp_path: Path) -> None:

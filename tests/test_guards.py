@@ -11,6 +11,7 @@ Every fixture pins:
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
 import subprocess
@@ -882,6 +883,31 @@ def block(x: F64["a b"]):
         "    # Comment stays below the guard.\n"
         "    return x.reshape(x.shape[0], 4, -1)\n"
     )
+
+
+def test_codmod_guards_where_a_line_can_be_put(tmp_path: Path) -> None:
+    head = "import functools\nfrom numty import F64\n\n"
+    guard = (
+        "    if not (x.shape[1] == y.shape[0]):\n"
+        "        raise ValueError('shape guard failed: m == k')\n"
+    )
+    decorated = "    @functools.cache\n    def g():\n        return 1\n    return x @ y\n"
+    signature = 'def f(x: F64["n m"], y: F64["k p"]):\n'
+    out, _ = codemod_source(head + signature + decorated, guards=True)
+    assert out == head + signature + guard + decorated
+    ast.parse(out)
+
+    one_line = "single-line function body"
+    after_docstring = "a statement on the line of the docstring"
+    for source, why in (
+        ('def f(\n    x: F64["n m"], y: F64["k p"]\n): return x @ y\n', one_line),
+        (signature.rstrip() + " \\\n    return x @ y\n", one_line),
+        (signature + '    """Doc."""; z = x @ y\n    return z\n', after_docstring),
+        (signature + '    """Doc.\n\n    More."""; return x @ y\n', after_docstring),
+    ):
+        out, warnings = codemod_source(head + source, guards=True)
+        assert out == head + source
+        assert warnings == [f"line 4: guards skipped for f: {why}"]
 
 
 def test_codmod_guards_skips_formula_only_dim() -> None:
