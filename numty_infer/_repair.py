@@ -602,8 +602,9 @@ def _repair(text: str, name: str, lowered: _Lowered) -> FunctionRepair | None:
         return None  # it fits
     source = Source(text)
     lineno = lowered.fn.lineno
-    if all(map(_added_calls, found)):
+    if all(_added_calls(repair) or _has_other_axis(repair) for repair in found):
         # Where every step runs as it is, the last shape alone is wrong: the change goes to the `return`.
+        # shaperules does not list it, and it comes before another axis, which sums other numbers.
         at_return = _output_repair(text, name, lowered, source)
         if not found or (at_return is not None and at_return.edits):
             return at_return
@@ -900,6 +901,41 @@ def _shared_axes(shape: tuple[Dim, ...], operands: Sequence[tuple[tuple[Dim, ...
     return tuple(out)
 
 
+_BY_ELEMENT = frozenset({
+    "broadcast", "where", "clip", "broadcast_arrays", "vecdot", "concatenate", "stack", "vstack", "hstack", "dstack",
+})
+
+
+def _joined_axes(step: Step, operands: Sequence[tuple[tuple[Dim, ...], Axes]]) -> Iterator[tuple[Dim, Dim, Axes, Axes]]:
+    """The axes of two operands whose elements a step takes together: their sizes and their parts."""
+    if step.rule in _BY_ELEMENT:
+        for i, (a, a_axes) in enumerate(operands):
+            for b, b_axes in operands[i + 1 :]:
+                for back in range(1, min(len(a), len(b)) + 1):
+                    yield a[-back], b[-back], a_axes[-back:][:1], b_axes[-back:][:1]
+    elif step.rule in ("matmul", "dot", "inner") and len(operands) == 2 and all(own for own, _ in operands):
+        (a, a_axes), (b, b_axes) = operands
+        at = -1 if len(b) == 1 or step.rule == "inner" else -2
+        yield a[-1], b[at], a_axes[-1:], b_axes[at:][:1]
+        if step.rule == "matmul":
+            for back in range(3, min(len(a), len(b)) + 1):
+                yield a[-back], b[-back], a_axes[-back:][:1], b_axes[-back:][:1]
+
+
+def _joins_other_orders(repair: GraphRepair, held: Mapping[str | int, Axes | None]) -> bool:
+    """Whether a step after an edit joins an axis of ``H`` rows of ``T`` with one of ``T`` rows of ``H``."""
+    changed = {_place(repair, edit.step if isinstance(edit, StepEdit) else edit.consumer) for edit in repair.edits}
+    for i, step in enumerate(repair.chain.steps):
+        refs = list(_refs(step.args))
+        if i not in changed and not any(ref.to in changed for ref in refs):
+            continue
+        changed.add(i)
+        operands = [(_shape_of(repair, ref), held[ref.to] or ()) for ref in refs]
+        if any(equal(a, b) and contradicts(own, other) for a, b, own, other in _joined_axes(step, operands)):
+            return True
+    return False
+
+
 def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None:
     """What a repair changes, None when it mixes the axes of an array.
 
@@ -908,7 +944,8 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
     shape alone does not say where each axis of an operand goes. An edit
     that moves axes is refused where any ``reshape`` of the function
     mixes them, since which axis is which is then not known, and where
-    ``H*D`` is returned as ``D`` rows of ``H``.
+    ``H*D`` is returned, or joined with another operand, as ``D`` rows of
+    ``H``.
     """
     out: set[Change] = set()
     adapted = {edit.consumer for edit in repair.edits if isinstance(edit, EdgeEdit)}
@@ -917,7 +954,10 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
     held = _axes_of_values(repair, lowered.input_axes)
     returned = held[len(repair.chain.steps) - 1]
     if any(isinstance(edit, EdgeEdit) or edit.after.rule in _MOVES_AXES for edit in repair.edits) and (
-        returned is None or None in held.values() or contradicts(returned, lowered.declared_axes)
+        returned is None
+        or None in held.values()
+        or contradicts(returned, lowered.declared_axes)
+        or _joins_other_orders(repair, held)
     ):
         return None
     for edit in repair.edits:
