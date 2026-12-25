@@ -331,6 +331,8 @@ _METHOD = "    def g(self, b):\n        (hid,) = b.shape\n        return b\n"
 ])
 def test_names_that_the_module_has(before: str, annotation: str, tmp_path: Path) -> None:
     """The annotated module runs, checks, and has its own names."""
+    if "numty.jax" in before:
+        pytest.importorskip("jax")
     src = f"import numpy as np\n{before}{_G}"
     out = infer_source(src, default_dtype="F64").source_out
     assert f"def g(b: {annotation}) -> {annotation}:" in out

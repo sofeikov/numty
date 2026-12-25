@@ -1293,7 +1293,9 @@ def lower_function(
     is_mlx = library == "mlx"
     is_strict = library == ARRAY_API
     if is_torch:
-        param_dtypes = {**dict.fromkeys(bool_masks(fn, aliases) & set(array_params), "Bool"), **param_dtypes}
+        rebound = {name for stmt in fn.body for name in bound_names(stmt)}  # `mask = mask == 0` takes any mask
+        masks = (bool_masks(fn, aliases) & set(array_params)) - rebound
+        param_dtypes = {**dict.fromkeys(masks, "Bool"), **param_dtypes}
     if is_strict:
         # numty.array_api has no head for NumPy's float16 and intp.
         param_dtypes = {p: {"F16": None, "Intp": "I64"}.get(dt or "", dt) for p, dt in param_dtypes.items()}
@@ -2270,6 +2272,11 @@ def lower_function(
                 shape = resolve_shape_arg(list(call.args))
                 if shape is not None:
                     return add_step(Step("like", shape), "F32")
+                return None
+            if torch_fn == "arange" and len(call.args) == 1:
+                shape = resolve_shape_arg([ast.Tuple([call.args[0]], ast.Load())])
+                if shape is not None and not (isinstance(shape[0], int) and shape[0] < 0):
+                    return add_step(Step("like", shape), "I64" if _kwarg(call, "dtype") is None else UNKNOWN_DTYPE)
                 return None
             if (
                 torch_fn in ("zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "rand_like")

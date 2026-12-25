@@ -601,7 +601,8 @@ TORCH_CAST_METHODS: dict[str, str] = {
 
 TORCH_SHAPE_PRESERVING_METHODS = frozenset({
     "abs", "ceil", "clamp", "clamp_", "clip", "clone", "contiguous", "cpu",
-    "cuda", "detach", "exp", "floor", "gelu", "log", "neg", "relu", "relu_",
+    "cuda", "detach", "exp", "floor", "gelu", "isfinite", "isinf", "isnan", "log", "logical_not", "neg",
+    "relu", "relu_",
     "round", "rsqrt", "sigmoid", "sign", "silu", "sin", "softmax", "sqrt",
     "square", "tanh", "to", "trunc", "type",
 })

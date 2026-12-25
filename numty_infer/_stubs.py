@@ -173,6 +173,7 @@ class SourceModule:
             if isinstance(stmt, ast.ClassDef) and len(self.bound.get(stmt.name, ())) == 1
         }
         self._kinds: dict[str, str | None] = {}
+        self._exported: set[str] | None = None
 
     def source_of(self, stmt: ast.ImportFrom) -> str:
         """The module that ``stmt`` imports from, by its full name."""
@@ -266,16 +267,22 @@ class SourceModule:
             return "fields"
         return None if name in _SPECIAL_BASES or name.endswith(("Enum", "Flag")) else "class"
 
-    def exported(self, seen: frozenset[str] = frozenset()) -> set[str]:
+    def exported(self) -> set[str]:
         """The names that ``from module import *`` binds, without those of a star import from another repository."""
+        if self._exported is not None:
+            return self._exported
         listed = self._listed()
-        if listed is not None:
-            return listed
-        found = {name for name in self.bound if not name.startswith("_")}
-        for star in self.stars:
-            source = self.source_of(star)
-            if source in self.others and source not in seen:  # two modules can import each other
-                found |= self.others[source].exported(seen | {source})
+        found: set[str] = set() if listed is None else set(listed)
+        seen = {self.name}
+        waiting: list[SourceModule] = [self] if listed is None else []
+        while waiting:  # each module once: two can import each other
+            module = waiting.pop()
+            listed = None if module is self else module._listed()
+            found |= {name for name in (module.bound if listed is None else listed) if not name.startswith("_")}
+            sources = {module.source_of(star) for star in module.stars} if listed is None else set()
+            waiting += [self.others[source] for source in sources - seen if source in self.others]
+            seen |= sources
+        self._exported = found
         return found
 
     def names_of_stars(self) -> dict[int, set[str]]:
@@ -374,14 +381,16 @@ class _Stub:
     def _decorators(self, name: str, fn: _Function) -> list[str] | None:
         """The decorators that the stub needs to give the function its attributes, None when it has to leave it out."""
         applied: list[ast.expr] = []
+        defined = False
         for part in self.module.bound.get(name, []):
-            if isinstance(part, ast.Name):  # `f = jax.jit(f, static_argnums=1)`
-                call = next(
+            defined = defined or part is fn
+            if isinstance(part, ast.Name) and defined:  # `f = jax.jit(f, static_argnums=1)`
+                call = next((
                     stmt.value for stmt in self.module.tree.body
                     if isinstance(stmt, ast.Assign) and any(part is sub for sub in ast.walk(stmt))
-                )
-                assert isinstance(call, ast.Call)
-                applied.insert(0, ast.Call(call.func, [], call.keywords) if call.keywords else call.func)
+                ), None)
+                if isinstance(call, ast.Call):
+                    applied.insert(0, ast.Call(call.func, [], call.keywords) if call.keywords else call.func)
             elif isinstance(part, _Function) and any(_last_name(dec) == "overload" for dec in part.decorator_list):
                 return None
         written: list[str] = []
@@ -459,6 +468,8 @@ class _Stub:
         complete = not bases and not _attributes_set(cls) and not _calls_setattr(cls)
         members = [pair for part in cls.body for pair in bindings(part)]
         names = [name for name, _ in members]
+        if cls.decorator_list:
+            lines.append("    __match_args__: Any")  # `case Point(x, y)`: the decorator can give the class one
         lenient = bool(cls.decorator_list) or "__new__" in names
         if lenient:
             names.append("__init__")

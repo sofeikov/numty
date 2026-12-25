@@ -340,9 +340,9 @@ def mapped_by(fn: ast.FunctionDef | ast.AsyncFunctionDef, body: Sequence[ast.stm
     """
     helpers = {stmt.name: stmt for stmt in body if isinstance(stmt, ast.FunctionDef) and stmt is not fn}
     later = [
-        stmt.value.func for stmt in body
+        made_by for stmt in body
         if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call) and fn.name in bound_names(stmt)
-        and any(isinstance(arg, ast.Name) and arg.id == fn.name for arg in stmt.value.args)
+        for made_by in _calls_around(stmt.value, fn.name)
     ]
     for decorator in (*fn.decorator_list, *later):
         made_by = decorator.func if isinstance(decorator, ast.Call) else decorator
@@ -355,18 +355,44 @@ def mapped_by(fn: ast.FunctionDef | ast.AsyncFunctionDef, body: Sequence[ast.stm
     return None
 
 
+def _calls_around(call: ast.Call, name: str) -> list[ast.expr]:
+    """What ``call`` gives ``name`` to, outside in: ``jax.jit`` and ``jax.vmap`` of ``jax.jit(jax.vmap(f))``."""
+    for arg in call.args:
+        if isinstance(arg, ast.Name) and arg.id == name:
+            return [call.func]
+        if isinstance(arg, ast.Call) and (inside := _calls_around(arg, name)):
+            return [call.func, *inside]
+    return []
+
+
 def _passes_on(helper: ast.FunctionDef) -> bool:
-    """Whether the decorator ``helper`` returns what it gets, or calls it with ``*args, **kwargs`` as they are."""
+    """Whether the decorator ``helper`` returns what it gets, or calls it with the arguments as they are."""
     inner = [sub for sub in ast.walk(helper) if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))]
     given = {arg.arg for sub in inner for arg in (*sub.args.posonlyargs, *sub.args.args)}
-    if any(isinstance(sub, ast.Return) and getattr(sub.value, "id", None) in given for sub in ast.walk(helper)):
+
+    def is_given(node: ast.expr | None) -> bool:
+        """``fn``, or ``jax.jit(fn)``, which takes the same arguments."""
+        if isinstance(node, ast.Call) and len(node.args) == 1 and _last_name(node.func) in _SAME_CALL:
+            node = node.args[0]
+        return isinstance(node, ast.Name) and node.id in given
+
+    given |= {
+        name for sub in ast.walk(helper) if isinstance(sub, ast.Assign) and is_given(sub.value)
+        for name in bound_names(sub)
+    }
+    if any(isinstance(sub, ast.Return) and is_given(sub.value) for sub in ast.walk(helper)):
         return True
-    rest = {sub.args.vararg.arg for sub in inner if sub.args.vararg is not None}
-    return any(
-        isinstance(sub, ast.Call) and len(sub.args) == 1 and isinstance(sub.args[0], ast.Starred)
-        and getattr(sub.args[0].value, "id", None) in rest
-        for sub in ast.walk(helper)
-    )
+    for fn in inner:
+        params = [arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args)]
+        if fn.args.vararg is not None:
+            params.append(f"*{fn.args.vararg.arg}")
+        changed = {name for stmt in fn.body for name in bound_names(stmt)}
+        if not params or changed & {name.lstrip("*") for name in params}:
+            continue
+        for sub in ast.walk(fn):
+            if isinstance(sub, ast.Call) and is_given(sub.func) and [ast.unparse(arg) for arg in sub.args] == params:
+                return True
+    return False
 
 
 def _last_name(node: ast.expr) -> str | None:

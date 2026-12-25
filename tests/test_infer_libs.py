@@ -922,6 +922,29 @@ def test_the_mask_of_masked_fill_holds_bools() -> None:
     assert [spec.format() for spec in fn.params.values()] == ['F32["n t"]', 'Bool["n t"]']
 
 
+def test_a_mask_that_the_body_makes_from_a_parameter() -> None:
+    body = "    n, d = scores.shape\n    a, b = mask.shape\n{}    return scores.masked_fill(mask, 0.0)\n"
+    src = "import torch\n\n\ndef attend(scores, mask):\n" + body
+    assert 'mask: Bool["n d"]' in infer_source(src.format(""), default_dtype="F32").source_out
+    for line in ("mask = mask == 0", "mask = mask.bool()", "mask = ~mask.to(torch.bool)"):
+        assert 'mask: F32["n d"]' in infer_source(src.format(f"    {line}\n"), default_dtype="F32").source_out
+
+
+@pytest.mark.parametrize("mask, given, head", [
+    ("torch.arange(t) >= m.unsqueeze(1)", "torch.tensor([1, 2])", "I64[b]"),
+    ("torch.arange(t)[None, :] >= m[:, None]", "torch.tensor([1, 2])", "I64[b]"),
+    ("m.isnan()", "torch.ones(3)", "F32[t]"),
+    ("m.isinf().logical_not()", "torch.ones(3)", "F32[t]"),
+])
+def test_a_mask_from_lengths(mask: str, given: str, head: str) -> None:
+    src = (
+        "import torch\n\n\ndef hide(scores, m):\n    b, t = scores.shape\n"
+        f"    return scores.masked_fill({mask}, 0.0)\n\n\nhide(torch.ones(2, 3), {given})\n"
+    )
+    out = infer_source(src, default_dtype="F32").source_out
+    assert f'def hide(scores: F32["b t"], m: {head}) -> F32["b t"]:' in out
+
+
 def test_a_mask_that_a_call_repeats() -> None:
     src = (
         "import torch\n\ndef f(x, mask):\n    return x.masked_fill(mask > 0, 0.0)\n\n"
