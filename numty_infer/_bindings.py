@@ -326,6 +326,49 @@ def _keeps_calls(decorator: ast.expr) -> bool:
     return _last_name(decorator) in _SAME_CALL
 
 
+# These call the function for each row, or with other arguments than the caller gives.
+_MAPS = frozenset({
+    "vmap", "pmap", "filter_vmap", "filter_pmap", "xmap", "smap", "shard_map", "vectorize", "guvectorize",
+})
+
+
+def mapped_by(fn: ast.FunctionDef | ast.AsyncFunctionDef, body: Sequence[ast.stmt]) -> str | None:
+    """The decorator after which the callers of ``fn`` give other shapes than its body gets: ``jax.vmap``.
+
+    ``body`` is the module or the class that ``fn`` is in. It can also say ``f = jax.vmap(f)``.
+    A decorator from elsewhere that is not known is taken to pass its arguments on.
+    """
+    helpers = {stmt.name: stmt for stmt in body if isinstance(stmt, ast.FunctionDef) and stmt is not fn}
+    later = [
+        stmt.value.func for stmt in body
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call) and fn.name in bound_names(stmt)
+        and any(isinstance(arg, ast.Name) and arg.id == fn.name for arg in stmt.value.args)
+    ]
+    for decorator in (*fn.decorator_list, *later):
+        made_by = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if _last_name(made_by) == "partial" and isinstance(decorator, ast.Call) and decorator.args:
+            made_by = decorator.args[0]
+        name = _last_name(made_by)
+        helper = helpers.get(made_by.id) if isinstance(made_by, ast.Name) else None
+        if name is not None and (not _passes_on(helper) if helper is not None else name in _MAPS):
+            return ast.unparse(made_by)
+    return None
+
+
+def _passes_on(helper: ast.FunctionDef) -> bool:
+    """Whether the decorator ``helper`` returns what it gets, or calls it with ``*args, **kwargs`` as they are."""
+    inner = [sub for sub in ast.walk(helper) if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    given = {arg.arg for sub in inner for arg in (*sub.args.posonlyargs, *sub.args.args)}
+    if any(isinstance(sub, ast.Return) and getattr(sub.value, "id", None) in given for sub in ast.walk(helper)):
+        return True
+    rest = {sub.args.vararg.arg for sub in inner if sub.args.vararg is not None}
+    return any(
+        isinstance(sub, ast.Call) and len(sub.args) == 1 and isinstance(sub.args[0], ast.Starred)
+        and getattr(sub.args[0].value, "id", None) in rest
+        for sub in ast.walk(helper)
+    )
+
+
 def _last_name(node: ast.expr) -> str | None:
     return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
 

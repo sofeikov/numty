@@ -18,7 +18,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Mapping, Set
 
-from ._bindings import bound_names, keeps_calls, module_functions
+from ._bindings import bound_names, keeps_calls, mapped_by, module_functions
 from ._chains import (
     ObservedArray as ObservedArray,
     collect_same_file_callsites,
@@ -131,6 +131,7 @@ def infer_source(
     forbidden = module_non_typevar_names(tree)
     in_classes = class_names(tree)
     skipped = skip_functions or set()
+    scopes = {stmt.name: stmt.body for stmt in tree.body if isinstance(stmt, ast.ClassDef)}
 
     # Build same-file + imported callee table for straight-line body inlining.
     merged_callees: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] = {}
@@ -149,6 +150,10 @@ def infer_source(
 
     for fn, qualname, is_method, is_nn_mod, class_layers in _iter_functions(tree, aliases):
         if qualname in skipped:
+            continue
+        if (decorator := mapped_by(fn, scopes.get(qualname.rpartition(".")[0], tree.body))) is not None:
+            reason = f"@{decorator} gives the callers other shapes than the body"
+            functions.append(InferredFunction(fn.name, qualname, fn.lineno, skipped_reason=reason))
             continue
 
         merged_cs: dict[str, list[ObservedArray]] = {}

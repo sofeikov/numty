@@ -731,3 +731,41 @@ def test_a_number_for_a_parameter_that_must_be_an_array(across_files: bool, tmp_
     assert "[arg-type]" in error.raw and '"float"' in error.raw
     with pytest.raises(AttributeError):
         exec(lib + calls, {})
+
+
+@pytest.mark.parametrize("before, decorator, after, annotated", [
+    ("", "@jax.vmap", "", False),
+    ("import functools\n", "@functools.partial(jax.vmap, in_axes=0)", "", False),
+    ("", "", "one = jax.vmap(one)", False),
+    ("def rows(f):\n    def run(x):\n        return jnp.array([f(r) for r in x])\n    return run", "@rows", "", False),
+    ("", "@jax.jit", "", True),
+    ("", "", "one = jax.jit(one)", True),
+    ("def log(f):\n    def run(*args, **kw):\n        return f(*args, **kw)\n    return run\n", "@log", "", True),
+    ("def keep(f):\n    return f\n", "@keep", "", True),
+])
+def test_a_function_that_gets_one_row_of_what_the_caller_gives(
+    before: str, decorator: str, after: str, annotated: bool
+) -> None:
+    """`one` gets rows in its body and a matrix from its callers. No single signature says both."""
+    src = (
+        f"import jax\nimport jax.numpy as jnp\n{before}\n{decorator}\ndef one(x):\n"
+        f"    (d,) = x.shape\n    return x * 2\n{after}\n"
+    )
+    res = infer_source(src, default_dtype="F32")
+    assert ("def one(x: F32[d]) -> F32[d]:" in res.source_out) == annotated
+    assert ("def one(x):" in res.source_out) != annotated
+    [reason] = [fn.skipped_reason for fn in res.functions if fn.name == "one"]
+    assert (reason is None) == annotated
+    pytest.importorskip("jax")
+    scope: dict[str, object] = {}
+    exec(f"{src}\nout = one(jnp.ones({(4,) if annotated else (3, 4)})).shape", scope)
+    assert scope["out"] == ((4,) if annotated else (3, 4))
+
+
+def test_a_method_that_gets_one_row_of_what_the_caller_gives() -> None:
+    src = (
+        "import jax\n\nclass A:\n    @staticmethod\n    @jax.vmap\n    def one(x):\n        (d,) = x.shape\n"
+        "        return x * 2\n\n    @staticmethod\n    def two(x):\n        (d,) = x.shape\n        return x * 2\n"
+    )
+    out = infer_source(src, default_dtype="F32").source_out
+    assert "def one(x):" in out and "def two(x: F32[d]) -> F32[d]:" in out
