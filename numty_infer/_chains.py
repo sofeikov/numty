@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from typing import Any, TypeAlias, TypeGuard
@@ -219,6 +219,8 @@ class FunctionChain:
     same_kind: frozenset[int] = frozenset()
     # The axes that `broadcast_to` and `expand` can repeat when their size is 1.
     repeated: frozenset[str] = frozenset()
+    # The parameters that a part of the body that is not followed uses together with another array.
+    loose: frozenset[str] = frozenset()
     # internal axis name -> the sizes that the calls of the function give it
     seen_sizes: Mapping[str, frozenset[int]] = field(default_factory=dict)
 
@@ -950,6 +952,15 @@ def _own_expressions(stmt: ast.stmt, inner: set[int]) -> Iterator[ast.AST]:
         yield from in_scope(child)
 
 
+def _only_shape(node: ast.AST) -> ast.expr | None:
+    """The array of which ``node`` reads the shape or the type alone: ``x.shape``, ``len(x)``."""
+    if isinstance(node, ast.Attribute) and node.attr in ("shape", "ndim", "size", "dtype", "device"):
+        return node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len" and node.args:
+        return node.args[0]
+    return None
+
+
 def _walk_without_nested_defs(node: ast.AST) -> list[ast.AST]:
     """Walk AST children without descending into nested function/class bodies."""
     out: list[ast.AST] = []
@@ -1522,6 +1533,7 @@ def lower_function(
     # `x.copy()`: a NumPy array gives an array and a NumPy number a number, also when there are no axes.
     same_kind: set[int] = set()
     repeated: set[str] = set()
+    loose: set[str] = set()
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
@@ -1709,6 +1721,34 @@ def lower_function(
         size = resolve_dim_expr(node)
         return None if size is None else (size,)
 
+    def loosen(nodes: Iterable[ast.AST], held: Container[str] = frozenset()) -> None:
+        """Note the parameters in ``nodes``, which are not followed, when another array or a size is there too.
+
+        ``x * w[:, None]`` in a branch says that a size of ``w`` can be one of ``x``.
+        """
+        nodes = list(nodes)
+        aside = {id(sub.func) for sub in nodes if isinstance(sub, ast.Call)}
+        aside |= {id(owner) for sub in nodes if (owner := _only_shape(sub)) is not None}
+        names = {sub.id for sub in nodes if isinstance(sub, ast.Name) and id(sub) not in aside} - {"self", "cls"}
+        params = names & set(array_params)
+        others = {
+            name for name in names
+            if name in held or name in env or name in dim_env
+            or (name in numbers.local and number(ast.Name(name)) is None)
+        }
+        turned = any(
+            (isinstance(sub, ast.Attribute) and sub.attr == "T") or isinstance(sub, ast.MatMult) for sub in nodes
+        )
+        if len(params | others) > 1 or turned:
+            loose.update(params)
+
+    def loosen_blocks(stmt: ast.stmt, held: Container[str]) -> None:
+        blocks = child_blocks(stmt)
+        loosen(_own_expressions(stmt, {id(sub) for block in blocks for sub in block}), held)
+        for block in blocks:
+            for sub in block:
+                loosen_blocks(sub, held)
+
     def lose(names: Iterable[str]) -> None:
         """Forget ``names``, which get values that are not followed."""
         for name in names:
@@ -1801,6 +1841,12 @@ def lower_function(
         return _UNRESOLVED
 
     def lower_expr(expr: ast.AST) -> Ref | tuple[Any, ...] | None:
+        ref = follow(expr)
+        if ref is None and isinstance(expr, (ast.BinOp, ast.Compare, ast.Call)) and len(inline_stack) == 1:
+            loosen(in_scope(expr))
+        return ref
+
+    def follow(expr: ast.AST) -> Ref | tuple[Any, ...] | None:
         if isinstance(expr, ast.Name):
             return env.get(expr.id)
 
@@ -2977,7 +3023,10 @@ def lower_function(
             if returns_inside(stmt):
                 return_non_array = True
         if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            held = {*env, *dim_env}
             plain = numbers.after(stmt, env, dim_env) - shared
+            if child_blocks(stmt) and not isinstance(stmt, _NESTED) and not refuses(stmt):
+                loosen_blocks(stmt, held)
             lose(bound_names(stmt) - plain)
             for name in plain:
                 env.pop(name, None)
@@ -3011,6 +3060,7 @@ def lower_function(
         incomplete_reasons=incomplete_reasons,
         same_kind=frozenset(same_kind),
         repeated=frozenset(repeated),
+        loose=frozenset(loose),
         seen_sizes={
             axis: frozenset(sizes)
             for pname in array_params

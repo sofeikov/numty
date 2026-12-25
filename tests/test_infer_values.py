@@ -379,6 +379,41 @@ class Net(nn.Module):
     assert (None if found.returns is None else found.returns.dims[-1]) == expected
 
 
+@pytest.mark.parametrize("params, body, header", [
+    # The part that is not followed can say that two sizes are equal.
+    ("x, w=None", "n, d = x.shape; w = np.ones(n) if w is None else w; return x * w[:, None]",
+     'x: F64["n d"], w: F64[int] | None = None'),
+    ("x, w=None", "n, d = x.shape\n    if w is None:\n        w = np.full(n, 0.5)\n    return x * w[:, None]",
+     'x: F64["n d"], w: F64[int] | None = None'),
+    ("x, w=None", "if w is not None:\n        x = x * w[:, None]\n    return x",
+     'x: F64["int int"], w: F64[int] | None = None'),
+    ("x, w", "n, d = x.shape; y = x * 2\n    for _ in range(2):\n        y = y * w[:, None]\n    return y",
+     'x: F64["n d"], w: F64[int]'),
+    ("x, w", "n, d = x.shape; return np.linalg.pinv(x) @ w", 'x: F64["n d"], w: F64[int]'),
+    # A step that is followed says it, and so do the names in the body.
+    ("x, w", "y = x * w[:, None]\n    if y.sum() > 0:\n        y = y / w[:, None]\n    return y",
+     'x: F64["n m"], w: F64[n]'),
+    ("x, w", "(k,) = w.shape\n    if k > 9:\n        print(x[:k], w)\n    return x * 2",
+     'x: F64["n m"], w: F64[k]) -> F64["n m"]'),
+    # No other array is there.
+    ("x, w", "for row in range(2):\n        print(x[row].sum(), x.shape == w.shape)\n    return x * 2",
+     'x: F64["n m"], w: F64[k]) -> F64["n m"]'),
+])
+def test_sizes_that_a_part_which_is_not_followed_can_make_equal(
+    params: str, body: str, header: str, tmp_path: Path
+) -> None:
+    src = f"import numpy as np\n\ndef f({params}):\n    {body}\n\nf(np.ones((4, 3)), np.ones(4))\n"
+    out = infer_source(src).source_out
+    assert f"def f({header}" in out, out
+    exec(src, {})
+    path = tmp_path / "m.py"
+    path.write_text(out)
+    assert run_mypy(path).stdout.startswith("Success")
+    if "w: F64[n]" in out:
+        path.write_text(out + "f(np.ones((4, 3)), np.ones(5))\n")
+        assert "call-site shape conflict for 'n': 4" in run_mypy(path).stdout
+
+
 _NET = """
 import torch
 import torch.nn as nn

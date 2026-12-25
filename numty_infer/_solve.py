@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 import itertools
 import keyword
-from collections.abc import Iterator, Mapping, Set
+from collections.abc import Iterator, Mapping, Sequence, Set
 from dataclasses import replace
 from typing import Any
 
@@ -372,6 +372,30 @@ def _axes_of_size_one(fc: FunctionChain, parts: GuardParts, solved: Mapping[str,
     return ones
 
 
+def _unsure_axes(
+    fc: FunctionChain, parts: GuardParts, solved: Mapping[str, Dim], returned: Sequence[Any] | None
+) -> set[str]:
+    """The axes that a part of the body that was not followed can make equal to another one.
+
+    A name of its own would say that the size differs. A name that the body
+    states stays, and so do the sizes of the result when one parameter gives them.
+    """
+    tied = {axis for group in parts.same for axis in group} | set(parts.solved) | set(solved) | set(fc.preferred_names)
+    for size in (*parts.solved.values(), *solved.values()):
+        tied.update(sr.forms.names(size) if isinstance(size, PolyForm) else ())
+    stated: dict[object, list[str]] = {}
+    for axis in itertools.chain(*fc.param_axis_names.values()):
+        stated.setdefault(fc.facts.simplify(axis), []).append(axis)  # `assert x.shape == y.shape`
+    tied.update(axis for axes in stated.values() if len(axes) > 1 for axis in axes)
+    kept = {
+        name for size in returned or () if isinstance(size, (str, PolyForm))
+        for name in ([size] if isinstance(size, str) else sr.forms.names(size))
+    }
+    if len({name.rpartition("__")[0] for name in kept}) == 1:
+        tied |= kept
+    return {axis for name in fc.loose for axis in fc.param_axis_names[name]} - tied
+
+
 # Steps that give an array with no axes for an array, and a number for a NumPy number.
 _VIEWS = frozenset({"reshape", "transpose", "swapaxes", "moveaxis", "squeeze"})
 _ARRAYS = frozenset({"where", "tensordot", "broadcast_to"})
@@ -613,6 +637,7 @@ def solve_function(
         several = False
         extra_solved = {}
 
+    extra_solved.update(dict.fromkeys(_unsure_axes(fc, parts, extra_solved, return_shape), sr.ANY))
     if extra_solved:
         merged_solved = dict(parts.solved)
         merged_solved.update(extra_solved)
