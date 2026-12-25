@@ -383,7 +383,7 @@ def _fam_build(ctx: AnalyzeTypeContext, head: str, dims: list[int | Type], eleme
         int_tuple
         if plain_int
         else cast(TypeAnalyser, ctx.api).named_type(
-            "builtins.tuple", [AnyType(TypeOfAny.explicit)], line, column
+            "builtins.tuple", [AnyType(TypeOfAny.special_form)], line, column
         ),
         line=line,
         column=column,

@@ -607,7 +607,7 @@ def as_jax(ctx: FunctionContext | MethodContext | AttributeContext, tp: Type, fl
                 dtype = AnyType(TypeOfAny.special_form)
             else:
                 dtype = _jax_dtype(ctx, _scalar_dtype(ctx, proper))
-            empty = TupleType([], ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]))
+            empty = TupleType([], ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.special_form)]))
             made = _carrier(ctx.api, empty, dtype, flavor)
             return tp if made is None else made
         if proper.args and fullname != flavor.base:

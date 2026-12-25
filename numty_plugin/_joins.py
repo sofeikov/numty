@@ -335,7 +335,7 @@ def ix_function_hook(ctx: FunctionContext) -> Type:
         items.append(_ndarray_type(ctx, dims, parts[1]))
     if not items:
         return ctx.default_return_type
-    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)]))
+    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)]))
 
 
 # The stacking functions whose list display gets the follow-on (issue 409).
@@ -541,7 +541,7 @@ def grid_getitem_hook(ctx: MethodContext, sparse: bool) -> Type:
         arrays: list[Type] = [
             _ndarray_type(ctx, [n if j == i else 1 for j in range(rank)], dtype) for i, n in enumerate(lengths)
         ]
-        return TupleType(arrays, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)]))
+        return TupleType(arrays, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)]))
     except Exception:
         _swallowed(ctx, "grid_getitem_hook")
         return ctx.default_return_type

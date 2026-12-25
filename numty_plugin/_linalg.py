@@ -50,7 +50,7 @@ from mypy.types import (
 
 def _linalg_tuple(ctx: FunctionContext | MethodContext, items: list[Type]) -> Type:
     fallback = ctx.api.named_generic_type(
-        TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]
+        TUPLE_FULLNAME, [AnyType(TypeOfAny.special_form)]
     )
     return TupleType(items, fallback)
 

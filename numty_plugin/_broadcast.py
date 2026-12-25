@@ -1392,7 +1392,7 @@ def broadcast_arrays_function_hook(ctx: FunctionContext) -> Type:
     shape = _broadcast_shapes(ctx, [list(part[0]) for part in known], "broadcast_arrays")
     if shape is None:
         return ctx.default_return_type
-    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
     return TupleType([_ndarray_type(ctx, list(shape), part[1]) for part in known], fallback)
 
 
@@ -1414,7 +1414,7 @@ def broadcast_shapes_function_hook(ctx: FunctionContext) -> Type:
         int_type.copy_modified(last_known_value=LiteralType(d, fallback=int_type)) if isinstance(d, int) else d
         for d in shape
     ]
-    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)]))
+    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)]))
 
 
 def broadcast_to_function_hook(ctx: FunctionContext) -> Type:

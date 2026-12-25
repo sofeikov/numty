@@ -1201,7 +1201,7 @@ def _subst_nt_formula_item(
             if replaced:
                 has_any = any(isinstance(get_proper_type(d), AnyType) for d in new_dims)
                 fb = (
-                    ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit) if has_any else int_tp])
+                    ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.special_form) if has_any else int_tp])
                 )
                 target = proper.copy_modified(args=[shape.copy_modified(items=new_dims, fallback=fb), proper.args[1]])
     try:

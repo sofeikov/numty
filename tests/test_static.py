@@ -13571,3 +13571,11 @@ def test_the_source_is_read_as_mypy_reads_it(how: str, tmp_path: Path) -> None:
             capture_output=True, text=True, timeout=60,
         )
         assert ran.stdout == "(2,) (2, 3)\n", ran.stderr
+
+
+def test_shapes_hold_no_any() -> None:
+    """The fallback of a shape is no Any that the author wrote: the strict flags leave valid operators alone."""
+    result = run_mypy(FIXTURES / "strict_any.py", flags=("--disallow-any-expr", "--disallow-any-explicit"))
+    errors = [line.split(":", 2)[1:] for line in result.stdout.splitlines() if ": error:" in line]
+    assert [int(line) for line, _ in errors] == [23, 23], result.stdout
+    assert "matmul inner dimensions" in errors[0][1] and 'Expression has type "Any"' in errors[1][1], result.stdout

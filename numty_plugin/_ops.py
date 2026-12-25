@@ -1262,7 +1262,7 @@ def array_split_function_hook(ctx: FunctionContext) -> Type:
                 _ndarray_type(ctx, [*dims[:target], size, *dims[target + 1:]], dtype) for size in sizes
             ]
             return TupleType(
-                pieces, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+                pieces, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
             )
         else:
             # A list has one item type: a size when the longest part and
