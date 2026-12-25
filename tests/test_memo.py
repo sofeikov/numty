@@ -13,6 +13,7 @@ from mypy import api
 
 import numty_plugin._bindings as bindings
 import numty_plugin._hooks as hooks
+import numty_plugin._matmul as matmul
 import numty_plugin._memo as memo
 import numty_plugin._returns as returns
 import numty_plugin._unions as unions
@@ -114,6 +115,38 @@ def test_a_statement_is_not_read_again_for_each_array(
         assert "Success" in _mypy(path, tmp_path / "cache")
         found.append(calls)
     assert 0 < found[2] < 8 * found[1], found
+
+
+NESTED = """\
+import numpy as np
+
+from numty import F64
+
+
+def product(a: F64["n n"], b: F64["n n"], c: F64["n m"]) -> F64["n m"]:
+    return {0}
+"""
+
+
+def test_nested_dot_calls_are_solved_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """mypy checks a nested call for each overload of each call around it; the answer for it is kept."""
+    calls = 0
+    real = matmul._solve_dot
+
+    def counted(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return real(*args)
+
+    monkeypatch.setattr(matmul, "_solve_dot", counted)
+    path = tmp_path / "nested.py"
+    path.write_text(NESTED.replace("{0}", "np.dot(np.dot(np.dot(a, b), b), c)"))
+    out = _mypy(path, tmp_path / "cache")
+    assert "Success" in out, out
+    assert 3 <= calls <= 9, calls
+    path.write_text(NESTED.replace("{0}", "np.dot(np.dot(np.dot(a, c), b), c)"))
+    out = _mypy(path, tmp_path / "cache")
+    assert out.count("error:") == 1 and ":7: error:" in out and "matmul inner dimensions" in out, out
 
 
 NARROWED = '''\
