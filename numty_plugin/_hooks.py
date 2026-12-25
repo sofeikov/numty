@@ -19,6 +19,7 @@ from mypy.plugin import (
     AnalyzeTypeContext, AttributeContext, FunctionContext, FunctionSigContext, MethodContext,
     MethodSigContext, Plugin, ReportConfigContext,
 )
+from mypy.plugins.default import DefaultPlugin
 from mypy.types import (
     AnyType, CallableType, FunctionLike, Instance, Overloaded, RawExpressionType,
     Type,
@@ -46,7 +47,7 @@ from ._types import (
 from ._adapter_notes import is_watching, stop_watching, watch_analyzer, watch_checker
 from ._callbind import (
     TS_SHAPE_FUNCTIONS, _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _relax_free_unpack,
-    _union_actual_variants, outer_sizes, ts_shape_signature_hook,
+    _union_actual_variants, outer_sizes, ts_shape_signature_hook, without_shadowed,
 )
 from ._builders import _display_list_dtype, _guard_mixed, _named_dtype
 from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
@@ -103,8 +104,8 @@ from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with
 from ._callsite import FOLDS, decorator_hook, folded_sizes_hook, keep_returned_sizes
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
-    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, base_has_formula, fields_with_args,
-    substituted_attribute_hook, with_open_fields,
+    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, alias_with_args, base_has_formula,
+    fields_with_args, open_attributes, replace_signature_hook, substituted_attribute_hook, with_open_fields,
 )
 from ._returns import _return_sig_for_dynamic
 from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
@@ -256,6 +257,8 @@ class NumtyPlugin(Plugin):
         self._fam_late_bound: set[str] = set()
         self._bare_tuple_guard: set[str] = set()
         self._alias_guard: set[str] = set()
+        # mypy takes the first plugin with a hook, and its own comes last.
+        self._mypys = DefaultPlugin(options)
         stop_watching()
         # Issue #164 step 2: stub canary state, once per module per run.
         self._startup_canary_checked: set[str] = set()
@@ -351,6 +354,9 @@ class NumtyPlugin(Plugin):
             return container_signature_hook
         if fullname.startswith("array_api_strict."):
             return strict_module_signature
+        own = self._mypys.get_function_signature_hook(fullname)
+        if own is not None:
+            return user_hook(partial(replace_signature_hook, hook=own))
         return user_hook(self.callsite_signature_hook)
 
     def callsite_signature_hook(self, ctx: FunctionSigContext) -> FunctionLike:
@@ -431,6 +437,8 @@ class NumtyPlugin(Plugin):
         # the class that declares `__call__` (numba._dispatcher.Dispatcher).
         if fullname in ("numba.core.dispatcher.Dispatcher.__call__", "numba._dispatcher.Dispatcher.__call__"):
             return partial(self.dispatcher_signature_hook, fullname)
+        if self._mypys.get_method_signature_hook(fullname) is not None:
+            return None
         # A hook here would make every method call in the program (list,
         # dict and str ones included) walk the plugin chain and scan its
         # arguments. A method none of whose parameters is declared with an
@@ -659,7 +667,7 @@ class NumtyPlugin(Plugin):
         sig = library_signature(ctx.default_signature, ctx)
         if not isinstance(sig, CallableType) or holds_numpy_function(ctx, _NUMPY_FUNCTION_HOOKS):
             return sig
-        sig = with_open_fields(sig)
+        sig = without_shadowed(with_open_fields(sig), ctx)
         if isinstance(ctx.context, CallExpr) and isinstance(
             ctx.context.callee.node if hasattr(ctx.context.callee, "node") else None,
             OverloadedFuncDef,
@@ -689,7 +697,8 @@ class NumtyPlugin(Plugin):
             sig = keep_returned_sizes(sig, callee_node.func.type)
         have = {v.fullname for v in sig.variables}
         missing: list[TypeVarLikeType] = []
-        outer = outer_sizes(sig, ctx)
+        value = isinstance(callee_node, Var) and sig.definition is None and not sig.variables
+        outer = outer_sizes(sig, ctx, value)
         for formal in list(sig.arg_types) + [sig.ret_type]:
             for tvar in _iter_tvarlikes(formal):
                 if tvar.fullname in have or tvar.fullname in outer:
@@ -840,12 +849,16 @@ class NumtyPlugin(Plugin):
         except Exception:
             _swallowed(None, "get_type_analyze_hook")
             return None
-        if sym is None or not isinstance(sym.node, TypeInfo):
+        node = sym.node if sym is not None else None
+        if isinstance(node, TypeAlias) and node.alias_tvars and _has_expr_var(node.target):
+            return None if fullname in self._alias_guard else self._formula_alias_hook(fullname)
+        if not isinstance(node, TypeInfo):
             return None
-        info = sym.node
+        info = node
         if not info.type_vars:
             return None
         if fullname in self._bare_tuple_guard:
+            self._bare_tuple_guard.discard(fullname)  # an argument of the class has the hook again
             return None
         typed_dict = info.typeddict_type is not None
         if not typed_dict and not _info_mentions_array(info):
@@ -854,20 +867,16 @@ class NumtyPlugin(Plugin):
             # as a type argument (issue 358); anything else is mypy's.
 
             def formula_args_hook(ctx: AnalyzeTypeContext) -> Type:
-                if any(
-                    isinstance(a, RawExpressionType) and isinstance(a.literal_value, str) for a in ctx.type.args
-                ):
-                    try:
-                        return ctx.api.named_type(fullname, [self._class_arg(ctx, fullname, a) for a in ctx.type.args])
-                    except Exception:
-                        _swallowed(ctx, "formula_args_hook")
-                self._bare_tuple_guard.add(fullname)
-                try:
-                    return ctx.api.analyze_type(ctx.type)
-                finally:
-                    self._bare_tuple_guard.discard(fullname)
+                return self._analyzed_class(ctx, fullname)
 
             return formula_args_hook
+
+        def implicit_any(ctx: AnalyzeTypeContext) -> bool:
+            """Whether the class is written alone, with a type variable that has no default."""
+            if ctx.type.args or ctx.type.empty_tuple_index:
+                return False
+            return not all(tv.has_default() for tv in info.defn.type_vars)
+
         # Issues #219/#221: a generic NamedTuple (e.g. Block[int]) must keep
         # mypy's default TupleType handling, which carries per-field types for
         # _replace self-checks and tuple unpacking. Rebuilding via named_type
@@ -883,7 +892,7 @@ class NumtyPlugin(Plugin):
         ):
 
             def bare_tuple_hook(ctx: AnalyzeTypeContext) -> Type:
-                if not ctx.type.args and not typed_dict:
+                if implicit_any(ctx) and not typed_dict:
                     short = fullname.rsplit(".", 1)[-1]
                     ctx.api.fail(
                         f"{short} used bare (implicit Any); parameterize as "
@@ -891,11 +900,7 @@ class NumtyPlugin(Plugin):
                         ctx.context,
                         code=NUMTY_ANNOTATION,
                     )
-                self._bare_tuple_guard.add(fullname)
-                try:
-                    analyzed = ctx.api.analyze_type(ctx.type)
-                finally:
-                    self._bare_tuple_guard.discard(fullname)
+                analyzed = self._analyzed_class(ctx, fullname)
                 try:
                     return fields_with_args(analyzed)
                 except Exception:
@@ -905,13 +910,8 @@ class NumtyPlugin(Plugin):
             return bare_tuple_hook
 
         def bare_hook(ctx: AnalyzeTypeContext) -> Type:
-            try:
-                if list(ctx.type.args):
-                    analyzed = [self._class_arg(ctx, fullname, a) for a in ctx.type.args]
-                    return ctx.api.named_type(fullname, analyzed)
-            except Exception:
-                _swallowed(ctx, "bare_hook")
-                pass
+            if not implicit_any(ctx):
+                return self._analyzed_class(ctx, fullname)
             short = fullname.rsplit(".", 1)[-1]
             try:
                 ctx.api.fail(
@@ -927,8 +927,28 @@ class NumtyPlugin(Plugin):
 
         return bare_hook
 
-    def _class_arg(self, ctx: AnalyzeTypeContext, fullname: str, arg: Type) -> Type:
-        return _class_type_arg(ctx, fullname, arg, self._fam_late_bound)
+    def _formula_alias_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type]:
+        def hook(ctx: AnalyzeTypeContext) -> Type:
+            self._alias_guard.add(fullname)
+            try:
+                return alias_with_args(ctx.api.analyze_type(ctx.type))
+            finally:
+                self._alias_guard.discard(fullname)
+
+        return hook
+
+    def _analyzed_class(self, ctx: AnalyzeTypeContext, fullname: str) -> Type:
+        """`Model[N, "N-1"]` as mypy analyzes it, with the sizes of its formula strings put in.
+
+        The whole type is mypy's to read: it knows a `*Ts`, a default, a
+        ParamSpec and the number of arguments.
+        """
+        args = [_class_type_arg(ctx, fullname, arg, self._fam_late_bound) for arg in ctx.type.args]
+        self._bare_tuple_guard.add(fullname)
+        try:
+            return ctx.api.analyze_type(ctx.type.copy_modified(args=args))
+        finally:
+            self._bare_tuple_guard.discard(fullname)
 
     # Phase 3 (#197) delegators: _fam_* bodies live in _heads.py as
     # module functions taking late_bound explicitly (same object as
@@ -1008,6 +1028,7 @@ class NumtyPlugin(Plugin):
         ]
 
     @at_site
+    @open_attributes
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         if fullname.startswith("jax."):
             return self._jax.function(fullname)
@@ -1019,6 +1040,8 @@ class NumtyPlugin(Plugin):
             return strict_module_hook(fullname, self._array_api)
         if fullname == "functools.partial":
             return partial_hook
+        if not fullname.startswith("builtins.") and self._mypys.get_function_hook(fullname) is not None:
+            return None
         hook = self._solved_function_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
@@ -1119,6 +1142,7 @@ class NumtyPlugin(Plugin):
         return self._failed_overload_hook(fullname, hook)
 
     @at_site
+    @open_attributes
     def get_attribute_hook(
         self, fullname: str
     ) -> Callable[[AttributeContext], Type] | None:
@@ -1131,6 +1155,8 @@ class NumtyPlugin(Plugin):
             return self._mlx.attribute(fullname)
         if fullname.startswith(ARRAY_API_PREFIXES):
             return self._array_api.attribute(fullname)
+        if self._mypys.get_attribute_hook(fullname) is not None:
+            return None  # the `name` and `value` of an enum's member
         hook = self._solved_attribute_hook(fullname)
         return numpy_hook(hook) if fullname.startswith("numpy.") else field_hook(user_hook(hook))
 
@@ -1144,6 +1170,7 @@ class NumtyPlugin(Plugin):
         )
 
     @at_site
+    @open_attributes
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         if fullname.startswith(("jax.", JAX_CARRIER_METHOD)):
             return self._jax.method(fullname)

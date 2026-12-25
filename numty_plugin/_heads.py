@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import ast
 import keyword
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 
 from ._library import LIB
@@ -282,6 +283,23 @@ def _arr_dtype_msg(head: str) -> str:
     )
 
 
+@contextmanager
+def _module_names_free(ctx: AnalyzeTypeContext) -> Generator[None]:
+    """Unbind the names of a string at the top of a module after it is read.
+
+    `Csr = tuple[F64["N+1"], F64[N]]` binds `N` to read the formula. It
+    is not the `N` of the next alias, which mypy refuses to make
+    generic in a bound name.
+    """
+    scope = cast("TypeAnalyser", ctx.api).tvar_scope
+    kept = dict(scope.scope) if scope.parent is None else None
+    try:
+        yield
+    finally:
+        if kept is not None:
+            scope.scope = kept
+
+
 def _fam_parse_dims(
     ctx: AnalyzeTypeContext, head: str, raw_args: list[Type],
     late_bound: set[str]) -> list[int | Type]:
@@ -292,12 +310,13 @@ def _fam_parse_dims(
     fails loudly.
     """
     dims: list[int | Type] = []
-    for a in raw_args:
-        parsed = _fam_arg(ctx, head, a, late_bound)
-        if isinstance(parsed, list):
-            dims.extend(parsed)
-        else:
-            dims.append(parsed)
+    with _module_names_free(ctx):
+        for a in raw_args:
+            parsed = _fam_arg(ctx, head, a, late_bound)
+            if isinstance(parsed, list):
+                dims.extend(parsed)
+            else:
+                dims.append(parsed)
     # A size is never below 0. A bare `-1` is refused where it
     # is parsed; this covers every other spelling: `"2-3"`,
     # `"-1"`, `Literal[-1]`, `"-N-1"`.
@@ -519,12 +538,19 @@ def _fam_string(
 
 
 def _class_type_arg(ctx: AnalyzeTypeContext, fullname: str, arg: Type, late_bound: set[str]) -> Type:
-    """One type argument of a user class: a formula string (`Model[N, "N-1"]`) is the size it spells (issue 358)."""
+    """One type argument of a user class: a formula string (`Model[N, "N-1"]`) is the size it spells (issue 358).
+
+    Any other is left as written, for mypy to analyze with the class. A
+    size the function names nowhere else as a type is bound first.
+    """
     if not (isinstance(arg, RawExpressionType) and isinstance(arg.literal_value, str)):
-        return ctx.api.analyze_type(arg)
+        if isinstance(arg, UnboundType) and not arg.args:
+            _fam_bind_local_name(ctx, arg, late_bound)
+        return arg
     short = fullname.rsplit(".", 1)[-1]
     try:
-        dims = _fam_string(ctx, short, arg.literal_value, arg, late_bound)
+        with _module_names_free(ctx):
+            dims = _fam_string(ctx, short, arg.literal_value, arg, late_bound)
         if len(dims) != 1:
             raise _FamFail(f'{short} takes one size per type argument; "{arg.literal_value}" spells {len(dims)}')
     except _FamFail as bad:
@@ -931,6 +957,42 @@ def _outer_size(
     return None
 
 
+def _outer_bare(analyzer: TypeAnalyser, word: str, bound: TypeVarType) -> TypeVarType:
+    """The size a lone name is: that of a function around, where its signature has the name in a string.
+
+    mypy finds no `N` in the outer `F64["N D"]`, and binds the `N` of an
+    inner `F64[N]` to the inner function. A name that the inner
+    signature has outside the heads too (`n: N`) stays the inner one.
+    """
+    here = _normalize_ns(bound.id.namespace)
+    scope: TypeVarLikeScope | None = analyzer.tvar_scope
+    while scope is not None and _normalize_ns(scope.namespace) != here:
+        scope = scope.parent  # inside a `Callable[...]`
+    stack = getattr(analyzer.api, "function_stack", None) or []
+    # The signature is read before the function is put on the stack.
+    funcs = [getattr(analyzer.api, "statement", None), *stack[-1:]]
+    func = next((f for f in funcs if isinstance(f, FuncDef) and _normalize_ns(f.fullname) == here), None)
+    if not stack or func is None or scope is None:
+        return bound
+
+    def alone(tp: Type) -> bool:
+        if isinstance(tp, UnboundType):
+            if not tp.args:
+                return tp.name == word
+            sym = analyzer.lookup_qualified(tp.name, tp, suppress_errors=True)
+            if sym is not None and (sym.fullname or "").startswith("numty."):
+                return False
+            return any(alone(arg) for arg in tp.args)
+        if isinstance(tp, CallableType):
+            return any(alone(part) for part in [*tp.arg_types, tp.ret_type])
+        return any(alone(item) for item in getattr(tp, "items", None) or [])
+
+    written = func.unanalyzed_type
+    if written is None or alone(written):
+        return bound
+    return _outer_size(analyzer, scope, lambda _: bound.fullname) or bound
+
+
 def _fam_bind_declared(
     ctx: AnalyzeTypeContext,
     analyzer: TypeAnalyser,
@@ -1191,7 +1253,7 @@ def _fam_bare(
                 f'{head} dim "{arg.name}" is a TypeVar without an int bound;'
                 f' declare it as TypeVar("{arg.name}", bound=int)'
             )
-        return analyzed
+        return _outer_bare(cast(TypeAnalyser, ctx.api), arg.name, analyzed)
     if isinstance(analyzed, TypeVarTupleType):
         return UnpackType(analyzed)
     if (

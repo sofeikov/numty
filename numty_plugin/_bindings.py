@@ -849,10 +849,11 @@ def _is_conditional_branch(ctx: MethodContext | FunctionContext, expr: object) -
 
 
 # Per module tree: (its statements, binding counts of attributes, of module
-# names, names declared `global`, targets per assignment value id). Rebuilt
-# when the statements are a new list (a daemon re-parse).
+# names, names declared `global`, targets per assignment value id, targets of
+# the `+=` statements). Rebuilt when the statements are a new list (a daemon
+# re-parse).
 _TargetIndex = tuple[
-    dict[tuple[str, str], int], dict[str, int], set[str], dict[int, list[tuple[str, str, str]]]
+    dict[tuple[str, str], int], dict[str, int], set[str], dict[int, list[tuple[str, str, str]]], list[tuple[str, str]]
 ]
 _TARGET_INDEX: dict[int, tuple[object, _TargetIndex]] = {}
 # The count an annotated binding adds: it marks the target declared.
@@ -885,6 +886,7 @@ def _target_index(tree: object) -> _TargetIndex:
     names: dict[str, int] = {}
     declared: set[str] = set()
     values: dict[int, list[tuple[str, str, str]]] = {}
+    changed: list[tuple[str, str]] = []
 
     def _flat(lvalue: object) -> list[object]:
         if isinstance(lvalue, (TupleExpr, ListExpr)):
@@ -939,13 +941,15 @@ def _target_index(tree: object) -> _TargetIndex:
                         found.append((level, owner, leaf.name))
             if isinstance(stmt, _AssignmentStmt):
                 values[id(stmt.rvalue)] = found
+            elif isinstance(stmt, _OpAssign):
+                changed.extend((owner, name) for _, owner, name in found)
             for inner in _nested_bodies(stmt):
                 _walk(inner, level, owner)
 
     _walk(statements, "module")
     if len(_TARGET_INDEX) > 64:
         _TARGET_INDEX.clear()
-    index = (attrs, names, declared, values)
+    index = (attrs, names, declared, values, changed)
     _TARGET_INDEX[id(tree)] = (statements, index)
     return index
 
@@ -968,7 +972,7 @@ def _value_of_rebound_target(
         tree = getattr(ctx.api, "tree", None)
         if tree is None:
             return False
-        attrs, names, declared, values = _target_index(tree)
+        attrs, names, declared, values, _ = _target_index(tree)
         for kind, owner, name in values.get(id(expr), []):
             if kind == "attr":
                 count = attrs.get((owner, name), 0) + (attrs.get(("", name), 0) if owner else 0)
@@ -1109,7 +1113,7 @@ def _another_layer_later(ctx: FunctionContext, *, holds_layers: bool) -> bool:
         return rebound
     try:
         changes = _changes_in(tree)
-        attrs, _, _, values = _target_index(tree)
+        attrs, _, _, values, _ = _target_index(tree)
         targets = values.get(id(expr), [])
         for kind, owner, name in targets:
             here = changes.classes.get(owner)
@@ -1133,3 +1137,26 @@ def _another_layer_later(ctx: FunctionContext, *, holds_layers: bool) -> bool:
     except Exception:
         _swallowed(ctx, "_another_layer_later")
         return False
+
+
+def value_of_attribute_set_again(ctx: MethodContext | FunctionContext | AttributeContext, expr: object) -> bool:
+    """Whether `expr` is the whole value of an attribute, or of a name under `global`, that gets another value too.
+
+    `allow_redefinition` gives a name a type for each value, but not an
+    attribute. `x += 1` writes into the array it has.
+    """
+    tree = getattr(ctx.api, "tree", None)
+    if tree is None:
+        return False
+    attrs, names, declared, values, changed = _target_index(tree)
+    for kind, owner, name in values.get(id(expr), []):
+        if kind == "attr":
+            keys = {(owner, name), ("", name)}
+            count = sum(attrs.get(key, 0) - changed.count(key) for key in keys)
+        elif name in declared:
+            count = names.get(name, 0) - sum(1 for _, other in changed if other == name)
+        else:
+            continue
+        if 1 < count < _DECLARED // 2:
+            return True
+    return False

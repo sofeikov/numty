@@ -7,7 +7,8 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence, Set
-from functools import partial
+from functools import partial, wraps
+from typing import Any
 
 from mypy.expandtype import expand_type, expand_type_by_instance
 from mypy.maptype import class_derivation_paths
@@ -15,14 +16,15 @@ from mypy.nodes import Decorator, FuncDef, NameExpr, OverloadedFuncDef, TypeInfo
 from mypy.plugin import AttributeContext, FunctionSigContext, MethodSigContext
 from mypy.typeops import make_simplified_union
 from mypy.types import (
-    AnyType, CallableType, Instance, LiteralType, ProperType, TupleType, Type, TypeAliasType, TypeOfAny, TypeVarId,
-    TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, ProperType, TupleType, Type, TypeAliasType, TypeOfAny,
+    TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType, get_proper_type,
 )
 from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
 from shaperules.forms import PolyForm
 
-from ._callbind import _is_plain_int, _parts_with_int, _strip_optional
+from ._bindings import value_of_attribute_set_again
+from ._callbind import _is_int_bound, _is_plain_int, _parts_with_int, _strip_optional
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
     _EXPR_PREFIX, _LATE_PREFIXES, _form_names, _form_of, _iter_tvarlikes, _materialize_dim, _normalize_ns, _ns_of_ctx,
@@ -321,10 +323,7 @@ def fields_with_args(tp: Type, inside: frozenset[TypeInfo] = frozenset()) -> Typ
         return tp
     whole = held.type.tuple_type if isinstance(proper, TupleType) else held.type.typeddict_type
     sizes = _args_by_name(held.type.defn.type_vars, held.args) or {}
-    put = {
-        name for name, arg in sizes.items()
-        if not (isinstance(size := get_proper_type(arg), TypeVarType) and size.fullname == name)
-    }
+    put = _renamed(sizes)
     if whole is None or not put:
         return tp
     fields = _parts(whole)
@@ -335,6 +334,26 @@ def fields_with_args(tp: Type, inside: frozenset[TypeInfo] = frozenset()) -> Typ
         new is not old for new, old in zip(items, _parts(proper))
     )
     return _with_parts(proper, items) if changed else tp
+
+
+def alias_with_args(tp: Type) -> Type:
+    """An `Edges[K]` with unknown sizes for the formulas over `A` in `type Edges[A] = tuple[F64[A], F64["A+1"]]`.
+
+    mypy puts an argument in for a plain name only: see `fields_with_args`.
+    """
+    if not isinstance(tp, TypeAliasType) or tp.alias is None:
+        return tp
+    sizes = _args_by_name(tp.alias.alias_tvars, tp.args) or {}
+    put = _renamed(sizes)
+    return _with_unknown(get_proper_type(tp), put) if put else tp
+
+
+def _renamed(sizes: dict[str, Type]) -> set[str]:
+    """The names whose argument is not the name itself."""
+    return {
+        name for name, arg in sizes.items()
+        if not (isinstance(size := get_proper_type(arg), TypeVarType) and size.fullname == name)
+    }
 
 
 def _fields_class(proper: ProperType) -> Instance | None:
@@ -614,6 +633,12 @@ def _receiver_holder(ctx: AttributeContext) -> tuple[str, str] | None:
     return None
 
 
+def _is_size_or_dtype(tv: TypeVarType) -> bool:
+    """Whether a type variable may stand in an array type: bound to `int` or to a numpy scalar type."""
+    bounds = [get_proper_type(tp) for tp in tv.values or [tv.upper_bound]]
+    return _is_int_bound(tv) or all(isinstance(tp, Instance) and tp.type.has_base("numpy.generic") for tp in bounds)
+
+
 def _own_sizes_unknown(ctx: AttributeContext, default: Type, name: str) -> Type:
     """A property's type with the sizes only its getter names made unknown (issue 276)."""
     try:
@@ -637,7 +662,7 @@ def _own_sizes_unknown(ctx: AttributeContext, default: Type, name: str) -> Type:
                 continue
             classes.add(inst.type.fullname)
             for index, v in enumerate(getter.variables):
-                if isinstance(v, TypeVarType):
+                if isinstance(v, TypeVarType) and _is_size_or_dtype(v):
                     own.setdefault(v.fullname, index)
         if not own:
             return default
@@ -687,7 +712,7 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type, attr_name: str) -> Type
         env: dict[TypeVarId, Type] = {}
         idx = 0
         for tv in _iter_tvarlikes(tp):
-            if not isinstance(tv, TypeVarType) or tv.id in env:
+            if not isinstance(tv, TypeVarType) or tv.id in env or not _is_size_or_dtype(tv):
                 continue
             if tv.fullname.startswith(_EXPR_PREFIX):
                 continue
@@ -740,7 +765,7 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type, attr_name: str) -> Type
         return tp
 
 
-def _put_in(ctx: AttributeContext, receiver: Type, declarer: str, name: str, default: Type) -> Type:
+def _put_in(ctx: _MemberContext, receiver: Type, declarer: str, name: str, default: Type) -> Type:
     """The type of the member `name`, with the class arguments of `receiver` or `Any` in its formulas.
 
     `declarer` is the class whose member it is. `super().d`, and mypy's
@@ -771,6 +796,25 @@ def _put_in(ctx: AttributeContext, receiver: Type, declarer: str, name: str, def
         if tv.fullname.startswith(_EXPR_PREFIX) and _form_names(tv) & own
     }
     return expand_type(default, env) if env else default
+
+
+def replace_signature_hook(ctx: FunctionSigContext, hook: Callable[[FunctionSigContext], FunctionLike]) -> FunctionLike:
+    """`dataclasses.replace(p, d=d)` as mypy checks it, with the class arguments of `p` in the formulas."""
+    sig = hook(ctx)
+    try:
+        if not isinstance(sig, CallableType) or not any(_has_expr_var(tp) for tp in sig.arg_types[1:]):
+            return sig
+        receiver = get_proper_type(sig.arg_types[0])
+        fields = [
+            _put_in(ctx, receiver, receiver.type.fullname, name, tp)
+            if name is not None and isinstance(receiver, Instance) and receiver.type.get(name) is not None
+            else _with_unknown(tp)
+            for name, tp in zip(sig.arg_names[1:], sig.arg_types[1:])
+        ]
+        return sig.copy_modified(arg_types=[sig.arg_types[0], *fields])
+    except Exception:
+        _swallowed(ctx, "replace_signature_hook")
+        return sig
 
 
 def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
@@ -804,3 +848,54 @@ def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
     except Exception:
         _swallowed(ctx, "substituted_attribute_hook")
     return _isolate_attr_leaks(ctx, _own_sizes_unknown(ctx, default, name), name)
+
+
+def _with_int_sizes(ctx: Any, tp: Type) -> Type:
+    """`tp` with `int` for its unknown sizes and for an axis of size 0."""
+    size = ctx.api.named_generic_type(INT_FULLNAME, [])
+    env: dict[TypeVarId, Type] = {
+        tv.id: size for tv in _iter_tvarlikes(tp)
+        if isinstance(tv, TypeVarType) and any(_is_unknown_fullname(name) for name in _form_names(tv))
+    }
+
+    def without_empty(part: Type) -> Type:
+        proper = get_proper_type(part)
+        if isinstance(proper, TupleType):
+            return proper.copy_modified(items=[without_empty(item) for item in proper.items])
+        parts = _parts_or_unpack(part) or _parts_with_int(part)
+        if parts is None or 0 not in parts[0] or not isinstance(proper, Instance):
+            return part
+        shape = get_proper_type(proper.args[0])
+        assert isinstance(shape, TupleType)
+        items = [size if dim == 0 else item for dim, item in zip(parts[0], shape.items)]
+        return proper.copy_modified(args=[shape.copy_modified(items=items), proper.args[1]])
+
+    return without_empty(expand_type(tp, env) if env else tp)
+
+
+def open_attributes(getter: Callable[[Any, str], Callable[[Any], Type] | None]) -> Callable[[Any, str], Any]:
+    """A plugin's `get_..._hook`, whose hooks give no size of its own to an attribute that is set again.
+
+    mypy types an attribute from its first value. `self.sel = x[x > 0]`
+    had the count of that line, and `self.rows = np.zeros((0, 3))` the
+    size 0, so another method could not set it to another selection or
+    to a longer array.
+    """
+
+    @wraps(getter)
+    def get(plugin: Any, fullname: str) -> Callable[[Any], Type] | None:
+        hook = getter(plugin, fullname)
+        if hook is None:
+            return None
+
+        def run(ctx: Any) -> Type:
+            found = hook(ctx)
+            try:
+                return _with_int_sizes(ctx, found) if value_of_attribute_set_again(ctx, ctx.context) else found
+            except Exception:
+                _swallowed(ctx, "open_attributes")
+                return found
+
+        return run
+
+    return get

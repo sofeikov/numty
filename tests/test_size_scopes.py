@@ -186,3 +186,61 @@ def test_a_lambda_that_takes_what_another_returns() -> None:
 
 def test_a_wrong_size_from_chained_lambdas_is_reported() -> None:
     _check_marked("bad_chained_lambdas.py")
+
+
+def test_a_type_variable_that_is_no_size() -> None:
+    # `Stack(1)` was a `Stack[Literal[1]]`, and a list of a method's own
+    # `T` in an attribute was a "method-scoped dim".
+    _check_marked("plain_type_vars.py")
+    assert _run_fixture("plain_type_vars.py") == ["[0, 2] 3 [3, 4, 5] 1 [1]", "(3,) (3,)", "a (3,) 3 2 b"]
+
+
+def test_the_checks_of_mypy_itself_stay() -> None:
+    # A hook of the plugin takes the place of mypy's own: the fields of
+    # `replace` were not checked and `Size.H.value` was `Any`.
+    _check_marked("mypy_own_checks.py")
+    shapes = reveals_by_line(run_mypy(FIXTURES / "mypy_own_checks.py")).values()
+    assert [re.findall(r"Literal\[(\d)\]", text) for text in shapes] == [["2"], ["3"], ["4", "2"]]
+    assert _run_fixture("mypy_own_checks.py") == ["(2,)", "(3,)", "TypeError", "(4, 2)", "3 1 {'n': 1}"]
+
+
+def test_the_arguments_of_a_generic_class() -> None:
+    _check_marked("class_arguments.py")
+    assert _run_fixture("class_arguments.py") == ["(2, 3) () (2, 3, 4)", "(5, 3)", "(4,)"]
+
+
+def test_a_formula_over_the_size_of_a_container() -> None:
+    # `diffs(b: Box[N]) -> F64["N-1"]` was unknown, and two unknown sizes
+    # of one result had one name.
+    _check_marked("container_sizes.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "container_sizes.py"))
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown.values()] == [
+        "?U@120", "?U@121-1", "?U@122", "?U@127", "?U@127b", "?U@131",
+        "Literal[4], Literal[9]", "Literal[2], Literal[8]", "Literal[6]", "Literal[2]",
+    ]
+    assert _run_fixture("container_sizes.py") == [
+        "(2,) (2,)", "(1,)", "(2,)", "(2,)", "(4, 9)", "(2, 8)", "(6,)", "(2,)", "(3,)", "(4,)", "(3,)", "(3,)",
+    ]
+
+
+def test_a_formula_in_an_alias() -> None:
+    # `N` stayed bound in the module after `F64["N+1"]`, and `Edges[K]`
+    # kept the `A+1` of the alias.
+    _check_marked("formula_aliases.py")
+    assert _run_fixture("formula_aliases.py") == ["[(3,), (3,)]", "[(3,), (4,)]", "[(3,), (4,)]", "(3,)", "(3,) 2"]
+
+
+def test_a_lone_name_in_a_local_function() -> None:
+    # The `N` of an inner `F64[N]` was not the `N` of an outer `F64["N D"]`.
+    _check_marked("local_function_words.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "local_function_words.py")).values()
+    assert [re.findall(r"tuple\[(.*?)\],", text) for text in shown] == [["N"], ["N-1"], ["Literal[3]"]]
+    assert _run_fixture("local_function_words.py") == ["(5,)", "(4,)", "(3,)", "(5,)"]
+
+
+def test_an_attribute_set_again_has_no_size_of_its_first_value() -> None:
+    for flags in ((), ("--allow-redefinition",)):
+        _check_marked("attributes_set_again.py", flags)
+    shown = reveals_by_line(run_mypy(FIXTURES / "attributes_set_again.py")).values()
+    assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["int"], ["int, Literal[3]"]]
+    assert _run_fixture("attributes_set_again.py") == ["(2,) (1,) (1, 3) (3, 1) (8,) (1, 3)", "(2,)", "(1, 3)"]
