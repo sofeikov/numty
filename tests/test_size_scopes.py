@@ -142,3 +142,8 @@ def test_the_checks_of_mypy_itself_stay() -> None:
     shapes = reveals_by_line(run_mypy(FIXTURES / "mypy_own_checks.py")).values()
     assert [re.findall(r"Literal\[(\d)\]", text) for text in shapes] == [["2"], ["3"], ["4", "2"]]
     assert _run_fixture("mypy_own_checks.py") == ["(2,)", "(3,)", "TypeError", "(4, 2)", "3 1 {'n': 1}"]
+
+
+def test_the_arguments_of_a_generic_class() -> None:
+    _check_marked("class_arguments.py")
+    assert _run_fixture("class_arguments.py") == ["(2, 3) () (2, 3, 4)", "(5, 3)", "(4,)"]

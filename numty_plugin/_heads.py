@@ -519,9 +519,15 @@ def _fam_string(
 
 
 def _class_type_arg(ctx: AnalyzeTypeContext, fullname: str, arg: Type, late_bound: set[str]) -> Type:
-    """One type argument of a user class: a formula string (`Model[N, "N-1"]`) is the size it spells (issue 358)."""
+    """One type argument of a user class: a formula string (`Model[N, "N-1"]`) is the size it spells (issue 358).
+
+    Any other is left as written, for mypy to analyze with the class. A
+    size the function names nowhere else as a type is bound first.
+    """
     if not (isinstance(arg, RawExpressionType) and isinstance(arg.literal_value, str)):
-        return ctx.api.analyze_type(arg)
+        if isinstance(arg, UnboundType) and not arg.args:
+            _fam_bind_local_name(ctx, arg, late_bound)
+        return arg
     short = fullname.rsplit(".", 1)[-1]
     try:
         dims = _fam_string(ctx, short, arg.literal_value, arg, late_bound)

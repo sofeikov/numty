@@ -834,6 +834,7 @@ class NumtyPlugin(Plugin):
         if not info.type_vars:
             return None
         if fullname in self._bare_tuple_guard:
+            self._bare_tuple_guard.discard(fullname)  # an argument of the class has the hook again
             return None
         typed_dict = info.typeddict_type is not None
         if not typed_dict and not _info_mentions_array(info):
@@ -842,20 +843,16 @@ class NumtyPlugin(Plugin):
             # as a type argument (issue 358); anything else is mypy's.
 
             def formula_args_hook(ctx: AnalyzeTypeContext) -> Type:
-                if any(
-                    isinstance(a, RawExpressionType) and isinstance(a.literal_value, str) for a in ctx.type.args
-                ):
-                    try:
-                        return ctx.api.named_type(fullname, [self._class_arg(ctx, fullname, a) for a in ctx.type.args])
-                    except Exception:
-                        _swallowed(ctx, "formula_args_hook")
-                self._bare_tuple_guard.add(fullname)
-                try:
-                    return ctx.api.analyze_type(ctx.type)
-                finally:
-                    self._bare_tuple_guard.discard(fullname)
+                return self._analyzed_class(ctx, fullname)
 
             return formula_args_hook
+
+        def implicit_any(ctx: AnalyzeTypeContext) -> bool:
+            """Whether the class is written alone, with a type variable that has no default."""
+            if ctx.type.args or ctx.type.empty_tuple_index:
+                return False
+            return not all(tv.has_default() for tv in info.defn.type_vars)
+
         # Issues #219/#221: a generic NamedTuple (e.g. Block[int]) must keep
         # mypy's default TupleType handling, which carries per-field types for
         # _replace self-checks and tuple unpacking. Rebuilding via named_type
@@ -871,7 +868,7 @@ class NumtyPlugin(Plugin):
         ):
 
             def bare_tuple_hook(ctx: AnalyzeTypeContext) -> Type:
-                if not ctx.type.args and not typed_dict:
+                if implicit_any(ctx) and not typed_dict:
                     short = fullname.rsplit(".", 1)[-1]
                     ctx.api.fail(
                         f"{short} used bare (implicit Any); parameterize as "
@@ -879,11 +876,7 @@ class NumtyPlugin(Plugin):
                         ctx.context,
                         code=NUMTY_ANNOTATION,
                     )
-                self._bare_tuple_guard.add(fullname)
-                try:
-                    analyzed = ctx.api.analyze_type(ctx.type)
-                finally:
-                    self._bare_tuple_guard.discard(fullname)
+                analyzed = self._analyzed_class(ctx, fullname)
                 try:
                     return fields_with_args(analyzed)
                 except Exception:
@@ -893,13 +886,8 @@ class NumtyPlugin(Plugin):
             return bare_tuple_hook
 
         def bare_hook(ctx: AnalyzeTypeContext) -> Type:
-            try:
-                if list(ctx.type.args):
-                    analyzed = [self._class_arg(ctx, fullname, a) for a in ctx.type.args]
-                    return ctx.api.named_type(fullname, analyzed)
-            except Exception:
-                _swallowed(ctx, "bare_hook")
-                pass
+            if not implicit_any(ctx):
+                return self._analyzed_class(ctx, fullname)
             short = fullname.rsplit(".", 1)[-1]
             try:
                 ctx.api.fail(
@@ -915,8 +903,18 @@ class NumtyPlugin(Plugin):
 
         return bare_hook
 
-    def _class_arg(self, ctx: AnalyzeTypeContext, fullname: str, arg: Type) -> Type:
-        return _class_type_arg(ctx, fullname, arg, self._fam_late_bound)
+    def _analyzed_class(self, ctx: AnalyzeTypeContext, fullname: str) -> Type:
+        """`Model[N, "N-1"]` as mypy analyzes it, with the sizes of its formula strings put in.
+
+        The whole type is mypy's to read: it knows a `*Ts`, a default, a
+        ParamSpec and the number of arguments.
+        """
+        args = [_class_type_arg(ctx, fullname, arg, self._fam_late_bound) for arg in ctx.type.args]
+        self._bare_tuple_guard.add(fullname)
+        try:
+            return ctx.api.analyze_type(ctx.type.copy_modified(args=args))
+        finally:
+            self._bare_tuple_guard.discard(fullname)
 
     # Phase 3 (#197) delegators: _fam_* bodies live in _heads.py as
     # module functions taking late_bound explicitly (same object as
