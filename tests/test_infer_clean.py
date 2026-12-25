@@ -198,6 +198,36 @@ _NUMPY = {
         "a: F64[i], b: F64[i])",
         _ones((5,), (4,)),
     ),
+    # The unpacked array has the axes of the other one too, which the calls show.
+    "rebound_to_a_larger_array": Case(
+        "def f(x, c):\n    x = x - c\n    k, d = x.shape\n    return (x ** 2).sum(axis=1)",
+        (_ones((2,), (6, 2)),),
+        'x: F64[n], c: F64["m n"]) -> F64[m]',
+        _ones((3,), (6, 2)),
+    ),
+    "rebound_with_a_row": Case(
+        "def f(x, c):\n    x = x - c\n    k, d = x.shape\n    return x",
+        (_ones((6, 2), (2,)),),
+        'x: F64["k d"], c: F64[d]) -> F64["k d"]',
+        _ones((2,), (2,)),
+    ),
+    # `f` gets what `g` gets, and `g` gets arrays of one and of two axes.
+    "called_through_another_function": Case(
+        "def f(x):\n    return x / x.sum()\n\n\ndef g(x):\n    return f(x) * 100",
+        ("g(np.ones(6))", "g(np.ones((2, 3)))", "f(np.ones((2, 3)))"),
+        "x)",
+    ),
+    "called_in_a_branch_of_another_function": Case(
+        "def f(x):\n    return x / x.sum()\n\n\ndef g(x):\n    return f(x) if x.ndim == 2 else x",
+        ("g(np.ones(6))", "g(np.ones((2, 3)))", "f(np.ones((2, 3)))"),
+        'x: F64["n m"]) -> F64["n m"]',
+    ),
+    "called_after_a_check": Case(
+        "def f(x):\n    return x * 2\n\n\ndef g(x):\n    assert x.ndim == 2\n    return f(x)",
+        ("g(np.ones((2, 3)))",),
+        'x: F64["n m"]) -> F64["n m"]',
+        "g(np.ones(3))",
+    ),
 }
 
 _TORCH = {
@@ -236,7 +266,7 @@ def _check(cases: dict[str, Case], header: str, tmp_path: Path) -> None:
         (tmp_path / f"{name}.py").write_text(f"{header}\n\n{case.code}\n\n{calls}\n")
         exec(f"{header}\n{case.code}\n{calls}", {"__name__": name})
         if case.wrong is not None:
-            with pytest.raises((ValueError, RuntimeError, IndexError)):
+            with pytest.raises((ValueError, RuntimeError, IndexError, AssertionError)):
                 exec(f"{header}\n{case.code}\n{case.wrong}", {"__name__": name})
     result = infer_repo([tmp_path], verify=True)
     found = {path.stem: res.source_out for path, res in result.files.items()}

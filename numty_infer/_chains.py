@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import ast
 import builtins
+import itertools
 import sys
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from typing import Any, TypeAlias, TypeGuard
@@ -686,22 +687,11 @@ def collect_same_file_callsites(
         *,
         skip_self: bool = False,
     ) -> None:
-        pos_params = [a.arg for a in (*fn_def.args.posonlyargs, *fn_def.args.args)]
-        if skip_self and pos_params and pos_params[0] in ("self", "cls"):
-            pos_params = pos_params[1:]
         given: dict[str, ObservedArray] = {}
-        for i, arg in enumerate(sub.args):
-            if isinstance(arg, ast.Starred):
-                break
-            if i < len(pos_params):
-                obs = eval_obs(arg, env, local)
-                if obs is not None:
-                    given[pos_params[i]] = obs
-        for kw in sub.keywords:
-            if kw.arg is not None:
-                obs = eval_obs(kw.value, env, local)
-                if obs is not None:
-                    given[kw.arg] = obs
+        for name, arg in arguments_of(sub, fn_def, skip_self=skip_self):
+            obs = eval_obs(arg, env, local)
+            if obs is not None:
+                given[name] = obs
         for name, obs in of_one_call(given).items():
             observed.setdefault(qualname, {}).setdefault(name, []).append(obs)
 
@@ -786,6 +776,80 @@ def collect_same_file_callsites(
 
     scan_block(list(tree.body), {}, {})
     return observed
+
+
+def arguments_of(
+    call: ast.Call, fn: ast.FunctionDef | ast.AsyncFunctionDef, *, skip_self: bool = False
+) -> list[tuple[str, ast.expr]]:
+    """What ``call`` gives to the parameters of ``fn``, up to a ``*args``."""
+    names = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]
+    if skip_self and names and names[0] in ("self", "cls"):
+        names = names[1:]
+    plain = list(itertools.takewhile(lambda arg: not isinstance(arg, ast.Starred), call.args))
+    return [*zip(names, plain), *((kw.arg, kw.value) for kw in call.keywords if kw.arg is not None)]
+
+
+@dataclass(frozen=True, slots=True)
+class PassedOn:
+    """A call in the body of a function that each run makes, of another function of the repository."""
+
+    callee: Any  # the key of its observations
+    # The parameter that gets it, the caller's one that it comes from, whether it is that array itself, and the rank
+    # that the caller needs it to have.
+    arguments: tuple[tuple[str, str, bool, int | None], ...]
+
+
+def calls_passed_on(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    aliases: LibAliases,
+    callees: Mapping[str, tuple[Any, ast.FunctionDef | ast.AsyncFunctionDef]],
+) -> list[PassedOn]:
+    """The calls of ``callees`` in ``fn`` that get its parameters: ``normalize(x)`` and ``self.scale(x * 2)``."""
+    params = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    local = params.union(*map(bound_names, fn.body))
+    calls: list[tuple[ast.Call, tuple[Any, ast.FunctionDef | ast.AsyncFunctionDef]]] = []
+    for node, given in run_by_all(fn.body):
+        if given is None and isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else f"{ast.unparse(func.value)}.{func.attr}"
+            if name in callees and name not in local:
+                calls.append((node, callees[name]))
+    if not calls:
+        return []
+    until = _parameter_until(fn, params, aliases)
+    made_of = _made_of(fn, params)
+    ranks = _extract_body_cues(fn, params, aliases, {})[0]
+    found: list[PassedOn] = []
+    for call, (key, callee) in calls:
+        arguments: list[tuple[str, str, bool, int | None]] = []
+        for formal, value in arguments_of(call, callee, skip_self=isinstance(call.func, ast.Attribute)):
+            sources = set[str]().union(*(made_of.get(name, ()) for name in _values_in(value)))
+            if len(sources) == 1 and _start(call) < until.get(name := sources.pop(), _NEVER):
+                if _keeps_axes(value, name, aliases):
+                    arguments.append((formal, name, isinstance(value, ast.Name), ranks.get(name)))
+        if arguments:
+            found.append(PassedOn(key, tuple(arguments)))
+    return found
+
+
+def pass_on(observed: dict[Any, dict[str, list[ObservedArray]]], passed: Mapping[Any, list[PassedOn]]) -> None:
+    """Add to ``observed`` what the calls of each function give to the functions that it calls in turn."""
+    left = list(passed)
+    while left:
+        caller = left.pop()
+        for call in passed.get(caller, ()):
+            bucket = observed.setdefault(call.callee, {})
+            for formal, param, itself, rank in call.arguments:
+                known = bucket.setdefault(formal, [])
+                for obs in observed.get(caller, {}).get(param, ()):
+                    if (obs.kind != "array" and not itself) or (rank is not None and obs.rank != rank):
+                        continue
+                    shapes = dict(obs.beside)
+                    beside = tuple((to, shapes[of]) for to, of, whole, _ in call.arguments if whole and of in shapes)
+                    new = replace(obs, beside=beside) if itself else replace(obs, dtype=None, shape=None, beside=())
+                    if new not in known:
+                        known.append(new)
+                        left.append(call.callee)
 
 
 def _own_expressions(stmt: ast.stmt, inner: set[int]) -> Iterator[ast.AST]:
@@ -1015,15 +1079,33 @@ def _einsum_labels(call: ast.Call) -> tuple[list[str], str] | None:
     return (terms, result) if set(result) <= set(left) - {","} and len(set(result)) == len(result) else None
 
 
+def _broadcast_with(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]
+) -> dict[str, list[tuple[tuple[int, int], set[str]]]]:
+    """For ``x = x - c``: ``x`` with the place from which it can have the axes of ``c`` too, and ``c``."""
+    made_of = _made_of(fn, params)
+    found: dict[str, list[tuple[tuple[int, int], set[str]]]] = {}
+    for node in ast.walk(fn):
+        for targets, value in [] if isinstance(node, ast.AugAssign) else _values_given(node):
+            names = {target.id for target in targets if isinstance(target, ast.Name)} & params
+            if names and any(isinstance(sub, ast.BinOp) for sub in ast.walk(value)):
+                others = set[str]().union(*(made_of.get(name, ()) for name in _values_in(value)))
+                for name in names:
+                    found.setdefault(name, []).append((_start(value), others - {name}))
+    return found
+
+
 def _extract_body_cues(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     param_names: set[str],
     aliases: LibAliases,
+    called_with: Mapping[str, Set[int]],
 ) -> tuple[dict[str, int], dict[tuple[str, int], str], list[set[str]], set[str]]:
     """Extract (exact_ranks, preferred_axis_names, equal_rank_groups, any_rank) from body cues.
 
     ``any_rank`` are the parameters that the function takes with more than
     one rank: ``if x.ndim == 1: ...`` has a branch for one of them.
+    ``called_with`` are the ranks of the arrays that the calls give.
     """
     stated: dict[str, set[int]] = {}
     axis_names: dict[tuple[str, int], str] = {}
@@ -1032,9 +1114,18 @@ def _extract_body_cues(
     # A rank holds for each call only when the code that states it runs in each call.
     for_all = {id(node): given for node, given in run_by_all(fn.body)}
 
-    def state_rank(name: str, rank: int, node: ast.AST) -> None:
+    wider = _broadcast_with(fn, param_names)
+
+    def state_rank(name: str, rank: int, node: ast.AST) -> bool:
+        """Take ``rank`` for the parameter, unless its calls show that it got axes from another one: ``x = x - c``."""
+        if min(called_with.get(name, {rank})) < rank and any(
+            at < _start(node) and any(max(called_with.get(other, {0})) >= rank for other in others)
+            for at, others in wider.get(name, ())
+        ):
+            return False
         if for_all.get(id(node), "") in (None, name):
             stated.setdefault(name, set()).add(rank)
+        return True
 
     def is_param(node: ast.AST) -> TypeGuard[ast.Name]:
         """A parameter, read where it still has the axes it came with."""
@@ -1078,8 +1169,7 @@ def _extract_body_cues(
             if pname is not None:
                 for tgt in node.targets:
                     if isinstance(tgt, (ast.Tuple, ast.List)) and not any(isinstance(e, ast.Starred) for e in tgt.elts):
-                        state_rank(pname, len(tgt.elts), node)
-                        for i, elt in enumerate(tgt.elts):
+                        for i, elt in enumerate(tgt.elts if state_rank(pname, len(tgt.elts), node) else ()):
                             if isinstance(elt, ast.Name) and elt.id != "_" and elt.id.isidentifier():
                                 axis_names[(pname, i)] = elt.id
             # `n = x.shape[0]`
@@ -1157,8 +1247,7 @@ def _extract_body_cues(
             elif _is_einsum(node.func, aliases) and (labels := _einsum_labels(node)) is not None:
                 for term, arg in zip(labels[0], node.args[1:]):
                     if is_param(arg):
-                        state_rank(arg.id, len(term), node)
-                        for i, ch in enumerate(term):
+                        for i, ch in enumerate(term if state_rank(arg.id, len(term), node) else ""):
                             axis_names.setdefault((arg.id, i), ch)
             # 5. `concatenate` / `cat` / `concat` / `stack` -> equal ranks
             elif _array_func(node.func) in ("concatenate", "cat", "concat", "stack") and node.args:
@@ -1267,7 +1356,11 @@ def lower_function(
     has_own_namespace = own_aliases is not aliases and own_aliases.xp is not None
     aliases = own_aliases
     param_names = {p.arg for p in all_params}
-    ranks, body_axis_names, equal_groups, any_rank = _extract_body_cues(fn, param_names, aliases)
+    called_with = {
+        name: {obs.rank for obs in found if obs.kind == "array"}
+        for name, found in callsites.items() if any(obs.kind == "array" for obs in found)
+    }
+    ranks, body_axis_names, equal_groups, any_rank = _extract_body_cues(fn, param_names, aliases, called_with)
 
     # Merge existing annotations & same-file / harvested call-site observations.
     param_dtypes: dict[str, str | None] = {}
@@ -2968,10 +3061,8 @@ def _values_in(node: ast.AST) -> set[str]:
     return set[str]().union(*map(_values_in, ast.iter_child_nodes(node)))
 
 
-def _read_together(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, nodes: Iterable[ast.AST], params: Sequence[str]
-) -> tuple[tuple[str, ...], ...]:
-    """The parameters that the values in each of ``nodes`` are made of, where they are more than one."""
+def _made_of(fn: ast.FunctionDef | ast.AsyncFunctionDef, params: Iterable[str]) -> dict[str, set[str]]:
+    """The parameters that the values of each name in ``fn`` are made of."""
     made_of: dict[str, set[str]] = {name: {name} for name in params}
     pairs = [
         (_values_in(ast.Tuple(targets)), _values_in(value))
@@ -2986,6 +3077,14 @@ def _read_together(
                 if not found <= made_of.setdefault(name, set()):
                     made_of[name] |= found
                     grown = True
+    return made_of
+
+
+def _read_together(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, nodes: Iterable[ast.AST], params: Sequence[str]
+) -> tuple[tuple[str, ...], ...]:
+    """The parameters that the values in each of ``nodes`` are made of, where they are more than one."""
+    made_of = _made_of(fn, params)
     groups = {
         tuple(param for param in params if any(param in made_of.get(name, ()) for name in names))
         for names in map(_values_in, nodes)

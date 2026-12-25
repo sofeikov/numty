@@ -24,10 +24,12 @@ from ._chains import (
     collect_same_file_callsites,
     is_refinable_array_annotation,
     lower_function,
+    pass_on,
 )
 from ._cli import main as main, verify_source as verify_source
 from ._dialects import LibAliases, aliases_of_module
 from ._emit import class_names, module_non_typevar_names, splice_inferred, unified_diff
+from ._harvest import calls_between
 from ._ir import (
     PRELUDE_DIMS as PRELUDE_DIMS,
     VALID_DTYPES as VALID_DTYPES,
@@ -128,6 +130,7 @@ def infer_source(
             stmt.names = [ast.alias(name) for name in sorted((star_names or {})[stmt.lineno])]
     aliases = aliases_of_module(tree)
     local_callsites = collect_same_file_callsites(tree, aliases)
+    pass_on(local_callsites, calls_between(tree, aliases, str, {}))
     forbidden = module_non_typevar_names(tree)
     in_classes = class_names(tree)
     skipped = skip_functions or set()

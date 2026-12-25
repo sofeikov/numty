@@ -5,15 +5,16 @@ import ast
 import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from _numty_source import read_source
 
 from ._bindings import module_functions
-from ._chains import ObservedArray
+from ._chains import ObservedArray, PassedOn, pass_on
 from ._dialects import LibAliases, aliases_of_module
-from ._harvest import MypyDiagnostic, harvest_repo, verify_repo
+from ._harvest import MypyDiagnostic, calls_between, harvest_repo, verify_repo
 from ._ir import InferResult
 from ._stubs import SourceModule, render_stub
 
@@ -180,11 +181,18 @@ def _packages_of(paths: Iterable[Path]) -> set[Path]:
 def _resolve_repo_callees(
     originals: dict[Path, str],
     repo_root: Path,
-) -> dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]]:
-    """Resolve ``from mod import fn [as alias]`` across repo files for chain inlining."""
+) -> tuple[
+    dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]],
+    dict[tuple[Path, str], list[PassedOn]],
+]:
+    """Resolve ``from mod import fn [as alias]`` across repo files for chain inlining.
+
+    Also gives the calls in which a function passes its own arguments on to another one.
+    """
     # Map dotted module name (e.g. "layers", "pkg.layers") -> {func_name: (ast_node, aliases)}
     mod_funcs: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]] = {}
     trees: dict[Path, ast.Module] = {}
+    places: dict[int, tuple[Path, str]] = {}  # the file and the name of each function
     for p, text in originals.items():
         try:
             tree = ast.parse(text)
@@ -192,9 +200,12 @@ def _resolve_repo_callees(
             continue
         trees[p] = tree
         mod_aliases = aliases_of_module(tree)
-        mod_funcs[_module_name(p, repo_root)] = {name: (fn, mod_aliases) for name, fn in module_functions(tree).items()}
+        functions = module_functions(tree)
+        mod_funcs[_module_name(p, repo_root)] = {name: (fn, mod_aliases) for name, fn in functions.items()}
+        places.update((id(fn), (p, name)) for name, fn in functions.items())
 
     per_file: dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]] = {}
+    passed: dict[tuple[Path, str], list[PassedOn]] = {}
     for p, tree in trees.items():
         rel = p.resolve().relative_to(repo_root.resolve())
         pkg_parts = list(rel.parent.parts)
@@ -214,7 +225,13 @@ def _resolve_repo_callees(
                         if alias.name in mod_funcs[target_mod]:
                             resolved[alias.asname or alias.name] = mod_funcs[target_mod][alias.name]
         per_file[p] = resolved
-    return per_file
+        imported = {name: (places[id(fn)], fn) for name, (fn, _) in resolved.items()}
+        passed.update(calls_between(tree, aliases_of_module(tree), partial(_place, p), imported))
+    return per_file, passed
+
+
+def _place(path: Path, qualname: str) -> tuple[Path, str]:
+    return path, qualname
 
 
 def infer_repo(
@@ -255,7 +272,7 @@ def infer_repo(
 
     current: dict[Path, str] = dict(originals)
     accumulated: dict[tuple[Path, str], dict[str, list[ObservedArray]]] = {}
-    callees_by_file = _resolve_repo_callees(originals, repo_root)
+    callees_by_file, passed = _resolve_repo_callees(originals, repo_root)
     modules: dict[str, SourceModule] = {}
     module_of = {p: _module_name(p, repo_root) for p in py_files}
     for p, name in module_of.items():
@@ -269,6 +286,7 @@ def infer_repo(
         if harvest:
             obs = harvest_repo(current, repo_root=repo_root)
             _merge_callsites(accumulated, obs)
+            pass_on(accumulated, passed)
 
         next_sources: dict[Path, str] = {}
         next_results: dict[Path, InferResult] = {}

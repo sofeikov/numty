@@ -769,3 +769,25 @@ def test_a_method_that_gets_one_row_of_what_the_caller_gives() -> None:
     )
     out = infer_source(src, default_dtype="F32").source_out
     assert "def one(x):" in out and "def two(x: F32[d]) -> F32[d]:" in out
+
+
+def test_the_ranks_that_a_function_passes_on(tmp_path: Path) -> None:
+    """`report` gives `unit` what it gets itself: arrays with one axis and with two. `run` gives `double` a matrix."""
+    lib = (
+        "import numpy as np\n\ndef unit(v):\n    return v / v.max()\n\ndef double(v):\n    return v * 2\n\n"
+        "class Scaler:\n    def scale(self, v):\n        return v - v.min()\n\n"
+        "    def run(self, v):\n        return self.scale(v)\n"
+    )
+    app = (
+        "import numpy as np\nimport lib\nfrom lib import Scaler, double, unit as u\n\n"
+        "def report(x):\n    return u(np.abs(x)) * 100\n\n"
+        "def run(x):\n    return double(v=x)\n\n"
+        "report(np.ones(4))\nreport(np.ones((5, 2)))\nu(np.ones((5, 2)))\nrun(np.ones((5, 2)))\n"
+        "Scaler().run(np.ones(4))\nScaler().run(np.ones((5, 2)))\nScaler().scale(np.ones((5, 2)))\n"
+    )
+    _write_tree(tmp_path, {"lib.py": lib, "app.py": app})
+    res = infer_repo([tmp_path], verify=True)
+    assert res.verified is True, res.verify_diagnostics
+    out = res.files[(tmp_path / "lib.py").resolve()].source_out
+    assert "def unit(v):" in out and "def scale(self, v):" in out and "def run(self, v):" in out
+    assert 'def double(v: F64["n m"]) -> F64["n m"]:' in out
