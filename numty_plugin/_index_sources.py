@@ -40,6 +40,16 @@ def _never_positive(form: PolyForm) -> bool:
     return high is not None and high <= 0
 
 
+def _counts_from_end(form: PolyForm) -> bool:
+    """At most 0 with every size at least 1, and below it once they are larger: `-K`, `1-K`, `-2`.
+
+    `2-K` is not: it is a place from the front for `K` of 1, and one from
+    the end for `K` of 3.
+    """
+    below = [coeff for mono, coeff in form.terms if mono]
+    return all(coeff < 0 for coeff in below) and _sf.constant(form) + sum(below) <= 0 and form != _sf.ZERO
+
+
 def _fits_long_axis(form: PolyForm) -> bool:
     """At least 0 once the sizes are large enough, with no name subtracted.
 
@@ -49,6 +59,28 @@ def _fits_long_axis(form: PolyForm) -> bool:
     if _sf.lower_bound(form) is None:
         return False
     return _sf.constant(form) >= 0 or any(mono for mono, _ in form.terms)
+
+
+def _placed(whole: PolyForm, bound: PolyForm, negated: bool) -> tuple[PolyForm, bool] | None:
+    """Where a slice bound stands on the axis, and whether it counts from the front; None when that is not known.
+
+    `x[:b]` takes the elements before `b`, so its length is the place of
+    `b`: shaperules' `slice_length` gives it where one form holds for
+    every size, as it does for a bound past an end (`N+1` on `N` stands
+    at `N`). Any other bound is assumed inside the axis, and one that is
+    0 or less, or is written with a minus (`-k`, `-(n - m)`), counts from
+    the end: `1-K` stands at `N-K+1`. An `int` variable may be negative,
+    so a bound with one proves no clip.
+    """
+    if not _form_has_unknown(bound):
+        answer = _sr.slice_length(whole, slice(None, bound))
+        if isinstance(answer, Known) and not isinstance(answer.value, AnyDim):
+            return _sf.const(answer.value) if isinstance(answer.value, int) else answer.value, True
+    if negated or _counts_from_end(bound):
+        return _sf.add(whole, bound), False
+    if _sf.lower_bound(bound) is None and _sf.upper_bound(bound) is not None:
+        return None
+    return bound, True
 
 
 class _FromEnd:
@@ -139,9 +171,11 @@ def _symbolic_slice(
 ) -> int | Type | None:
     """The size of `a[b:e]` with a bound that is a size, else None.
 
-    `e - b`, with the axis size for a missing end and a negative literal
-    counted from the end. This holds when the bounds are inside the
-    axis; numpy clips them otherwise. So the answer is given when an
+    `e - b`, with the axis size for a missing end. A bound past the end
+    for every size stands at the end (`x[1:n+1]` on `N` is `N-1`), and a
+    bound that is 0 or less counts from the end (`x[k-1:1-k]` is
+    `N-2*K+2`), as a negative literal does: see `_placed`. This holds
+    when the bounds are inside the axis; numpy clips them otherwise. So the answer is given when an
     `int` variable is left in it (such a size is an unknown, nothing is
     proved from it, and it is compared only under the numty-names code:
     `N-?k` against `N-?k+1` are 1 apart; `x[i:i + 1]` is 1, and `x[:-k]`
@@ -164,26 +198,26 @@ def _symbolic_slice(
     if whole is None:
         return None
 
-    def position(bound: object, missing: PolyForm) -> PolyForm | None:
+    def position(bound: object, missing: PolyForm) -> tuple[PolyForm, bool] | None:
         if bound == "missing":
-            return missing
+            return missing, True
         if isinstance(bound, bool):
             return None
         if isinstance(bound, int):
-            return _sf.const(bound) if bound >= 0 else _sf.add(whole, _sf.const(bound))
-        if isinstance(bound, Type):
-            return _resolve_dim(bound)
-        if isinstance(bound, _FromEnd):
+            form = _sf.const(bound)
+        elif isinstance(bound, Type):
+            form = _resolve_dim(bound)
+        elif isinstance(bound, _FromEnd):
             form = _resolve_dim(bound.dim)
-            if form is None or not _form_has_unknown(form):
-                return None
-            return _sf.sub(whole, form)
-        return None
+            form = None if form is None else _sf.neg(form)
+        else:
+            return None
+        return None if form is None else _placed(whole, form, isinstance(bound, _FromEnd))
 
-    lo = position(begin, _sf.ZERO)
-    hi = position(end, whole)
-    if lo is None or hi is None:
+    first, last = position(begin, _sf.ZERO), position(end, whole)
+    if first is None or last is None:
         return None
+    (lo, lo_from_front), hi = first, last[0]
     form = _sf.sub(hi, lo)
     # An `int` variable in a bound (`x[i:i + 1]`, `R[s:s + len(z)]`, issue
     # 359) is assumed inside the axis, as for `x[m:]`, also where it
@@ -191,10 +225,10 @@ def _symbolic_slice(
     # `X[i:i + 32]` in a batching loop is clipped on the last batch, as
     # `X[:32]` may be, and only a 1 broadcasts where it is wrong.
     if not _form_has_unknown(form) and (_form_has_unknown(lo) or _form_has_unknown(hi)):
-        if _sf.as_constant(form) not in (None, 1):
+        if _sf.as_constant(form) not in (None, 1) or _never_positive(form):
             return None
     elif not _form_has_unknown(form):
-        if not _fits_long_axis(lo) or _never_positive(form):
+        if (lo_from_front and not _fits_long_axis(lo)) or _never_positive(form):
             return None
     return _materialize_dim(ctx, "slice", dim, form)
 
@@ -234,7 +268,7 @@ def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceEx
     variable times a size, which cancels from the difference. The rule is
     `_symbolic_slice`'s for a bound with an `int` variable in it: such a
     bound is assumed inside the axis, and a constant width other than 1
-    gives no answer. A negative literal bound counts from the end and is
+    gives no answer. A bound that is 0 or less counts from the end and is
     left to `_symbolic_slice`.
     """
     from numty_plugin import _materialize_dim
