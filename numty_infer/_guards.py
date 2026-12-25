@@ -27,10 +27,12 @@ from ._bindings import (
     assigned,
     bound_names,
     default_values,
+    hides_arguments,
     literal_items,
     module_functions,
     nonlocal_names,
     returns_inside,
+    returns_to_caller,
     unpack,
     walrus_names,
 )
@@ -1197,6 +1199,8 @@ def _eval_block(
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | None:
         nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers
         callee_fn, callee_aliases = known_callees[callee_name]
+        if not returns_to_caller(callee_fn):
+            return None
         pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
         bound_env: dict[str, Ref] = {}
         bound_dims: dict[str, Dim] = {}
@@ -1360,6 +1364,13 @@ def _eval_block(
             return None  # `xp = x.__array_namespace__()`
         if _reads_only_sizes(call, set(env)) and numbers.kind(call, env, dim_env) is not None:
             return None  # `round(x.shape[0] / 2)`
+
+        # `np.sum(x, **options)` can have `keepdims=True` or `out=buf`: only the operands are read.
+        if isinstance(call.func, ast.Attribute) and hides_arguments(call) and call.func.attr not in ("reshape", "view"):
+            held = [lower_expr(arg) for arg in ([] if _is_module_call(call.func) else [call.func.value]) + call.args]
+            if any(ref is not None for ref in held) or _expr_references_tracked(call, set(env)):
+                incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
+            return None
 
         # 1. Method calls on a tracked array/tensor
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):

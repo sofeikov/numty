@@ -29,11 +29,14 @@ from ._bindings import (
     child_blocks,
     comprehension_names,
     default_values,
+    hides_arguments,
     in_scope,
+    is_generator,
     literal_items,
     module_functions,
     nonlocal_names,
     returns_inside,
+    returns_to_caller,
     unpack,
     walrus_names,
 )
@@ -291,6 +294,8 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
     stated = dtype_argument(call, aliases)
 
     def head(default: str | None, *, jax: bool = False) -> str | None:
+        if stated is None and hides_arguments(call):
+            return UNKNOWN_DTYPE
         return stated_head(stated, aliases, default, jax=jax)
 
     # --- PyTorch constructors ---
@@ -547,7 +552,7 @@ def collect_same_file_callsites(
                 return ObservedArray(rank=base.rank, dtype=base.dtype, shape=rev, library=base.library)
         if isinstance(expr, ast.Call):
             ctor = _constructor_observed(expr, aliases)
-            if ctor is not None:
+            if ctor is not None or hides_arguments(expr):
                 return ctor
             if isinstance(expr.func, ast.Attribute):
                 base = eval_obs(expr.func.value, env)
@@ -1190,7 +1195,7 @@ def lower_function(
     incomplete_reasons: list[str] = []
     return_refs: list[Ref | tuple[Any, ...] | None] = []
     return_dtypes: list[str | None] = []
-    return_non_array = False
+    return_non_array = is_generator(fn)
     known_callees = callee_defs or {}
     known_layers = class_layers or {}
     inline_stack: list[str] = [fn.name]
@@ -1759,6 +1764,12 @@ def lower_function(
                 if arg_ref is None:
                     return None
                 return lower_layer_spec(known_layers[layer_attr], arg_ref)
+
+        # `np.sum(x, **options)` can have `keepdims=True` or `out=buf`: only the operands are read.
+        if isinstance(call.func, ast.Attribute) and hides_arguments(call) and call.func.attr not in ("reshape", "view"):
+            for operand in ([] if _is_module_call(call.func) else [call.func.value]) + call.args:
+                lower_expr(operand)
+            return None
 
         # 1. Method calls on a tracked array/tensor: `a.reshape(...)`, `a.view(...)`, `a.sum(dim=1)`, ...
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):
@@ -2352,6 +2363,8 @@ def lower_function(
         """Inline a straight-line same-repo callee into the caller's Chain."""
         nonlocal env, dim_env, cur_aliases, numbers, shared
         callee_fn, callee_aliases = known_callees[callee_name]
+        if not returns_to_caller(callee_fn):
+            return None
         pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
         bound_env: dict[str, Ref | tuple[Any, ...]] = {}
         bound_dims: dict[str, Any] = {}

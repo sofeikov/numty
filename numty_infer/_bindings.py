@@ -77,6 +77,21 @@ def returns_inside(node: ast.AST) -> bool:
     return any(isinstance(sub, ast.Return) for sub in in_scope(node))
 
 
+def is_generator(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a call of ``fn`` gives a generator. Its body runs later, and ``return x`` gives nothing to the caller."""
+    return any(isinstance(sub, (ast.Yield, ast.YieldFrom)) for stmt in fn.body for sub in in_scope(stmt))
+
+
+def returns_to_caller(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a call of ``fn`` gives what its ``return`` says: not a generator, and not a coroutine."""
+    return isinstance(fn, ast.FunctionDef) and not is_generator(fn)
+
+
+def hides_arguments(call: ast.Call) -> bool:
+    """Whether ``call`` can pass arguments that its text does not show: ``np.sum(x, **options)``."""
+    return any(kw.arg is None for kw in call.keywords) or any(isinstance(arg, ast.Starred) for arg in call.args)
+
+
 def literal_items(value: ast.AST) -> list[ast.expr] | None:
     """The items of a tuple or list written out, or None when their number is not known."""
     if isinstance(value, (ast.Tuple, ast.List)) and not any(isinstance(item, ast.Starred) for item in value.elts):
