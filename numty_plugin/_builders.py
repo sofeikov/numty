@@ -1166,9 +1166,7 @@ def tri_function_hook(ctx: FunctionContext) -> Type:
     arange(N) and its columns arange(-k, M-k), both empty then.
     """
     pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    n = _builder_single_dim(pairs[0])
+    n = _builder_single_dim(pairs[0] if pairs else _formal_pair(ctx, "N"))
     if n is None:
         return ctx.default_return_type
     m_pair = _formal_pair(ctx, "M")

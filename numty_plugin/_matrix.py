@@ -53,6 +53,13 @@ def _size_arg(
     return dims[0]
 
 
+def _first_size(ctx: FunctionContext, formal: str) -> int | Type | None:
+    """The first size of eye or identity, by position or by name, else None to bail."""
+    pairs = _all_positionals(ctx)
+    pair = pairs[0] if pairs else _formal_pair(ctx, formal)
+    return None if pair is None else _size_arg(ctx, pair)
+
+
 def _builder_dtype(ctx: FunctionContext) -> Type | None:
     """eye/identity dtype: the named dtype=, else the stubs' own, else float64.
 
@@ -92,10 +99,7 @@ def eye_function_hook(ctx: FunctionContext) -> Type:
     N and M may be literals, size TypeVars or arithmetic over sizes, so
     `np.eye(X.shape[1])` is (d, d) and `np.eye(k + 1)` is (d+1, d+1).
     """
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    n = _size_arg(ctx, pairs[0])
+    n = _first_size(ctx, "N")
     if n is None:
         return ctx.default_return_type
     m_pair = _formal_pair(ctx, "M")
@@ -110,10 +114,7 @@ def eye_function_hook(ctx: FunctionContext) -> Type:
 
 def identity_function_hook(ctx: FunctionContext) -> Type:
     """np.identity(n): (n, n), with eye's size rules (issue #58, #330)."""
-    pairs = _all_positionals(ctx)
-    if not pairs:
-        return ctx.default_return_type
-    n = _size_arg(ctx, pairs[0])
+    n = _first_size(ctx, "n")
     if n is None:
         return ctx.default_return_type
     return _square_builder(ctx, "identity", n, n)

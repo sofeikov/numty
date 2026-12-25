@@ -7118,6 +7118,15 @@ def test_tri_gives_an_empty_axis_for_a_negative_size() -> None:
     assert _run_fixture("tri_negative.py") == ["(0, 0) (2, 0) (0, 3) (3, 0)"]
 
 
+def test_builders_read_their_first_size_by_name() -> None:
+    result = run_mypy(FIXTURES / "builder_sizes_by_name.py")
+    wide = f'"{_ND}[tuple[Literal[3], Literal[4]], {_F64}]"'
+    square = f'"{_ND}[tuple[Literal[3], Literal[3]], {_F64}]"'
+    assert reveals_by_line(result) == {12: wide, 13: square, 14: wide, 15: square}, result.stdout
+    assert _errors_by_line(result) == {}, result.stdout
+    assert _run_fixture("builder_sizes_by_name.py") == ["(3, 4)", "(3, 3)", "(3, 4)", "(3, 3)"]
+
+
 def test_histogram2d_and_histogramdd_report_bins_below_1() -> None:
     # A literal count of bins below 1, one for every axis or one of a
     # display, kept the stubs' answer without a report; numpy raises.
