@@ -85,7 +85,7 @@ def forward(x: F64[N, H], layers: Layers[H]) -> Pair[N, H]:
     return x, x[0]
 ```
 
-A list holds one item type, so its items share their sizes: `list[F64[N, int]]` says every item has `N` rows. Per-layer sizes (layer `i` maps `H_i` to `H_{i+1}`) have no spelling; a fixed depth can be a tuple of heads instead (`tuple[F64[I, H], F64[H, O]]`), and a variable depth stays `list[F64[int, int]]` ([#28](https://github.com/sofeikov/numty/issues/28)).
+A list holds one item type, so its items share their sizes: `list[F64[N, int]]` says every item has `N` rows. Per-layer sizes (layer `i` maps `H_i` to `H_{i+1}`) have no spelling; a fixed depth can be a tuple of heads instead (`tuple[F64[I, H], F64[H, O]]`), and a variable depth stays `list[F64[int, int]]` ([#28](https://github.com/sofeikov/numty/issues/28)). An unannotated list or dict takes the sizes of its first item, also when it starts as `[]`: after `rows = [torch.zeros(3)]`, `rows.append(torch.zeros(4))` is an `[arg-type]` error. State the item type to hold several sizes: `rows: list[torch.Tensor] = []` or `rows: list[np.ndarray] = []`.
 
 ## String specs, jaxtyping style
 

@@ -14,14 +14,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from mypy.nodes import Expression, ListExpr, TupleExpr, TypeInfo
+from mypy.nodes import CallExpr, Expression, ListExpr, MemberExpr, TupleExpr, TypeInfo
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
     AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeOfAny, TypeVarType, UnionType, UnpackType,
     get_proper_type,
 )
 
-from ._errors import NUMTY_AXIS, NUMTY_NAMES, NUMTY_SHAPE, NUMTY_VALUE
+from ._bindings import _another_layer_later
+from ._errors import NUMTY_AXIS, NUMTY_NAMES, NUMTY_SHAPE, NUMTY_VALUE, _quiet_type
 from ._jax import TORCH, TORCH_MODULE, _carrier
 from ._reshape import _construct_dtype, _dtype_fullname, _fold_bool, _is_none_type, _known_rank_parts
 from ._spatial import spatial_out_dim
@@ -1251,8 +1252,8 @@ def _adaptive_avgpool2d_call(ctx: MethodContext) -> Type | None:
 def _sequential_init(ctx: FunctionContext) -> Type | None:
     """`nn.Sequential(l1, l2, ...)` -> `numty.torch.Sequential[T1, T2, ...]`."""
     # Only positional `*args` modules; OrderedDict form falls back cleanly.
-    if not ctx.arg_types:
-        return _torch_carrier(ctx.api, "Sequential", [])
+    if not any(ctx.arg_types):
+        return None  # code that makes an empty one fills it, sometimes in another function
     layers: list[Type] = []
     for group in ctx.arg_types:
         for tp in group:
@@ -1287,6 +1288,17 @@ def _apply_layer_step(ctx: MethodContext, layer_tp: Type, x_tp: Type) -> Type | 
     return caller(sub_ctx)
 
 
+_RETURNS_CHANGED = frozenset({"append", "extend", "insert", "__iadd__", "__imul__"})
+
+
+def _changed_sequential(ctx: MethodContext) -> Type | None:
+    """`net.append(l)`: `net` with other layers, so the `torch.nn.Sequential` of the stubs."""
+    result = get_proper_type(ctx.default_return_type)
+    if not isinstance(result, Instance) or result.type.fullname != TORCH_SEQUENTIAL_FULLNAME:
+        return None
+    return result.type.bases[0]
+
+
 def _sequential_call(ctx: MethodContext) -> Type | None:
     proper = get_proper_type(ctx.type)
     if not isinstance(proper, Instance) or proper.type.fullname != TORCH_SEQUENTIAL_FULLNAME:
@@ -1303,6 +1315,66 @@ def _sequential_call(ctx: MethodContext) -> Type | None:
         return cur
 
     return _apply_unary_tensor(ctx, apply)
+
+
+# ---------------------------------------------------------------------------
+# A layer that is one of several, or that changes
+# ---------------------------------------------------------------------------
+
+
+def one_binding_hook(constructor: Callable[..., Type], *, holds_layers: bool = False) -> Callable[..., Type]:
+    """The hook of a layer's constructor: its carrier, or the plain class for a layer that is replaced or changed."""
+
+    def hook(ctx: FunctionContext) -> Type:
+        made = constructor(ctx)
+        plain = ctx.default_return_type
+        return plain if made is not plain and _another_layer_later(ctx, holds_layers=holds_layers) else made
+
+    return hook
+
+
+def _layers_called(ctx: MethodContext) -> list[Type]:
+    """The members of the union that `layer` of `layer(x)` is, else the one layer."""
+    call = ctx.context
+    callee = call.callee if isinstance(call, CallExpr) else None
+    if isinstance(callee, MemberExpr) and callee.name == "forward":
+        callee = callee.expr
+    layer = None if callee is None else get_proper_type(_quiet_type(ctx, callee))
+    return list(layer.items) if isinstance(layer, UnionType) else [ctx.type]
+
+
+def one_of_layers_hook(
+    call: Callable[[MethodContext], Type], other_call: Callable[[str], Callable[[MethodContext], Type] | None]
+) -> Callable[[MethodContext], Type]:
+    """The hook of `layer(x)` for a `layer` that can be a union: `for layer in (self.fc1, self.fc2): x = layer(x)`.
+
+    mypy asks once per member, for each shape `x` can have, but one
+    layer meets one shape. A mismatch is reported when no layer takes
+    any of the shapes. When some do, the answer is not known.
+    """
+
+    def fits(ctx: MethodContext, layer: Type, x: Type) -> bool:
+        proper = get_proper_type(layer)
+        hook = other_call(proper.type.fullname) if isinstance(proper, Instance) else None
+        if hook is None:
+            return True
+        with ctx.api.msg.filter_errors(save_filtered_errors=True) as found:
+            hook(ctx._replace(type=proper, arg_types=[[x], *ctx.arg_types[1:]]))
+        return not found.has_new_errors()
+
+    def hook(ctx: MethodContext) -> Type:
+        layers = _layers_called(ctx)
+        if len(layers) < 2 or len(ctx.arg_types) == 0 or len(ctx.arg_types[0]) != 1:
+            return call(ctx)
+        given = get_proper_type(ctx.arg_types[0][0])
+        shapes = given.items if isinstance(given, UnionType) else [given]
+        taken = {fits(ctx, layer, x) for layer in layers for x in shapes}
+        if taken != {True, False}:
+            return call(ctx)
+        unknown = AnyType(TypeOfAny.special_form)
+        return call(ctx._replace(arg_types=[[unknown], *ctx.arg_types[1:]]))
+
+    return hook
 
 
 # ---------------------------------------------------------------------------
@@ -1403,21 +1475,29 @@ _BIAS_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
 }
 
 
+def _call_hook(layer: str) -> Callable[[MethodContext], Type] | None:
+    """The hook of `layer(x)` for a carrier of this full name; else None."""
+    caller = _CALLERS.get(layer)
+    return None if caller is None else solved(caller)
+
+
 class TorchLayerRouter(TorchRouter):
     """`TorchRouter` extended with stateful `torch.nn` layer carriers."""
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
         ctor = _CONSTRUCTORS.get(fullname)
         if ctor is not None:
-            return solved(ctor, bail=_default)
+            return one_binding_hook(solved(ctor, bail=_default), holds_layers=ctor is _sequential_init)
         return super().function(fullname)
 
     def method(self, fullname: str) -> Callable[..., Type] | None:
         owner, _, attr = fullname.rpartition(".")
         if attr in ("__call__", "forward"):
-            caller = _CALLERS.get(owner)
+            caller = _call_hook(owner)
             if caller is not None:
-                return solved(caller)
+                return one_of_layers_hook(caller, _call_hook)
+        if owner == TORCH_SEQUENTIAL_FULLNAME and attr in _RETURNS_CHANGED:
+            return solved(_changed_sequential, bail=_default)
         return super().method(fullname)
 
     def attribute(self, fullname: str) -> Callable[..., Type] | None:

@@ -979,3 +979,24 @@ def test_calls_torch_reads_in_its_own_way(tmp_path: Path) -> None:
         68: ["Linear expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"],
     }, result.stdout
     assert _script(path)[-1] == "torch.Size([3, 2])"
+
+
+def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
+    """A layer that is bound twice, a `Sequential` that is changed, and a layer that is one of two."""
+    path = FIXTURES / "replaced_layers.py"
+    result = _mypy(tmp_path, path)
+    assert _errors(result) == {
+        82: ["Linear expects last dimension 4, got 5 (shape (b, 5))  [numty-shape]"],
+        83: ["Linear expects last dimension 4, got 5 (shape (b, 5))  [numty-shape]"],
+        85: ["Linear expects last dimension 4, got 5 (shape (b, 5))  [numty-shape]"],
+        87: [
+            f"Linear expects last dimension {size}, got {given} (shape (3, {given}))  [numty-shape]"
+            for size in (4, 16) for given in (7, 8)
+        ],
+        91: ["Linear expects last dimension 4, got 5 (shape (b, 5))  [numty-shape]"],
+        93: ["Linear expects last dimension 2, got 5 (shape (b, 5))  [numty-shape]"],
+    }, result.stdout
+    assert _script(path) == [
+        "torch.Size([3, 2]) torch.Size([2, 3])", "torch.Size([3, 2])", "torch.Size([3, 5])", "torch.Size([1, 3])",
+        "torch.Size([1, 6])", "torch.Size([1, 7])", "torch.Size([2, 5])",
+    ]

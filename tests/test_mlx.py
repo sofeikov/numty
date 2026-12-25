@@ -335,6 +335,21 @@ def test_recurrent_no_bias_is_none(tmp_path: Path) -> None:
     assert reveals == {2: '"None"', 3: '"None"', 4: '"None"'}, reveals
 
 
+def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
+    """A layer that is bound twice, a `Sequential` that is changed, and a layer that is one of two."""
+    path = FIXTURES / "replaced_layers.py"
+    result = _mypy(tmp_path / "cache", path)
+    assert [line for line in result.stdout.splitlines() if ": error: " in line] == [
+        f"{path.relative_to(ROOT)}:{line}: error: Linear expects last dimension {size}, got 5 (shape (b, 5))"
+        "  [numty-shape]" for line, size in ((40, 4), (42, 4), (42, 16))
+    ], result.stdout
+    run = subprocess.run(
+        [sys.executable, str(path)], env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True,
+        timeout=300,
+    )
+    assert run.stdout == "(3, 2) (2, 3) (2, 4)\n", run.stdout + run.stderr
+
+
 def test_arrays_and_layers_in_containers(tmp_path: Path) -> None:
     """A list variable of arrays goes to MLX, and an item of a dict of two dtypes or two layers is used."""
     path = tmp_path / "containers.py"

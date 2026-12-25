@@ -125,5 +125,7 @@ An `mlx.nn.Module` is read the same way, its `__call__` in place of `forward`, b
 ## Boundaries
 
 - **Dynamic constructor sizes** (`nn.Linear(cfg.hidden, cfg.out)`) keep unknown `int` sizes and stay quiet.
+- **A layer that is replaced** in the same file (`self.fc` bound in both branches of an `if`, or `model.fc = nn.Linear(4, 2)` below the class) is a plain `nn.Linear`: calls through it are not checked. The same holds for layers put in one list or dict in several places, and for an `nn.Sequential` that is empty or that the file changes (`append`, `insert`, `extend`, `pop`, `add_module`, `net[0] = ...`, `del net[0]`, `+=`, MLX's `net.layers.append(...)`). A change in another file is not seen.
+- **One of several layers** (`for fc in (self.fc1, self.fc2): x = fc(x)`): a mismatch is reported when no layer takes the input. When some layers take it, the answer has no shape.
 - **`nn.ModuleList` / variable-depth loops** stay rank- and dtype-checked only; use `nn.Sequential(...)` or a fixed tuple when depth is static.
 - **Post-`__init__` state mutations** (e.g. scikit-learn `fit()` setting `self.coef_` read by `predict()`) are not tracked as typestate.
