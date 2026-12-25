@@ -984,7 +984,7 @@ def test_infer_stubs(tmp_path: Path) -> None:
     _infer(str(names), "--default-dtype", "F64", "--no-harvest", "--stubs", str(tmp_path / "stubs"))
     stub = tmp_path / "stubs" / "ranks.pyi"
     assert 'def labels(xp: Namespace, x: F64["n k"]) -> Integer[n]: ...' in stub.read_text()
-    assert "from numty.array_api import Namespace\n" in stub.read_text()
+    assert "from numty.array_api import Array, Namespace\n" in stub.read_text()
     assert "Success" in _mypy(tmp_path, stub)
 
 
