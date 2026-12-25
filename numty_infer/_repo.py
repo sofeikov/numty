@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,7 @@ from ._chains import ObservedArray
 from ._dialects import LibAliases, aliases_of_module
 from ._harvest import MypyDiagnostic, harvest_repo, verify_repo
 from ._ir import InferResult
-from ._stubs import render_stub
+from ._stubs import SourceModule, render_stub
 
 _SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox",
@@ -152,12 +152,29 @@ def _merge_callsites(
         bucket = acc.setdefault(key, {})
         for pname, items in params.items():
             existing = bucket.setdefault(pname, [])
-            seen = {(o.rank, o.dtype, o.shape, o.library) for o in existing}
+            seen = {(o.rank, o.dtype, o.shape, o.library, o.kind) for o in existing}
             for item in items:
-                sig = (item.rank, item.dtype, item.shape, item.library)
+                sig = (item.rank, item.dtype, item.shape, item.library, item.kind)
                 if sig not in seen:
                     existing.append(item)
                     seen.add(sig)
+
+
+def _module_name(path: Path, repo_root: Path) -> str:
+    """The name that ``path`` is imported under: ``pkg.layers``, and ``pkg`` for its ``__init__.py``."""
+    parts = path.resolve().relative_to(repo_root.resolve()).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _packages_of(paths: Iterable[Path]) -> set[Path]:
+    """The ``__init__.py`` of each package that has one of ``paths`` in it."""
+    found: set[Path] = set()
+    for path in paths:
+        for parent in path.parents:
+            if not (parent / "__init__.py").exists():
+                break
+            found.add(parent / "__init__.py")
+    return found
 
 
 def _resolve_repo_callees(
@@ -175,12 +192,7 @@ def _resolve_repo_callees(
             continue
         trees[p] = tree
         mod_aliases = aliases_of_module(tree)
-        rel = p.resolve().relative_to(repo_root.resolve())
-        parts = list(rel.with_suffix("").parts)
-        if parts and parts[-1] == "__init__":
-            parts = parts[:-1]
-        dotted = ".".join(parts)
-        mod_funcs[dotted] = {name: (fn, mod_aliases) for name, fn in module_functions(tree).items()}
+        mod_funcs[_module_name(p, repo_root)] = {name: (fn, mod_aliases) for name, fn in module_functions(tree).items()}
 
     per_file: dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]] = {}
     for p, tree in trees.items():
@@ -244,6 +256,11 @@ def infer_repo(
     current: dict[Path, str] = dict(originals)
     accumulated: dict[tuple[Path, str], dict[str, list[ObservedArray]]] = {}
     callees_by_file = _resolve_repo_callees(originals, repo_root)
+    modules: dict[str, SourceModule] = {}
+    module_of = {p: _module_name(p, repo_root) for p in py_files}
+    for p, name in module_of.items():
+        modules[name] = SourceModule(ast.parse(originals[p]), name, p.name == "__init__.py", modules)
+    star_names = {p: modules[name].names_of_stars() for p, name in module_of.items()}
     results: dict[Path, InferResult] = {}
     rounds_run = 0
 
@@ -268,6 +285,7 @@ def infer_repo(
                 external_callsites=file_obs,
                 callee_defs=callees_by_file.get(p),
                 refine=refine,
+                star_names=star_names[p],
             )
             next_results[p] = res
             next_sources[p] = res.source_out
@@ -320,6 +338,7 @@ def infer_repo(
                         callee_defs=callees_by_file.get(p),
                         refine=refine,
                         skip_functions=skip_q,
+                        star_names=star_names[p],
                     )
                     res_map[p] = r
                     srcs[p] = r.source_out
@@ -381,9 +400,12 @@ def infer_repo(
 
     stubs: dict[Path, str] = {}
     for p in py_files:
-        stub_text = render_stub(originals[p], results[p].functions)
+        stub_text = render_stub(originals[p], results[p].functions, module=modules[module_of[p]])
         if stub_text:
             stubs[p] = stub_text
+    # mypy skips a stub in a package that has no stub of its own.
+    for p in sorted(_packages_of(stubs) & set(py_files) - set(stubs)):
+        stubs[p] = render_stub(originals[p], results[p].functions, module=modules[module_of[p]], always=True)
 
     return RepoInferResult(
         repo_root=repo_root,

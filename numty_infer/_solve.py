@@ -4,18 +4,20 @@ from __future__ import annotations
 import ast
 import itertools
 import keyword
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Set
+from dataclasses import replace
 from typing import Any
 
 import shaperules as sr
 from shaperules import AnyDim, Dim, Run
-from shaperules.cases import AllOf, AnyOf, Compare, Condition, compare
-from shaperules.chains import GuardParts, Path
+from shaperules.cases import AllOf, AnyOf, Compare, Condition, all_of, any_of, compare
+from shaperules.chains import Chain, GuardParts, Path, Ref, Step
 from shaperules.forms import Floor, PolyForm
 
+from ._bindings import default_values
 from ._chains import FunctionChain
 from ._guards import parse_param_annotation
-from ._ir import UNKNOWN_DTYPE, ArraySpec, InferredFunction
+from ._ir import UNKNOWN_DTYPE, ArraySpec, InferredFunction, is_int_token
 
 # Default clean short names when the function body did not unpack `.shape`.
 _FALLBACK_NAMES = (
@@ -258,6 +260,58 @@ def _declared_return(
     return tuple(size if isinstance(size, Run) else _with_sizes(size, sizes) for size in shape)
 
 
+# Rules that repeat an axis of size 1 of one array for another array.
+_REPEATS = frozenset({"broadcast", "where", "clip"})
+
+
+def _seen_by_plugin(
+    fc: FunctionChain, shape: tuple[Dim | Run, ...], written: Mapping[str, Dim], dialect: Any
+) -> tuple[Dim | Run, ...]:
+    """``shape`` with ``ANY`` for each size that mypy cannot prove from the annotations.
+
+    ``x + np.ones(5)`` has 5 columns, which the plugin does not know when those of ``x`` are ``int``.
+    It knows that ``x.expand(5, 3)`` has 5 rows, but not that ``x.expand(5, 3) + x`` has.
+    """
+    chain = fc.chain
+    if chain is None or not any(isinstance(size, AnyDim) for size in written.values()):
+        return shape
+    known: list[Any] = []
+
+    def filled(value: Any) -> Any:
+        """``value`` with the shape of each earlier step, and the sizes that the annotations state."""
+        if isinstance(value, Ref):
+            return filled(tuple(chain.inputs[value.to])) if isinstance(value.to, str) else known[value.to]
+        if type(value) in (tuple, list):
+            return type(value)(filled(sr.dim(part) if isinstance(part, str) else part) for part in value)
+        return _with_sizes(value, written) if isinstance(value, PolyForm) else value
+
+    def result(step: Step, args: list[Any]) -> tuple[Dim | Run, ...] | None:
+        alone = Chain(inputs={}, steps=[Step(step.rule, *args, **step.kwargs)])
+        paths = dialect.requires(alone, facts=fc.facts)
+        return paths.paths[0].shape if len(paths.paths) == 1 and not paths.open else None
+
+    for step in chain.steps:
+        args = [filled(arg) for arg in step.args]
+        if any(arg is None and isinstance(given, Ref) for arg, given in zip(args, step.args)):
+            known.append(None)
+        elif step.rule == "broadcast_to":
+            known.append(args[1])
+        elif step.rule in _REPEATS:
+            operands = [arg for arg in args if isinstance(arg, tuple)]
+            ones = [tuple(1 if isinstance(size, AnyDim) else size for size in arg) for arg in operands]
+            out = result(Step(step.rule), ones)
+            known.append(None if out is None else tuple(
+                sr.ANY if any(len(arg) >= back and isinstance(arg[-back], AnyDim) for arg in operands) else size
+                for back, size in zip(range(len(out), 0, -1), out)
+            ))
+        else:
+            known.append(result(step, args))
+    seen = known[-1] if known else shape
+    if seen is None or len(seen) != len(shape):
+        return tuple(sr.ANY for _ in shape)
+    return tuple(sr.ANY if isinstance(a, AnyDim) else size for a, size in zip(seen, shape))
+
+
 def _same_size(facts: sr.Facts, a: Dim | Run, b: Dim | Run) -> bool:
     if isinstance(a, (AnyDim, Run)) or isinstance(b, (AnyDim, Run)):
         return False
@@ -267,14 +321,82 @@ def _same_size(facts: sr.Facts, a: Dim | Run, b: Dim | Run) -> bool:
     return facts.simplify(a) == 0 and compare(b, "<=", 0).under(facts) is True
 
 
-def _select_generic_paths(paths: tuple[Path, ...]) -> tuple[Path, ...]:
+def _is_degenerate(condition: Condition, ones: Set[str]) -> bool:
+    """Whether ``condition`` sets an input size to 0 or 1. Size 1 is usual for the axes in ``ones``."""
+    return any(size == 0 or (size == 1 and axis not in ones) for axis, size in condition.pins().items())
+
+
+def _select_generic_paths(paths: tuple[Path, ...], ones: Set[str] = frozenset()) -> tuple[Path, ...]:
     """Filter out degenerate paths that pin an input size to 0 or 1, if a generic path exists."""
     if len(paths) <= 1:
         return paths
-    generic = tuple(
-        p for p in paths if not any(v in (0, 1) for v in p.when.pins().values())
-    )
+    generic = tuple(p for p in paths if not _is_degenerate(p.when, ones))
     return generic if generic else paths
+
+
+def _without_degenerate(condition: Condition, ones: Set[str]) -> Condition:
+    """``condition`` without the parts of each ``or`` that are degenerate."""
+    if isinstance(condition, AllOf):
+        return all_of(*(_without_degenerate(part, ones) for part in condition.parts))
+    if isinstance(condition, AnyOf):
+        return any_of(*(_without_degenerate(part, ones) for part in condition.parts if not _is_degenerate(part, ones)))
+    return condition
+
+
+def _axes_of_size_one(fc: FunctionChain, parts: GuardParts, solved: Mapping[str, Dim]) -> set[str]:
+    """The axes that can have size 1 where ``parts`` and ``solved`` give them another size.
+
+    ``o.expand(n, 5)`` repeats an axis of size 1. An axis that ``x + y``
+    repeats counts when a call of the function shows it: ``f(np.ones((4, 3)), np.ones((1, 3)))``.
+    """
+    seen = fc.seen_sizes
+
+    def sizes(size: Dim) -> set[Dim]:
+        """The sizes that the calls give for ``size``, nothing when they do not show it."""
+        if not isinstance(size, PolyForm):
+            return set() if isinstance(size, AnyDim) else {size}
+        names = list(sr.forms.names(size))
+        if len(names) != 1:
+            return set()
+        return {sr.dim(sr.forms.substitute(size, {names[0]: value})) for value in seen.get(names[0], ())}
+
+    ones = {
+        axis for group in parts.same for axis in group
+        if axis in fc.repeated
+        or (1 in seen.get(axis, ()) and any(seen.get(other, seen[axis]) != seen[axis] for other in group))
+    }
+    for axis, size in solved.items():
+        given = sizes(size)
+        if size != 1 and (axis in fc.repeated or (1 in seen.get(axis, ()) and given and 1 not in given)):
+            ones.add(axis)
+    return ones
+
+
+# Steps that give an array with no axes for an array, and a number for a NumPy number.
+_VIEWS = frozenset({"reshape", "transpose", "swapaxes", "moveaxis", "squeeze"})
+_ARRAYS = frozenset({"where", "tensordot", "broadcast_to"})
+
+
+def _gives_array(fc: FunctionChain, value: Any) -> bool:
+    """Whether a result of NumPy that has no axes is an array for sure, and not a number as ``x[0]`` is."""
+    if not isinstance(value, Ref) or isinstance(value.to, str):
+        return True
+    assert fc.chain is not None
+    step = fc.chain.steps[value.to]
+    if step.rule == "index":
+        key = step.args[1]
+        return any(item is Ellipsis for item in (key if isinstance(key, tuple) else (key,)))
+    if step.rule in _ARRAYS or (step.rule == "like" and not isinstance(step.args[0], Ref)):
+        return True
+    if step.rule not in _VIEWS and value.to not in fc.same_kind:
+        return False
+    operand = step.args[0]
+    if _gives_array(fc, operand):
+        return True
+    known = sr.requires(Chain(inputs=fc.chain.inputs, steps=fc.chain.steps[: operand.to + 1]), facts=fc.facts)
+    return bool(known.paths) and not known.open and all(
+        path.shape and not any(isinstance(size, Run) for size in path.shape) for path in known.paths
+    )
 
 
 def _extra_solved_from_other(
@@ -351,6 +473,9 @@ def _format_guard_notes(
     notes: list[str] = []
     display_map: dict[str, str] = dict(rename)
     for internal, expr in solved_dims.items():
+        if isinstance(expr, AnyDim):
+            param, _, axis = internal.rpartition("__")
+            display_map.setdefault(internal, f"{param}.shape[{axis}]")
         display_map.setdefault(internal, _format_linear_dim(expr, rename))
 
     def rewrite_names(text: str) -> str:
@@ -371,6 +496,44 @@ def _format_guard_notes(
     if other_str and other_str != "True":
         notes.append(rewrite_names(other_str))
     return tuple(notes)
+
+
+def _is_made_of(fc: FunctionChain, param: str, rules: frozenset[str] | None = None) -> bool:
+    """Whether the returned array is computed from ``param``, by steps of ``rules`` alone when they are given."""
+    steps = fc.chain.steps if fc.chain is not None and fc.has_return_array else ()
+
+    def reads(value: Any) -> bool:
+        if isinstance(value, Ref):
+            if isinstance(value.to, str):
+                return value.to == param
+            step = steps[value.to]
+            return (rules is None or step.rule in rules) and reads(step.args)
+        return type(value) in (list, tuple) and any(map(reads, value))
+
+    return bool(steps) and reads(Ref(len(steps) - 1))
+
+
+def _with_defaults(fc: FunctionChain, params: dict[str, ArraySpec]) -> tuple[dict[str, ArraySpec], bool]:
+    """The annotations that also hold for the defaults, and whether the return shape holds for them.
+
+    ``w=None`` gives ``F64[n] | None``. mypy checks another default against
+    the annotation, and no array has the size ``n`` of every call: such a
+    parameter gets no annotation.
+    """
+    out, holds = dict(params), True
+    for name, default in default_values(fc.node):
+        if name not in fc.param_ranks:
+            continue
+        spec = params.get(name)
+        without_names = not any(isinstance(sub, ast.Name) for sub in ast.walk(default))  # a number, and no array
+        if isinstance(default, ast.Constant) and default.value is None:
+            if spec is not None:
+                out[name] = replace(spec, optional=True)
+            holds = holds and not _is_made_of(fc, name, frozenset({"like"}))
+        elif without_names or (spec is not None and any(d != "int" and not is_int_token(d) for d in spec.dims)):
+            out.pop(name, None)
+            holds = holds and not _is_made_of(fc, name)
+    return out, holds
 
 
 def solve_function(
@@ -422,8 +585,21 @@ def solve_function(
         selected = _select_generic_paths(pre.paths)
         # Prefer the generic path when there is a single non-degenerate path.
         parts = selected[0].parts(generic=True) if len(selected) == 1 else pre.parts(generic=True)
+        extra_solved = _extra_solved_from_other(parts.other, set(parts.solved))
+        given = {**parts.solved, **extra_solved}
+        ones = _axes_of_size_one(fc, parts, given)
+        if ones:
+            selected = _select_generic_paths(pre.paths, ones)
+            condition = _without_degenerate(any_of(*(path.when for path in selected)), ones)
+            parts = Path(when=condition, shape=()).parts()
+            extra_solved = _extra_solved_from_other(parts.other, set(parts.solved) | ones)
+            # What another step says of an axis holds. A name of its own would say that it differs from the others.
+            free = ones - set(parts.solved) - {axis for group in parts.same for axis in group}
+            extra_solved.update(dict.fromkeys(free, sr.ANY))
         complete = pre.complete and not fc.incomplete_reasons
-        return_shape = selected[0].shape if (fc.has_return_array and len(selected) == 1) else None
+        return_shape = selected[0].shape if fc.has_return_array else None
+        # With these the shape depends on the call, unless `_declared_return` finds that it does not.
+        several = bool(ones) or len(selected) > 1 or any(len(p.shape) != len(selected[0].shape) for p in pre.paths)
     else:
         parts = GuardParts(
             same=(),
@@ -434,8 +610,9 @@ def solve_function(
         )
         complete = not fc.incomplete_reasons
         return_shape = None
+        several = False
+        extra_solved = {}
 
-    extra_solved = _extra_solved_from_other(parts.other, set(parts.solved))
     if extra_solved:
         merged_solved = dict(parts.solved)
         merged_solved.update(extra_solved)
@@ -451,9 +628,18 @@ def solve_function(
     rename, solved_dims = _choose_canonical_names(
         fc, parts, forbidden=forbidden_names or set(), declared=declared
     )
-    if declared and fc.has_return_array and not has_existing_return and fc.chain is not None and fc.chain.steps:
+    if return_shape is not None and not has_existing_return:
         dialect = sr if fc.library == "numpy" else sr.library(fc.library)
-        return_shape = _declared_return(fc, solved_dims, rename, dialect)
+        written = {axis: size if _is_linear_dim(size) else sr.ANY for axis, size in solved_dims.items()}
+        if declared or several:
+            return_shape = _declared_return(fc, written, rename, dialect)
+        else:
+            return_shape = tuple(size if isinstance(size, Run) else _with_sizes(size, written) for size in return_shape)
+        if return_shape is not None:
+            return_shape = _seen_by_plugin(fc, return_shape, written, dialect)
+    if return_shape == () and fc.library == "numpy" and fc.chain is not None:
+        if not _gives_array(fc, Ref(len(fc.chain.steps) - 1)):
+            return_shape = None
 
     def axis_token(internal: str) -> str:
         if internal in solved_dims:
@@ -466,9 +652,10 @@ def solve_function(
             continue
         dims = tuple(axis_token(ax) for ax in fc.param_axis_names[pname])
         inferred_params[pname] = ArraySpec(head=resolved_param_dtypes[pname], dims=dims)
+    inferred_params, holds_for_defaults = _with_defaults(fc, inferred_params)
 
     inferred_return: ArraySpec | None = None
-    if not has_existing_return and return_shape is not None:
+    if not has_existing_return and return_shape is not None and holds_for_defaults:
         ret_dt = fc.return_dtype or default_dtype
         if ret_dt is not None and ret_dt != UNKNOWN_DTYPE:
             ret_dims = tuple(_format_linear_dim(d, rename) for d in return_shape)

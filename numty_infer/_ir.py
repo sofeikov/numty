@@ -130,8 +130,13 @@ class ArraySpec:
 
     head: str
     dims: tuple[str, ...]
+    optional: bool = False  # a parameter whose default is None
 
     def format(self) -> str:
+        """The annotation: ``F64["n m"]``, or ``F64["n m"] | None``."""
+        return self._array() + (" | None" if self.optional else "")
+
+    def _array(self) -> str:
         """Render as valid numty annotation syntax.
 
         - 0-d: ``F64[()]``

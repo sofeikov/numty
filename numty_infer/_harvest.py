@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from ._chains import ObservedArray
+from ._chains import NOT_ARRAYS, ObservedArray
 
 _MYPY_ERR_RE = re.compile(r"^(.+?):(\d+): (error|note): (.*)$")
 
@@ -172,6 +172,9 @@ def harvest_repo(
             bucket = harvested.setdefault((orig, qualname), {})
             for pname, desc in args.items():
                 lib = desc.get("lib") if isinstance(desc, dict) else None
+                if lib in NOT_ARRAYS:
+                    bucket.setdefault(pname, []).append(ObservedArray(rank=0, kind=lib))
+                    continue
                 if not isinstance(desc, dict) or lib not in ("numpy", "jax", "torch", "mlx", "array-api-strict"):
                     continue
                 rank = desc.get("rank")

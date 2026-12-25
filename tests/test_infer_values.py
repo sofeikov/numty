@@ -10,6 +10,7 @@ import itertools
 import re
 import warnings
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -17,6 +18,7 @@ import pytest
 
 from numty_infer import _dtypes, infer_source
 from numty_infer._guards import guard_for_source
+from tests.test_static import run_mypy
 
 _HEADER = "import functools\nimport math\nimport numpy as np\nfrom numty import F64\n\n"
 _XY = 'x: F64["N K"], y: F64["M K"]'
@@ -255,6 +257,84 @@ def test_call_sites(calls: str, expected: tuple[str, ...] | None) -> None:
     assert (None if found is None or "q" not in found.params else len(found.params["q"].dims)) == (
         None if expected is None else len(expected)
     )
+
+
+@pytest.mark.parametrize("expr, options", [
+    ("np.sum(x, axis=0, **options)", {"keepdims": True}),
+    ("x.sum(axis=0, **options)", {"keepdims": True}),
+    ("x.argmax(axis=0, **options)", {"keepdims": True}),
+    ("np.exp(x[0], **options)", {"out": np.zeros((2, 3))}),
+    ("np.concatenate([x, x], **options)", {"axis": 1}),
+    ("np.sum(x, 0, *options)", (None, None, True)),
+])
+def test_unpacked_arguments(expr: str, options: Any) -> None:
+    """``**options`` can change the shape, and the operands still say what they need."""
+    src = f"import numpy as np\n\ndef f(x, y, options):\n    n, m = x.shape\n    y @ x\n    return {expr}\n"
+    found = infer_source(src, default_dtype="F64").functions[0]
+    assert found.returns is None and found.params["x"].dims == ("n", "m")
+    plain = infer_source(re.sub(r", \*+options", "", src), default_dtype="F64").functions[0]
+    assert plain.returns is not None
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    x, nothing = np.ones((4, 3)), type(options)()
+    assert scope["f"](x, np.ones((2, 4)), options).shape != scope["f"](x, np.ones((2, 4)), nothing).shape
+    annotated = src.replace("(x, y, options)", '(x: F64["N 3"], y: F64["K N"], options)')
+    guard = guard_for_source("from numty import F64\n" + annotated, "f")
+    assert guard is not None and not guard.complete
+
+
+def test_an_unpacked_dtype_at_a_call() -> None:
+    src = "import numpy as np\n\ndef g(q):\n    return q * 2\n\ng(np.zeros((3, 4){}))\n"
+    known, unknown = (infer_source(src.format(more)).functions[0] for more in ("", ", **options"))
+    assert known.params["q"].head == "F64"
+    assert not unknown.params
+
+
+def test_generators_and_coroutines(tmp_path: Path) -> None:
+    """A call gives no array, so neither the function nor a caller gets the shape of the ``return``."""
+    out = infer_source(
+        "import numpy as np\n\n"
+        "def rows(x):\n    n, m = x.shape\n    yield x\n    return x.T\n\n"
+        "def chained(x):\n    n, m = x.shape\n    y = yield from rows(x)\n    return x\n\n"
+        "async def later(x):\n    n, m = x.shape\n    return x.T\n\n"
+        "def lazy(x):\n    n, m = x.shape\n    keep = lambda: (yield x)\n    return x.T\n\n"
+        "def uses(x):\n    n, m = x.shape\n    return rows(x)\n\n"
+        "def waits(x):\n    n, m = x.shape\n    return later(x)\n",
+        default_dtype="F64",
+    ).source_out
+    assert dict(re.findall(r'def (\w+)\(x: F64\["n m"\]\)(.*):', out)) == {
+        "rows": "", "chained": "", "later": ' -> F64["m n"]', "lazy": ' -> F64["m n"]', "uses": "", "waits": "",
+    }
+    path = tmp_path / "generators_out.py"
+    path.write_text(out)
+    checked = run_mypy(path)
+    assert checked.returncode == 0, checked.stdout
+
+
+@pytest.mark.parametrize("params, body, header", [
+    ("x, w=None", "if w is None:\n        return x\n    return x * w", "x: F64[n], w: F64[n] | None = None):"),
+    ("x, *, w = None", "assert w is not None\n    return x * w", "x: F64[n], *, w: F64[n] | None = None) -> F64[n]:"),
+    # The default comes back as it is.
+    ("x, w=None", "return w", "x: F64[n], w: F64[m] | None = None):"),
+    # No array has the size of every call, and a number is no array.
+    ("x, w=np.ones(1)", "return x * w", "x: F64[n], w=np.ones(1)):"),
+    ("x, w=np.ones(1)", "return x * 2", "x: F64[n], w=np.ones(1)) -> F64[n]:"),
+    ("x, w=0.0", "return x * w", "x: F64[n], w=0.0):"),
+    ("x, w=1", "return x * 2", "x: F64[n], w=1) -> F64[n]:"),
+    ("x, w=()", "return x * 2", "x: F64[n], w=()) -> F64[n]:"),
+])
+def test_defaults_of_arrays(params: str, body: str, header: str, tmp_path: Path) -> None:
+    calls = "f(np.ones(3), w=np.ones(3))\nf(np.ones(5), w=np.ones(5))\n"
+    out = infer_source(f"import numpy as np\n\ndef f({params}):\n    {body}\n\n{calls}").source_out
+    assert f"def f({header}" in out, out
+    exec(out, {})
+    path = tmp_path / "defaults_out.py"
+    path.write_text(out + ("f(np.ones(3))\n" if "is not None" not in body else ""))
+    checked = run_mypy(path)
+    assert ("[return-value]" not in checked.stdout) and checked.returncode == 0, checked.stdout
+    if "x * w" in body and "None" in params:
+        path.write_text(out + "f(np.ones(3), w=np.ones(4))\n")
+        assert "call-site shape conflict for 'n': 3" in run_mypy(path).stdout
 
 
 def test_a_call_of_a_decorated_function_does_not_say_what_its_body_gets() -> None:

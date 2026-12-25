@@ -10,65 +10,88 @@ import builtins
 import difflib
 import io
 import keyword
+import symtable
 import tokenize
+from collections.abc import Container, Iterable
 
 from _numty_source import Edit, Source, import_insert_position, imported_names, splice
 
+from ._bindings import bindings, bound_names, default_values
 from ._chains import is_refinable_array_annotation
 from ._dialects import aliases_of_module
-from ._ir import LIBRARY_IMPORT_MODULE, PRELUDE_DIMS, InferredFunction
+from ._ir import LIBRARY_IMPORT_MODULE, PRELUDE_DIMS, VALID_DTYPES, InferredFunction
 
-_RESERVED = set(dir(builtins)) | set(keyword.kwlist) | {"TypeVar"}
+_RESERVED = set(dir(builtins)) | set(keyword.kwlist) | {"TypeVar"} | VALID_DTYPES
+
+
+def is_typevar(stmt: ast.stmt) -> bool:
+    """Whether ``stmt`` is ``N = TypeVar("N", ...)``."""
+    return (
+        isinstance(stmt, ast.Assign)
+        and isinstance(stmt.value, ast.Call)
+        and (getattr(stmt.value.func, "id", None) or getattr(stmt.value.func, "attr", None)) == "TypeVar"
+    )
+
+
+def _names_from_elsewhere(tree: ast.Module) -> set[str]:
+    """The names that the module reads and nothing in it binds. With ``from config import *`` they come from there."""
+    found: set[str] = set()
+    todo = [symtable.symtable(ast.unparse(tree), "<module>", "exec")]
+    while todo:
+        table = todo.pop()
+        todo += table.get_children()
+        found |= {
+            symbol.get_name() for symbol in table.get_symbols()
+            if symbol.is_referenced() and (symbol.is_global() or table.get_type() == "module")
+        }
+    return found - set(dir(builtins)) - {name for stmt in tree.body for name in bound_names(stmt)}
+
+
+def names_of_others(tree: ast.Module, modules: Container[str | None]) -> set[str]:
+    """The module's names, without those that it imports under the same name from one of ``modules``."""
+    stars = [stmt for stmt in ast.walk(tree) if isinstance(stmt, ast.ImportFrom) and stmt.names[0].name == "*"]
+    if any(star.level or star.module not in LIBRARY_IMPORT_MODULE.values() for star in stars):
+        found = _names_from_elsewhere(tree)
+    else:
+        found = set()
+    found |= {name for sub in ast.walk(tree) if isinstance(sub, ast.Global) for name in sub.names}
+    for stmt in tree.body:
+        for name, part in bindings(stmt):
+            ours = (
+                isinstance(part, ast.ImportFrom)
+                and part.level == 0
+                and part.module in modules
+                and any(alias.name == name and alias.asname in (None, name) for alias in part.names)
+            )
+            if not ours:
+                found.add(name)
+    return found
 
 
 def module_non_typevar_names(tree: ast.Module) -> set[str]:
     """Module-level names bound to something other than a ``TypeVar``.
 
     Used so a 1-d dim ``TypeVar`` emitted at module scope never rebinds an
-    existing global variable, function, class, or import.
+    existing global variable, function, class, or import. The ready-made
+    dims of ``numty`` are such TypeVars, whichever of its modules they come from.
     """
-    bound: set[str] = set()
-    tvars: set[str] = set()
+    others = ast.Module([stmt for stmt in tree.body if not is_typevar(stmt)], [])
+    ready_made = PRELUDE_DIMS - names_of_others(others, LIBRARY_IMPORT_MODULE.values())
+    return (names_of_others(others, ()) - ready_made) | _RESERVED
+
+
+def class_names(tree: ast.Module) -> dict[str, set[str]]:
+    """The names that the body of each class binds. The annotations of its methods see them first."""
+    found: dict[str, set[str]] = {}
     for stmt in tree.body:
-        if isinstance(stmt, ast.Assign):
-            is_tv = (
-                isinstance(stmt.value, ast.Call)
-                and (
-                    (isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "TypeVar")
-                    or (isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "TypeVar")
-                )
-            )
-            for tgt in stmt.targets:
-                for node in ast.walk(tgt):
-                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                        if is_tv:
-                            tvars.add(node.id)
-                        else:
-                            bound.add(node.id)
-        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            bound.add(stmt.target.id)
-        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound.add(stmt.name)
-        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            for alias in stmt.names:
-                if alias.name != "*":
-                    bound.add(alias.asname or alias.name.split(".")[0])
-    return (bound - tvars) | _RESERVED
+        if isinstance(stmt, ast.ClassDef):
+            found.setdefault(stmt.name, set()).update(name for part in stmt.body for name in bound_names(part))
+    return found
 
 
 def module_typevar_names(tree: ast.Module) -> set[str]:
     """Names already defined as module-level ``TypeVar(...)``."""
-    tvars: set[str] = set()
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
-            fn = stmt.value.func
-            if (isinstance(fn, ast.Name) and fn.id == "TypeVar") or (
-                isinstance(fn, ast.Attribute) and fn.attr == "TypeVar"
-            ):
-                for tgt in stmt.targets:
-                    if isinstance(tgt, ast.Name):
-                        tvars.add(tgt.id)
-    return tvars
+    return {name for stmt in tree.body if is_typevar(stmt) for name in bound_names(stmt)}
 
 
 def _def_header_colon_offset(fn: ast.FunctionDef | ast.AsyncFunctionDef, source: Source) -> int | None:
@@ -102,15 +125,24 @@ def _def_header_colon_offset(fn: ast.FunctionDef | ast.AsyncFunctionDef, source:
     return None
 
 
-def qualified_libraries(used: set[str]) -> tuple[str, dict[str, str]]:
-    """The library whose heads are imported by name, and the module alias of each other one.
+def qualified_libraries(inferred: Iterable[InferredFunction], tree: ast.Module) -> tuple[str, dict[str, str]]:
+    """The library whose ready-made dims are imported, and the module alias of each library with qualified heads.
 
     Two libraries in one file can need the same head (`numty.F32` and
-    `numty.jax.F32`), so the heads of the others are `_numty_jax.F32`.
+    `numty.jax.F32`), so the heads of the others are `_numty_jax.F32`. A
+    library is also qualified when the file has its own name for one of
+    the heads: `F64 = np.float64`.
     """
-    primary = "numpy" if "numpy" in used else min(used)
+    heads: dict[str, set[str]] = {}
+    for inf in inferred:
+        specs = [*inf.params.values(), *([inf.returns] if inf.returns is not None else [])]
+        heads.setdefault(inf.library, set()).update(spec.head for spec in specs)
+    primary = "numpy" if "numpy" in heads else min(heads)
+    in_classes = set().union(*class_names(tree).values())
     return primary, {
-        lib: "_" + LIBRARY_IMPORT_MODULE[lib].replace(".", "_") for lib in sorted(used) if lib != primary
+        lib: "_" + LIBRARY_IMPORT_MODULE[lib].replace(".", "_")
+        for lib in sorted(heads)
+        if lib != primary or heads[lib] & (in_classes | names_of_others(tree, {LIBRARY_IMPORT_MODULE[lib]}))
     }
 
 
@@ -135,8 +167,9 @@ def splice_inferred(
     needed_typevars: set[str] = set()
     existing_tvars = module_typevar_names(tree)
     forbidden = module_non_typevar_names(tree)
+    in_classes = class_names(tree)
 
-    primary_lib, qualify_mods = qualified_libraries({inf.library for _, inf in active})
+    primary_lib, qualify_mods = qualified_libraries([inf for _, inf in active], tree)
 
     def render_spec(spec_fmt: str, lib: str) -> str:
         prefix = qualify_mods.get(lib)
@@ -145,6 +178,7 @@ def splice_inferred(
     for fn, inf in active:
         all_args = list(fn.args.posonlyargs) + list(fn.args.args) + list(fn.args.kwonlyargs)
         arg_by_name = {a.arg: a for a in all_args}
+        defaults = dict(default_values(fn))
         mod_key = inf.import_module
 
         # Collect 1-d bare names to check whether any would shadow a module binding.
@@ -153,9 +187,7 @@ def splice_inferred(
             name
             for spec in specs
             if (name := spec.one_d_bare_name()) is not None
-            and name not in PRELUDE_DIMS
-            and name not in existing_tvars
-            and name in forbidden
+            and name in forbidden | in_classes.get(inf.qualname.rpartition(".")[0], set())
         ]
         if shadowed_1d:
             warnings.append(
@@ -171,7 +203,11 @@ def splice_inferred(
             rendered = render_spec(spec.format(), inf.library)
             if arg_node.annotation is None:
                 _, end = source.span(arg_node)
-                edits.append((end, end, f": {rendered}"))
+                default = defaults.get(pname)
+                if default is not None and source.text[end : source.span(default)[0]] == "=":
+                    edits.append((end, end + 1, f": {rendered} = "))
+                else:
+                    edits.append((end, end, f": {rendered}"))
             elif refine and is_refinable_array_annotation(arg_node.annotation, aliases)[0]:
                 a_start, a_end = source.span(arg_node.annotation)
                 edits.append((a_start, a_end, rendered))
@@ -181,7 +217,7 @@ def splice_inferred(
                 needed_by_module.setdefault(mod_key, set()).add(spec.head)
             bare = spec.one_d_bare_name()
             if bare is not None:
-                if bare in PRELUDE_DIMS:
+                if bare in PRELUDE_DIMS - existing_tvars:
                     primary_mod = LIBRARY_IMPORT_MODULE[primary_lib]
                     needed_by_module.setdefault(primary_mod, set()).add(bare)
                 elif bare not in existing_tvars:
@@ -204,7 +240,7 @@ def splice_inferred(
                 needed_by_module.setdefault(mod_key, set()).add(inf.returns.head)
             bare = inf.returns.one_d_bare_name()
             if bare is not None:
-                if bare in PRELUDE_DIMS:
+                if bare in PRELUDE_DIMS - existing_tvars:
                     primary_mod = LIBRARY_IMPORT_MODULE[primary_lib]
                     needed_by_module.setdefault(primary_mod, set()).add(bare)
                 elif bare not in existing_tvars:
@@ -225,7 +261,9 @@ def splice_inferred(
         if missing:
             header_lines.append(f"from {mod_name} import {', '.join(sorted(missing))}")
     for lib, alias in sorted(qualify_mods.items()):
-        header_lines.append(f"import {LIBRARY_IMPORT_MODULE[lib]} as {alias}")
+        line = f"import {LIBRARY_IMPORT_MODULE[lib]} as {alias}"
+        if line not in map(ast.unparse, preceding_imports):
+            header_lines.append(line)
     for tv in sorted(needed_typevars):
         header_lines.append(f'{tv} = TypeVar("{tv}", bound=int)')
 

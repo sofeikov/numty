@@ -79,12 +79,16 @@ Over three fixed-point rounds (`train.py` → `model.py` → `layers.py`), `numt
 Prefer not to touch `.py` files? `--stubs stubs/` writes standalone `.pyi` files instead:
 
 ```python title="stubs/layers.pyi"
-from typing import TypeVar
+from typing import Any, TypeVar
 from numty import F32
 k = TypeVar("k", bound=int)
 
+np: Any
+
 def linear(x: F32["n m"], w: F32["m k"], b: F32[k]) -> F32["n k"]: ...
 ```
+
+The other names of the module, here `np`, are there as `Any`. Then check the callers with `MYPYPATH=stubs:src mypy app.py`. Do not name the files of `src/` themselves: mypy reads a file on its command line in place of its stub.
 
 ## 2. Catching a real cross-file bug with `--rollback`
 

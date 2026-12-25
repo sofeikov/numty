@@ -75,10 +75,11 @@ The tool reads the changed function again. It keeps an edit only when the functi
 - **The function is not straight-line code.** Assignments to names, `assert`, `if ...: raise` and one `return` at the end are read. Loops, other branches and `y /= z` are not.
 - **A guard line about sizes is not understood**, as `assert a.shape == b.shape` or `if not n == k > 0: raise`. The function can be right for the arrays that pass. A test on values or `ndim` does not matter.
 - **Another line reads the shape of a local**, as `assert mean.ndim == 1` or `len(mean)`. An edit could break that line.
+- **The edit would make an annotation of a local false.** With `s: F64[N] = x.sum(axis=1)`, `s` keeps its shape, so `x / s` becomes `x / s[..., None]`. Where the annotation is not one that numty reads, as an alias of your own, the value under it is not changed.
 - **A shape has `*Batch`, `...` or a plain `int`.** Only named and literal sizes are used.
 - **A shape has more than eight axes or factors**: `(N*N*M*M*D, N*N*M*M*D)` has ten. The search would take too long.
 
-The tool says nothing about a function in the last six groups, nor when an edit would mix values or none is found.
+The tool says nothing about a function in the last seven groups, nor when an edit would mix values or none is found.
 
 ## What is proven
 

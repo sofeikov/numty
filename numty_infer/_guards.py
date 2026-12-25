@@ -27,10 +27,13 @@ from ._bindings import (
     assigned,
     bound_names,
     default_values,
+    hides_arguments,
     literal_items,
     module_functions,
     nonlocal_names,
     returns_inside,
+    returns_to_caller,
+    suppresses,
     unpack,
     walrus_names,
 )
@@ -55,12 +58,14 @@ from ._dialects import (
     TORCH_BINARY_BROADCAST_FUNCS,
     TORCH_CAST_METHODS,
     TORCH_REDUCTION_NAMES,
+    TORCH_SHAPE_OF_OTHER,
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
     adds_ends,
     adds_initial,
     aliases_of_module,
+    argument,
     array_api_function,
     attr_of_dotted,
     detect_function_library,
@@ -73,6 +78,7 @@ from ._dialects import (
     random_shape,
     reduction_arguments,
     sort_rule,
+    states_total,
     torch_gives_pair,
     with_positional,
 )
@@ -717,12 +723,6 @@ def _expr_references_tracked(node: ast.AST, tracked_names: set[str]) -> bool:
     return False
 
 
-def _catches(manager: ast.expr) -> bool:
-    """Whether the context manager keeps an exception from the caller: ``contextlib.suppress``."""
-    called = manager.func if isinstance(manager, ast.Call) else manager
-    return ast.unparse(called).rsplit(".", 1)[-1] in ("suppress", "raises", "assertRaises")
-
-
 def _without_with(stmts: list[ast.stmt]) -> list[ast.stmt]:
     """``stmts`` with the body of each ``with`` in its place, where it runs."""
     out: list[ast.stmt] = []
@@ -730,7 +730,7 @@ def _without_with(stmts: list[ast.stmt]) -> list[ast.stmt]:
         if not isinstance(stmt, (ast.With, ast.AsyncWith)):
             out.append(stmt)
             continue
-        if any(_catches(item.context_expr) for item in stmt.items):
+        if any(suppresses(item.context_expr) for item in stmt.items):
             out.append(ast.copy_location(ast.Try(body=stmt.body, handlers=[], orelse=[], finalbody=[]), stmt))
             continue
         for item in stmt.items:
@@ -982,7 +982,9 @@ def _eval_block(
 
     def shape_of(node: ast.AST) -> Shape | None:
         """The shape of the array that the name ``node`` holds now, None when it is not known."""
-        ref = env.get(node.id) if isinstance(node, ast.Name) else None
+        return shape_of_ref(env.get(node.id)) if isinstance(node, ast.Name) else None
+
+    def shape_of_ref(ref: Ref | None) -> Shape | None:
         if ref is None:
             return None
         shape = _origin_input_shape(ref)
@@ -1089,8 +1091,8 @@ def _eval_block(
 
     def lower_flatten(recv: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
-        start_node = pos_args[0] if len(pos_args) >= 1 else kw_map.get("start_dim")
-        end_node = pos_args[1] if len(pos_args) >= 2 else kw_map.get("end_dim")
+        start_node = pos_args[0] if len(pos_args) >= 1 else kw_map.get("start_dim", kw_map.get("start_axis"))
+        end_node = pos_args[1] if len(pos_args) >= 2 else kw_map.get("end_dim", kw_map.get("end_axis"))
         start_dim = 0 if start_node is None else _int_literal(start_node)
         end_dim = -1 if end_node is None else _int_literal(end_node)
         if start_dim is None or end_dim is None:
@@ -1197,6 +1199,8 @@ def _eval_block(
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | None:
         nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers
         callee_fn, callee_aliases = known_callees[callee_name]
+        if not returns_to_caller(callee_fn):
+            return None
         pos_params = [a.arg for a in (*callee_fn.args.posonlyargs, *callee_fn.args.args)]
         bound_env: dict[str, Ref] = {}
         bound_dims: dict[str, Dim] = {}
@@ -1361,11 +1365,19 @@ def _eval_block(
         if _reads_only_sizes(call, set(env)) and numbers.kind(call, env, dim_env) is not None:
             return None  # `round(x.shape[0] / 2)`
 
+        # `np.sum(x, **options)` can have `keepdims=True` or `out=buf`: only the operands are read.
+        if isinstance(call.func, ast.Attribute) and hides_arguments(call) and call.func.attr not in ("reshape", "view"):
+            held = [lower_expr(arg) for arg in ([] if _is_module_call(call.func) else [call.func.value]) + call.args]
+            if any(ref is not None for ref in held) or _expr_references_tracked(call, set(env)):
+                incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
+            return None
+
         # 1. Method calls on a tracked array/tensor
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):
             if call.func.attr in ("size", "dim", "numel", "item", "tolist"):
                 return None
-            recv = lower_expr(call.func.value)
+            receiver = call.func.value
+            recv = lower_expr(receiver)
             if recv is None:
                 # Check if an argument is a tracked array passed to an unknown method
                 if any(_expr_references_tracked(a, set(env)) for a in call.args):
@@ -1457,6 +1469,20 @@ def _eval_block(
                     return add_step(Step("broadcast_to", recv, shape))
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
                 return None
+            if is_torch and m in TORCH_SHAPE_OF_OTHER:
+                sizes = shape_of_ref(lower_expr(argument(call, 0, "other") or ast.Constant(None)))
+                if sizes is not None and not any(isinstance(size, (AnyDim, Run)) for size in sizes):
+                    return add_step(Step(TORCH_SHAPE_OF_OTHER[m], recv, sizes))
+            if is_torch and m == "masked_fill":
+                mask = lower_expr(argument(call, 0, "mask") or ast.Constant(None))
+                if mask is not None:
+                    return add_step(Step("broadcast", recv, mask))
+            if is_torch and m == "where" and len(call.args) == 2:
+                c, other = lower_expr(call.args[0]), lower_expr(call.args[1])
+                if c is not None and other is not None:
+                    return add_step(Step("where", c, recv, other))
+            if is_torch and m in TORCH_BINARY_BROADCAST_FUNCS and call.args:
+                return combine(recv, lower_expr(call.args[0]), receiver, call.args[0])
             if m == "repeat" and call.args:
                 if is_torch:
                     reps = resolve_shape_arg(list(call.args))
@@ -1467,7 +1493,7 @@ def _eval_block(
                 rep_n = _int_literal(call.args[0])
                 ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
                 ax = None if ax_node is None else _int_literal(ax_node)
-                if rep_n is not None and (ax_node is None or ax is not None):
+                if rep_n is not None and (ax_node is None or ax is not None) and not states_total(call):
                     return add_step(Step("repeat", recv, rep_n, axis=ax))
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
                 return None
@@ -1907,6 +1933,9 @@ def _lower_torch_call(
     if torch_fn in TORCH_BINARY_BROADCAST_FUNCS and len(call.args) >= 2:
         a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
         return combine(a, b, call.args[0], call.args[1])
+    if torch_fn == "masked_fill" and call.args:
+        a, mask = lower_expr(call.args[0]), lower_expr(argument(call, 1, "mask") or ast.Constant(None))
+        return add_step(Step("broadcast", a, mask)) if a is not None and mask is not None else _UNRESOLVED
     if torch_fn == "where" and len(call.args) == 3:
         c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
         if c is not None and a is not None and b is not None:
@@ -2236,7 +2265,7 @@ def _lower_np_call(
         rep_n = _int_literal(call.args[1])
         ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
         ax = None if ax_node is None else _int_literal(ax_node)
-        if arg is not None and rep_n is not None and (ax_node is None or ax is not None):
+        if arg is not None and rep_n is not None and (ax_node is None or ax is not None) and not states_total(call):
             return add_step(Step("repeat", arg, rep_n, axis=ax))
         return _UNRESOLVED
     if fn_name == "broadcast_to" and len(call.args) >= 2:

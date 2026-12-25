@@ -7,8 +7,8 @@ older value: after ``a, *rest = f(a)`` nothing is known about ``a``.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Iterator, Sequence
-from typing import TypeVar
+from collections.abc import Generator, Iterable, Iterator, Sequence
+from typing import TypeGuard, TypeVar
 
 _T = TypeVar("_T")
 
@@ -75,6 +75,117 @@ def nonlocal_names(node: ast.AST) -> set[str]:
 def returns_inside(node: ast.AST) -> bool:
     """Whether a function can return from inside ``node``."""
     return any(isinstance(sub, ast.Return) for sub in in_scope(node))
+
+
+def is_generator(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a call of ``fn`` gives a generator. Its body runs later, and ``return x`` gives nothing to the caller."""
+    return any(isinstance(sub, (ast.Yield, ast.YieldFrom)) for stmt in fn.body for sub in in_scope(stmt))
+
+
+def returns_to_caller(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a call of ``fn`` gives what its ``return`` says: not a generator, and not a coroutine."""
+    return isinstance(fn, ast.FunctionDef) and not is_generator(fn)
+
+
+def hides_arguments(call: ast.Call) -> bool:
+    """Whether ``call`` can pass arguments that its text does not show: ``np.sum(x, **options)``."""
+    return any(kw.arg is None for kw in call.keywords) or any(isinstance(arg, ast.Starred) for arg in call.args)
+
+
+def suppresses(manager: ast.expr) -> bool:
+    """Whether the context manager keeps an exception from the caller: ``contextlib.suppress``."""
+    called = manager.func if isinstance(manager, ast.Call) else manager
+    return ast.unparse(called).rsplit(".", 1)[-1] in ("suppress", "raises", "assertRaises")
+
+
+def refuses(stmt: ast.AST) -> TypeGuard[ast.If]:
+    """Whether ``stmt`` is a check that only raises: ``if x.ndim != 3: raise ValueError(...)``."""
+    return (
+        isinstance(stmt, ast.If) and not stmt.orelse and isinstance(stmt.body[-1], ast.Raise)
+        and not returns_inside(stmt)
+    )
+
+
+def run_by_all(body: Sequence[ast.stmt]) -> Iterator[tuple[ast.AST, str | None]]:
+    """The statements and expressions in ``body`` that run in each call that raises nothing.
+
+    A branch, a loop and what follows a statement that can return do not run
+    in each call. After ``if x is None: return`` the rest runs in each call
+    that gives an ``x``. It comes with the name ``x``, all the rest with None.
+    """
+    yield from _run_by_all(body, None)
+
+
+def _run_by_all(
+    body: Sequence[ast.stmt], given: str | None
+) -> Generator[tuple[ast.AST, str | None], None, tuple[bool, str | None]]:
+    """``run_by_all``, which returns whether the code after ``body`` runs too, and the name it runs for."""
+    for stmt in body:
+        yield stmt, given
+        for part in _own_parts(stmt):
+            for node in _evaluated(part):
+                yield node, given
+        if isinstance(stmt, (ast.Return, ast.Raise)):
+            return False, given
+        whole: list[ast.stmt] | None = None
+        if isinstance(stmt, (ast.With, ast.AsyncWith)) and not any(suppresses(i.context_expr) for i in stmt.items):
+            whole = stmt.body
+        elif isinstance(stmt, (ast.Try, ast.TryStar)) and not stmt.handlers:
+            whole = [*stmt.body, *stmt.finalbody]
+        if whole is not None:
+            goes_on, given = yield from _run_by_all(whole, given)
+            if not goes_on:
+                return False, given
+        elif child_blocks(stmt) and not isinstance(stmt, _SCOPES) and returns_inside(stmt):
+            name = _none_test(stmt)
+            if name is None or given not in (None, name):
+                return False, given
+            given = name
+    return True, given
+
+
+def _none_test(stmt: ast.stmt) -> str | None:
+    """The name ``x`` in ``if x is None: ...``."""
+    if not (isinstance(stmt, ast.If) and not stmt.orelse and isinstance(stmt.test, ast.Compare)):
+        return None
+    test = stmt.test
+    if isinstance(test.left, ast.Name) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Is):
+        other = test.comparators[0]
+        return test.left.id if isinstance(other, ast.Constant) and other.value is None else None
+    return None
+
+
+def _own_parts(stmt: ast.stmt) -> list[ast.AST]:
+    """The expressions that ``stmt`` always evaluates itself, not those in its blocks."""
+    if isinstance(stmt, (ast.If, ast.While, ast.Assert)):
+        return [stmt.test]
+    if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        return [stmt.iter]
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return [item.context_expr for item in stmt.items]
+    if isinstance(stmt, ast.Match):
+        return [stmt.subject]
+    return [] if child_blocks(stmt) else list(ast.iter_child_nodes(stmt))
+
+
+def _evaluated(node: ast.AST) -> Iterator[ast.AST]:
+    """``node`` and each expression in it that runs whenever it runs: not both sides of ``a if c else b``."""
+    yield node
+    parts: Iterable[ast.AST]
+    if isinstance(node, ast.IfExp):
+        parts = [node.test]
+    elif isinstance(node, ast.BoolOp):
+        parts = node.values[:1]
+    elif isinstance(node, ast.Compare):
+        parts = [node.left, node.comparators[0]]
+    elif isinstance(node, _COMPREHENSIONS):
+        parts = [node.generators[0].iter]
+    elif isinstance(node, ast.Lambda):
+        parts = []
+    else:
+        parts = ast.iter_child_nodes(node)
+    for part in parts:
+        yield from _evaluated(part)
 
 
 def literal_items(value: ast.AST) -> list[ast.expr] | None:
@@ -213,6 +324,83 @@ def _keeps_calls(decorator: ast.expr) -> bool:
             return bool(decorator.args) and _keeps_calls(decorator.args[0])
         return name in _SAME_CALL
     return _last_name(decorator) in _SAME_CALL
+
+
+# These call the function for each row, or with other arguments than the caller gives.
+_MAPS = frozenset({
+    "vmap", "pmap", "filter_vmap", "filter_pmap", "xmap", "smap", "shard_map", "vectorize", "guvectorize",
+})
+
+
+def mapped_by(fn: ast.FunctionDef | ast.AsyncFunctionDef, body: Sequence[ast.stmt]) -> str | None:
+    """The decorator after which the callers of ``fn`` give other shapes than its body gets: ``jax.vmap``.
+
+    ``body`` is the module or the class that ``fn`` is in. It can also say ``f = jax.vmap(f)``.
+    A decorator from elsewhere that is not known is taken to pass its arguments on.
+    """
+    helpers = {stmt.name: stmt for stmt in body if isinstance(stmt, ast.FunctionDef) and stmt is not fn}
+    later = [
+        made_by for stmt in body
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call) and fn.name in bound_names(stmt)
+        for made_by in _calls_around(stmt.value, fn.name)
+    ]
+    for decorator in (*fn.decorator_list, *later):
+        made_by = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if _last_name(made_by) == "partial" and isinstance(decorator, ast.Call) and decorator.args:
+            made_by = decorator.args[0]
+        name = _last_name(made_by)
+        helper = helpers.get(made_by.id) if isinstance(made_by, ast.Name) else None
+        if name is not None and (not _passes_on(helper) if helper is not None else name in _MAPS):
+            return ast.unparse(made_by)
+    return None
+
+
+def _calls_around(call: ast.Call, name: str) -> list[ast.expr]:
+    """What ``call`` gives ``name`` to, outside in: ``jax.jit`` and ``jax.vmap`` of ``jax.jit(jax.vmap(f))``."""
+    for arg in call.args:
+        if isinstance(arg, ast.Name) and arg.id == name:
+            return [call.func]
+        if isinstance(arg, ast.Call) and (inside := _calls_around(arg, name)):
+            return [call.func, *inside]
+    return []
+
+
+def _passes_on(helper: ast.FunctionDef) -> bool:
+    """Whether the decorator ``helper`` returns what it gets, or calls it with the arguments as they are."""
+    inner = [
+        sub for sub in ast.walk(helper) if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+    ]
+    given = {arg.arg for sub in inner for arg in (*sub.args.posonlyargs, *sub.args.args)}
+
+    def is_given(node: ast.expr | None) -> bool:
+        """``fn``, or ``jax.jit(fn)`` or ``partial(fn)``, which take the same arguments."""
+        if isinstance(node, ast.Call) and len(node.args) == 1 and (
+            _last_name(node.func) in _SAME_CALL or (_last_name(node.func) == "partial" and not node.keywords)
+        ):
+            node = node.args[0]
+        return isinstance(node, ast.Name) and node.id in given
+
+    given |= {
+        name for sub in ast.walk(helper) if isinstance(sub, ast.Assign) and is_given(sub.value)
+        for name in bound_names(sub)
+    }
+    if any(isinstance(sub, ast.Return) and is_given(sub.value) for sub in ast.walk(helper)):
+        return True
+    for fn in inner:
+        params = [arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args)]
+        if fn.args.vararg is not None:
+            params.append(f"*{fn.args.vararg.arg}")
+        body = [fn.body] if isinstance(fn, ast.Lambda) else fn.body
+        changed = {name for stmt in body for name in bound_names(stmt)}
+        if not params or changed & {name.lstrip("*") for name in params}:
+            continue
+        for sub in ast.walk(fn):
+            if not (isinstance(sub, ast.Call) and is_given(sub.func)):
+                continue
+            named = [kw.arg for kw in sub.keywords if isinstance(kw.value, ast.Name) and kw.value.id == kw.arg]
+            if [*(ast.unparse(arg) for arg in sub.args), *(name for name in named if name in params)] == params:
+                return True
+    return False
 
 
 def _last_name(node: ast.expr) -> str | None:

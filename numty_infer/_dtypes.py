@@ -6,7 +6,9 @@ that is not known, and None for one that ``--default-dtype`` decides.
 """
 from __future__ import annotations
 
-from ._ir import UNKNOWN_DTYPE
+import shaperules as sr
+
+from ._ir import MLX_DTYPE_TO_HEAD, UNKNOWN_DTYPE
 
 _BITS = {
     "F16": 16, "F32": 32, "F64": 64, "I8": 8, "I16": 16, "I32": 32, "I64": 64, "Intp": 64,
@@ -17,6 +19,10 @@ _UNSIGNED = frozenset({"U8", "U16", "U32", "U64"})
 _COMPLEX = frozenset({"C64", "C128"})
 _WIDE = frozenset({"F64", "I64", "U64", "Intp", "C128"})
 _NARROW = {"F64": "F32", "I64": "I32", "U64": "U32"}
+
+# The names of the element types in shaperules, where bool has no underscore.
+_MLX_NAME = {"bool": "bool_"}
+_MLX_DTYPE = {head: name.rstrip("_") for name, head in MLX_DTYPE_TO_HEAD.items()}
 
 # Types of a Python number. "number" is one of these, and it is not known which.
 # `jnp.sqrt(2.0)`: in JAX it does not widen a float type, as a Python float does not.
@@ -59,6 +65,16 @@ def promote(a: str | None, b: str | None, library: str, *, x64: bool = False) ->
     if a in _FLOATS or b in _FLOATS:
         return _float_and_integer(*((a, b) if a in _FLOATS else (b, a)), library)
     return _integers(a, b, library, x64=x64 or a in _WIDE or b in _WIDE)
+
+
+def product(name: str, a: str | None, b: str | None, library: str, *, x64: bool = False) -> str | None:
+    """The type of the product ``name``, such as ``vecdot``, of arrays of types ``a`` and ``b``."""
+    head = promote(a, b, library, x64=x64)
+    if library != "mlx" or head is None or a not in _MLX_DTYPE or b not in _MLX_DTYPE:
+        return head
+    # MLX adds up small integers in 32 bits.
+    known = sr.library("mlx").product_dtype(name, _MLX_DTYPE[a], _MLX_DTYPE[b])
+    return MLX_DTYPE_TO_HEAD.get(_MLX_NAME.get(known.value, known.value), head) if isinstance(known, sr.Known) else head
 
 
 def with_zero_axes(head: str | None, other: str | None) -> str | None:
