@@ -922,25 +922,26 @@ def test_tensors_and_layers_in_containers(tmp_path: Path) -> None:
     path = FIXTURES / "containers.py"
     result = _mypy(tmp_path, path)
     assert _reveals(result) == {
-        59: _t(F32, "?U@59", 4),
-        60: _t(F32, 2, "?U@60"),
-        61: f'"{T}[Any, Any]"',
-        62: _t("Any", 3),
-        63: _t(F32, 2, "int"),
-        64: _t(F32, 1, 8, "int", "int"),
-        65: _t(F32, "int", 4),
+        67: _t(F32, "?U@67", 4),
+        68: _t(F32, 2, "?U@68"),
+        69: f'"{T}[Any, Any]"',
+        70: _t("Any", 3),
+        71: _t(F32, 2, "int"),
+        72: _t(F32, 1, 8, "int", "int"),
+        73: _t(F32, "int", 4),
     }, result.stdout
     errors = _errors(result)
-    assert set(errors) == {69, 70, 71, 72, 73, 74}, result.stdout
-    assert 'incompatible type "deque[' in errors[69][0], result.stdout
-    assert 'incompatible type "list[int]"' in errors[70][1], result.stdout
-    assert errors[71] == ["cat dimension 1 differs: 3 vs 4 (shapes (2, 3) vs (2, 4))  [numty-shape]"], result.stdout
-    assert errors[72] == ["Linear expects last dimension 4, got 5 (shape (2, 5))  [numty-shape]"], result.stdout
-    assert 'expected "list[Linear]"' in errors[73][0], result.stdout
-    assert errors[74] == [
+    assert set(errors) == {77, 78, 79, 80, 81, 82, 83}, result.stdout
+    assert 'incompatible type "deque[' in errors[77][0], result.stdout
+    assert 'incompatible type "list[int]"' in errors[78][1], result.stdout
+    assert errors[79] == ["cat dimension 1 differs: 3 vs 4 (shapes (2, 3) vs (2, 4))  [numty-shape]"], result.stdout
+    assert errors[80] == ["Linear expects last dimension 4, got 5 (shape (2, 5))  [numty-shape]"], result.stdout
+    assert 'expected "list[Linear]"' in errors[81][0], result.stdout
+    assert errors[82] == [
         "broadcast shapes disagree at trailing axis 0: 4 vs 3 (shapes (4,) vs (3,))  [numty-broadcast]"
     ], result.stdout
-    assert _script(path)[-1] == "2 1"
+    assert 'expected "list[Linear]"' in errors[83][0], result.stdout
+    assert _script(path)[-2:] == ["2 1", "2"]
 
 
 def test_calls_torch_reads_in_its_own_way(tmp_path: Path) -> None:

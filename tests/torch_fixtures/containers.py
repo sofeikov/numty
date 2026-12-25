@@ -55,6 +55,14 @@ def count(items: list[nn.Linear]) -> int:
 print(count(layers), count([nn.Linear(2, 2)]))
 
 
+class Report:
+    def count(self, items: list[nn.Linear]) -> int:
+        return len(items)
+
+
+print(Report().count(layers))
+
+
 def types() -> None:
     reveal_type(torch.stack(rows))
     reveal_type(torch.cat(steps, dim=1))
@@ -72,3 +80,4 @@ def refused(numbers: list[int]) -> None:
     heads["b"](torch.zeros(2, 5))
     count(convs)
     rows[0] + torch.zeros(3)
+    Report().count(convs)

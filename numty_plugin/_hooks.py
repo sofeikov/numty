@@ -118,7 +118,8 @@ from ._guards import at_site
 from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
     CONTAINER_READS, JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter,
-    array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook, imports_jax as _imports_jax,
+    array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook, invariant_formals,
+    imports_jax as _imports_jax,
     numpy_hook, user_hook,
 )
 from ._torch import (
@@ -432,7 +433,7 @@ class NumtyPlugin(Plugin):
         return user_hook(partial(self.method_signature_hook, fullname))
 
     def _method_may_take_array(self, fullname: str) -> bool:
-        """False when `fullname`'s declared parameters and return mention no ndarray and no formula.
+        """False when `fullname`'s declared parameters and return mention no ndarray, no list of layers and no formula.
 
         A cheap, conservative look at the declaration: anything it cannot
         resolve counts as possibly taking an array. The return counts
@@ -468,7 +469,7 @@ class NumtyPlugin(Plugin):
             return True
         with both_arrays_mode():  # a JAX array or a torch tensor declared with a head counts
             return any(
-                _mentions_ndarray(arg) or _has_expr_var(arg)
+                _mentions_ndarray(arg) or _has_expr_var(arg) or bool(invariant_formals(arg))
                 for item in items
                 for arg in [*item.arg_types, item.ret_type]
             )
@@ -593,6 +594,8 @@ class NumtyPlugin(Plugin):
         except Exception:
             _swallowed(ctx, "method_signature_hook")
             pass
+        if isinstance(sig, CallableType) and LIB.loaded:
+            sig = container_signature_hook(ctx, sig)
         if isinstance(sig, CallableType) and not overloaded:
             if not quiet:
                 _report_call_site_names(sig, ctx)

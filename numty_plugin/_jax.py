@@ -344,7 +344,7 @@ def container_signature_hook(
             return sig
         formals = list(sig.arg_types)
         for i, exprs in enumerate(ctx.args[: len(formals)]):
-            if len(exprs) == 1 and not isinstance(exprs[0], _IN_CONTEXT) and _invariant_formals(formals[i]):
+            if len(exprs) == 1 and not isinstance(exprs[0], _IN_CONTEXT) and invariant_formals(formals[i]):
                 formals[i] = _with_actual(formals[i], _quiet_type(ctx, exprs[0]))
         return sig if formals == list(sig.arg_types) else sig.copy_modified(arg_types=formals)
     except Exception:
@@ -358,11 +358,11 @@ _ARRAY_BASES = (JAX_BASE_FULLNAME, TORCH_BASE_FULLNAME, MLX_BASE_FULLNAME)
 _LAYER_MODULES = ("torch.nn.", "mlx.nn.")
 
 
-def _invariant_formals(formal: Type) -> list[Instance]:
+def invariant_formals(formal: Type) -> list[Instance]:
     """The `list[A]` and `dict[K, A]` of a formal, in a union too, `A` a class (or `None`) numty has a subclass of."""
     proper = get_proper_type(formal)
     if isinstance(proper, UnionType):
-        return [found for item in proper.items for found in _invariant_formals(item)]
+        return [found for item in proper.items for found in invariant_formals(item)]
     if not isinstance(proper, Instance) or proper.type.fullname not in ("builtins.list", "builtins.dict"):
         return []
     item = get_proper_type(proper.args[-1])
@@ -384,7 +384,7 @@ def _stands_for(tp: Type, wanted: Type) -> bool:
 
 def _with_actual(formal: Type, actual: Type) -> Type:
     """`formal`, taking each list or dict of `actual` too whose items are of numty's subclass."""
-    formals = _invariant_formals(formal)
+    formals = invariant_formals(formal)
     proper = get_proper_type(actual)
     more: list[Type] = []
     for given in proper.items if isinstance(proper, UnionType) else [proper]:
