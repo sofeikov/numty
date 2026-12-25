@@ -23,7 +23,7 @@ from ._state import STATE, IndexRecord
 from ._types import (
     INT_FULLNAME, _dim_eq, _dim_str, _dim_value,
 )
-from ._unknowns import _is_same_unknown
+from ._unknowns import _is_same_unknown, fallback_any
 
 _reserved_func_ids = STATE.reserved_func_ids
 _overload_late = STATE.overload_late
@@ -383,7 +383,7 @@ def _fam_build(ctx: AnalyzeTypeContext, head: str, dims: list[int | Type], eleme
         int_tuple
         if plain_int
         else cast(TypeAnalyser, ctx.api).named_type(
-            "builtins.tuple", [AnyType(TypeOfAny.special_form)], line, column
+            "builtins.tuple", [fallback_any()], line, column
         ),
         line=line,
         column=column,

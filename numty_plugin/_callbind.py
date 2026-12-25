@@ -29,7 +29,7 @@ from mypy.types import (
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._memo import expression_type
-from ._unknowns import _fresh_own_size, parameter_names
+from ._unknowns import _fresh_own_size, parameter_names, fallback_any
 from shaperules import forms as _sf
 from ._forms import _as_name, _joined, _names, _substitute
 from shaperules.forms import PolyForm
@@ -1199,7 +1199,7 @@ def _subst_nt_formula_item(
             if replaced:
                 has_any = any(isinstance(get_proper_type(d), AnyType) for d in new_dims)
                 fb = (
-                    ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.special_form) if has_any else int_tp])
+                    ctx.api.named_generic_type(TUPLE_FULLNAME, [fallback_any() if has_any else int_tp])
                 )
                 target = proper.copy_modified(args=[shape.copy_modified(items=new_dims, fallback=fb), proper.args[1]])
     try:

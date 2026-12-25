@@ -11,6 +11,7 @@ from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._library import LIB, is_array_class as _is_array_class
+from ._unknowns import fallback_any
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _DTYPE_INFO
 from ._rules import Dim, Known, Refused, Run, Unknown, _sr
@@ -1262,7 +1263,7 @@ def array_split_function_hook(ctx: FunctionContext) -> Type:
                 _ndarray_type(ctx, [*dims[:target], size, *dims[target + 1:]], dtype) for size in sizes
             ]
             return TupleType(
-                pieces, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
+                pieces, ctx.api.named_generic_type("builtins.tuple", [fallback_any()])
             )
         else:
             # A list has one item type: a size when the longest part and

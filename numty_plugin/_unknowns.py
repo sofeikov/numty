@@ -60,6 +60,18 @@ def _id_of_key(ids: dict[str, TypeVarId], key: str) -> TypeVarId:
     return vid
 
 
+def fallback_any() -> AnyType:
+    """The item type of the `tuple[Any, ...]` behind a shape or a tuple of arrays.
+
+    mypy counts an Any of the author in an argument when it picks an
+    overload, and then answers `Any` where several fit. That keeps a call
+    numty does not solve (`np.atleast_2d(u)` of a union) without a claim.
+    Under the flags that refuse such an Any, each use of an array would be
+    an error, so there it is the kind mypy does not count.
+    """
+    return AnyType(TypeOfAny.special_form if STATE.strict_any else TypeOfAny.explicit)
+
+
 def _is_same_unknown(a: int | Type, b: int | Type) -> bool:
     """Same ?U on both sides (issue #63): one mask site serves every
     comprehension element, so equality would be a false proof."""

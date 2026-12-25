@@ -65,6 +65,8 @@ class NumtyState:
     recheck_depth: int = 0
     # `--shadow-file`: the files checked, each with the file read in its place.
     shadow_files: list[tuple[str, str]] = field(default_factory=list)
+    # `--disallow-any-expr` or `--disallow-any-explicit`, for some module or all (`_unknowns.fallback_any`).
+    strict_any: bool = False
     # Instance-mirrored sets (per-Plugin lifetime; STATE fields alias the
     # owning plugin's objects - see NumtyPlugin.__init__).
     fam_late_bound: set[str] = field(default_factory=set)

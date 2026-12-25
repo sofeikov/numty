@@ -266,6 +266,10 @@ class NumtyPlugin(Plugin):
         self.state.fam_late_bound = self._fam_late_bound
         self.state.startup_canary_checked = self._startup_canary_checked
         self.state.shadow_files = [(checked, read) for checked, read in options.shadow_file or []]
+        flags = ("disallow_any_expr", "disallow_any_explicit")
+        self.state.strict_any = any(getattr(options, flag) for flag in flags) or any(
+            section.get(flag) for section in options.per_module_options.values() for flag in flags
+        )
 
     def _ensure_startup_check(self, fullname: str) -> None:
         """Warn once about hooked names missing from the loaded stubs.

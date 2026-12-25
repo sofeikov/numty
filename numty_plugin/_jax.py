@@ -43,6 +43,7 @@ from mypy.typevars import has_no_typevars
 from ._dtypes import _UFUNC_NAMES, _integers_as_float, _library_fullname, _promote_many, _result_type
 from ._broadcast import _ufunc_types
 from ._builders import _explicit_dtype, _named_dtype, _scalar_spec
+from ._unknowns import fallback_any
 from ._errors import NUMTY_SHAPE, _quiet_type, _swallowed
 from ._export import export_jitted_call
 from ._library import (
@@ -746,7 +747,7 @@ def as_jax(ctx: FunctionContext | MethodContext | AttributeContext, tp: Type, fl
                 dtype = AnyType(TypeOfAny.special_form)
             else:
                 dtype = _jax_dtype(ctx, _scalar_dtype(ctx, proper))
-            empty = TupleType([], ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.special_form)]))
+            empty = TupleType([], ctx.api.named_generic_type(TUPLE_FULLNAME, [fallback_any()]))
             made = _carrier(ctx.api, empty, dtype, flavor)
             return tp if made is None else made
         if proper.args and fullname != flavor.base:

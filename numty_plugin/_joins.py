@@ -27,7 +27,7 @@ from ._guards import _asked, _equal_there, _site_facts
 from ._memo import expression_type
 from ._rules import Known, Refused, Run, Unknown, _sr
 from ._repairs import _item_exprs, _message_count, _repair_note
-from ._unknowns import _is_one_size_unknown, _is_same_unknown
+from ._unknowns import _is_one_size_unknown, _is_same_unknown, fallback_any
 from ._types import (
     INT_FULLNAME, _dim_add2, _dim_eq, _dim_str, _has_unpack, _mul_dims, _named_sizes_differ, _names_enabled,
     _ndarray_parts, _ndarray_type, _parts_or_unpack, _report_names, _rule_dim, _rule_size, _union_results,
@@ -335,7 +335,7 @@ def ix_function_hook(ctx: FunctionContext) -> Type:
         items.append(_ndarray_type(ctx, dims, parts[1]))
     if not items:
         return ctx.default_return_type
-    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)]))
+    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [fallback_any()]))
 
 
 # The stacking functions whose list display gets the follow-on (issue 409).
@@ -541,7 +541,7 @@ def grid_getitem_hook(ctx: MethodContext, sparse: bool) -> Type:
         arrays: list[Type] = [
             _ndarray_type(ctx, [n if j == i else 1 for j in range(rank)], dtype) for i, n in enumerate(lengths)
         ]
-        return TupleType(arrays, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)]))
+        return TupleType(arrays, ctx.api.named_generic_type("builtins.tuple", [fallback_any()]))
     except Exception:
         _swallowed(ctx, "grid_getitem_hook")
         return ctx.default_return_type
