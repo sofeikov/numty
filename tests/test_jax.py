@@ -307,6 +307,70 @@ def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     assert warm.stdout == cold.stdout
 
 
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_caller_that_imports_no_jax(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call reads the arrays of a callee from the cache, or from another process (`mypy -n`)."""
+    (tmp_path / "lib.py").write_text('''\
+import jax.numpy as jnp
+
+from numty.jax import F32
+
+
+def lin(x: F32["b i"], w: F32["i o"]) -> F32["b o"]:
+    return x @ w
+
+
+def data() -> tuple[F32[3, 4], F32[5, 7]]:
+    return jnp.zeros((3, 4)), jnp.zeros((5, 7))
+''')
+    use = tmp_path / "use.py"
+    use.write_text('''\
+from lib import *
+
+x, w = data()
+reveal_type(len(x))
+try:
+    lin(x, w)
+except TypeError:
+    print("raises")
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    cold = _mypy(use, tmp_path / "cache")
+    use.write_text(use.read_text() + "# edit\n")
+    warm = _mypy(use, tmp_path / "cache")
+    assert "call-site shape conflict for 'i': 4 (argument 'x', axis 1) vs 5 (argument 'w', axis 0)" in cold.stdout
+    assert 'Revealed type is "Literal[3]?"' in cold.stdout, cold.stdout
+    assert warm.stdout == cold.stdout
+    run = subprocess.run(
+        [sys.executable, "-c", "reveal_type = print; exec(open('use.py').read())"], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    assert run.stdout.split()[-1:] == ["raises"], run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_jax_array_annotation_in_a_worker(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`jax.Array` is read as numty's class in a process that did not parse the file."""
+    path = tmp_path / "plain.py"
+    path.write_text('''\
+import jax
+
+from numty.jax import F32
+
+
+def norm(x: F32["b k"]) -> F32["b k"]:
+    return x
+
+
+def f(x: jax.Array) -> None:
+    norm(x)
+    reveal_type(x)
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    result = _mypy(path, tmp_path / "cache")
+    assert "error" not in result.stdout and "numty.jax.Array[Any, Any]" in result.stdout, result.stdout
+
+
 def _seeds() -> list[int]:
     spec = os.environ.get("NUMTY_JAX_SEEDS", "1-2")
     lo, _, hi = spec.partition("-")

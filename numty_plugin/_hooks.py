@@ -10,7 +10,7 @@ from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ImportBase, ListExpr, MypyFile, OpExpr,
+    ARG_POS, CallExpr, Decorator, Expression, FuncDef, ListExpr, MypyFile, OpExpr,
     OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr,
 )
 from mypy.argmap import map_actuals_to_formals
@@ -113,7 +113,7 @@ from ._table import _NUMPY_FUNCTION_HOOKS
 from ._export import wrap_infer_export
 from ._require import reveal_guard_hook
 from ._guards import at_site
-from ._library import LIB, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
+from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
     imports_jax as _imports_jax, numpy_hook, user_hook,
@@ -131,7 +131,7 @@ from ._array_api import (
     imports_array_api, strict_head,
 )
 from ._portable import (
-    array_namespace_hook, dtype_signature, field_hook, is_array_namespace, library_signature, loads_array_api,
+    array_namespace_hook, dtype_signature, field_hook, is_array_namespace, library_signature,
     partial_call_hook, partial_hook, strict_module_hook, strict_module_signature,
 )
 
@@ -339,24 +339,7 @@ class NumtyPlugin(Plugin):
             return None
         if fullname.startswith("array_api_strict."):
             return strict_module_signature
-        return self._user_signature(self.callsite_signature_hook)
-
-    @staticmethod
-    def _user_signature(hook: Callable[..., FunctionLike]) -> Callable[..., FunctionLike]:
-        """A signature hook of a user's function, which may be written over `numty.array_api` arrays.
-
-        A caller in another file may name neither that module nor any
-        library but NumPy, and mypy may read the function from its cache,
-        so the build is asked for the module at the call.
-        """
-        checked = user_hook(hook)
-        assert checked is not None
-
-        def solved(ctx: FunctionSigContext | MethodSigContext) -> FunctionLike:
-            LIB.loaded = LIB.loaded or loads_array_api(ctx.api)
-            return checked(ctx)
-
-        return solved
+        return user_hook(self.callsite_signature_hook)
 
     def callsite_signature_hook(self, ctx: FunctionSigContext) -> FunctionLike:
         if isinstance(ctx.context, CallExpr) and overloaded_with_arrays(getattr(ctx.context.callee, "node", None)):
@@ -441,7 +424,7 @@ class NumtyPlugin(Plugin):
         # asks the later plugins itself.
         if not self._method_may_take_array(fullname):
             return None
-        return self._user_signature(partial(self.method_signature_hook, fullname))
+        return user_hook(partial(self.method_signature_hook, fullname))
 
     def _method_may_take_array(self, fullname: str) -> bool:
         """False when `fullname`'s declared parameters and return mention no ndarray.
@@ -789,7 +772,6 @@ class NumtyPlugin(Plugin):
                 def library_head_hook(
                     ctx: AnalyzeTypeContext, dtype: str | None = dtype, mode: Callable[[], Any] = mode
                 ) -> Type:
-                    LIB.loaded = True
                     with mode():
                         made = self._arr_head(ctx) if dtype is None else self._fam_head(ctx, dtype)
                         return strict_head(ctx, made) if LIB.strict and dtype is None else made
@@ -975,30 +957,17 @@ class NumtyPlugin(Plugin):
         The plugin gives `jax.numpy` calls the type `numty.jax.Array`,
         which must be in the build for a file that never names it.
         """
-        if file.fullname.partition(".")[0] in (
-            "jax", "jaxlib", "numty", "torch", "functorch", "torchgen", "mlx", "array_api_strict",
-        ):
+        if file.fullname.partition(".")[0] in LIBRARY_PACKAGES:
             # A library's own modules need nothing of numty's, and a
             # dependency from them would tie it and numty into one cycle.
             return []
-        deps = []
-        for node in file.imports:
-            if not isinstance(node, ImportBase):
-                continue
-            if _imports_jax(node) and file.fullname not in LIB.jax_files:
-                LIB.jax_files.add(file.fullname)
-                deps.append((PRI_MED, JAX_MODULE, -1))
-            if imports_torch(node) and file.fullname not in LIB.torch_files:
-                LIB.torch_files.add(file.fullname)
-                deps.append((PRI_MED, TORCH_MODULE, -1))
-            if imports_mlx(node) and file.fullname not in LIB.mlx_files:
-                LIB.mlx_files.add(file.fullname)
-                deps.append((PRI_MED, MLX_MODULE, -1))
-            if imports_array_api(node) and file.fullname not in LIB.strict_files:
-                LIB.strict_files.add(file.fullname)
-                deps.append((PRI_MED, ARRAY_API_MODULE, -1))
-        LIB.loaded = LIB.loaded or bool(deps)
-        return deps
+        libraries = (
+            (_imports_jax, JAX_MODULE), (imports_torch, TORCH_MODULE), (imports_mlx, MLX_MODULE),
+            (imports_array_api, ARRAY_API_MODULE),
+        )
+        return [
+            (PRI_MED, module, -1) for names, module in libraries if any(names(node) for node in file.imports)
+        ]
 
     @at_site
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
@@ -1115,7 +1084,7 @@ class NumtyPlugin(Plugin):
             return self._array_api.method(fullname)
         if fullname == "functools.partial.__call__":
             return partial_call_hook
-        if LIB.torch_files and fullname.endswith(".__call__"):
+        if fullname.endswith(".__call__"):
             called = self._torch.module_call(fullname)  # `layer(x)` of the user's own torch.nn.Module
             if called is not None:
                 return called

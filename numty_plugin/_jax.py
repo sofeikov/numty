@@ -39,8 +39,8 @@ from ._errors import NUMTY_SHAPE, _swallowed
 from ._export import export_jitted_call
 from ._library import (
     JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME,
-    STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode, jax_mode,
-    jax_x64, mlx_mode, numpy_mode, strict_mode, torch_mode,
+    STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode,
+    carriers_in_build, file_imports, jax_mode, jax_x64, mlx_mode, numpy_mode, strict_mode, torch_mode,
 )
 from ._reshape import _construct_dtype, _dtype_fullname, _dtype_kind_size, _formal_pair, _is_numpy_scalar
 from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _parts_or_unpack
@@ -380,7 +380,6 @@ def flavored_hook(
     """
 
     def solved(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
-        LIB.loaded = True
         default = _default(ctx)
         with flavor.mode():
             try:
@@ -684,7 +683,7 @@ def user_hook(hook: Callable[..., Any] | None) -> Callable[..., Any] | None:
         return None
 
     def solved(ctx: Any) -> Any:
-        if not LIB.loaded:
+        if not carriers_in_build(ctx.api):
             return hook(ctx)
         with both_arrays_mode():
             return hook(ctx)
@@ -737,7 +736,7 @@ def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[.
     )
 
     def solved(ctx: FunctionContext) -> Type:
-        if LIB.loaded:
+        if carriers_in_build(ctx.api):
             types = [tp for group in ctx.arg_types for tp in group]
             if any(_mentions_carrier(tp) for tp in types):
                 return as_jax_hook(ctx)
@@ -981,8 +980,7 @@ def array_annotation_hook(ctx: Any) -> Type:
     analyzer = ctx.api
     semanal = getattr(analyzer, "api", None)
     plain = analyzer.named_type(JAX_BASE_FULLNAME, [], ctx.context.line, ctx.context.column)
-    module = getattr(semanal, "cur_mod_id", "")
-    if ctx.type.args or module not in LIB.jax_files:
+    if ctx.type.args or not file_imports(semanal, imports_jax):
         return plain
     made = unknown_array(semanal)
     return plain if made is None else made

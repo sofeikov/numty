@@ -39,7 +39,7 @@ from ._jax import (
     widened,
 )
 from ._jax import MLX_MODULE as MLX_MODULE
-from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, mlx_mode
+from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, file_imports, mlx_mode
 from ._reshape import _construct_dtype, _dtype_fullname, _is_none_type
 from ._torch_layers import _dim_to_type, _named_arg
 from ._types import _dim_value, _dims_str, _parts_or_unpack
@@ -864,8 +864,7 @@ def mlx_annotation_hook(ctx: Any) -> Type:
     analyzer = ctx.api
     semanal = getattr(analyzer, "api", None)
     plain = analyzer.named_type(MLX_BASE_FULLNAME, [], ctx.context.line, ctx.context.column)
-    module = getattr(semanal, "cur_mod_id", "")
-    if ctx.type.args or module not in LIB.mlx_files:
+    if ctx.type.args or not file_imports(semanal, imports_mlx):
         return plain
     made = unknown_array(semanal, MLX)
     return plain if made is None else made

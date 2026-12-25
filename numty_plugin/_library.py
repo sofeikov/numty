@@ -78,6 +78,12 @@ MLX_DTYPE_NAMES = {
     "complex64": "numpy.complex64",
 }
 
+# The modules that define the carriers. mypy has one in the build when a
+# file imports the library (`NumtyPlugin.get_additional_deps`) or numty's heads for it.
+CARRIER_MODULES = ("numty.jax", "numty.torch", "numty.mlx", "numty.array_api")
+# The packages whose own files keep their stubs' array classes.
+LIBRARY_PACKAGES = frozenset({"jax", "jaxlib", "numty", "torch", "functorch", "torchgen", "mlx", "array_api_strict"})
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
@@ -110,18 +116,12 @@ class _Library:
             arrays. On in a JAX or torch hook, and in the hooks of a
             user's own functions, which bind sizes by every library's
             annotations alike.
-        loaded: A checked file imports JAX or torch. Until then no hook
-            pays for the switch.
-        jax_files: The modules that import JAX and so depend on
-            `numty.jax`: their annotations may name `numty.jax.Array`.
-        torch_files: The same for torch and `numty.torch`.
-        mlx_files: The same for MLX and `numty.mlx`.
-        strict_files: The same for array-api-strict and `numty.array_api`.
+        loaded: A module that defines a carrier is in the build (see
+            `carriers_in_build`). Until then no hook pays for the switch.
     """
 
     __slots__ = (
         "jax", "torch", "mlx", "strict", "other", "carriers", "loaded",
-        "jax_files", "torch_files", "mlx_files", "strict_files",
         "_jax", "_torch", "_mlx", "_strict",
     )
 
@@ -133,10 +133,6 @@ class _Library:
         self.other = False
         self.carriers = False
         self.loaded = False
-        self.jax_files: set[str] = set()
-        self.torch_files: set[str] = set()
-        self.mlx_files: set[str] = set()
-        self.strict_files: set[str] = set()
         self._jax: Any = None
         self._torch: Any = None
         self._mlx: Any = None
@@ -174,6 +170,33 @@ class _Library:
 
 
 LIB = _Library()
+
+
+def carriers_in_build(api: Any) -> bool:
+    """Whether a call may meet an array of a library other than NumPy.
+
+    The checker is asked for the modules of the build: a caller may name
+    no library itself, and mypy may read the file that does from its
+    cache, or check it in another process (`mypy -n`), and then no hook
+    ran for that file here.
+    """
+    if not LIB.loaded:
+        modules = getattr(api, "modules", None) or ()
+        LIB.loaded = any(name in modules for name in CARRIER_MODULES)
+    return LIB.loaded
+
+
+def file_imports(semanal: Any, names: Callable[[Any], bool]) -> bool:
+    """Whether the file being analyzed imports a library, by `names` of its import statements.
+
+    False in a library's own files. The file itself is asked, not a list
+    made when mypy built its graph: a mypy worker (`mypy -n`) analyzes
+    files that another process parsed.
+    """
+    if getattr(semanal, "cur_mod_id", "").partition(".")[0] in LIBRARY_PACKAGES:
+        return False
+    tree = getattr(semanal, "cur_mod_node", None)
+    return any(names(node) for node in getattr(tree, "imports", ()))
 
 
 @contextmanager

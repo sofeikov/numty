@@ -367,3 +367,67 @@ def test_linear_layer(tmp_path: Path) -> None:
         17: "Linear expects last dimension 784, got 100 (shape (32, 100))  [numty-shape]",
         19: "Linear expects last dimension 64, got 128 (shape (8, 128))  [numty-shape]",
     }, result.stdout
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_caller_that_imports_no_mlx(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call reads the arrays of a callee from the cache, or from another process (`mypy -n`)."""
+    (tmp_path / "lib.py").write_text('''\
+import mlx.core as mx
+
+from numty.mlx import F32
+
+
+def lin(x: F32["b i"], w: F32["i o"]) -> F32["b o"]:
+    return x @ w
+
+
+def data() -> tuple[F32[3, 4], F32[5, 7]]:
+    return mx.zeros((3, 4)), mx.zeros((5, 7))
+''')
+    use = tmp_path / "use.py"
+    use.write_text('''\
+from lib import *
+
+x, w = data()
+reveal_type(len(x))
+try:
+    lin(x, w)
+except ValueError:
+    print("raises")
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    cold = _mypy(tmp_path / "cache", use)
+    use.write_text(use.read_text() + "# edit\n")
+    warm = _mypy(tmp_path / "cache", use)
+    assert "call-site shape conflict for 'i': 4 (argument 'x', axis 1) vs 5 (argument 'w', axis 0)" in cold.stdout
+    assert 'Revealed type is "Literal[3]?"' in cold.stdout, cold.stdout
+    assert warm.stdout == cold.stdout
+    run = subprocess.run(
+        [sys.executable, "-c", "reveal_type = print; exec(open('use.py').read())"], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    assert run.stdout.split()[-1:] == ["raises"], run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_mlx_array_annotation_in_a_worker(workers: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`mx.array` is read as numty's class in a process that did not parse the file."""
+    path = tmp_path / "plain.py"
+    path.write_text('''\
+import mlx.core as mx
+
+from numty.mlx import F32
+
+
+def norm(x: F32["b k"]) -> F32["b k"]:
+    return x
+
+
+def f(x: mx.array) -> None:
+    norm(x)
+    reveal_type(x)
+''')
+    monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
+    result = _mypy(tmp_path / "cache", path)
+    assert "error" not in result.stdout and "numty.mlx.Array[Any, Any]" in result.stdout, result.stdout

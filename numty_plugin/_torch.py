@@ -39,8 +39,8 @@ from mypy.types import (
 
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._library import (
-    DTYPES, LIB, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_DTYPE_NAMES, TORCH_PARAMETER_FULLNAME,
-    TORCH_TENSOR_FULLNAME,
+    DTYPES, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_DTYPE_NAMES, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME,
+    file_imports,
 )
 from ._library import torch_mode
 from ._types import (
@@ -901,7 +901,6 @@ def solved(
     def hook(ctx: Any) -> Type:
         if _own(ctx):
             return _default(ctx)
-        LIB.loaded = True
         with torch_mode():
             try:
                 result = solve(ctx)
@@ -1668,8 +1667,7 @@ def torch_annotation_hook(ctx: Any) -> Type:
     analyzer = ctx.api
     semanal = getattr(analyzer, "api", None)
     plain = analyzer.named_type(TORCH_BASE_FULLNAME, [], ctx.context.line, ctx.context.column)
-    module = getattr(semanal, "cur_mod_id", "")
-    if ctx.type.args or module not in LIB.torch_files or _overrides(semanal):
+    if ctx.type.args or not file_imports(semanal, imports_torch) or _overrides(semanal):
         return plain
     made = unknown_array(semanal, TORCH)
     return plain if made is None else made
