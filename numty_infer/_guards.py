@@ -33,6 +33,7 @@ from ._bindings import (
     nonlocal_names,
     returns_inside,
     returns_to_caller,
+    suppresses,
     unpack,
     walrus_names,
 )
@@ -720,12 +721,6 @@ def _expr_references_tracked(node: ast.AST, tracked_names: set[str]) -> bool:
     return False
 
 
-def _catches(manager: ast.expr) -> bool:
-    """Whether the context manager keeps an exception from the caller: ``contextlib.suppress``."""
-    called = manager.func if isinstance(manager, ast.Call) else manager
-    return ast.unparse(called).rsplit(".", 1)[-1] in ("suppress", "raises", "assertRaises")
-
-
 def _without_with(stmts: list[ast.stmt]) -> list[ast.stmt]:
     """``stmts`` with the body of each ``with`` in its place, where it runs."""
     out: list[ast.stmt] = []
@@ -733,7 +728,7 @@ def _without_with(stmts: list[ast.stmt]) -> list[ast.stmt]:
         if not isinstance(stmt, (ast.With, ast.AsyncWith)):
             out.append(stmt)
             continue
-        if any(_catches(item.context_expr) for item in stmt.items):
+        if any(suppresses(item.context_expr) for item in stmt.items):
             out.append(ast.copy_location(ast.Try(body=stmt.body, handlers=[], orelse=[], finalbody=[]), stmt))
             continue
         for item in stmt.items:

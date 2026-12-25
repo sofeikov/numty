@@ -182,6 +182,57 @@ def test_body_cues_are_read_only_while_the_name_is_the_parameter() -> None:
     assert rank("x, y = x[None], 1\nassert x.ndim == 3\nreturn x * 2") is None
 
 
+_ANY_RANK = [
+    # Each function runs for a vector and for a matrix, so no rank is right for `x`.
+    "if x.ndim == 1:\n    return x - x.mean()\nn, d = x.shape\nreturn x - x.mean(axis=0)",
+    "if x.ndim == 1:\n    (n,) = x.shape\nelse:\n    n, d = x.shape\nreturn x * 2",
+    "if len(x.shape) == 2:\n    x.transpose((1, 0))\nreturn x * 2",
+    "if np.ndim(x) == 1:\n    return x\nreturn x.transpose((1, 0))",
+    "if flag:\n    n, d = x.shape\nreturn x * 2",
+    "if flag:\n    assert x.ndim == 2\nreturn x * 2",
+    "if flag:\n    if x.ndim != 2:\n        raise ValueError\nreturn x * 2",
+    "if not flag:\n    return x\nn, d = x.shape\nreturn x * 2",
+    "try:\n    n, d = x.shape\nexcept ValueError:\n    pass\nreturn x * 2",
+    "for _ in range(flag):\n    n, d = x.shape\nreturn x * 2",
+    "y = x.transpose((1, 0)) if x.ndim == 2 else x\nreturn y",
+    "flag and x.transpose((1, 0))\nreturn x * 2",
+    "[x.transpose((1, 0)) for _ in range(flag)]\nreturn x * 2",
+    "match x.ndim:\n    case 1:\n        return x\nn, d = x.shape\nreturn x * 2",
+]
+
+
+@pytest.mark.parametrize("body", _ANY_RANK)
+def test_a_rank_in_a_branch_is_not_the_rank_of_each_call(body: str) -> None:
+    src = _source("x, flag=False", body)
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    for shape in ((4,), (4, 3), (1,), (5, 5)):
+        scope["f"](np.ones(shape))
+    found = [fn for fn in infer_source(src, default_dtype="F64").functions if fn.name == "f"]
+    assert not found or "x" not in found[0].params
+
+
+def test_a_rank_that_each_call_needs() -> None:
+    def rank(body: str, calls: str = "") -> int | None:
+        src = _source("x, flag=False", body) + calls
+        found = [fn for fn in infer_source(src, default_dtype="F64").functions if fn.name == "f"]
+        return len(found[0].params["x"].dims) if found and "x" in found[0].params else None
+
+    unpack = "n, d = x.shape\n"
+    assert rank(f"{unpack}if flag:\n    return x\nreturn x * 2") == 2
+    assert rank(f"with nullcontext():\n    {unpack}return x * 2") == 2
+    assert rank(f"try:\n    {unpack}finally:\n    flag = 1\nreturn x * 2") == 2
+    assert rank(f"if flag:\n    flag = 2\n{unpack}return x * 2") == 2
+    assert rank(f"if x is None:\n    return None\n{unpack}return x * 2") == 2
+    assert rank("if x.ndim != 2:\n    text = 'no'\n    raise ValueError(text)\nreturn x * 2") == 2
+    # A call shows the rank when the body does not, and a call with another rank than each call needs is an error.
+    assert rank("if flag:\n    n, d = x.shape\nreturn x * 2", "f(np.ones(3))\n") == 1
+    assert rank(f"{unpack}return x * 2", "f(np.ones(3))\n") == 2
+    # The function has a branch for vectors, which a call in another file can use.
+    assert rank("if x.ndim == 1:\n    return x\nreturn x * 2", "f(np.ones((3, 2)))\n") is None
+    assert rank("if flag < x.ndim:\n    flag = 1\nreturn x * 2", "f(np.ones((3, 2)))\n") == 2
+
+
 def test_call_sites_use_what_the_name_holds_at_the_call() -> None:
     def rank(calls: str) -> int | None:
         src = f"import numpy as np\n\ndef g(q):\n    return q * 2\n\n{calls}\n"

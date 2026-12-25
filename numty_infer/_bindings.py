@@ -7,8 +7,8 @@ older value: after ``a, *rest = f(a)`` nothing is known about ``a``.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Iterator, Sequence
-from typing import TypeVar
+from collections.abc import Generator, Iterable, Iterator, Sequence
+from typing import TypeGuard, TypeVar
 
 _T = TypeVar("_T")
 
@@ -90,6 +90,102 @@ def returns_to_caller(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def hides_arguments(call: ast.Call) -> bool:
     """Whether ``call`` can pass arguments that its text does not show: ``np.sum(x, **options)``."""
     return any(kw.arg is None for kw in call.keywords) or any(isinstance(arg, ast.Starred) for arg in call.args)
+
+
+def suppresses(manager: ast.expr) -> bool:
+    """Whether the context manager keeps an exception from the caller: ``contextlib.suppress``."""
+    called = manager.func if isinstance(manager, ast.Call) else manager
+    return ast.unparse(called).rsplit(".", 1)[-1] in ("suppress", "raises", "assertRaises")
+
+
+def refuses(stmt: ast.AST) -> TypeGuard[ast.If]:
+    """Whether ``stmt`` is a check that only raises: ``if x.ndim != 3: raise ValueError(...)``."""
+    return (
+        isinstance(stmt, ast.If) and not stmt.orelse and isinstance(stmt.body[-1], ast.Raise)
+        and not returns_inside(stmt)
+    )
+
+
+def run_by_all(body: Sequence[ast.stmt]) -> Iterator[tuple[ast.AST, str | None]]:
+    """The statements and expressions in ``body`` that run in each call that raises nothing.
+
+    A branch, a loop and what follows a statement that can return do not run
+    in each call. After ``if x is None: return`` the rest runs in each call
+    that gives an ``x``. It comes with the name ``x``, all the rest with None.
+    """
+    yield from _run_by_all(body, None)
+
+
+def _run_by_all(
+    body: Sequence[ast.stmt], given: str | None
+) -> Generator[tuple[ast.AST, str | None], None, tuple[bool, str | None]]:
+    """``run_by_all``, which returns whether the code after ``body`` runs too, and the name it runs for."""
+    for stmt in body:
+        yield stmt, given
+        for part in _own_parts(stmt):
+            for node in _evaluated(part):
+                yield node, given
+        if isinstance(stmt, (ast.Return, ast.Raise)):
+            return False, given
+        whole: list[ast.stmt] | None = None
+        if isinstance(stmt, (ast.With, ast.AsyncWith)) and not any(suppresses(i.context_expr) for i in stmt.items):
+            whole = stmt.body
+        elif isinstance(stmt, (ast.Try, ast.TryStar)) and not stmt.handlers:
+            whole = [*stmt.body, *stmt.finalbody]
+        if whole is not None:
+            goes_on, given = yield from _run_by_all(whole, given)
+            if not goes_on:
+                return False, given
+        elif child_blocks(stmt) and not isinstance(stmt, _SCOPES) and returns_inside(stmt):
+            name = _none_test(stmt)
+            if name is None or given not in (None, name):
+                return False, given
+            given = name
+    return True, given
+
+
+def _none_test(stmt: ast.stmt) -> str | None:
+    """The name ``x`` in ``if x is None: ...``."""
+    if not (isinstance(stmt, ast.If) and not stmt.orelse and isinstance(stmt.test, ast.Compare)):
+        return None
+    test = stmt.test
+    if isinstance(test.left, ast.Name) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Is):
+        other = test.comparators[0]
+        return test.left.id if isinstance(other, ast.Constant) and other.value is None else None
+    return None
+
+
+def _own_parts(stmt: ast.stmt) -> list[ast.AST]:
+    """The expressions that ``stmt`` always evaluates itself, not those in its blocks."""
+    if isinstance(stmt, (ast.If, ast.While, ast.Assert)):
+        return [stmt.test]
+    if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        return [stmt.iter]
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return [item.context_expr for item in stmt.items]
+    if isinstance(stmt, ast.Match):
+        return [stmt.subject]
+    return [] if child_blocks(stmt) else list(ast.iter_child_nodes(stmt))
+
+
+def _evaluated(node: ast.AST) -> Iterator[ast.AST]:
+    """``node`` and each expression in it that runs whenever it runs: not both sides of ``a if c else b``."""
+    yield node
+    parts: Iterable[ast.AST]
+    if isinstance(node, ast.IfExp):
+        parts = [node.test]
+    elif isinstance(node, ast.BoolOp):
+        parts = node.values[:1]
+    elif isinstance(node, ast.Compare):
+        parts = [node.left, node.comparators[0]]
+    elif isinstance(node, _COMPREHENSIONS):
+        parts = [node.generators[0].iter]
+    elif isinstance(node, ast.Lambda):
+        parts = []
+    else:
+        parts = ast.iter_child_nodes(node)
+    for part in parts:
+        yield from _evaluated(part)
 
 
 def literal_items(value: ast.AST) -> list[ast.expr] | None:

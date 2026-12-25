@@ -35,8 +35,10 @@ from ._bindings import (
     literal_items,
     module_functions,
     nonlocal_names,
+    refuses,
     returns_inside,
     returns_to_caller,
+    run_by_all,
     unpack,
     walrus_names,
 )
@@ -915,12 +917,22 @@ def _extract_body_cues(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     param_names: set[str],
     aliases: LibAliases,
-) -> tuple[dict[str, int], dict[tuple[str, int], str], list[set[str]]]:
-    """Extract (exact_ranks, preferred_axis_names, equal_rank_groups) from body cues."""
-    ranks: dict[str, int] = {}
+) -> tuple[dict[str, int], dict[tuple[str, int], str], list[set[str]], set[str]]:
+    """Extract (exact_ranks, preferred_axis_names, equal_rank_groups, any_rank) from body cues.
+
+    ``any_rank`` are the parameters that the function takes with more than
+    one rank: ``if x.ndim == 1: ...`` has a branch for one of them.
+    """
+    stated: dict[str, set[int]] = {}
     axis_names: dict[tuple[str, int], str] = {}
     equal_groups: list[set[str]] = []
     until = _parameter_until(fn, param_names, aliases)
+    # A rank holds for each call only when the code that states it runs in each call.
+    for_all = {id(node): given for node, given in run_by_all(fn.body)}
+
+    def state_rank(name: str, rank: int, node: ast.AST) -> None:
+        if for_all.get(id(node), "") in (None, name):
+            stated.setdefault(name, set()).add(rank)
 
     def is_param(node: ast.AST) -> TypeGuard[ast.Name]:
         """A parameter, read where it still has the axes it came with."""
@@ -970,7 +982,7 @@ def _extract_body_cues(
             if pname is not None:
                 for tgt in node.targets:
                     if isinstance(tgt, (ast.Tuple, ast.List)) and not any(isinstance(e, ast.Starred) for e in tgt.elts):
-                        ranks[pname] = len(tgt.elts)
+                        state_rank(pname, len(tgt.elts), node)
                         for i, elt in enumerate(tgt.elts):
                             if isinstance(elt, ast.Name) and elt.id != "_" and elt.id.isidentifier():
                                 axis_names[(pname, i)] = elt.id
@@ -1004,19 +1016,15 @@ def _extract_body_cues(
             left, right = node.test.left, node.test.comparators[0]
             if isinstance(op, ast.Eq):
                 if (p := is_param_ndim(left)) is not None and (r := _int_literal(right)) is not None and r >= 0:
-                    ranks[p] = r
+                    state_rank(p, r, node)
                 elif (p := is_param_ndim(right)) is not None and (r := _int_literal(left)) is not None and r >= 0:
-                    ranks[p] = r
+                    state_rank(p, r, node)
                 elif (p1 := is_param_shape(left)) is not None and (p2 := is_param_shape(right)) is not None:
-                    equal_groups.append({p1, p2})
+                    if for_all.get(id(node), "") is None:
+                        equal_groups.append({p1, p2})
 
         # 2b. `if x.ndim != 3: raise ValueError(...)` or `if a.ndim != 2 or b.ndim != 2: raise ...`
-        elif (
-            isinstance(node, ast.If)
-            and not node.orelse
-            and len(node.body) == 1
-            and isinstance(node.body[0], ast.Raise)
-        ):
+        elif refuses(node):
             branches = (
                 list(node.test.values)
                 if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.Or)
@@ -1026,9 +1034,9 @@ def _extract_body_cues(
                 if isinstance(br, ast.Compare) and len(br.ops) == 1 and isinstance(br.ops[0], ast.NotEq):
                     left, right = br.left, br.comparators[0]
                     if (p := is_param_ndim(left)) is not None and (r := _int_literal(right)) is not None and r >= 0:
-                        ranks[p] = r
+                        state_rank(p, r, node)
                     elif (p := is_param_ndim(right)) is not None and (r := _int_literal(left)) is not None and r >= 0:
-                        ranks[p] = r
+                        state_rank(p, r, node)
 
         # 3. `x.transpose((0, 2, 1))`, `x.permute(0, 2, 1)`, `np.transpose` / `torch.permute`
         elif isinstance(node, ast.Call):
@@ -1041,14 +1049,14 @@ def _extract_body_cues(
                     if len(node.args) == 1:
                         perm = _parse_int_or_tuple(node.args[0])
                         if isinstance(perm, tuple):
-                            ranks[node.func.value.id] = len(perm)
+                            state_rank(node.func.value.id, len(perm), node)
                     elif len(node.args) > 1 and all(_int_literal(a) is not None for a in node.args):
-                        ranks[node.func.value.id] = len(node.args)
+                        state_rank(node.func.value.id, len(node.args), node)
             elif _array_func(node.func) in ("transpose", "permute") and len(node.args) >= 2:
                 if is_param(node.args[0]):
                     perm = _parse_int_or_tuple(node.args[1])
                     if isinstance(perm, tuple):
-                        ranks[node.args[0].id] = len(perm)
+                        state_rank(node.args[0].id, len(perm), node)
             # 4. `np.einsum` / `jnp.einsum` / `torch.einsum` -> exact ranks + dim names!
             elif _array_func(node.func) == "einsum" and len(node.args) >= 2:
                 if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
@@ -1058,17 +1066,45 @@ def _extract_body_cues(
                     if len(terms) == len(node.args) - 1 and all("..." not in t and t.isalpha() for t in terms):
                         for term, arg in zip(terms, node.args[1:]):
                             if is_param(arg):
-                                ranks[arg.id] = len(term)
+                                state_rank(arg.id, len(term), node)
                                 for i, ch in enumerate(term):
                                     axis_names.setdefault((arg.id, i), ch)
             # 5. `concatenate` / `cat` / `concat` / `stack` -> equal ranks
             elif _array_func(node.func) in ("concatenate", "cat", "concat", "stack") and node.args:
                 if isinstance(node.args[0], (ast.List, ast.Tuple)):
                     pnames = {elt.id for elt in node.args[0].elts if is_param(elt)}
-                    if len(pnames) >= 2:
+                    if len(pnames) >= 2 and for_all.get(id(node), "") is None:
                         equal_groups.append(pnames)
 
-    return ranks, axis_names, equal_groups
+    def rank_of(node: ast.AST) -> str | None:
+        """The parameter whose rank ``node`` reads: ``x.ndim``, ``len(x.shape)``, ``np.ndim(x)``, ``x.dim()``."""
+        if (p := is_param_ndim(node)) is not None:
+            return p
+        if not isinstance(node, ast.Call):
+            return None
+        if len(node.args) == 1 and isinstance(node.func, ast.Name) and node.func.id == "len":
+            return is_param_shape(node.args[0])
+        if len(node.args) == 1 and _array_func(node.func) == "ndim" and is_param(node.args[0]):
+            return node.args[0].id
+        if not node.args and isinstance(node.func, ast.Attribute) and node.func.attr in ("dim", "ndimension"):
+            return node.func.value.id if is_param(node.func.value) else None
+        return None
+
+    any_rank = {name for name, found in stated.items() if len(found) > 1}
+    checks: set[int] = set()
+    for node in _walk_without_nested_defs(fn):
+        if refuses(node) or isinstance(node, ast.Assert):
+            checks |= {id(sub) for sub in ast.walk(node.test)}
+        elif isinstance(node, ast.Match) and (p := rank_of(node.subject)) is not None:
+            any_rank.add(p)
+    for node in _walk_without_nested_defs(fn):
+        if isinstance(node, ast.Compare) and id(node) not in checks:
+            sides = [node.left, *node.comparators]
+            if any(_parse_int_or_tuple(side) is not None for side in sides):
+                any_rank |= {p for side in sides if (p := rank_of(side)) is not None}
+    ranks = {name: found.pop() for name, found in stated.items() if len(found) == 1}
+    # `if x.ndim == 1: y = x[None]` and then `n, m = x.shape` for all: the function takes that rank only.
+    return ranks, axis_names, equal_groups, any_rank - set(ranks)
 
 
 def _propagate_equal_ranks(ranks: dict[str, int], groups: list[set[str]]) -> None:
@@ -1121,7 +1157,7 @@ def lower_function(
     has_own_namespace = own_aliases is not aliases and own_aliases.xp is not None
     aliases = own_aliases
     param_names = {p.arg for p in all_params}
-    ranks, body_axis_names, equal_groups = _extract_body_cues(fn, param_names, aliases)
+    ranks, body_axis_names, equal_groups, any_rank = _extract_body_cues(fn, param_names, aliases)
 
     # Merge existing annotations & same-file / harvested call-site observations.
     param_dtypes: dict[str, str | None] = {}
@@ -1129,7 +1165,8 @@ def lower_function(
     for p in all_params:
         ann_rank, ann_dtype, ann_dim_names = _existing_annotation_info(p.annotation)
         if ann_rank is not None:
-            ranks.setdefault(p.arg, ann_rank)
+            ranks[p.arg] = ann_rank
+            any_rank.discard(p.arg)
         if ann_dtype is not None:
             param_dtypes[p.arg] = ann_dtype
         else:
@@ -1147,7 +1184,7 @@ def lower_function(
             for o in obs_list:
                 observed_libs.add(o.library)
             obs_ranks = {o.rank for o in obs_list}
-            if len(obs_ranks) == 1:
+            if len(obs_ranks) == 1 and p.arg not in any_rank:
                 ranks.setdefault(p.arg, next(iter(obs_ranks)))
             obs_dtypes = {o.dtype for o in obs_list if o.dtype is not None}
             joined = join_dtype_heads(obs_dtypes)
@@ -1155,6 +1192,8 @@ def lower_function(
                 param_dtypes[p.arg] = joined
 
     _propagate_equal_ranks(ranks, equal_groups)
+    for name in any_rank:
+        ranks.pop(name, None)
 
     array_params = [p.arg for p in all_params if p.arg in ranks]
     if not array_params:
