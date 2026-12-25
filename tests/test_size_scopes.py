@@ -176,3 +176,11 @@ def test_a_lone_name_in_a_local_function() -> None:
     shown = reveals_by_line(run_mypy(FIXTURES / "local_function_words.py")).values()
     assert [re.findall(r"tuple\[(.*?)\],", text) for text in shown] == [["N"], ["N-1"], ["Literal[3]"]]
     assert _run_fixture("local_function_words.py") == ["(5,)", "(4,)", "(3,)", "(5,)"]
+
+
+def test_an_attribute_set_again_has_no_size_of_its_first_value() -> None:
+    for flags in ((), ("--allow-redefinition",)):
+        _check_marked("attributes_set_again.py", flags)
+    shown = reveals_by_line(run_mypy(FIXTURES / "attributes_set_again.py")).values()
+    assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["int"], ["int, Literal[3]"]]
+    assert _run_fixture("attributes_set_again.py") == ["(2,) (1,) (1, 3) (3, 1) (8,) (1, 3)", "(2,)", "(1, 3)"]

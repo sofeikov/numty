@@ -105,7 +105,7 @@ from ._callsite import FOLDS, folded_sizes_hook
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
     _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, alias_with_args, base_has_formula,
-    fields_with_args, replace_signature_hook, substituted_attribute_hook, with_open_fields,
+    fields_with_args, open_attributes, replace_signature_hook, substituted_attribute_hook, with_open_fields,
 )
 from ._returns import _return_sig_for_dynamic
 from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
@@ -1007,6 +1007,7 @@ class NumtyPlugin(Plugin):
         ]
 
     @at_site
+    @open_attributes
     def get_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
         if fullname.startswith("jax."):
             return self._jax.function(fullname)
@@ -1087,6 +1088,7 @@ class NumtyPlugin(Plugin):
         return self._failed_overload_hook(fullname, hook)
 
     @at_site
+    @open_attributes
     def get_attribute_hook(
         self, fullname: str
     ) -> Callable[[AttributeContext], Type] | None:
@@ -1114,6 +1116,7 @@ class NumtyPlugin(Plugin):
         )
 
     @at_site
+    @open_attributes
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         if fullname.startswith(("jax.", JAX_CARRIER_METHOD)):
             return self._jax.method(fullname)

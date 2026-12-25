@@ -7,7 +7,8 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence, Set
-from functools import partial
+from functools import partial, wraps
+from typing import Any
 
 from mypy.expandtype import expand_type, expand_type_by_instance
 from mypy.maptype import class_derivation_paths
@@ -22,6 +23,7 @@ from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
 from shaperules.forms import PolyForm
 
+from ._bindings import value_of_attribute_set_again
 from ._callbind import _is_int_bound, _is_plain_int, _parts_with_int, _strip_optional
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
@@ -846,3 +848,54 @@ def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
     except Exception:
         _swallowed(ctx, "substituted_attribute_hook")
     return _isolate_attr_leaks(ctx, _own_sizes_unknown(ctx, default, name), name)
+
+
+def _with_int_sizes(ctx: Any, tp: Type) -> Type:
+    """`tp` with `int` for its unknown sizes and for an axis of size 0."""
+    size = ctx.api.named_generic_type(INT_FULLNAME, [])
+    env: dict[TypeVarId, Type] = {
+        tv.id: size for tv in _iter_tvarlikes(tp)
+        if isinstance(tv, TypeVarType) and any(_is_unknown_fullname(name) for name in _form_names(tv))
+    }
+
+    def without_empty(part: Type) -> Type:
+        proper = get_proper_type(part)
+        if isinstance(proper, TupleType):
+            return proper.copy_modified(items=[without_empty(item) for item in proper.items])
+        parts = _parts_or_unpack(part) or _parts_with_int(part)
+        if parts is None or 0 not in parts[0] or not isinstance(proper, Instance):
+            return part
+        shape = get_proper_type(proper.args[0])
+        assert isinstance(shape, TupleType)
+        items = [size if dim == 0 else item for dim, item in zip(parts[0], shape.items)]
+        return proper.copy_modified(args=[shape.copy_modified(items=items), proper.args[1]])
+
+    return without_empty(expand_type(tp, env) if env else tp)
+
+
+def open_attributes(getter: Callable[[Any, str], Callable[[Any], Type] | None]) -> Callable[[Any, str], Any]:
+    """A plugin's `get_..._hook`, whose hooks give no size of its own to an attribute that is set again.
+
+    mypy types an attribute from its first value. `self.sel = x[x > 0]`
+    had the count of that line, and `self.rows = np.zeros((0, 3))` the
+    size 0, so another method could not set it to another selection or
+    to a longer array.
+    """
+
+    @wraps(getter)
+    def get(plugin: Any, fullname: str) -> Callable[[Any], Type] | None:
+        hook = getter(plugin, fullname)
+        if hook is None:
+            return None
+
+        def run(ctx: Any) -> Type:
+            found = hook(ctx)
+            try:
+                return _with_int_sizes(ctx, found) if value_of_attribute_set_again(ctx, ctx.context) else found
+            except Exception:
+                _swallowed(ctx, "open_attributes")
+                return found
+
+        return run
+
+    return get
