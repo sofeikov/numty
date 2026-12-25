@@ -675,12 +675,15 @@ def _take_in_bounds(
 
     clip/wrap remap any index, so only a literal 'raise' mode, or one
     provably absent (the callee names a mode formal left unbound), is
-    checked.
+    checked. JAX fills by default and has no 'raise': there only an
+    axis of size 0 has nothing to take.
     """
     if not isinstance(size, int) or "mode" not in ctx.callee_arg_names:
         return True
+    if LIB.jax and size:
+        return True
     mode = _formal_pair(ctx, "mode")
-    if mode is not None and _string_value(mode[0]) != "raise":
+    if mode is not None and not LIB.jax and _string_value(mode[0]) != "raise":
         return True
     values = _take_index_values(pair)
     for value in values or []:
@@ -1422,7 +1425,17 @@ def _solve_getitem(
                 held[stand_in] = _slice_length(ctx, axis, size, item, pairs[n][1] if n < len(pairs) else None)
                 sizes[axis] = stand_in
                 key.append(slice(None))
-        answer = _sr.index(tuple(sizes), tuple(key))
+        # MLX takes an integer past the end alone (`x[7]`) and not in a tuple (`x[7, :]`).
+        alone = len(key) == 1 and not isinstance(get_proper_type(pair[0]), TupleType)
+        answer = _sr.index(tuple(sizes), key[0] if alone else tuple(key))
+        for _ in dims:
+            # Positions of unknown number on an axis of size 0 are right where
+            # there are none. The shape is then that of an axis of any size.
+            refused = answer.likely if isinstance(answer, Unknown) else None
+            if not isinstance(refused, Refused) or refused.refusal.kind != "index-out-of-bounds":
+                break
+            sizes[refused.refusal.axis or 0] = _sr.fresh("s")
+            answer = _sr.index(tuple(sizes), key[0] if alone else tuple(key))
     except (TypeError, ValueError):
         # An index array or mask over a `*Ts` (shaperules takes none yet).
         return ctx.default_return_type

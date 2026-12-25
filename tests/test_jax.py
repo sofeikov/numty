@@ -533,6 +533,35 @@ def test_allowlists_name_real_functions() -> None:
     assert not [name for name in _jax.JAX_METHODS if not (hasattr(np.ndarray, name) and hasattr(array, name))]
 
 
+def test_positions_past_the_end(tmp_path: Path) -> None:
+    # `take` fills by default and an index array is clamped. JAX raises
+    # only for a position on an axis of size 0.
+    path = tmp_path / "past.py"
+    source = (
+        "import jax.numpy as jnp\n"
+        "a = jnp.ones((4, 3))\n"
+        "reveal_type(jnp.take(a, 99, axis=1))\n"
+        "reveal_type(a.take(99, axis=0))\n"
+        "reveal_type(jnp.take(a, 99))\n"
+        "jnp.take(jnp.ones((0, 3)), 0, axis=0)\n"
+        "a[jnp.arange(5)]\n"
+    )
+    path.write_text(source)
+    result = _mypy(path, tmp_path)
+    assert _reveals(result) == {3: _arr(F32, 4), 4: _arr(F32, 3), 5: _arr(F32)}, result.stdout
+    assert _errors(result) == {
+        6: ["take index 0 is out of bounds for axis 0 of size 0 (shape (0, 3))  [numty-axis]"],
+        7: ["index positions on 5 used on axis 0 of size 4 (shape (4, 3)): they may run past the axis  [numty-names]"],
+    }, result.stdout
+    import jax.numpy as jnp
+
+    a = jnp.ones((4, 3))
+    assert jnp.take(a, 99, axis=1).shape == (4,) and a.take(99, axis=0).shape == (3,) and jnp.take(a, 99).shape == ()
+    assert a[jnp.arange(5)].shape == (5, 3)
+    with pytest.raises(IndexError):
+        jnp.take(jnp.ones((0, 3)), 0, axis=0)
+
+
 def test_python_numbers_by_value(tmp_path: Path) -> None:
     # `numty-value`: JAX wraps an int that fits its default integer and
     # refuses one past it, int32 in the 32-bit mode and int64 in x64.

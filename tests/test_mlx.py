@@ -289,6 +289,26 @@ def test_roll_shifts_and_axes(tmp_path: Path) -> None:
         mx.roll(a, (1,), (0, 1))
 
 
+def test_integer_past_the_end(tmp_path: Path) -> None:
+    """MLX takes an integer past the end alone, and refuses one in a tuple."""
+    path = tmp_path / "past.py"
+    taken, refused = ("v[7]", "a[-9]", "a[1]"), ("a[4, 0]", "a[(4,)]", "a[4, :]")
+    prelude = "import mlx.core as mx\nv = mx.zeros((5,))\na = mx.zeros((4, 3))\n"
+    path.write_text(prelude + "".join(f"reveal_type({expr})\n" for expr in (*taken, *refused)))
+    result = _mypy(tmp_path / "cache", path)
+    reveals, errors = _by_line(result.stdout, "Revealed type is"), _by_line(result.stdout, ": error: ")
+    scope: dict[str, object] = {}
+    exec(prelude, scope)  # noqa: S102 - the arrays the expressions name
+    # The shapes only: the value of `v[7]` is read past the array.
+    for line, expr in enumerate(taken, 4):
+        assert _numty_type(reveals[line])[0] == eval(expr, scope).shape, result.stdout  # noqa: S307
+    for expr in refused:
+        with pytest.raises(ValueError):
+            eval(expr, scope)  # noqa: S307
+    assert sorted(errors) == [7, 8, 9], result.stdout
+    assert all("index 4 is out of range for axis 0 with size 4" in text for text in errors.values()), result.stdout
+
+
 def test_recurrent_no_bias_is_none(tmp_path: Path) -> None:
     """`nn.RNN/GRU/LSTM(..., bias=False)` sets bias attributes to `None`, matching MLX."""
     path = tmp_path / "rnn_nobias.py"

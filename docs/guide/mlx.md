@@ -52,7 +52,7 @@ These come from shaperules' MLX rules; its [MLX guide](https://sofeikov.github.i
 - **Defaults.** `mx.zeros((2, 3))` is float32 and `mx.arange(5)` int32. A Python int beside an array is int32, and `int32` or `int64` with `float32` gives `float32`.
 - **Positions** from `argmax`, `argmin` and `argsort` are `uint32`.
 - **Products.** `matmul`, `@`, `inner` and `tensordot` take floats only. `vecdot` and `einsum` take any dtype, and one that sums integers widens them as `mx.sum` does: `mx.vecdot` of two int8 arrays is int32.
-- **Indexing.** A boolean index is refused. `x[7]` of an axis of 5 is taken, unchecked, as MLX takes it, and reported as nothing.
+- **Indexing.** A boolean index is refused. `x[7]` of an axis of 5 is taken, unchecked, as MLX takes it, and reported as nothing. In a tuple (`x[7, :]`) MLX refuses it, and so does numty.
 - **Axes.** An array with no axes takes no axis: `mx.zeros(()).sum(axis=0)` is reported. `moveaxis` moves one axis. `roll` takes one int as the shift of every axis.
 
 ## What is checked

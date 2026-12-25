@@ -108,6 +108,7 @@ The rules come from [shaperules](https://sofeikov.github.io/shaperules/guide/jax
 | `int32 + uint32` | int64 | int32 unless 64-bit types are on |
 | `float16 + int32` | float64 | float16 |
 | `x[0, 7]` on `(2, 3)` | `[numty-axis]`: out of range | accepted: JAX clamps the index |
+| `take(x, 7, axis=1)` on `(2, 3)` | `[numty-axis]`: out of range | accepted: JAX fills with NaN |
 | `x[[0, 1]]` | rows 0 and 1 | `[numty-shape]`: JAX refuses a list as an index |
 
 ### 64-bit types

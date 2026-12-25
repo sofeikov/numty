@@ -13394,6 +13394,24 @@ def test_mask_written_in_place_has_another_count() -> None:
     assert _run_fixture("bad_mask_written.py") == ["ValueError"]
 
 
+def test_index_array_on_an_empty_axis() -> None:
+    # An index array of unknown length may be empty, and an empty one is
+    # right on an axis of size 0. Three positions and an integer are not.
+    result = run_mypy(FIXTURES / "index_empty_axis.py")
+    assert reveals_by_line(result) == {
+        18: f'"{_ND}[tuple[Literal[2], ?U@14], {_F64}]"',
+        19: f'"{_ND}[tuple[K, Literal[3]], {_F64}]"',
+        20: f'"{_ND}[tuple[K], {_F64}]"',
+    }, result.stdout
+    assert _messages_by_line(result) == {
+        27: [
+            "an index array indexes axis 0, of size 0 (shape (0, 3))  [numty-axis]",
+            "an integer indexes axis 0, of size 0 (shape (0, 3))  [numty-axis]",
+        ],
+    }, result.stdout
+    assert _run_fixture("index_empty_axis.py") == ["(2, 0) (0,)", "(2, 0) (0,)", "IndexError", "IndexError"]
+
+
 def test_dmypy_drops_the_index_positions_of_an_edited_line(tmp_path: Path) -> None:
     # The daemon keeps the plugin's state: the record of `np.arange(5)`
     # must not outlive the line that made it.
