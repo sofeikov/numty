@@ -1160,7 +1160,7 @@ class NumtyPlugin(Plugin):
         if fullname in ("builtins.max", "builtins.min"):
             return minmax_function_hook
         if fullname in FOLDS:
-            return folded_sizes_hook
+            return partial(folded_sizes_hook, fullname=fullname)
         reflected = _reflected_name(fullname)
         if reflected is not None:
             # Issues #252, #255, #256: a reflected operator on a union of arrays.

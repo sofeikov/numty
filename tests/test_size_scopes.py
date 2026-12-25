@@ -83,9 +83,9 @@ def test_a_mismatch_in_a_pair_of_one_branch_is_reported() -> None:
 
 
 def test_a_fold_of_sizes_is_an_int() -> None:
-    assert _shapes("folded_sizes_ok.py") == ["(int)"] * 7 + ["(N)", "(N)", "(N) | Literal[0]"]
+    assert _shapes("folded_sizes_ok.py") == ["(int)"] * 7 + ["(N)", "(N)", "(N) | Literal[0]"] + ["(int)"] * 2
     assert _run_fixture("folded_sizes_ok.py") == [
-        "(12,)", "(12,)", "(16,)", "(16,)", "(16,)", "(9,)", "(8,)", "(4,)", "(4,)", "(4,)",
+        "(12,)", "(12,)", "(16,)", "(16,)", "(16,)", "(9,)", "(8,)", "(4,)", "(4,)", "(4,)", "(16,)", "(16,)",
     ]
 
 
@@ -117,3 +117,7 @@ def test_the_fields_of_a_named_tuple_and_a_typed_dict() -> None:
 
 def test_a_wrong_field_of_a_named_tuple_is_reported() -> None:
     _check_marked("bad_tuple_field_sizes.py")
+
+
+def test_a_product_is_not_one_of_the_sizes() -> None:
+    _check_marked("bad_folded_sizes.py")
