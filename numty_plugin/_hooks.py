@@ -117,8 +117,9 @@ from ._require import reveal_guard_hook
 from ._guards import at_site
 from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
-    JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN, JaxRouter, array_annotation_hook,
-    builtin_hook, imports_jax as _imports_jax, let_plain_arrays_fit, library_value_hook, numpy_hook,
+    CONTAINER_READS, JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN, JaxRouter,
+    array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook, imports_jax as
+    _imports_jax, invariant_formals, let_plain_arrays_fit, library_value_hook, numpy_hook,
     scan_signature_hook, user_hook,
 )
 from ._torch import (
@@ -347,7 +348,7 @@ class NumtyPlugin(Plugin):
         if fullname == JAX_SCAN:
             return scan_signature_hook
         if fullname.startswith(("jax.", "torch.", "mlx.")):
-            return None
+            return container_signature_hook
         if fullname.startswith("array_api_strict."):
             return strict_module_signature
         return user_hook(self.callsite_signature_hook)
@@ -361,7 +362,7 @@ class NumtyPlugin(Plugin):
             _swallowed(ctx, "callsite_signature_hook")
             return ctx.default_signature
         _note_rank_mismatches(ctx, sig)
-        return sig
+        return container_signature_hook(ctx, sig) if LIB.loaded else sig
 
     @at_site
     def get_method_signature_hook(
@@ -422,7 +423,9 @@ class NumtyPlugin(Plugin):
             return _matmul_signature_hook
         if fullname.startswith(ARRAY_API_NAMESPACES):
             return dtype_signature
-        if fullname.startswith(("numpy.", "numty.", "jax.", "torch.", "mlx.", "array_api_strict.")):
+        if fullname.startswith(("jax.", "torch.", "mlx.", "numty.torch.")):
+            return container_signature_hook
+        if fullname.startswith(("numpy.", "numty.", "array_api_strict.")):
             return None
         # mypy names the call after the class of the callee, not after
         # the class that declares `__call__` (numba._dispatcher.Dispatcher).
@@ -438,7 +441,7 @@ class NumtyPlugin(Plugin):
         return user_hook(partial(self.method_signature_hook, fullname))
 
     def _method_may_take_array(self, fullname: str) -> bool:
-        """False when `fullname`'s declared parameters and return mention no ndarray and no formula.
+        """False when `fullname`'s declared parameters and return mention no ndarray, no list of layers and no formula.
 
         A cheap, conservative look at the declaration: anything it cannot
         resolve counts as possibly taking an array. The return counts
@@ -474,7 +477,7 @@ class NumtyPlugin(Plugin):
             return True
         with both_arrays_mode():  # a JAX array or a torch tensor declared with a head counts
             return any(
-                _mentions_ndarray(arg) or _has_expr_var(arg)
+                _mentions_ndarray(arg) or _has_expr_var(arg) or bool(invariant_formals(arg))
                 for item in items
                 for arg in [*item.arg_types, item.ret_type]
             )
@@ -599,6 +602,8 @@ class NumtyPlugin(Plugin):
         except Exception:
             _swallowed(ctx, "method_signature_hook")
             pass
+        if isinstance(sig, CallableType) and LIB.loaded:
+            sig = container_signature_hook(ctx, sig)
         if isinstance(sig, CallableType) and not overloaded:
             if not quiet:
                 _report_call_site_names(sig, ctx)
@@ -1207,6 +1212,8 @@ class NumtyPlugin(Plugin):
             return len_function_hook
         if fullname in ("builtins.list", "builtins.iter", "builtins.enumerate", "builtins.zip"):
             return rows_function_hook
+        if fullname == "builtins.reversed":
+            return container_read_hook
         if fullname == "builtins.divmod":
             return divmod_function_hook
         if fullname in ("builtins.max", "builtins.min"):
@@ -1261,6 +1268,8 @@ class NumtyPlugin(Plugin):
             return partial(frame_to_numpy_hook, rank=1)
         if fullname == POLARS_FRAME_TO_NUMPY:
             return partial(frame_to_numpy_hook, rank=2)
+        if fullname in CONTAINER_READS:
+            return container_read_hook
         reflected = _reflected_name(fullname)
         if reflected is not None:
             # Issues #252, #255, #256: a reflected operator on a union of arrays.

@@ -20,16 +20,20 @@ tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations
 
+import operator
 from collections.abc import Callable
 from functools import partial
 from typing import Any, NamedTuple, cast
 
 from mypy.expandtype import expand_type
 from mypy.nodes import (
-    ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Decorator, Expression, Import, ImportAll, ImportBase, ImportFrom, IntExpr,
-    ListExpr, MemberExpr, MypyFile, NameExpr, OpExpr, RefExpr, StrExpr, TypeInfo, UnaryExpr,
+    ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Decorator, DictExpr, Expression, Import, ImportAll, ImportBase, ImportFrom,
+    IntExpr, ListComprehension, ListExpr, MemberExpr, MypyFile, NameExpr, OpExpr, RefExpr, StrExpr, TupleExpr, TypeInfo,
+    UnaryExpr,
 )
-from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
+from mypy.maptype import map_instance_to_supertype
+from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
+from mypy.subtypes import is_same_type, is_subtype
 from mypy.types import (
     AnyType, CallableType, FunctionLike, Instance, NoneType, Overloaded, TupleType, Type, TypeAliasType,
     TypeOfAny, TypeVarLikeType, UnionType, UnpackType, get_proper_type,
@@ -39,13 +43,14 @@ from mypy.typevars import has_no_typevars
 from ._dtypes import _UFUNC_NAMES, _integers_as_float, _library_fullname, _promote_many
 from ._broadcast import _ufunc_types
 from ._builders import _explicit_dtype, _named_dtype
-from ._errors import NUMTY_SHAPE, _swallowed
+from ._errors import NUMTY_SHAPE, _quiet_type, _swallowed
 from ._export import export_jitted_call
 from ._library import (
-    JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME,
-    STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME, TORCH_BASE_PARAMETER_FULLNAME,
-    TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode,
-    carriers_in_build, file_imports, jax_mode, jax_x64, mlx_mode, numpy_mode, strict_mode, torch_mode,
+    CARRIER_MODULES, JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, LIBRARY_PACKAGES, MLX_ARRAY_FULLNAME,
+    MLX_BASE_FULLNAME, NDARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME,
+    TORCH_BASE_PARAMETER_FULLNAME, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, _CARRIERS,
+    both_arrays_mode, carriers_in_build, file_imports, jax_mode, jax_x64, mlx_mode, numpy_mode, strict_mode,
+    torch_mode,
 )
 from ._reshape import (
     _construct_dtype, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair, _is_none_type, _is_numpy_scalar,
@@ -312,6 +317,54 @@ def widened(api: Any, tp: Type, *, erase: bool = False, flavor: Flavor = JAX) ->
     return tp
 
 
+# How an item comes out of a list or dict (`list`, `iter`, `enumerate` and `zip` have a hook: see `builtin_hook`).
+CONTAINER_READS = frozenset({
+    "builtins.dict.__getitem__", "builtins.dict.get", "builtins.dict.pop", "builtins.dict.values",
+    "builtins.dict.items", "builtins.list.__getitem__", "builtins.list.__iter__", "builtins.list.pop",
+})
+_JOINED_SCALARS = frozenset({"numpy.number", "numpy.generic", "numpy.inexact"})
+
+
+def container_read_hook(ctx: FunctionContext | MethodContext) -> Type:
+    """An array read from a list or dict of arrays of several dtypes or ranks.
+
+    mypy joins `{"x": F32[2, 5], "y": I64[2]}` to a dict of
+    `Tensor[tuple[Literal[2, 5], ...], object]`. No head takes that type,
+    so what the arrays do not share is made Any where one is read.
+    """
+    return _unjoined(ctx.default_return_type) if carriers_in_build(ctx.api) else ctx.default_return_type
+
+
+def _unjoined(tp: Type) -> Type:
+    if isinstance(tp, TypeAliasType) and tp.is_recursive:
+        return tp
+    proper = get_proper_type(tp)
+    if isinstance(proper, UnionType):
+        items = [_unjoined(item) for item in proper.items]
+        return tp if all(map(operator.is_, items, proper.items)) else UnionType.make_union(items)
+    if isinstance(proper, TupleType):
+        items = [_unjoined(item) for item in proper.items]
+        return tp if all(map(operator.is_, items, proper.items)) else proper.copy_modified(items=items)
+    if not isinstance(proper, Instance) or not proper.args:
+        return tp
+    if proper.type.fullname not in _CARRIERS:
+        if proper.type.fullname in ("builtins.list", "builtins.dict"):
+            return tp  # invariant, and its own read comes here
+        args = [_unjoined(arg) for arg in proper.args]
+        return tp if all(map(operator.is_, args, proper.args)) else proper.copy_modified(args=args)
+    shape, dtype = proper.args
+    sizes, kind = get_proper_type(shape), get_proper_type(dtype)
+    scalar = get_proper_type(kind.args[0]) if isinstance(kind, Instance) and kind.args else None
+    unknown = AnyType(TypeOfAny.special_form)
+    if isinstance(sizes, Instance) and sizes.type.fullname == TUPLE_FULLNAME:
+        shape = unknown
+    if (isinstance(kind, Instance) and kind.type.fullname == "builtins.object") or (
+        isinstance(scalar, Instance) and scalar.type.fullname in _JOINED_SCALARS
+    ):
+        dtype = unknown
+    return tp if shape is proper.args[0] and dtype is proper.args[1] else proper.copy_modified(args=[shape, dtype])
+
+
 def widen_hook(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
     """The hook of a JAX name no solver answers: the stubs' type, with `jax.Array` made to fit a head."""
     return widened(ctx.api, _default(ctx))
@@ -428,6 +481,89 @@ def scan_hook(ctx: FunctionContext) -> Type:
         if has_no_typevars(rows):
             ret = ret.copy_modified(items=[ret.items[0], rows])
     return widened(ctx.api, ctx.default_return_type if ret is None else ret)
+
+
+def container_signature_hook(
+    ctx: FunctionSigContext | MethodSigContext, sig: FunctionLike | None = None
+) -> FunctionLike:
+    """A formal `list[torch.Tensor]` that takes a variable of type `list[numty.torch.Tensor[...]]`.
+
+    `numty.torch.Tensor` is a subclass and `list` is invariant, so mypy
+    refuses `rows = [torch.zeros(3)]; torch.stack(rows)`, which it takes
+    without the plugin. The formal gets the item type of the actual.
+    `dict[str, torch.Tensor]`, `list[nn.Linear]` and the formals of JAX
+    and MLX the same.
+    """
+    if sig is None:
+        sig = ctx.default_signature
+    try:
+        root = getattr(getattr(ctx.api, "tree", None), "fullname", "").partition(".")[0]
+        if not isinstance(sig, CallableType) or root in LIBRARY_PACKAGES:
+            return sig
+        formals = list(sig.arg_types)
+        for i, exprs in enumerate(ctx.args[: len(formals)]):
+            if len(exprs) == 1 and not isinstance(exprs[0], _IN_CONTEXT) and invariant_formals(formals[i]):
+                formals[i] = _with_actual(formals[i], _quiet_type(ctx, exprs[0]))
+        return sig if formals == list(sig.arg_types) else sig.copy_modified(arg_types=formals)
+    except Exception:
+        _swallowed(ctx, "container_signature_hook")
+        return sig
+
+
+# What mypy types by the formal, so it fits: a list display is a `list[torch.Tensor]` where one is asked for.
+_IN_CONTEXT = (ListExpr, TupleExpr, DictExpr, ListComprehension)
+_ARRAY_BASES = (JAX_BASE_FULLNAME, TORCH_BASE_FULLNAME, MLX_BASE_FULLNAME)
+_LAYER_MODULES = ("torch.nn.", "mlx.nn.")
+
+
+def invariant_formals(formal: Type) -> list[Instance]:
+    """The `list[A]` and `dict[K, A]` of a formal, in a union too, `A` a class (or `None`) numty has a subclass of."""
+    proper = get_proper_type(formal)
+    if isinstance(proper, UnionType):
+        return [found for item in proper.items for found in invariant_formals(item)]
+    if not isinstance(proper, Instance) or proper.type.fullname not in ("builtins.list", "builtins.dict"):
+        return []
+    item = get_proper_type(proper.args[-1])
+    for held in map(get_proper_type, item.items if isinstance(item, UnionType) else [item]):
+        if isinstance(held, Instance) and held.type.fullname.startswith((*_ARRAY_BASES, *_LAYER_MODULES)):
+            return [proper]
+    return []
+
+
+def _stands_for(tp: Type, wanted: Type) -> bool:
+    """Whether `tp` is numty's subclass of an array class, or of the layer class `wanted` itself."""
+    proper, plain = get_proper_type(tp), get_proper_type(wanted)
+    if not isinstance(proper, Instance) or proper.type.module_name not in CARRIER_MODULES:
+        return isinstance(proper, NoneType)
+    if not isinstance(plain, Instance) or not plain.type.fullname.startswith(_LAYER_MODULES):
+        return True
+    return any(base.type is plain.type for base in proper.type.bases)
+
+
+def _with_actual(formal: Type, actual: Type) -> Type:
+    """`formal`, taking each list or dict of `actual` too whose items are of numty's subclass."""
+    formals = invariant_formals(formal)
+    proper = get_proper_type(actual)
+    more: list[Type] = []
+    for given in proper.items if isinstance(proper, UnionType) else [proper]:
+        have = get_proper_type(given)
+        for wanted in formals:
+            if not isinstance(have, Instance) or not have.type.has_base(wanted.type.fullname):
+                continue
+            made = map_instance_to_supertype(have, wanted.type)
+            item = get_proper_type(made.args[-1])
+            held = [get_proper_type(tp) for tp in (item.items if isinstance(item, UnionType) else [item])]
+            if (
+                all(_stands_for(tp, wanted.args[-1]) for tp in held)
+                and is_subtype(item, wanted.args[-1])
+                and all(map(is_same_type, made.args[:-1], wanted.args))
+            ):
+                more.append(made)
+    if not more:
+        return formal
+    whole = get_proper_type(formal)
+    rest = whole.items if isinstance(whole, UnionType) else [whole]
+    return UnionType.make_union([*more, *(item for item in rest if get_proper_type(item) not in formals)])
 
 
 def _jax_dtype(ctx: FunctionContext | MethodContext | AttributeContext, dtype: Type) -> Type:
@@ -1040,6 +1176,7 @@ def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[.
                 return as_mlx_hook(ctx)
             if any(_mentions_carrier(tp, ARRAY_API) for tp in types):
                 return as_strict_hook(ctx)
+            return _unjoined(ctx.default_return_type if numpy is None else numpy(ctx))
         return ctx.default_return_type if numpy is None else numpy(ctx)
 
     return solved

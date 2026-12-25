@@ -414,6 +414,21 @@ def test_sizes_and_dtypes_read_from_another_array(tmp_path: Path) -> None:
     assert jnp.tensordot(h, h.T, 1, preferred_element_type=h.dtype).dtype == jnp.float16
 
 
+def test_arrays_of_two_dtypes_in_one_dict(tmp_path: Path) -> None:
+    """An item of a dict of a float32 and a uint8 array is an array of an unknown dtype."""
+    path = tmp_path / "batch.py"
+    path.write_text(
+        "import jax.numpy as jnp\n"
+        "batch = {'x': jnp.zeros((8, 28)), 'mask': jnp.ones((8, 28), dtype=jnp.uint8)}\n"
+        "print(batch['x'].sum())\n"
+        "reveal_type(batch['x'])\n"
+        "batch['x'] @ jnp.zeros((27, 2))\n"
+    )
+    result = _mypy(path, tmp_path / "cache")
+    assert _reveals(result) == {4: _arr("Any", 8, 28)}, result.stdout
+    assert set(_errors(result)) == {5}, result.stdout
+
+
 def test_x64_mode(tmp_path: Path) -> None:
     # JAX_ENABLE_X64 is the variable JAX reads. Set for the mypy run, the
     # defaults are float64 and int64 and a 64-bit type stays one.

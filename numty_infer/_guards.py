@@ -51,6 +51,7 @@ from ._chains import (
     _parse_int_or_tuple,
     _parse_pad_width,
     _step_shape,
+    equal_batches,
 )
 from ._dialects import (
     ARRAY_API,
@@ -961,6 +962,33 @@ def _eval_block(
         incomplete_reasons.append(f"line {other.lineno}: the shape of `{ast.unparse(other)}` is not known")
         return None
 
+    def lower_product(name: str, left: Ref, right: Ref) -> Ref | None:
+        """`dot`, `inner`, `outer`, `matmul`, or torch's `mm` and `bmm`, None when those two refuse the operands."""
+        if name in ("mm", "bmm"):
+            equal = equal_batches(name, shape_of_ref(left), shape_of_ref(right))
+            if equal is None or (equal and trace is not None):
+                return None  # with a trace, each step has an expression
+            for step in equal:
+                add_step(step)
+            name = "matmul"
+        return add_step(Step(name, left, right))
+
+    def matmul_in_place(product: Ref) -> bool:
+        """State what NumPy asks of ``x @= y`` beside `matmul`: the product has the shape of ``x``.
+
+        False when no step says it: an operand of unknown shape, a ``y``
+        with one axis or with more than ``x``.
+        """
+        operands = steps[product.to].args if isinstance(product.to, int) else ()
+        held, value = (shape_of_ref(arg if isinstance(arg, Ref) else None) for arg in operands[:2])
+        if held is None or value is None or not 2 <= len(value) <= max(len(held), 2):
+            return False
+        if held[-1] != value[-1]:
+            add_step(Step("concatenate", [(1, held[-1]), (1, value[-1])], axis=0))
+        if len(value) > 2:
+            add_step(Step("broadcast_to", product, held))
+        return True
+
     def _origin_input_shape(val: Ref) -> Shape | None:
         seen: set[int] = set()
         cur: Ref = val
@@ -1531,9 +1559,9 @@ def _eval_block(
                 return add_step(Step("cumulative", recv, axis=ax))
             if m in ("dot", "matmul", "mm", "bmm") and call.args:
                 other = lower_expr(call.args[0])
-                if other is not None:
-                    op_name = "dot" if m == "dot" else "matmul"
-                    return add_step(Step(op_name, recv, other))
+                res = None if other is None else lower_product(m, recv, other)
+                if res is not None:
+                    return res
             if m in ("partition", "argpartition"):
                 res = lower_partition(m, recv, list(call.args), list(call.keywords))
                 if res is not None:
@@ -1577,6 +1605,7 @@ def _eval_block(
                 lower_arg_reduce=lower_arg_reduce,
                 lower_clip=lower_clip,
                 combine=combine,
+                lower_product=lower_product,
                 steps=steps,
             )
             if res is not _UNRESOLVED:
@@ -1736,6 +1765,10 @@ def _eval_block(
                     add_step(Step("broadcast_to", value, target))
             elif name in env:
                 ref = lower_expr(binop)
+                if library == "numpy" and isinstance(stmt.op, ast.MatMult) and ref is not None and trace is None:
+                    # NumPy writes into the array here too. PyTorch, JAX and MLX give the name a new one.
+                    if not matmul_in_place(ref):
+                        incomplete_reasons.append(f"line {stmt.lineno}: `{ast.unparse(stmt)}`")
                 if ref is None:
                     lose([name])
                 else:
@@ -1918,6 +1951,7 @@ def _lower_torch_call(
     lower_arg_reduce: Any,
     lower_clip: Any,
     combine: Any,
+    lower_product: Any,
     steps: list[Step],
 ) -> Any:
     if torch_fn in _UNARY_SHAPE_PRESERVING_TORCH and call.args:
@@ -1944,8 +1978,9 @@ def _lower_torch_call(
     if torch_fn in ("matmul", "mm", "bmm", "dot", "inner", "outer") and len(call.args) >= 2:
         a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
         if a is not None and b is not None:
-            op_name = "matmul" if torch_fn in ("matmul", "mm", "bmm") else torch_fn
-            return add_step(Step(op_name, a, b))
+            res = lower_product(torch_fn, a, b)
+            if res is not None:
+                return res
         return _UNRESOLVED
     if (
         torch_fn in ("cat", "concat", "concatenate", "stack", "vstack", "hstack", "dstack", "column_stack")

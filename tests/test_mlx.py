@@ -335,6 +335,42 @@ def test_recurrent_no_bias_is_none(tmp_path: Path) -> None:
     assert reveals == {2: '"None"', 3: '"None"', 4: '"None"'}, reveals
 
 
+def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
+    """A layer that is bound twice, a `Sequential` that is changed, and a layer that is one of two."""
+    path = FIXTURES / "replaced_layers.py"
+    result = _mypy(tmp_path / "cache", path)
+    assert [line for line in result.stdout.splitlines() if ": error: " in line] == [
+        f"{path.relative_to(ROOT)}:{line}: error: Linear expects last dimension {size}, got 5 (shape (b, 5))"
+        "  [numty-shape]" for line, size in ((40, 4), (42, 4), (42, 16))
+    ], result.stdout
+    run = subprocess.run(
+        [sys.executable, str(path)], env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True,
+        timeout=300,
+    )
+    assert run.stdout == "(3, 2) (2, 3) (2, 4)\n", run.stdout + run.stderr
+
+
+def test_arrays_and_layers_in_containers(tmp_path: Path) -> None:
+    """A list variable of arrays goes to MLX, and an item of a dict of two dtypes or two layers is used."""
+    path = tmp_path / "containers.py"
+    text = (
+        "import mlx.core as mx\n"
+        "import mlx.nn as nn\n"
+        "rows = [mx.zeros((2, 3)) for _ in range(3)]\n"
+        "assert mx.concatenate(rows).shape == (6, 3) and mx.stack(rows).shape == (3, 2, 3)\n"
+        "batch = {'x': mx.zeros((8, 28)), 'mask': mx.ones((8,), dtype=mx.uint8)}\n"
+        "assert batch['x'].sum().shape == ()\n"
+        "layers = [nn.Linear(4, 4), nn.Linear(4, 5)]\n"
+        "assert layers[1](mx.zeros((2, 4))).shape == (2, 5)\n"
+    )
+    exec(text, {})  # noqa: S102 - the clean part runs
+    path.write_text(text + "mx.stack([1, 2])\nlayers[1](mx.zeros((2, 3)))\n")
+    result = _mypy(tmp_path / "cache", path)
+    errors = _by_line(result.stdout, ": error: ")
+    assert set(errors) == {9, 10}, result.stdout
+    assert errors[10] == "Linear expects last dimension 4, got 3 (shape (2, 3))  [numty-shape]", result.stdout
+
+
 def test_builtins_and_reveal_guard(tmp_path: Path) -> None:
     """`len`, `abs` and `reveal_guard` work on `numty.mlx.Array`."""
     path = tmp_path / "builtins_guard.py"

@@ -40,8 +40,8 @@ from ._rules import Dim, Known, Refusal, Refused, Run, Unknown, _sr
 from shaperules import IntArray, Mask
 from shaperules.indexing import IndexItem
 from ._reshape import (
-    _all_positionals, _check_axis, _dims_str, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts,
-    _movable_parts, _normalize_axis, _normalize_axis_0d, _parse_axis_arg, _scalar_key,
+    _all_positionals, _check_axis, _dims_str, _dtype_fullname, _formal_pair, _is_none_type, _is_plain_int,
+    _known_rank_parts, _movable_parts, _normalize_axis, _normalize_axis_0d, _parse_axis_arg, _scalar_key,
 )
 from ._reductions import (
     _enum_member_value, _final_slice_call, _flatten_total_dim, _fold_index_bound,
@@ -792,6 +792,11 @@ def take_method_hook(ctx: MethodContext) -> Type:
     return _take_solve(ctx, ctx.type, pairs[0])
 
 
+def _index_kind(dtype: Type) -> str | None:
+    """`_dtype_base` of an index array. torch reads a uint8 tensor as a mask, where NumPy reads positions."""
+    return "b" if LIB.torch and _dtype_fullname(dtype) == "numpy.uint8" else _dtype_base(dtype)
+
+
 def _parse_index_item(
     ctx: FunctionContext | MethodContext, tp: Type, expr: Expression | None
 ) -> tuple | None:
@@ -834,7 +839,7 @@ def _parse_index_item(
         # Masks/fancy indices there keep the dtype instead of Any.
         movable = _movable_parts(tp)
         if movable is not None:
-            kind = _dtype_base(movable[1])
+            kind = _index_kind(movable[1])
             if kind is None:
                 return None
             if kind in ("i", "u"):
@@ -843,7 +848,7 @@ def _parse_index_item(
                 return ("mask", list(movable[0]))
             return ("badindex",)
     if part is not None:
-        kind = _dtype_base(part[1])
+        kind = _index_kind(part[1])
         if kind is None:
             return None
         if kind in ("i", "u"):
@@ -1336,6 +1341,11 @@ def _may_be_empty(block: Sequence[int | Type], arrays: Sequence[Sequence[int | T
     )
 
 
+def _needs_one(items: Sequence[tuple]) -> bool:
+    """Whether a mask of no axes selects one entry or the key raises: no 0 broadcasts with an index array of 2."""
+    return any(item[0] == "fancy" and item[1] and isinstance(item[1][-1], int) and item[1][-1] > 1 for item in items)
+
+
 def _solve_getitem(
     ctx: MethodContext,
     dims: list[int | Type],
@@ -1378,7 +1388,9 @@ def _solve_getitem(
     pos_failed = False
     for n, item in enumerate(items):
         at = axes[n] if axes is not None else None
-        if item[0] == "mask" and item[1]:
+        if item[0] == "mask" and not item[1] and _needs_one(items):
+            counts[n] = 1
+        elif item[0] == "mask":
             listed = _true_count(pairs[n][1])
             counts[n] = listed if listed is not None else _mask_count_for(ctx, pairs[n][1], at or 0)
         if item[0] == "fancy" and fixed and at is not None:
@@ -1419,7 +1431,7 @@ def _solve_getitem(
             elif kind == "fancy":
                 key.append(IntArray(tuple(_rule_size(d, held) for d in (block if block is not None else item[1]))))
             elif kind == "mask":
-                count = _rule_size(counts[n], held) if item[1] else 1
+                count = _rule_size(counts[n], held)
                 if isinstance(count, Run):
                     return ctx.default_return_type
                 key.append(Mask(tuple(_rule_size(d, held) for d in item[1]), count))
