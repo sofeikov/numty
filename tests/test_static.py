@@ -5097,6 +5097,45 @@ def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     assert _run_fixture("unstack_shape.py") == ["3 (2,)", "float32 2.0"]
 
 
+def test_builders_read_a_max_as_one_size() -> None:
+    # mypy types `max(len(x), 3)` as `N | Literal[3]`: np.zeros gave one
+    # array for each, and refused `max(k, -1)` for the -1 of the union.
+    result = run_mypy(FIXTURES / "builders_extreme_sizes.py")
+    clipped, rows = f'"{_ND}[tuple[K], {_F64}]"', f'"{_ND}[tuple[K, Literal[2]], {_F64}]"'
+    assert reveals_by_line(result) == {
+        26: clipped,
+        27: rows,
+        28: clipped,
+        29: rows,
+        34: f'"{_ND}[tuple[N, Literal[3]], {_F64}] | {_ND}[tuple[Literal[0], Literal[3]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [38, 39, 40], result.stdout
+    assert "negative dimensions are not allowed (shape (-1,))" in errors[38][0], result.stdout
+    assert "negative dimensions are not allowed (shape (-1, 2))" in errors[39][0], result.stdout
+    assert "tuple[max(N, 3)]" in errors[40][0], result.stdout
+    assert _run_fixture("builders_extreme_sizes.py") == [
+        "(3,) (0,) (1, 2) (0,)", "(3,) (1,) (1, 2) (1,)", "(5,) (3,) (5, 2) (5,)", "ValueError",
+    ]
+
+
+def test_a_shape_keeps_its_sizes_after_an_equality_test() -> None:
+    # mypy narrows both sides of `x.shape == y.shape` to what they have in
+    # common, `Never` for two names, and `x.shape[-1]` to y's size.
+    result = run_mypy(FIXTURES / "shape_after_equal_test.py")
+    assert reveals_by_line(result) == {
+        38: '"tuple[N, K]"',
+        39: f'"{_ND}[tuple[M, N], {_F64}]"',
+        43: '"tuple[N] | tuple[K]"',
+        49: '"tuple[N, Literal[3]?]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [54, 55], result.stdout
+    assert "broadcast shapes disagree at trailing axis 0: N vs N+2" in errors[54][0], result.stdout
+    assert "[dict-item]" in errors[55][0], result.stdout
+    assert _run_fixture("shape_after_equal_test.py") == ["0.0 (2, 3) (2,)", "0.0 (5, 3) (5,)"]
+
+
 def test_unstack_reports_input_numpy_refuses() -> None:
     # A 0-d array and an axis out of range kept the stubs' answer without
     # a report, since a report failed each of the stubs' overloads.
