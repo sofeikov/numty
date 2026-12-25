@@ -1,4 +1,6 @@
 """The arguments of a generic class of arrays: a `*Ts`, a default, a ParamSpec, a formula and a size of the body only."""
+from __future__ import annotations
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic, Literal, NamedTuple, TypeVar
