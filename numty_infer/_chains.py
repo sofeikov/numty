@@ -1725,12 +1725,14 @@ def lower_function(
         """Note the parameters in ``nodes``, which are not followed, when another array or a size is there too.
 
         ``x * w[:, None]`` in a branch says that a size of ``w`` can be one of ``x``.
-        Of parameters alone, the first one can keep its names.
+        Of parameters alone, the first one can keep its names. A parameter
+        without an annotation states no size.
         """
         nodes = list(nodes)
         aside = {id(sub.func) for sub in nodes if isinstance(sub, ast.Call)}
         aside |= {id(owner) for sub in nodes if (owner := _only_shape(sub)) is not None}
-        names = {sub.id for sub in nodes if isinstance(sub, ast.Name) and id(sub) not in aside} - {"self", "cls"}
+        no_size = {arg.arg for arg in ast.walk(fn.args) if isinstance(arg, ast.arg)} - set(array_params)
+        names = {sub.id for sub in nodes if isinstance(sub, ast.Name) and id(sub) not in aside} - no_size
         params = [name for name in array_params if name in names]
         others = {
             name for name in names
