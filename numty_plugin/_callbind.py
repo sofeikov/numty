@@ -770,6 +770,15 @@ def outer_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -
     return outer | {tv.fullname for tv in formulas if _form_names(tv) <= bound}
 
 
+def without_shadowed(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> CallableType:
+    """A local function's `sig` without a variable that no type of it has: its `N` is that of the function around it."""
+    if not _is_local(sig, ctx):
+        return sig
+    used = {tv.id: tv.fullname for tp in [*sig.arg_types, sig.ret_type] for tv in get_all_type_vars(tp)}
+    kept = [v for v in sig.variables if v.id in used or v.fullname not in used.values()]
+    return sig if len(kept) == len(sig.variables) else sig.copy_modified(variables=kept)
+
+
 def _callers_names(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
     """Names in the signature that are the caller's, so not for the call to solve.
 

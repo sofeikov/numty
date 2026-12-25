@@ -47,7 +47,7 @@ from ._types import (
 from ._adapter_notes import is_watching, stop_watching, watch_analyzer, watch_checker
 from ._callbind import (
     TS_SHAPE_FUNCTIONS, _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _relax_free_unpack,
-    _union_actual_variants, outer_sizes, ts_shape_signature_hook,
+    _union_actual_variants, outer_sizes, ts_shape_signature_hook, without_shadowed,
 )
 from ._builders import _display_list_dtype, _guard_mixed, _named_dtype
 from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
@@ -653,7 +653,7 @@ class NumtyPlugin(Plugin):
         sig = library_signature(ctx.default_signature, ctx)
         if not isinstance(sig, CallableType) or holds_numpy_function(ctx, _NUMPY_FUNCTION_HOOKS):
             return sig
-        sig = with_open_fields(sig)
+        sig = without_shadowed(with_open_fields(sig), ctx)
         if isinstance(ctx.context, CallExpr) and isinstance(
             ctx.context.callee.node if hasattr(ctx.context.callee, "node") else None,
             OverloadedFuncDef,

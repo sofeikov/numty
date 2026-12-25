@@ -957,6 +957,39 @@ def _outer_size(
     return None
 
 
+def _outer_bare(analyzer: TypeAnalyser, word: str, bound: TypeVarType) -> TypeVarType:
+    """The size a lone name is: that of a function around, where its signature has the name in a string.
+
+    mypy finds no `N` in the outer `F64["N D"]`, and binds the `N` of an
+    inner `F64[N]` to the inner function. A name that the inner
+    signature has outside the heads too (`n: N`) stays the inner one.
+    """
+    here = _normalize_ns(analyzer.tvar_scope.namespace)
+    stack = getattr(analyzer.api, "function_stack", None) or []
+    # The signature is read before the function is put on the stack.
+    funcs = [getattr(analyzer.api, "statement", None), *stack[-1:]]
+    func = next((f for f in funcs if isinstance(f, FuncDef) and _normalize_ns(f.fullname) == here), None)
+    if not stack or func is None or _normalize_ns(bound.id.namespace) != here:
+        return bound
+
+    def alone(tp: Type) -> bool:
+        if isinstance(tp, UnboundType):
+            if not tp.args:
+                return tp.name == word
+            sym = analyzer.lookup_qualified(tp.name, tp, suppress_errors=True)
+            if sym is not None and (sym.fullname or "").startswith("numty."):
+                return False
+            return any(alone(arg) for arg in tp.args)
+        if isinstance(tp, CallableType):
+            return any(alone(part) for part in [*tp.arg_types, tp.ret_type])
+        return any(alone(item) for item in getattr(tp, "items", None) or [])
+
+    written = func.unanalyzed_type
+    if written is None or alone(written):
+        return bound
+    return _outer_size(analyzer, analyzer.tvar_scope, lambda _: bound.fullname) or bound
+
+
 def _fam_bind_declared(
     ctx: AnalyzeTypeContext,
     analyzer: TypeAnalyser,
@@ -1214,7 +1247,7 @@ def _fam_bare(
                 f'{head} dim "{arg.name}" is a TypeVar without an int bound;'
                 f' declare it as TypeVar("{arg.name}", bound=int)'
             )
-        return analyzed
+        return _outer_bare(cast(TypeAnalyser, ctx.api), arg.name, analyzed)
     if isinstance(analyzed, TypeVarTupleType):
         return UnpackType(analyzed)
     if (

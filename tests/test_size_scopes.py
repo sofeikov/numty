@@ -168,3 +168,11 @@ def test_a_formula_in_an_alias() -> None:
     # kept the `A+1` of the alias.
     _check_marked("formula_aliases.py")
     assert _run_fixture("formula_aliases.py") == ["[(3,), (3,)]", "[(3,), (4,)]", "[(3,), (4,)]", "(3,)", "(3,) 2"]
+
+
+def test_a_lone_name_in_a_local_function() -> None:
+    # The `N` of an inner `F64[N]` was not the `N` of an outer `F64["N D"]`.
+    _check_marked("local_function_words.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "local_function_words.py")).values()
+    assert [re.findall(r"tuple\[(.*?)\],", text) for text in shown] == [["N"], ["N-1"], ["Literal[3]"]]
+    assert _run_fixture("local_function_words.py") == ["(5,)", "(4,)", "(3,)", "(5,)"]
