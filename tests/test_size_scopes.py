@@ -175,3 +175,14 @@ def test_a_size_only_a_formula_names_under_a_decorator() -> None:
 
 def test_a_wrong_size_under_a_decorator_is_reported() -> None:
     _check_marked("bad_decorated_formula_sizes.py")
+
+
+def test_a_lambda_that_takes_what_another_returns() -> None:
+    # The first lambda gave `A-1`, in the callee's own `A`, and the second
+    # was checked against that.
+    assert _shapes("chained_lambdas_ok.py") == ["(2*A-2)", "(K)", "(Literal[3])"]
+    assert _run_fixture("chained_lambdas_ok.py") == ["(6,) (3,)", "(3,) (1,) (5,)"]
+
+
+def test_a_wrong_size_from_chained_lambdas_is_reported() -> None:
+    _check_marked("bad_chained_lambdas.py")

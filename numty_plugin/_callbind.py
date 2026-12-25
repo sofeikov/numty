@@ -8,13 +8,15 @@ function-local facade import is used only for a monkeypatch seam
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import cast
 
+from mypy.checker import TypeChecker
 from mypy.expandtype import expand_type
 from mypy.maptype import map_instance_to_supertype
 from mypy.subtypes import is_same_type, is_subtype
 from mypy.nodes import (
-    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, CallExpr, Expression, IntExpr, ListExpr, StarExpr,
-    TupleExpr,
+    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, CallExpr, Expression, IntExpr, LambdaExpr,
+    ListExpr, StarExpr, TupleExpr,
 )
 from mypy.plugin import FunctionSigContext, MethodSigContext
 from mypy.typeops import get_all_type_vars
@@ -511,6 +513,7 @@ def _callsite_formula_return(
         sig = fresh
         formals = _shape_tvar_formals(sig)
         bindings = _callsite_expr_bindings(sig, formals, ctx)
+        sig = _sizes_of_chained_lambdas(sig, bindings, ctx)
         sig = _union_formula_formals(sig, bindings, ctx)
         new_ret = _substitute_return_exprs(sig, bindings, ctx)
         if new_ret is not None:
@@ -630,6 +633,71 @@ def _union_formula_formals(
     # A solved formula is a size of the caller's now, even where it prints
     # as the callee's own (the caller names `K` too): no longer inferred.
     return sig.copy_modified(arg_types=new_args, variables=[v for v in sig.variables if v.id not in solved])
+
+
+def _sizes_of_chained_lambdas(
+    sig: CallableType, bindings: dict[str, int | Type | PolyForm], ctx: FunctionSigContext | MethodSigContext
+) -> CallableType:
+    """`sig` with the sizes its arrays bind in the caller's terms, for a lambda that takes what another returns.
+
+    `pipe(x, lambda z: z[1:], lambda z: z[1:])`, with `x: F64[A]`,
+    `Callable[[F64[A]], F64[B]]` and `Callable[[F64[B]], F64[C]]`. mypy
+    types the lambdas while `A` and `B` are not solved, so `B` was `A-1`
+    and `C` was `B-1`: sizes of their own, in which nothing puts the
+    caller's. The lambdas are read here one after the other, each with
+    the sizes that are known by then. A size this cannot read is `Any`.
+    """
+    lambdas: list[tuple[CallableType, LambdaExpr]] = []
+    for formal, actuals in zip(sig.arg_types, ctx.args):
+        proper = get_proper_type(formal)
+        if isinstance(proper, CallableType) and len(actuals) == 1 and isinstance(actuals[0], LambdaExpr):
+            lambdas.append((proper, actuals[0]))
+    taken = {tv.id for formal, _ in lambdas for tp in formal.arg_types for tv in get_all_type_vars(tp)}
+    linked = taken & {tv.id for formal, _ in lambdas for tv in get_all_type_vars(formal.ret_type)}
+    own = {v.id: v for v in sig.variables if isinstance(v, TypeVarType) and _is_int_bound(v)}
+    if not linked & own.keys():
+        return sig
+    env: dict[TypeVarId, Type] = {}
+    for ident in taken & own.keys():
+        if own[ident].fullname in bindings:
+            size = _substitute_size(sig, own[ident], bindings, ctx, frozenset())
+            if size is not None:
+                env[ident] = size
+    for _ in lambdas:
+        for formal, given in lambdas:
+            wanted = {tv.id for tv in get_all_type_vars(formal.ret_type)} & linked - env.keys()
+            known = [expand_type(tp, env) for tp in formal.arg_types]
+            if wanted and not any(tv.id in own for tp in known for tv in get_all_type_vars(tp)):
+                env.update(_returned_sizes(formal, given, known, wanted, ctx))
+    env.update({ident: AnyType(TypeOfAny.special_form) for ident in linked & own.keys() - env.keys()})
+    return sig.copy_modified(
+        arg_types=[expand_type(tp, env) for tp in sig.arg_types],
+        ret_type=expand_type(sig.ret_type, env),
+        variables=[v for v in sig.variables if v.id not in env],
+    )
+
+
+def _returned_sizes(
+    formal: CallableType, given: LambdaExpr, params: list[Type], wanted: set[TypeVarId],
+    ctx: FunctionSigContext | MethodSigContext,
+) -> dict[TypeVarId, Type]:
+    """What the lambda `given` returns for each size of `wanted` in the return of `formal`, for these parameters."""
+    checker = cast(TypeChecker, ctx.api)
+    context = formal.copy_modified(arg_types=params, ret_type=AnyType(TypeOfAny.special_form))
+    deferred = checker.current_node_deferred
+    with checker.msg.filter_errors(), checker.local_type_map:
+        made = get_proper_type(checker.get_expression_type(given, context))
+    checker.current_node_deferred = deferred
+    declared = _parts_or_unpack(formal.ret_type)
+    found = _parts_or_unpack(made.ret_type) if isinstance(made, CallableType) else None
+    if declared is None or found is None or len(declared[0]) != len(found[0]):
+        return {}
+    whole = ctx.api.named_generic_type(INT_FULLNAME, [])
+    return {
+        dim.id: LiteralType(size, whole) if isinstance(size, int) else size
+        for dim, size in zip(declared[0], found[0])
+        if isinstance(dim, TypeVarType) and dim.id in wanted and isinstance(size, (int, TypeVarType))
+    }
 
 
 def _loose_bindings(
