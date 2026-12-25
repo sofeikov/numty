@@ -1088,10 +1088,14 @@ class NumtyPlugin(Plugin):
         return isinstance(ret, CallableType) and ret.param_spec() is not None
 
     def _given_a_function(self, fullname: str, hook: Callable[..., Type] | None) -> Callable[..., Type] | None:
-        """`hook`, with no size of the result left `Never` where the call may be given a function (`map`, `submit`)."""
+        """`hook`, for a call that may be given a function (`map`, `submit`), which has no hook of its own there.
+
+        No size of the result is left `Never`, and a plain `torch.Tensor`
+        that `torch.tanh` returns is numty's class.
+        """
         if "." in fullname and not takes_a_function(self._declared(fullname)):
             return hook
-        return partial(solved_sizes_hook, hook=hook)
+        return partial(library_value_hook, hook=partial(solved_sizes_hook, hook=hook))
 
     def _numpy_fullname(self, name: str) -> str | None:
         """The name mypy reports for a public numpy name: `numpy._core.fromnumeric.sum` for `numpy.sum`."""
