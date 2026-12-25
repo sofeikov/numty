@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from typing import Any, TypeAlias, TypeGuard
@@ -103,7 +103,7 @@ from ._layers import (
     SequentialLayer,
     SoftmaxLayer,
 )
-from ._numbers import Numbers
+from ._numbers import Numbers, number_kind
 
 # Unary elementwise ufuncs/methods that preserve shape (and dtype for floats).
 _SHAPE_PRESERVING_NP_FUNCS = frozenset({
@@ -165,6 +165,16 @@ class ObservedArray:
     dtype: str | None = None
     shape: tuple[int | None, ...] | None = None
     library: str = "numpy"
+    # One of NOT_ARRAYS for a call that gives no array.
+    kind: str = "array"
+
+
+# What a call can give in place of an array. A "scalar" is a NumPy number.
+NOT_ARRAYS = frozenset({"number", "scalar", "none", "other"})
+_DISPLAYS = (
+    ast.List, ast.Tuple, ast.Set, ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.JoinedStr,
+)
+_CONTAINERS = frozenset({"list", "tuple", "set", "dict", "range", "str", "sorted"})
 
 
 @dataclass(slots=True)
@@ -556,11 +566,12 @@ def collect_same_file_callsites(
                     forward_defs.setdefault(stmt.name, member)
     observed: dict[str, dict[str, list[ObservedArray]]] = {}
 
-    def eval_obs(expr: ast.AST, env: dict[str, ObservedArray]) -> ObservedArray | None:
+    def array_obs(expr: ast.AST, env: dict[str, ObservedArray]) -> ObservedArray | None:
         if isinstance(expr, ast.Name):
-            return env.get(expr.id)
+            obs = env.get(expr.id)
+            return obs if obs is not None and obs.kind == "array" else None
         if isinstance(expr, ast.Attribute) and expr.attr == "T":
-            base = eval_obs(expr.value, env)
+            base = array_obs(expr.value, env)
             if base is not None:
                 rev = tuple(reversed(base.shape)) if base.shape is not None else None
                 return ObservedArray(rank=base.rank, dtype=base.dtype, shape=rev, library=base.library)
@@ -569,7 +580,7 @@ def collect_same_file_callsites(
             if ctor is not None or hides_arguments(expr):
                 return ctor
             if isinstance(expr.func, ast.Attribute):
-                base = eval_obs(expr.func.value, env)
+                base = array_obs(expr.func.value, env)
                 if base is not None:
                     m = expr.func.attr
                     if m in ("reshape", "view"):
@@ -605,12 +616,12 @@ def collect_same_file_callsites(
                 or attr_of_dotted(expr.func, aliases.mx)
             )
             if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args and (fn_np != "sort" or sort_rule(expr) == "like"):
-                return after_function(fn_np, eval_obs(expr.args[0], env))
+                return after_function(fn_np, array_obs(expr.args[0], env))
             if attr_of_dotted(expr.func, aliases.mx) in MLX_SHAPE_PRESERVING and expr.args:
-                return eval_obs(expr.args[0], env)
+                return array_obs(expr.args[0], env)
             fn_t = attr_of_dotted(expr.func, aliases.torch) or attr_of_dotted(expr.func, aliases.torch_f)
             if fn_t in TORCH_SHAPE_PRESERVING_FUNCS and expr.args:
-                return after_function(fn_t, eval_obs(expr.args[0], env))
+                return after_function(fn_t, array_obs(expr.args[0], env))
         return None
 
     def after_function(name: str, base: ObservedArray | None) -> ObservedArray | None:
@@ -619,11 +630,45 @@ def collect_same_file_callsites(
         head = "Bool" if name in _BOOL_RESULTS else elementwise(name, base.dtype, base.library, x64=aliases.jax_x64)
         return replace(base, dtype=head)
 
+    def eval_obs(
+        expr: ast.AST, env: dict[str, ObservedArray], local: Container[str] = frozenset()
+    ) -> ObservedArray | None:
+        """The array that ``expr`` gives, or that it is surely none. ``local`` are the names of a function."""
+        found = array_obs(expr, env)
+        if found is not None:
+            return found
+        if isinstance(expr, ast.Name) and expr.id in env:
+            return env[expr.id]
+        not_known: list[str] = []
+
+        def name_kind(name: str) -> str | None:
+            if name in env:
+                kind = env[name].kind
+                return {"number": "number", "scalar": UNKNOWN_DTYPE}.get(kind)
+            return None if name in local else aliases.numbers.get(name)
+
+        def reduced_kind(name: str, array: ast.expr) -> str:
+            base = array_obs(array, env)
+            if base is None or base.library != "numpy":
+                not_known.append(name)  # `x.sum()` of a tensor is a tensor
+            return UNKNOWN_DTYPE
+
+        kind = number_kind(expr, name_kind, aliases, reduced_kind)
+        if kind is not None and not not_known:
+            return ObservedArray(rank=0, kind="number" if kind in PYTHON_NUMBERS else "scalar")
+        if isinstance(expr, ast.Constant):
+            return ObservedArray(rank=0, kind="none" if expr.value is None else "other")
+        makes = expr.func.id if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) else None
+        if isinstance(expr, _DISPLAYS) or (makes in _CONTAINERS and makes not in top_defs and makes not in local):
+            return ObservedArray(rank=0, kind="other")
+        return None
+
     def record_call(
         qualname: str,
         fn_def: ast.FunctionDef | ast.AsyncFunctionDef,
         sub: ast.Call,
         env: dict[str, ObservedArray],
+        local: Container[str],
         *,
         skip_self: bool = False,
     ) -> None:
@@ -634,12 +679,12 @@ def collect_same_file_callsites(
             if isinstance(arg, ast.Starred):
                 break
             if i < len(pos_params):
-                obs = eval_obs(arg, env)
+                obs = eval_obs(arg, env, local)
                 if obs is not None:
                     observed.setdefault(qualname, {}).setdefault(pos_params[i], []).append(obs)
         for kw in sub.keywords:
             if kw.arg is not None:
-                obs = eval_obs(kw.value, env)
+                obs = eval_obs(kw.value, env, local)
                 if obs is not None:
                     observed.setdefault(qualname, {}).setdefault(kw.arg, []).append(obs)
 
@@ -673,14 +718,15 @@ def collect_same_file_callsites(
                     if sub.func.id in names:
                         continue
                     if sub.func.id in top_defs and sub.func.id not in hidden:
-                        record_call(sub.func.id, top_defs[sub.func.id], sub, seen)
+                        record_call(sub.func.id, top_defs[sub.func.id], sub, seen, hidden | names)
                     elif sub.func.id in instances:
                         cls_name = instances[sub.func.id]
-                        record_call(f"{cls_name}.forward", forward_defs[cls_name], sub, seen, skip_self=True)
+                        forward = forward_defs[cls_name]
+                        record_call(f"{cls_name}.forward", forward, sub, seen, hidden | names, skip_self=True)
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 found = [
-                    (name, value, None if value is None else eval_obs(value, env))
+                    (name, value, None if value is None else eval_obs(value, env, hidden))
                     for target in targets
                     for name, value in assigned(target, stmt.value)
                 ]
@@ -1141,6 +1187,25 @@ def _is_overloaded(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return False
 
 
+def _takes_others(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str, kinds: set[str], stated_rank: int | None
+) -> bool:
+    """Whether ``fn`` can run for a value that is no array, of one of ``kinds``, as its parameter ``name``.
+
+    ``n, m = x.shape`` fails for a number, so a call with one is an error, and the annotation reports it.
+    """
+    if any(name in bound_names(stmt) for stmt in fn.body):
+        reads = False  # `x = np.asarray(x)`
+    else:
+        reads = any(
+            isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == name
+            for node, given in run_by_all(fn.body) if given is None
+        )
+    has_axes = bool(stated_rank)
+    refused = {"number": reads or has_axes, "scalar": has_axes, "none": reads, "other": reads}
+    return any(not refused[kind] for kind in kinds)
+
+
 def lower_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     qualname: str,
@@ -1172,6 +1237,8 @@ def lower_function(
     # Merge existing annotations & same-file / harvested call-site observations.
     param_dtypes: dict[str, str | None] = {}
     observed_libs: set[str] = set()
+    defaults = dict(default_values(fn))
+    not_numbers: set[str] = set()
     for p in all_params:
         ann_rank, ann_dtype, ann_dim_names = _existing_annotation_info(p.annotation)
         if ann_rank is not None:
@@ -1189,7 +1256,16 @@ def lower_function(
                     # Existing user-written dim names take priority over body guesses.
                     body_axis_names[(p.arg, i)] = dname
 
-        obs_list = callsites.get(p.arg, [])
+        observed = callsites.get(p.arg, [])
+        obs_list = [o for o in observed if o.kind == "array"]
+        others = {o.kind for o in observed} - {"array"}
+        default = defaults.get(p.arg)
+        if isinstance(default, ast.Constant) and default.value is None:
+            others.discard("none")
+        if others and p.annotation is None and _takes_others(fn, p.arg, others, ranks.get(p.arg)):
+            any_rank.add(p.arg)
+        if obs_list or others & {"none", "other"}:
+            not_numbers.add(p.arg)
         if obs_list:
             for o in obs_list:
                 observed_libs.add(o.library)
@@ -1257,6 +1333,8 @@ def lower_function(
     shared: set[str] = set()
     # Which of the other names hold a number.
     numbers = Numbers(fn, aliases)
+    for name in not_numbers:
+        numbers.bind(name, None)
     # The steps whose result is a NumPy number and not an array: `x.sum()`.
     number_steps: set[int] = set()
     # The method calls whose object is a tracked array.

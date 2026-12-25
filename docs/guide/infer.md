@@ -130,7 +130,7 @@ If a single file mixes libraries (for example a NumPy helper and a `@jax.jit` fu
 
 A name has the shape of the value it holds at that line. `a, b = b.T, a.T` and `a, *rest = (b.T, 1)` are followed. After a loop, a branch, `with ... as x`, `:=` or a nested function that gives `x` another value, the shape of `x` is not known, and nothing is inferred from it. A function that can return from inside a block gets no return annotation, and neither does a generator.
 
-A parameter with the default `None` gets `F64[n] | None`. With a number as the default it gets no annotation. With an array as the default, such as `np.zeros(3)`, it gets one only when that has no named size, since the default does not have the size of every call.
+A parameter with the default `None` gets `F64[n] | None`. With a number as the default it gets no annotation. The same goes for a parameter that one call gives a number or a list and another an array, as in `scale(x, 2.0)` and `scale(x, np.ones((8, 3)))`. When the body cannot run for a number, as with `n, m = x.shape`, the annotation is written, and mypy reports the call with the number. With an array as the default, such as `np.zeros(3)`, it gets one only when that has no named size, since the default does not have the size of every call.
 
 The sizes that your annotations state are used as they are: `x: F64["N 4"]` with `return x.T` gives `F64["4 N"]`. A return annotation is written only when it is right for every call that the annotations allow. With `a: F64["N"]` and `b: F64["M"]`, `a + b` has size `N` except when `N` is 1, so it gets none. `assert a.shape == b.shape` in the body settles it. In PyTorch, `x.squeeze(1)` with `x: F32["n m"]` has one axis less when `m` is 1, so it gets none either.
 

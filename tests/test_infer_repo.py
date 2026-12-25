@@ -649,3 +649,85 @@ def test_cli_in_place_and_stubs_mutually_exclusive(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["numty_infer", "--in-place", "--stubs", str(tmp_path / "stubs"), str(f)])
     assert exc.value.code == 2
+
+
+_TAKES_NUMBERS = """import numpy as np
+
+def scale(x, s):
+    return x * s
+
+def clip(x, lo, hi):
+    n, m = x.shape
+    return np.clip(x, lo, hi)
+
+def column_means(x):
+    return np.mean(x, axis=0, keepdims=True)
+
+def only_numbers(x, s):
+    return x * s
+
+def optional(x, w=None):
+    n, m = x.shape
+    return x * 2
+
+def turn(x):
+    n, m = x.shape
+    return x.T
+"""
+_CALLS_WITH_NUMBERS = """
+half = 0.5
+a = np.ones((8, 3))
+scale(a, 2.0)
+scale(a, np.ones((8, 3)))
+clip(a, 0.0, half)
+clip(a, np.zeros(3), np.ones(3))
+column_means(a)
+column_means([[1.0, 2.0]])
+only_numbers(a, a.shape[0])
+only_numbers(a, a.sum())
+optional(a, None)
+optional(a, np.ones(3))
+turn(a)
+"""
+
+
+def _signatures(source: str) -> dict[str, str]:
+    lines = [line.removeprefix("def ").rstrip(":") for line in source.splitlines() if line.startswith("def ")]
+    return {line.partition("(")[0]: line.partition("(")[2] for line in lines}
+
+
+@pytest.mark.parametrize("across_files", [True, False])
+def test_a_parameter_that_a_call_gives_a_number(across_files: bool, tmp_path: Path) -> None:
+    """It takes more than arrays, so it gets no annotation, and the function no return that a call can break."""
+    if across_files:
+        head = "import numpy as np\nfrom lib import clip, column_means, only_numbers, optional, scale, turn\n"
+        _write_tree(tmp_path, {"lib.py": _TAKES_NUMBERS, "app.py": head + _CALLS_WITH_NUMBERS})
+    else:
+        _write_tree(tmp_path, {"lib.py": _TAKES_NUMBERS + _CALLS_WITH_NUMBERS})
+    res = infer_repo([tmp_path], verify=True)
+    assert res.verified is True, res.verify_diagnostics
+    exec(_TAKES_NUMBERS + _CALLS_WITH_NUMBERS, {})
+    found = _signatures(res.files[(tmp_path / "lib.py").resolve()].source_out)
+    assert found["scale"] == 'x: F64["n m"], s)'
+    assert found["clip"] == 'x: F64["n m"], lo, hi)'
+    assert found["column_means"] == "x)"
+    assert found["only_numbers"] == 'x: F64["n m"], s) -> F64["n m"]'
+    assert found["optional"].startswith('x: F64["n m"], w: F64[') and found["optional"].endswith('-> F64["n m"]')
+    assert found["turn"] == 'x: F64["n m"]) -> F64["m n"]'
+
+
+@pytest.mark.parametrize("across_files", [True, False])
+def test_a_number_for_a_parameter_that_must_be_an_array(across_files: bool, tmp_path: Path) -> None:
+    """The body reads two sizes of `x`, so the call with a number is an error, and stays one."""
+    lib = "import numpy as np\n\ndef turn(x):\n    n, m = x.shape\n    return x.T\n"
+    calls = "turn(np.ones((8, 3)))\nturn(2.0)\n"
+    if across_files:
+        _write_tree(tmp_path, {"lib.py": lib, "app.py": f"import numpy as np\nfrom lib import turn\n{calls}"})
+    else:
+        _write_tree(tmp_path, {"lib.py": lib + calls})
+    res = infer_repo([tmp_path], verify=True)
+    assert 'def turn(x: F64["n m"]) -> F64["m n"]:' in res.files[(tmp_path / "lib.py").resolve()].source_out
+    [error] = res.verify_diagnostics
+    assert "[arg-type]" in error.raw and '"float"' in error.raw
+    with pytest.raises(AttributeError):
+        exec(lib + calls, {})

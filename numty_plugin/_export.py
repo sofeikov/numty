@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import Decorator, FuncDef, OverloadedFuncDef, TypeInfo
-from mypy.types import Instance, Type, get_proper_type
+from mypy.types import Instance, LiteralType, NoneType, TupleType, Type, UnionType, get_proper_type
 
 from ._errors import _swallowed
 from ._library import (
@@ -48,6 +48,11 @@ _DTYPE_TO_HEAD: dict[str, str] = {
     "numpy.floating": "Floating",
     "numpy.integer": "Integer",
 }
+
+_NUMBERS = frozenset({"builtins.int", "builtins.float", "builtins.bool", "builtins.complex"})
+_CONTAINERS = frozenset(
+    {f"builtins.{name}" for name in ("str", "bytes", "list", "tuple", "dict", "set", "frozenset", "range")}
+)
 
 _SKIP_PREFIXES = (
     "builtins.",
@@ -140,6 +145,31 @@ def _describe_array(tp: Type) -> dict[str, Any] | None:
     }
 
 
+def _describe_argument(tp: Type) -> dict[str, Any] | None:
+    """``_describe_array``, and ``{lib: kind}`` for a value that is surely no array.
+
+    The kinds are ``number``, ``scalar`` for a NumPy number, ``none`` and ``other``.
+    """
+    proper = get_proper_type(tp)
+    if isinstance(proper, UnionType):
+        found = [desc for item in proper.items if (desc := _describe_argument(item)) is not None]
+        return next((desc for desc in found if "rank" not in desc), None)
+    if isinstance(proper, NoneType):
+        return {"lib": "none"}
+    if isinstance(proper, LiteralType):
+        proper = proper.fallback
+    elif isinstance(proper, TupleType):
+        return {"lib": "other"}
+    if isinstance(proper, Instance):
+        if proper.type.fullname in _NUMBERS:
+            return {"lib": "number"}
+        if proper.type.fullname in _CONTAINERS:
+            return {"lib": "other"}
+        if proper.type.has_base("numpy.generic"):
+            return {"lib": "scalar"}
+    return _describe_array(proper)
+
+
 def _resolve_target_node(
     plugin: Plugin, fullname: str, *, method: bool
 ) -> tuple[str, int] | None:
@@ -210,7 +240,7 @@ def export_jitted_call(ctx: MethodContext, func: FuncDef) -> None:
                 pos_idx += 1
             else:
                 continue
-            desc = _describe_array(tp)
+            desc = _describe_argument(tp)
             if desc is not None:
                 args_out[formal] = desc
         if args_out:
@@ -262,7 +292,7 @@ def wrap_infer_export(
                 if not formal_name or not actual_types:
                     continue
                 if len(actual_types) == 1:
-                    desc = _describe_array(actual_types[0])
+                    desc = _describe_argument(actual_types[0])
                     if desc is not None:
                         args_out[formal_name] = desc
             ret_desc = _describe_array(result)
