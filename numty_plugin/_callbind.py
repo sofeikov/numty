@@ -699,14 +699,14 @@ def _receiver_names(ctx: FunctionSigContext | MethodSigContext) -> set[str]:
     """Names in the class arguments of a method call's receiver.
 
     `_subst_method_sig` has put the arguments in, so in the signature
-    these names are the caller's. It leaves a class with a `*Ts` alone.
+    these names are the caller's.
     """
     if not isinstance(ctx, MethodSigContext):
         return set()
     receiver = get_proper_type(ctx.type)
     if isinstance(receiver, TupleType):
         receiver = receiver.partial_fallback
-    if not isinstance(receiver, Instance) or receiver.type.has_type_var_tuple_type:
+    if not isinstance(receiver, Instance):
         return set()
     return {name for tv in _iter_tvarlikes(receiver) for name in _form_names(tv)}
 
@@ -1016,7 +1016,8 @@ def _callsite_expr_bindings(
         for dim, tvar in positions:
             if tvar.fullname not in bindings:
                 try:
-                    bindings[tvar.fullname] = AnyType(TypeOfAny.explicit)
+                    # A size the call does not bind stays itself (issue 356).
+                    bindings[tvar.fullname] = AnyType(TypeOfAny.explicit) if tvar.id in own_ids else tvar
                 except Exception:
                     _swallowed(ctx, "_callsite_expr_bindings")
                     continue
@@ -1030,7 +1031,7 @@ def _callsite_expr_bindings(
                 for tv in _iter_tvarlikes(formal_tp):
                     if isinstance(tv, TypeVarType) and tv.fullname not in bindings:
                         try:
-                            bindings[tv.fullname] = AnyType(TypeOfAny.explicit)
+                            bindings[tv.fullname] = AnyType(TypeOfAny.explicit) if tv.id in own_ids else tv
                         except Exception:
                             _swallowed(ctx, "_callsite_expr_bindings")
                             continue

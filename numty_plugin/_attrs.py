@@ -6,31 +6,36 @@ tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Sequence
+from functools import partial
 
-from mypy.expandtype import expand_type
+from mypy.expandtype import expand_type, expand_type_by_instance
 from mypy.maptype import class_derivation_paths
-from mypy.nodes import Decorator, FuncDef, NameExpr, OverloadedFuncDef, Var
-from mypy.plugin import AttributeContext, MethodSigContext
+from mypy.nodes import Decorator, FuncDef, NameExpr, OverloadedFuncDef, TypeInfo, Var
+from mypy.plugin import AttributeContext, FunctionSigContext, MethodSigContext
+from mypy.typeops import make_simplified_union
 from mypy.types import (
-    AnyType, CallableType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarId, TypeVarType, UnionType,
-    UnpackType, get_proper_type,
+    AnyType, CallableType, Instance, LiteralType, ProperType, TupleType, Type, TypeAliasType, TypeOfAny, TypeVarId,
+    TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType, get_proper_type,
 )
 from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
 from shaperules.forms import PolyForm
 
+from ._callbind import _is_plain_int, _parts_with_int, _strip_optional
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
     _EXPR_PREFIX, _LATE_PREFIXES, _expr_var, _form_names, _form_of, _iter_tvarlikes, _normalize_ns, _ns_of_ctx,
+    _resolve_dim,
 )
-from ._forms import _is_single_site_fullname, _is_unknown_fullname
+from ._forms import _form_has_unknown, _forms_provably_ne, _is_single_site_fullname, _is_unknown_fullname
+from ._library import is_array_class as _is_array_class
+from ._memo import expression_type
 from ._returns import _holder_key
-from ._types import INT_FULLNAME, _dim_value
+from ._types import INT_FULLNAME, _dim_value, _parts_or_unpack
 from ._unknowns import _HELD_MARK, _fresh_own_size, _fresh_unknown
 
-if TYPE_CHECKING:
-    pass
+_MemberContext = AttributeContext | FunctionSigContext | MethodSigContext
 
 
 def _has_expr_var(tp: Type, seen: set[int] | None = None) -> bool:
@@ -49,11 +54,13 @@ def _has_expr_var(tp: Type, seen: set[int] | None = None) -> bool:
         return any(_has_expr_var(arg, seen) for arg in proper.args)
     if isinstance(proper, UnionType):
         return any(_has_expr_var(item, seen) for item in proper.relevant_items())
+    if isinstance(proper, CallableType):
+        return any(_has_expr_var(item, seen) for item in [*proper.arg_types, proper.ret_type])
     return False
 
 
 def _subst_expr_dim(
-    ctx: AttributeContext | MethodSigContext, dim: int | Type, mapping: dict[str, Type]
+    ctx: _MemberContext, dim: int | Type, mapping: dict[str, Type]
 ) -> int | Type | None:
     """An attribute or method-signature dim with class args substituted (#128, #560).
 
@@ -111,7 +118,7 @@ def _subst_expr_dim(
 
 
 def _subst_attr_type(
-    ctx: AttributeContext | MethodSigContext, tp: Type, mapping: dict[str, Type], keep: frozenset[str] = frozenset()
+    ctx: _MemberContext, tp: Type, mapping: dict[str, Type], keep: frozenset[str] = frozenset()
 ) -> Type | None:
     """Attribute or formal type with class args substituted, but not in the formulas of `keep`; None to bail."""
     proper = get_proper_type(tp)
@@ -138,6 +145,8 @@ def _subst_attr_type(
             return None
     elif isinstance(proper, UnionType):
         parts = list(proper.relevant_items())
+    elif isinstance(proper, CallableType):
+        parts = [*proper.arg_types, proper.ret_type]
     else:
         return proper
     items: list[Type] = []
@@ -151,8 +160,8 @@ def _subst_attr_type(
     return _rebuilt(ctx, proper, items)
 
 
-def _rebuilt(ctx: AttributeContext | MethodSigContext, proper: Type, items: list[Type]) -> Type:
-    """A tuple, a class or a union with `items` for its parts."""
+def _rebuilt(ctx: _MemberContext, proper: Type, items: list[Type]) -> Type:
+    """A tuple, a class, a function or a union with `items` for its parts."""
     if isinstance(proper, TupleType):
         has_any = any(isinstance(get_proper_type(i), AnyType) for i in items)
         has_int = any(
@@ -167,69 +176,85 @@ def _rebuilt(ctx: AttributeContext | MethodSigContext, proper: Type, items: list
         return proper.copy_modified(items=items, fallback=fb)
     if isinstance(proper, Instance):
         return proper.copy_modified(args=items)
+    if isinstance(proper, CallableType):
+        return proper.copy_modified(arg_types=items[:-1], ret_type=items[-1])
     # UnionType has no copy_modified (it raised AttributeError here).
     return UnionType(items, proper.line, proper.column)
 
 
-def _class_arg_mapping(tp: Type) -> dict[str, Type] | None:
-    """Map class TypeVar fullnames -> actual type args of an `Instance` receiver."""
-    base = _receiver_instance(tp)
-    if base is None:
+def _args_by_name(tvars: Sequence[TypeVarLikeType], args: Sequence[Type]) -> dict[str, Type] | None:
+    """The type arguments `args` of a class, by the fullnames of its variables; a `*Ts` has its run as a tuple."""
+    at = next((i for i, tvar in enumerate(tvars) if isinstance(tvar, TypeVarTupleType)), None)
+    if at is None:
+        return {tvar.fullname: arg for tvar, arg in zip(tvars, args)} if len(tvars) == len(args) else None
+    behind = len(tvars) - at - 1
+    end = len(args) - behind
+    if end < at or any(isinstance(get_proper_type(arg), UnpackType) for arg in [*args[:at], *args[end:]]):
         return None
-    try:
-        tvars = base.type.defn.type_vars
-    except Exception:
-        _swallowed(None, "_class_arg_mapping")
-        return None
-    if not tvars or len(tvars) != len(base.args):
-        return None
-    mapping: dict[str, Type] = {}
-    for tvar, arg in zip(tvars, base.args):
-        fullname = getattr(tvar, "fullname", None)
-        if isinstance(fullname, str):
-            mapping[fullname] = arg
-    return mapping or None
+    run = tvars[at]
+    assert isinstance(run, TypeVarTupleType)
+    out: dict[str, Type] = {run.fullname: TupleType(list(args[at:end]), run.tuple_fallback)}
+    out.update((tvar.fullname, arg) for tvar, arg in zip(tvars[:at], args[:at]))
+    out.update((tvar.fullname, arg) for tvar, arg in zip(tvars[at + 1 :], args[end:]))
+    return out
 
 
 def _receiver_instance(tp: Type) -> Instance | None:
+    """The class of a receiver: of a named tuple its own, of a type variable that of its bound."""
     base = get_proper_type(tp)
+    if isinstance(base, TypeVarType):
+        base = get_proper_type(base.upper_bound)
     if isinstance(base, TupleType):
         base = get_proper_type(base.partial_fallback)
     return base if isinstance(base, Instance) else None
 
 
-def _member_sizes(ctx: AttributeContext | MethodSigContext, name: str) -> dict[str, Type] | None:
-    """The receiver's class arguments, by the TypeVars of the class that declares the member `name`.
+def as_base(ctx: _MemberContext, receiver: Type, owner: TypeInfo) -> Instance | None:
+    """A receiver as its base class `owner`, with the receiver's class arguments in the formulas; None to bail.
 
     A base class written with a formula (`class AR(Model[N, "N-1"])`)
     gives it in the names of the subclass. mypy puts an argument in for
     a plain name only, so each step to the base puts them in here.
     """
-    sizes = _class_arg_mapping(ctx.type)
-    base = _receiver_instance(ctx.type)
+    base = _receiver_instance(receiver)
+    if base is None or base.type is owner:
+        return base
+    for step in next(iter(class_derivation_paths(base.type, owner)), []):
+        sizes = _args_by_name(base.type.defn.type_vars, base.args)
+        parent = next((b for b in base.type.bases if b.type is step), None)
+        if sizes is None or parent is None:
+            return None
+        args: list[Type] = []
+        for arg in parent.args:
+            size = _subst_declared(ctx, arg, arg, sizes)
+            if size is None:
+                return None
+            args.append(size)
+        base = parent.copy_modified(args=args)
+    return base if base.type is owner else None
+
+
+def _member_sizes(
+    ctx: _MemberContext, receiver: Type, name: str
+) -> dict[str, Type] | None:
+    """The receiver's class arguments, by the TypeVars of the class that declares the member `name`."""
+    base = _receiver_instance(receiver)
     if base is None:
         return None
-    owner = next((info for info in base.type.mro if name in info.names), None)
-    if owner is None or owner is base.type:
-        return sizes
-    for path in class_derivation_paths(base.type, owner)[:1]:
-        info = base.type
-        for step in path:
-            parent = next((b for b in info.bases if b.type is step), None)
-            if parent is None or len(parent.args) != len(step.defn.type_vars):
-                return None
-            held: dict[str, Type] = {}
-            for tvar, arg in zip(step.defn.type_vars, parent.args):
-                size = _subst_declared(ctx, arg, arg, sizes or {})
-                if size is None:
-                    return None
-                held[tvar.fullname] = size
-            sizes, info = held, step
-    return sizes or None
+    owner = next((info for info in base.type.mro if name in info.names), base.type)
+    held = as_base(ctx, base, owner)
+    return (_args_by_name(owner.defn.type_vars, held.args) or None) if held is not None else None
+
+
+def base_has_formula(info: TypeInfo, name: str) -> bool:
+    """Whether the class `info` gets the member `name` from a base class written with a formula (`Model[N, "N-1"]`)."""
+    if name in info.names:
+        return False
+    return any(_has_expr_var(arg) for cls in info.mro for base in cls.bases for arg in base.args)
 
 
 def _subst_declared(
-    ctx: AttributeContext | MethodSigContext, declared: Type, given: Type, sizes: dict[str, Type]
+    ctx: _MemberContext, declared: Type, given: Type, sizes: dict[str, Type]
 ) -> Type | None:
     """`given`, mypy's type of a member, with the class arguments put in the formulas of its declaration.
 
@@ -255,15 +280,18 @@ def _subst_declared(
             parts = list(want.args), list(have.args)
     elif isinstance(want, UnionType) and isinstance(have, UnionType):
         parts = want.items, have.items
+    elif isinstance(want, CallableType) and isinstance(have, CallableType):
+        parts = [*want.arg_types, want.ret_type], [*have.arg_types, have.ret_type]
     if parts is None:
         return given if not _has_expr_var(have) else _subst_attr_type(ctx, given, sizes, _formula_names(sizes))
     wants, haves = parts
     at = next((i for i, item in enumerate(wants) if isinstance(get_proper_type(item), UnpackType)), None)
+    run: list[Type] = []
     if at is not None and len(haves) >= len(wants) - 1:
-        # The run a `*Ts` stands for has no counterpart to compare with.
-        behind = len(wants) - at - 1
-        run = haves[at : len(haves) - behind]
-        wants = [*wants[:at], *run, *wants[at + 1 :]]
+        # The run a `*Ts` stands for is the argument, right as it is.
+        end = len(haves) - (len(wants) - at - 1)
+        run, haves = haves[at:end], [*haves[:at], *haves[end:]]
+        wants = [*wants[:at], *wants[at + 1 :]]
     if len(wants) != len(haves):
         return _subst_attr_type(ctx, given, sizes, _formula_names(sizes))
     items: list[Type] = []
@@ -274,7 +302,108 @@ def _subst_declared(
         items.append(sub)
     if all(new is old or new == old for new, old in zip(items, haves)):
         return given
-    return _rebuilt(ctx, have, items)
+    return _rebuilt(ctx, have, items if at is None else [*items[:at], *run, *items[at:]])
+
+
+def fields_with_args(tp: Type, inside: frozenset[TypeInfo] = frozenset()) -> Type:
+    """A `Row[K]` with unknown sizes for the formulas over `N` in the fields of `Row[N]`, for a typed dict too.
+
+    mypy keeps the fields in the type and puts an argument in for a plain
+    name only, and an unpack, an index and a typed dict's item read them
+    with no hook: `F64["N-1"]` stayed the `N-1` of the class. A `K-1`
+    here would be one more type variable, which mypy does not solve from
+    a `Row[Literal[5]]`: it reads the arguments of the two. `row.b` has a
+    hook, and gives `K-1`.
+    """
+    proper = get_proper_type(tp)
+    held = _fields_class(proper)
+    if held is None or held.type in inside:
+        return tp
+    whole = held.type.tuple_type if isinstance(proper, TupleType) else held.type.typeddict_type
+    sizes = _args_by_name(held.type.defn.type_vars, held.args) or {}
+    put = {
+        name for name, arg in sizes.items()
+        if not (isinstance(size := get_proper_type(arg), TypeVarType) and size.fullname == name)
+    }
+    if whole is None or not put:
+        return tp
+    fields = _parts(whole)
+    again = partial(fields_with_args, inside=inside | {held.type})
+    opened = [_with_unknown(field, put) for field in fields]
+    items = [_in_containers(expand_type_by_instance(field, held), again) for field in opened]
+    changed = any(new is not old for new, old in zip(opened, fields)) or any(
+        new is not old for new, old in zip(items, _parts(proper))
+    )
+    return _with_parts(proper, items) if changed else tp
+
+
+def _fields_class(proper: ProperType) -> Instance | None:
+    """The class of a named tuple or a typed dict."""
+    if isinstance(proper, TypedDictType):
+        return proper.fallback
+    if isinstance(proper, TupleType) and proper.partial_fallback.type.tuple_type is not None:
+        return proper.partial_fallback
+    return None
+
+
+def _parts(proper: ProperType) -> list[Type]:
+    if isinstance(proper, TypedDictType):
+        return list(proper.items.values())
+    if isinstance(proper, (TupleType, UnionType)):
+        return proper.items
+    return list(proper.args) if isinstance(proper, Instance) else []
+
+
+def _with_parts(proper: ProperType, parts: list[Type]) -> Type:
+    if isinstance(proper, TypedDictType):
+        return proper.copy_modified(item_types=parts)
+    if isinstance(proper, TupleType):
+        return proper.copy_modified(items=parts)
+    return proper.copy_modified(args=parts) if isinstance(proper, Instance) else UnionType(parts)
+
+
+def _in_containers(tp: Type, change: Callable[[Type], Type], seen: frozenset[TypeAliasType] = frozenset()) -> Type:
+    """`tp` with `change` applied to each named tuple and typed dict in its unions, tuples and class arguments."""
+    if isinstance(tp, TypeAliasType):
+        if tp in seen:
+            return tp  # an alias that names itself
+        seen |= {tp}
+    proper = get_proper_type(tp)
+    if _fields_class(proper) is not None:
+        return change(tp)
+    if isinstance(proper, Instance) and _is_array_class(proper.type.fullname):
+        return tp
+    parts = _parts(proper)
+    changed = [_in_containers(part, change, seen) for part in parts]
+    return tp if all(new is old for new, old in zip(changed, parts)) else _with_parts(proper, changed)
+
+
+def _with_unknown(tp: Type, names: set[str] | None = None) -> Type:
+    """`tp` with `Any` for its formulas, or for those over one of `names`."""
+    env: dict[TypeVarId, Type] = {
+        tv.id: AnyType(TypeOfAny.special_form) for tv in _iter_tvarlikes(tp)
+        if tv.fullname.startswith(_EXPR_PREFIX) and (names is None or not names.isdisjoint(_form_names(tv)))
+    }
+    return expand_type(tp, env) if env else tp
+
+
+def with_open_fields(sig: CallableType) -> CallableType:
+    """A signature whose parameters have unknown sizes for the formulas of a named tuple's or a typed dict's fields.
+
+    The arguments of a `Row[N]` say what its fields are, and mypy solves
+    `N` from them alone.
+    """
+
+    def opened(tp: Type) -> Type:
+        proper = get_proper_type(tp)
+        fields = _parts(proper)
+        items = [_with_unknown(field) for field in fields]
+        return tp if all(new is old for new, old in zip(items, fields)) else _with_parts(proper, items)
+
+    formals = [_in_containers(tp, opened) for tp in sig.arg_types]
+    if all(new is old for new, old in zip(formals, sig.arg_types)):
+        return sig
+    return sig.copy_modified(arg_types=formals)
 
 
 def _formula_names(sizes: dict[str, Type]) -> frozenset[str]:
@@ -284,9 +413,9 @@ def _formula_names(sizes: dict[str, Type]) -> frozenset[str]:
     )
 
 
-def _declared_type(ctx: AttributeContext | MethodSigContext, name: str) -> Type | None:
+def _declared_type(receiver: Type, name: str) -> Type | None:
     """The type the class of the receiver declares for its member `name`, a property's by its getter."""
-    base = _receiver_instance(ctx.type)
+    base = _receiver_instance(receiver)
     member = base.type.get(name) if base is not None else None
     node = member.node if member is not None else None
     if isinstance(node, OverloadedFuncDef) and node.is_property and node.items:
@@ -334,6 +463,66 @@ def _apart(sig: CallableType, sizes: dict[str, Type], declared: CallableType | N
     return out
 
 
+def _may_be(size: int | Type, formula: TypeVarType) -> bool:
+    """Whether `size` may be the size `formula`: it is an unknown, an `int`, or a formula over the same names."""
+    if isinstance(size, int):
+        return False
+    given, wanted = _resolve_dim(size), _form_of(formula)
+    if given is None or wanted is None:
+        return True
+    if given == wanted:
+        return False
+    if _form_has_unknown(given) or _form_has_unknown(wanted):
+        return True
+    return set(_names(given)) == set(_names(wanted)) and not _forms_provably_ne(given, wanted)
+
+
+def _mentions_open_size(tp: Type) -> bool:
+    """Whether an array in `tp` has an unknown size, or an `int` one."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance) and _is_array_class(proper.type.fullname) and proper.args:
+        shape = get_proper_type(proper.args[0])
+        dims = shape.items if isinstance(shape, TupleType) else [shape]
+        return any(_is_plain_int(d) or any(map(_is_unknown_fullname, _type_names(d))) for d in dims)
+    if isinstance(proper, Instance):
+        return any(map(_mentions_open_size, proper.args))
+    if isinstance(proper, (TupleType, UnionType)):
+        return any(map(_mentions_open_size, proper.items))
+    return False
+
+
+def _type_names(tp: Type) -> set[str]:
+    return {name for tv in _iter_tvarlikes(tp) for name in _form_names(tv)}
+
+
+def _with_open_sizes(ctx: MethodSigContext, formals: list[Type], fixed: set[str]) -> list[Type]:
+    """The parameters, with `Any` for a formula of `fixed` where the size of the argument is not known to be another.
+
+    The receiver gives a formula of `fixed` its size, so an argument of
+    another size is an error. An unknown size may be the right one.
+    """
+    out = list(formals)
+    for i, formal in enumerate(formals):
+        held = {tv.id: tv for tv in _iter_tvarlikes(formal) if tv.fullname in fixed and isinstance(tv, TypeVarType)}
+        if not held or i >= len(ctx.args):
+            continue
+        wanted = _parts_or_unpack(_strip_optional(formal))
+        env: dict[TypeVarId, Type] = {}
+        for expr in ctx.args[i]:
+            actual = expression_type(ctx.api, expr)
+            given = _parts_or_unpack(_strip_optional(actual)) or _parts_with_int(_strip_optional(actual))
+            if wanted is None or given is None or len(wanted[0]) != len(given[0]):
+                if _mentions_open_size(actual):
+                    env.update((vid, AnyType(TypeOfAny.special_form)) for vid in held)
+                continue
+            for want, size in zip(wanted[0], given[0]):
+                if isinstance(want, TypeVarType) and want.id in held and _may_be(size, want):
+                    env[want.id] = AnyType(TypeOfAny.special_form)
+        if env:
+            out[i] = expand_type(formal, env)
+    return out
+
+
 def _subst_method_sig(ctx: MethodSigContext, sig: CallableType, name: str) -> tuple[CallableType, set[str]]:
     """Substitute receiver class args into expr dims in a generic method's signature (#560).
 
@@ -341,15 +530,15 @@ def _subst_method_sig(ctx: MethodSigContext, sig: CallableType, name: str) -> tu
     called on `PadLayer[Literal[3], Literal[4]]` rewrites `"I+2"` -> `Literal[5]` and
     `"O+2"` -> `Literal[6]` before late-bound variables are collected.
 
-    Also the fullnames of the formulas in the return that are sizes of
-    the caller's now, so none for the call to solve.
+    Also the fullnames of the formulas that are sizes of the caller's
+    now, so none for the call to solve.
     """
-    sizes = _member_sizes(ctx, name)
+    sizes = _member_sizes(ctx, ctx.type, name)
     if not sizes:
         return sig, set()
     try:
         node = sig.definition
-        declared = get_proper_type(node.type if isinstance(node, FuncDef) else _declared_type(ctx, name))
+        declared = get_proper_type(node.type if isinstance(node, FuncDef) else _declared_type(ctx.type, name))
         if not isinstance(declared, CallableType) or len(declared.arg_types) - len(sig.arg_types) not in (0, 1):
             declared = None
         apart = _apart(sig, sizes, declared)
@@ -377,13 +566,11 @@ def _subst_method_sig(ctx: MethodSigContext, sig: CallableType, name: str) -> tu
                     got = _subst_attr_type(ctx, tv, names)
                     if got is not None:
                         left.update(t.fullname for t in _iter_tvarlikes(got))
-        # In a parameter a formula takes what the call gives, as before.
-        solved = {tv.fullname for tp in out[:-1] for tv in _iter_tvarlikes(tp)}
-        fixed = {tv.fullname for tv in _iter_tvarlikes(out[-1]) if tv.fullname.startswith(_EXPR_PREFIX)}
-        fixed -= left | solved
+        fixed = {tv.fullname for tp in out for tv in _iter_tvarlikes(tp) if tv.fullname.startswith(_EXPR_PREFIX)} - left
         by_id = {tv.id: tv for tv in apart.values()}
         variables = [by_id.get(v.id, v) for v in sig.variables if v.fullname not in fixed]
-        return sig.copy_modified(arg_types=out[:-1], ret_type=out[-1], variables=variables), fixed
+        formals = _with_open_sizes(ctx, out[:-1], fixed) if fixed else out[:-1]
+        return sig.copy_modified(arg_types=formals, ret_type=out[-1], variables=variables), fixed
     except Exception:
         _swallowed(ctx, "_subst_method_sig")
         return sig, set()
@@ -400,15 +587,12 @@ def _receiver_holder(ctx: AttributeContext) -> tuple[str, str] | None:
     return None
 
 
-def _own_sizes_unknown(ctx: AttributeContext, default: Type) -> Type:
+def _own_sizes_unknown(ctx: AttributeContext, default: Type, name: str) -> Type:
     """A property's type with the sizes only its getter names made unknown (issue 276)."""
     try:
         if next(_iter_tvarlikes(default), None) is None:
             return default
         base = get_proper_type(ctx.type)
-        name = getattr(ctx.context, "name", None)
-        if not isinstance(name, str):
-            return default
         members = [get_proper_type(item) for item in base.relevant_items()] if isinstance(base, UnionType) else [base]
         own: dict[str, int] = {}
         classes: set[str] = set()
@@ -447,7 +631,7 @@ def _own_sizes_unknown(ctx: AttributeContext, default: Type) -> Type:
         return default
 
 
-def _isolate_attr_leaks(ctx: AttributeContext, tp: Type) -> Type:
+def _isolate_attr_leaks(ctx: AttributeContext, tp: Type, attr_name: str) -> Type:
     """Catch method-scoped dim leaks and isolate single-site `?U`s across instances (#560).
 
     1. When a non-generic class stores a method-scoped dim on `self.w` in `__init__`
@@ -462,9 +646,6 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type) -> Type:
             return tp
         base = get_proper_type(ctx.type)
         if not isinstance(base, Instance):
-            return tp
-        attr_name = getattr(ctx.context, "name", None)
-        if not isinstance(attr_name, str):
             return tp
         cur_ns = _ns_of_ctx(ctx)
         class_tvar_names = {
@@ -532,20 +713,63 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type) -> Type:
         return tp
 
 
-def substituted_attribute_hook(ctx: AttributeContext) -> Type:
-    """Generic attribute access: substitute class args into expr dims and guard leaks (#128, #560)."""
+def _put_in(ctx: AttributeContext, receiver: Type, name: str, default: Type) -> Type:
+    """The type of the member `name`, with the class arguments of `receiver` or `Any` in its formulas."""
+    sizes = _member_sizes(ctx, receiver, name)
+    declared = _declared_type(receiver, name)
+    sub: Type | None = None
+    if sizes:
+        sub = (
+            _subst_attr_type(ctx, default, sizes, _formula_names(sizes))
+            if declared is None
+            else _subst_declared(ctx, declared, default, sizes)
+        )
+    if sub is not None:
+        return sub
+    base = _receiver_instance(receiver)
+    owner = next((info for info in base.type.mro if name in info.names), None) if base is not None else None
+    own = {tvar.fullname for tvar in owner.defn.type_vars} if owner is not None else set()
+    env: dict[TypeVarId, Type] = {
+        tv.id: AnyType(TypeOfAny.special_form)
+        for tv in _iter_tvarlikes(default)
+        if tv.fullname.startswith(_EXPR_PREFIX) and _form_names(tv) & own
+    }
+    return expand_type(default, env) if env else default
+
+
+def _members(tp: Type) -> list[ProperType]:
+    """The members of a union, or the type itself."""
+    proper = get_proper_type(tp)
+    return [get_proper_type(item) for item in proper.items] if isinstance(proper, UnionType) else [proper]
+
+
+def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
+    """Generic attribute access: substitute class args into expr dims and guard leaks (#128, #560).
+
+    `fullname` is the member's, by the class that declares it. The
+    context has a name in `p.y` only: a class pattern (`case Fit(y=yy)`)
+    is a context with none.
+    """
     default = ctx.default_attr_type
-    name = getattr(ctx.context, "name", None)
+    owner, _, name = fullname.rpartition(".")
     try:
-        sizes = _member_sizes(ctx, name) if isinstance(name, str) and _has_expr_var(default) else None
-        if sizes and isinstance(name, str):
-            declared = _declared_type(ctx, name)
-            sub = (
-                _subst_attr_type(ctx, default, sizes, _formula_names(sizes))
-                if declared is None
-                else _subst_declared(ctx, declared, default, sizes)
-            )
-            default = default if sub is None else sub
+        # A function put in a field is compared as it is: the `N+1` of
+        # `fit.f = grown` is the `N+1` the class declares.
+        written = ctx.is_lvalue and any(isinstance(part, CallableType) for part in _members(default))
+        if _has_expr_var(default) and not written:
+            receiver = get_proper_type(ctx.type)
+            members: list[Type] = [ctx.type]
+            if isinstance(receiver, UnionType):
+                # mypy asks once for each member of the union and does not
+                # say for which, so each answer is the type in all of them.
+                members = [
+                    member
+                    for member in receiver.relevant_items()
+                    if (base := _receiver_instance(member)) is not None and base.type.has_base(owner)
+                ]
+            types = [_put_in(ctx, member, name, default) for member in members]
+            if types:
+                default = types[0] if len(types) == 1 else make_simplified_union(types)
     except Exception:
         _swallowed(ctx, "substituted_attribute_hook")
-    return _isolate_attr_leaks(ctx, _own_sizes_unknown(ctx, default))
+    return _isolate_attr_leaks(ctx, _own_sizes_unknown(ctx, default, name), name)

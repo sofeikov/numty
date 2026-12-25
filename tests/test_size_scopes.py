@@ -92,3 +92,28 @@ def test_a_fold_of_sizes_is_an_int() -> None:
 def test_an_unknown_size_that_self_holds_is_silent() -> None:
     _check_marked("attribute_selections.py")
     assert _run_fixture("attribute_selections.py") == ["(2,)", "(3,)"]
+
+
+def test_a_formula_of_a_class_follows_the_receiver() -> None:
+    assert _shapes("class_formula_members_ok.py") == [
+        "(K-1, N)", "(K-1, N)", "(K-1, N)", "(N+1) | (K+1)", "(Any)", "(K+1)", "(K-1, N)", "(N-1)", "(K+N)",
+        "(K)", "(K-1)", "(K-1)",
+    ]
+    assert _run_fixture("class_formula_members_ok.py") == [
+        "(4, 3)", "(4, 3)", "(4, 3)", "(6,)", "(6,)", "(6,)", "(4, 3)", "(2,)", "(8,)", "(5,)", "(4,)", "(4,)",
+    ]
+
+
+def test_a_wrong_size_next_to_a_class_formula_is_reported() -> None:
+    _check_marked("bad_class_formula_members.py")
+
+
+def test_the_fields_of_a_named_tuple_and_a_typed_dict() -> None:
+    assert _shapes("tuple_field_sizes_ok.py") == [
+        "(Any)", "(Any)", "(K-1)", "(N-1)", "(K-1)", "(Any)", "(K-1)",
+    ]
+    assert _run_fixture("tuple_field_sizes_ok.py") == ["(4,)"] * 10
+
+
+def test_a_wrong_field_of_a_named_tuple_is_reported() -> None:
+    _check_marked("bad_tuple_field_sizes.py")

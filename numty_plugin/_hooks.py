@@ -103,7 +103,8 @@ from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with
 from ._callsite import FOLDS, folded_sizes_hook
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
-    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, substituted_attribute_hook,
+    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, base_has_formula, fields_with_args,
+    substituted_attribute_hook, with_open_fields,
 )
 from ._returns import _return_sig_for_dynamic
 from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
@@ -428,16 +429,16 @@ class NumtyPlugin(Plugin):
         return user_hook(partial(self.method_signature_hook, fullname))
 
     def _method_may_take_array(self, fullname: str) -> bool:
-        """False when `fullname`'s declared parameters and return mention no ndarray.
+        """False when `fullname`'s declared parameters and return mention no ndarray and no formula.
 
         A cheap, conservative look at the declaration: anything it cannot
         resolve counts as possibly taking an array. The return counts
         (issue 276): `def rows(self) -> I64[E]` names a size nothing
-        binds, and without the hook that size was `Never`.
+        binds, and without the hook that size was `Never`. A formula
+        (`-> Mat["N-1", K]`, or one a base class is written with) needs the
+        class arguments put in, with or without an array.
         """
         class_name, _, method = fullname.rpartition(".")
-        if method in _OPERATOR_DUNDERS:
-            return False  # never noted, see _rank_mismatch_notes
         try:
             sym = self.lookup_fully_qualified(class_name)
         except Exception:
@@ -460,8 +461,14 @@ class NumtyPlugin(Plugin):
             items = tp.items
         else:
             return True
+        if base_has_formula(sym.node, method):
+            return True
         with both_arrays_mode():  # a JAX array or a torch tensor declared with a head counts
-            return any(_mentions_ndarray(arg) for item in items for arg in [*item.arg_types, item.ret_type])
+            return any(
+                _mentions_ndarray(arg) or _has_expr_var(arg)
+                for item in items
+                for arg in [*item.arg_types, item.ret_type]
+            )
 
     def dispatcher_signature_hook(self, fullname: str, ctx: MethodSigContext) -> FunctionLike:
         """A call of a numba-jitted function, checked as a call of the function itself.
@@ -519,6 +526,7 @@ class NumtyPlugin(Plugin):
                 # before collecting late-bound variables (#560).
                 class_fullname, _, method = fullname.rpartition(".")
                 sig, fixed = _subst_method_sig(ctx, sig, method)
+                sig = with_open_fields(sig)
                 have = {v.fullname for v in sig.variables} | fixed
                 # Issue #220: a method of a generic class takes an ndarray
                 # with a method dim K and returns G[P, K]. When the receiver
@@ -567,8 +575,9 @@ class NumtyPlugin(Plugin):
             OverloadedFuncDef,
         )
         # An overloaded method reached through its receiver: no reports
-        # either, its signature is still put in the caller's terms.
-        quiet = overloaded or _overloaded_method(ctx, fullname)
+        # either, its signature is still put in the caller's terms. mypy
+        # tries an operator from both sides, so it has no reports either.
+        quiet = overloaded or _overloaded_method(ctx, fullname) or fullname.rpartition(".")[2] in _OPERATOR_DUNDERS
         if quiet:
             record_overload_start(ctx)
         try:
@@ -635,6 +644,7 @@ class NumtyPlugin(Plugin):
         sig = library_signature(ctx.default_signature, ctx)
         if not isinstance(sig, CallableType) or holds_numpy_function(ctx, _NUMPY_FUNCTION_HOOKS):
             return sig
+        sig = with_open_fields(sig)
         if isinstance(ctx.context, CallExpr) and isinstance(
             ctx.context.callee.node if hasattr(ctx.context.callee, "node") else None,
             OverloadedFuncDef,
@@ -816,7 +826,8 @@ class NumtyPlugin(Plugin):
             return None
         if fullname in self._bare_tuple_guard:
             return None
-        if not _info_mentions_array(info):
+        typed_dict = info.typeddict_type is not None
+        if not typed_dict and not _info_mentions_array(info):
             # A class whose fields are not analyzed yet (a base class
             # list, `class AR(Model[N, "N-1"])`) still takes a formula
             # as a type argument (issue 358); anything else is mypy's.
@@ -847,13 +858,11 @@ class NumtyPlugin(Plugin):
         if (
             getattr(info, "is_named_tuple", False)
             or getattr(info, "tuple_type", None) is not None
-            or getattr(info, "typeddict_type", None) is not None
+            or typed_dict
         ):
-            if getattr(info, "typeddict_type", None) is not None:
-                return None
 
             def bare_tuple_hook(ctx: AnalyzeTypeContext) -> Type:
-                if not ctx.type.args:
+                if not ctx.type.args and not typed_dict:
                     short = fullname.rsplit(".", 1)[-1]
                     ctx.api.fail(
                         f"{short} used bare (implicit Any); parameterize as "
@@ -863,9 +872,14 @@ class NumtyPlugin(Plugin):
                     )
                 self._bare_tuple_guard.add(fullname)
                 try:
-                    return ctx.api.analyze_type(ctx.type)
+                    analyzed = ctx.api.analyze_type(ctx.type)
                 finally:
                     self._bare_tuple_guard.discard(fullname)
+                try:
+                    return fields_with_args(analyzed)
+                except Exception:
+                    _swallowed(ctx, "bare_tuple_hook")
+                    return analyzed
 
             return bare_tuple_hook
 
@@ -1072,7 +1086,7 @@ class NumtyPlugin(Plugin):
         self._ensure_startup_check(fullname)
         hook = masked_attribute_hook(fullname, self._attribute_hook(fullname))
         return _guard_mixed(
-            fullname, hook, strict_reports=hook is not substituted_attribute_hook
+            fullname, hook, strict_reports=getattr(hook, "func", None) is not substituted_attribute_hook
         )
 
     @at_site
@@ -1188,7 +1202,7 @@ class NumtyPlugin(Plugin):
             "numpy._ArrayOrScalarCommon.mT",
         }:
             return mt_attribute_hook
-        return substituted_attribute_hook
+        return partial(substituted_attribute_hook, fullname=fullname)
 
     def _method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         if fullname == POLARS_SERIES_TO_NUMPY:
