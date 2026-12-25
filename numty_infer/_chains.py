@@ -1972,7 +1972,12 @@ def lower_function(
             if isinstance(cur_ref, Ref) and isinstance(cur_ref.to, str) and param_dtypes.get(cur_ref.to) is None:
                 param_dtypes[cur_ref.to] = layer.dtype
                 ref_dtypes[cur_ref.to] = layer.dtype
-            return add_step(Step("matmul", arg_ref, (layer.in_features, layer.out_features)), layer.dtype)
+                head = layer.dtype
+            else:
+                # PyTorch takes an input of the type of the weights only, which `net.double()` changes.
+                given = dtype_of(arg_ref)
+                head = given if is_torch and given in ("F16", "F32", "F64", "Floating") else layer.dtype
+            return add_step(Step("matmul", arg_ref, (layer.in_features, layer.out_features)), head)
         if isinstance(layer, EmbeddingLayer):
             if layer.embedding_dim is None:
                 return None

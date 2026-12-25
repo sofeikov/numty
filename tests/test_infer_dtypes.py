@@ -354,3 +354,22 @@ def test_layers(layer: str, expected: str) -> None:
     )
     found = _function(src, None, "forward")
     assert found.returns.head == expected
+
+
+@pytest.mark.parametrize("library, given, expected", [
+    ("torch", "F64", "F64"),
+    ("torch", "F16", "F16"),
+    ("torch", "F32", "F32"),
+    ("torch", "I64", "F32"),  # PyTorch raises
+    ("mlx", "F16", "F32"),  # MLX takes another type than the one of the weights
+])
+def test_the_type_of_a_linear_layer(library: str, given: str, expected: str) -> None:
+    """``net.double()`` is not seen, and the input has the type of the weights."""
+    module, method = ("torch", "forward") if library == "torch" else ("mlx", "__call__")
+    src = (
+        f"import {module}\nimport {module}.nn as nn\nfrom numty.{library} import {given}\n\n"
+        "class A(nn.Module):\n    def __init__(self):\n        super().__init__()\n"
+        "        self.a = nn.Linear(4, 5)\n        self.b = nn.Linear(5, 6)\n\n"
+        f"    def {method}(self, x: {given}['N 4']):\n        return self.b(self.a(x) * 2)\n"
+    )
+    assert _function(src, None, method).returns.head == expected
