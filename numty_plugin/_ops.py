@@ -70,13 +70,14 @@ def _roll_shift_matches(
     numpy and JAX broadcast shift against axis, so equal lengths or a
     length of one on either side pass; anything else always raises.
     torch wants one shift for each axis, and one shift alone without
-    an axis. MLX takes one int for every axis and leaves out the shifts
-    past the last axis; fewer shifts than axes raise.
+    an axis, which an empty tuple of axes is too. MLX takes one int for
+    every axis and leaves out the shifts past the last axis; fewer
+    shifts than axes raise, but for no shift at all on one int axis.
     """
-    if isinstance(axis, list):
-        axes = len(axis)
-    elif LIB.torch and axis in ("absent", "none"):
+    if LIB.torch and (axis in ("absent", "none") or axis == []):
         axes = 1
+    elif isinstance(axis, list):
+        axes = len(axis)
     else:
         return True
     found = _hook_pair(ctx, "a", "shift", 1)
@@ -88,7 +89,7 @@ def _roll_shift_matches(
         return True
     if LIB.mlx:
         many = isinstance(expr, (TupleExpr, ListExpr)) or isinstance(get_proper_type(tp), TupleType)
-        fits = len(shift) > axes or not many
+        fits = len(shift) > axes or not many or (not shift and axes == 1)
     else:
         fits = not LIB.torch and 1 in (len(shift), axes)
     if fits:
@@ -818,11 +819,11 @@ def _repeat_to_length(
     if entries is not None and len(entries) != 1 and _repeat_display_size(ctx, dims, axis, entries) is None:
         return ctx.default_return_type
     size: int | Type | None = _builder_single_dim(total)
-    if isinstance(size, int) and size < 0:
     if size is None and total[1] is not None:
         size = _builder_fold_dim_expr(ctx, total[1], target)
     if dims and 0 in (dims if axis is None else [dims[target]]):
         size = 0
+    if isinstance(size, int) and size < 0:
         return ctx.default_return_type
     if size is None or _is_plain_int(size):
         size = _fresh_unknown(ctx, "repeat", target)
