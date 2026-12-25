@@ -152,9 +152,9 @@ def _merge_callsites(
         bucket = acc.setdefault(key, {})
         for pname, items in params.items():
             existing = bucket.setdefault(pname, [])
-            seen = {(o.rank, o.dtype, o.shape, o.library, o.kind) for o in existing}
+            seen = {(o.rank, o.dtype, o.shape, o.library, o.kind, o.beside) for o in existing}
             for item in items:
-                sig = (item.rank, item.dtype, item.shape, item.library, item.kind)
+                sig = (item.rank, item.dtype, item.shape, item.library, item.kind, item.beside)
                 if sig not in seen:
                     existing.append(item)
                     seen.add(sig)

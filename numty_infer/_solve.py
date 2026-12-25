@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 import itertools
 import keyword
-from collections.abc import Iterator, Mapping, Set
+from collections.abc import Iterable, Iterator, Mapping, Set
 from dataclasses import replace
 from typing import Any
 
@@ -95,7 +95,10 @@ def _with_sizes(size: Dim, sizes: Mapping[str, Dim]) -> Dim:
             return sr.ANY
         if value is not None:
             values[name] = value
-    return sr.dim(sr.forms.substitute(size, values)) if values else size
+    try:
+        return sr.dim(sr.forms.substitute(size, values)) if values else size
+    except ValueError:
+        return sr.ANY  # `n-1` for an `n` of 0
 
 
 def _choose_canonical_names(
@@ -155,7 +158,11 @@ def _choose_canonical_names(
         if name in parent:
             solved_dims[name] = expr
     for members in classes.values():
-        stated = next((declared[m] for m in members if not isinstance(declared.get(m, sr.ANY), AnyDim)), None)
+        stated = next(
+            (size for given in (declared, solved_dims) for m in members
+             if not isinstance(size := given.get(m, sr.ANY), AnyDim)),
+            None,
+        )
         for m in members:
             if m in declared:
                 solved_dims[m] = declared[m]
@@ -285,6 +292,12 @@ def _seen_by_plugin(
             return type(value)(filled(sr.dim(part) if isinstance(part, str) else part) for part in value)
         return _with_sizes(value, written) if isinstance(value, PolyForm) else value
 
+    def lost(given: Any, arg: Any) -> bool:
+        """Whether ``given`` reads a step whose shape is not known, also inside a list: ``stack([x, x - y])``."""
+        if type(given) in (tuple, list):
+            return any(map(lost, given, arg))
+        return isinstance(given, Ref) and arg is None
+
     def result(step: Step, args: list[Any]) -> tuple[Dim | Run, ...] | None:
         alone = Chain(inputs={}, steps=[Step(step.rule, *args, **step.kwargs)])
         paths = dialect.requires(alone, facts=fc.facts)
@@ -292,7 +305,7 @@ def _seen_by_plugin(
 
     for step in chain.steps:
         args = [filled(arg) for arg in step.args]
-        if any(arg is None and isinstance(given, Ref) for arg, given in zip(args, step.args)):
+        if lost(step.args, tuple(args)):
             known.append(None)
         elif step.rule == "broadcast_to":
             known.append(args[1])
@@ -321,9 +334,37 @@ def _same_size(facts: sr.Facts, a: Dim | Run, b: Dim | Run) -> bool:
     return facts.simplify(a) == 0 and compare(b, "<=", 0).under(facts) is True
 
 
+def _small_totals(condition: Condition) -> Iterator[frozenset[str]]:
+    """The axes in each ``a+b == 1`` and ``a*b == 1`` that ``condition`` states: one of them is 0, or all are 1."""
+    if isinstance(condition, AllOf):
+        for part in condition.parts:
+            yield from _small_totals(part)
+    elif (diff := _difference(condition)) is not None:
+        sides = [(factors, coeff) for factors, coeff in diff.terms if factors]
+        sign = 1 if all(coeff > 0 for _, coeff in sides) else -1
+        names = frozenset(sr.forms.names(diff))
+        total = -sign * sum(coeff for factors, coeff in diff.terms if not factors)
+        if len(names) > 1 and total in (0, 1) and all(
+            coeff * sign > 0 and not any(isinstance(factor, Floor) for factor in factors) for factors, coeff in sides
+        ):
+            yield names
+
+
+def _difference(condition: Condition) -> PolyForm | None:
+    """``a - b`` for the condition ``a == b``, None for any other."""
+    if not isinstance(condition, Compare) or condition.op != "==":
+        return None
+    left, right = condition.left, condition.right
+    if not isinstance(left, (int, PolyForm)) or not isinstance(right, (int, PolyForm)):
+        return None
+    return sr.forms.sub(*(sr.forms.const(side) if isinstance(side, int) else side for side in (left, right)))
+
+
 def _is_degenerate(condition: Condition, ones: Set[str]) -> bool:
     """Whether ``condition`` sets an input size to 0 or 1. Size 1 is usual for the axes in ``ones``."""
-    return any(size == 0 or (size == 1 and axis not in ones) for axis, size in condition.pins().items())
+    return any(size == 0 or (size == 1 and axis not in ones) for axis, size in condition.pins().items()) or any(
+        not names <= ones for names in _small_totals(condition)
+    )
 
 
 def _select_generic_paths(paths: tuple[Path, ...], ones: Set[str] = frozenset()) -> tuple[Path, ...]:
@@ -335,41 +376,67 @@ def _select_generic_paths(paths: tuple[Path, ...], ones: Set[str] = frozenset())
 
 
 def _without_degenerate(condition: Condition, ones: Set[str]) -> Condition:
-    """``condition`` without the parts of each ``or`` that are degenerate."""
+    """``condition`` without the parts of each ``or`` that are degenerate, unless all of them are."""
     if isinstance(condition, AllOf):
         return all_of(*(_without_degenerate(part, ones) for part in condition.parts))
     if isinstance(condition, AnyOf):
-        return any_of(*(_without_degenerate(part, ones) for part in condition.parts if not _is_degenerate(part, ones)))
+        kept = [part for part in condition.parts if not _is_degenerate(part, ones)]
+        return any_of(*(_without_degenerate(part, ones) for part in kept or condition.parts))
     return condition
 
 
-def _axes_of_size_one(fc: FunctionChain, parts: GuardParts, solved: Mapping[str, Dim]) -> set[str]:
-    """The axes that can have size 1 where ``parts`` and ``solved`` give them another size.
+def _generic_parts(condition: Condition) -> GuardParts:
+    """The parts of ``condition`` where no size is 0 or 1, or of all of it when it holds nowhere else."""
+    path = Path(when=_without_degenerate(condition, frozenset()), shape=())
+    parts = path.parts(generic=True)
+    return path.parts() if parts.other == sr.cases.FALSE else parts
+
+
+def _refuses(condition: Condition, call: Mapping[str, int], seen: Mapping[str, Set[int]]) -> bool:
+    """Whether ``condition`` does not hold for ``call``. A size that it does not show is one that other calls give."""
+    left = condition.substitute(call)
+    names = left.names()
+    if len(names) == 1 and (sizes := seen.get(names[0])):
+        return all(left.substitute({names[0]: size}) == sr.cases.FALSE for size in sizes)
+    return left == sr.cases.FALSE
+
+
+def _small_axes(
+    condition: Condition, call: Mapping[str, int], seen: Mapping[str, Set[int]]
+) -> frozenset[str] | None:
+    """The axes that must have size 0 or 1 for ``condition`` to hold for ``call``, None when it does not hold.
+
+    ``x + y`` needs ``a == 1 or b == 1 or a == b``. A call with the sizes 4 and 1 needs ``b == 1``, one with
+    1 and 1 needs no axis of size 1, since the sizes are equal.
+    """
+    if isinstance(condition, (AllOf, AnyOf)):
+        found = [_small_axes(part, call, seen) for part in condition.parts]
+        held = [axes for axes in found if axes is not None]
+        if isinstance(condition, AnyOf):
+            return min(held, key=len, default=None)
+        return frozenset().union(*held) if len(held) == len(found) else None
+    if isinstance(condition, Compare) and condition.op == "!=":
+        return frozenset()  # only what tells one path from another: `a != 1`
+    if _refuses(condition, call, seen):
+        return None
+    pinned = frozenset(axis for axis, size in condition.pins().items() if size in (0, 1))
+    return pinned.union(*_small_totals(condition))
+
+
+def _axes_of_size_one(
+    fc: FunctionChain, paths: tuple[Path, ...], parts: GuardParts, seen: Mapping[str, Set[int]]
+) -> set[str]:
+    """The axes that can have size 1 where ``parts`` give them another size.
 
     ``o.expand(n, 5)`` repeats an axis of size 1. An axis that ``x + y``
     repeats counts when a call of the function shows it: ``f(np.ones((4, 3)), np.ones((1, 3)))``.
     """
-    seen = fc.seen_sizes
-
-    def sizes(size: Dim) -> set[Dim]:
-        """The sizes that the calls give for ``size``, nothing when they do not show it."""
-        if not isinstance(size, PolyForm):
-            return set() if isinstance(size, AnyDim) else {size}
-        names = list(sr.forms.names(size))
-        if len(names) != 1:
-            return set()
-        return {sr.dim(sr.forms.substitute(size, {names[0]: value})) for value in seen.get(names[0], ())}
-
-    ones = {
-        axis for group in parts.same for axis in group
-        if axis in fc.repeated
-        or (1 in seen.get(axis, ()) and any(seen.get(other, seen[axis]) != seen[axis] for other in group))
-    }
-    for axis, size in solved.items():
-        given = sizes(size)
-        if size != 1 and (axis in fc.repeated or (1 in seen.get(axis, ()) and given and 1 not in given)):
-            ones.add(axis)
-    return ones
+    ones = {axis for group in parts.same for axis in group} | set(parts.solved)
+    ones &= fc.repeated
+    for call in fc.seen_calls:
+        needed = [axes for path in paths if (axes := _small_axes(path.when, call, seen)) is not None]
+        ones.update(axis for axis in min(needed, key=len, default=()) if call.get(axis) == 1)
+    return {axis for axis in ones if parts.solved.get(axis) != 1}
 
 
 # Steps that give an array with no axes for an array, and a number for a NumPy number.
@@ -399,69 +466,87 @@ def _gives_array(fc: FunctionChain, value: Any) -> bool:
     )
 
 
-def _extra_solved_from_other(
-    other: Condition,
-    already_solved: set[str],
-) -> dict[str, Dim]:
-    """Extract linear equalities hidden inside stretch-at-1 ``or`` branches.
-
-    For example, ``np.diff(offsets)[:, None] + signal[:, 1:]`` gives
-    ``o == 2 or o-1 == b`` (``o == 2`` is the degenerate stretch case where
-    ``o - 1 == 1``). Taking the non-pinned equality solves ``o -> b + 1``.
-    """
-    clauses: list[Condition]
-    if isinstance(other, AllOf):
-        clauses = list(other.parts)
+def _branches(condition: Condition) -> list[tuple[Condition, ...]]:
+    """The conditions with no ``or`` that together say what ``condition`` says, nothing when they are too many."""
+    if isinstance(condition, AnyOf):
+        found = [branch for part in condition.parts for branch in _branches(part)]
+    elif isinstance(condition, AllOf):
+        options = [_branches(part) for part in condition.parts]
+        chosen = itertools.islice(itertools.product(*options), _MAX_CASES + 1)
+        found = [tuple(itertools.chain.from_iterable(parts)) for parts in chosen]
     else:
-        clauses = [other]
+        return [(condition,)]
+    return found if len(found) <= _MAX_CASES else []
 
-    extra: dict[str, Dim] = {}
-    for clause in clauses:
-        if not isinstance(clause, AnyOf) or len(clause.parts) != 2:
+
+def _with_extra_equalities(
+    fc: FunctionChain, parts: GuardParts, ones: Set[str], seen: Mapping[str, Set[int]]
+) -> GuardParts:
+    """``parts`` with the linear equalities that hold unless an axis is stretched from size 1.
+
+    ``np.diff(offsets)[:, None] + signal[:, 1:]`` gives ``o == 2 or o-1 == b``, where ``o == 2`` is the
+    case ``o-1 == 1``. The equality gives ``o -> b+1``. For ``y[1:] + x[1:]`` it is ``x == 2 or y == 2 or
+    x-1 == y-1``. When a call of the function needs ``o == 2``, the size of ``o`` is ``ANY``.
+    """
+    order = [axis for name in fc.array_params for axis in fc.param_axis_names[name]]
+    same, solved, other = list(parts.same), dict(parts.solved), []
+    for clause in parts.other.parts if isinstance(parts.other, AllOf) else (parts.other,):
+        other.append(clause)
+        if not isinstance(clause, AnyOf):
             continue
-        pinned_side: str | None = None
-        eq_side: Compare | None = None
-        for branch in clause.parts:
-            if (
-                isinstance(branch, Compare)
-                and branch.op == "=="
-                and isinstance(branch.left, PolyForm)
-                and isinstance(branch.right, int)
-                and len(branch.left.terms) == 1
-                and len(branch.left.terms[0][0]) == 1
-                and isinstance(branch.left.terms[0][0][0], str)
-                and branch.left.terms[0][1] == 1
-            ):
-                pinned_side = branch.left.terms[0][0][0]
-            elif isinstance(branch, Compare) and branch.op == "==":
-                eq_side = branch
-        if pinned_side is None or eq_side is None or pinned_side in already_solved or pinned_side in extra:
+        branches = [(branch, all_of(*branch).pins()) for branch in _branches(clause)]
+        pinned = {axis for _, pins in branches for axis in pins if axis in order}
+        kept = [branch for branch, pins in branches if not pins]
+        if len(kept) != 1 or not pinned or pinned & (ones | set(solved)):
             continue
-        if not isinstance(eq_side.left, (int, PolyForm)) or not isinstance(eq_side.right, (int, PolyForm)):
-            continue
-        # Solve `eq_side.left == eq_side.right` for `pinned_side` if unit coefficient and linear.
-        diff = sr.forms.sub(
-            sr.forms.const(eq_side.left) if isinstance(eq_side.left, int) else eq_side.left,
-            sr.forms.const(eq_side.right) if isinstance(eq_side.right, int) else eq_side.right,
-        )
-        if not _is_linear_dim(diff):
-            continue
-        # Find coefficient of `pinned_side` in `diff`.
-        coeff = 0
-        rest_terms: list[tuple[tuple[str | Floor, ...], int]] = []
-        for factors, c in diff.terms:
-            if factors == (pinned_side,):
-                coeff = c
-            else:
-                rest_terms.append((factors, c))
-        if coeff not in (1, -1) or not rest_terms:
-            continue
-        # diff == 0 => pinned_side = (-rest) / coeff
-        sign = -1 if coeff == 1 else 1
-        rhs = PolyForm(tuple((f, sign * c) for f, c in rest_terms))
-        if _is_linear_dim(rhs):
-            extra[pinned_side] = rhs
-    return extra
+        left = list(kept[0])
+        for equality in kept[0]:
+            if (diff := _difference(equality)) is None:
+                continue
+            stretched = {
+                axis for call in fc.seen_calls if _refuses(equality, call, seen)
+                for _, pins in branches for axis, size in pins.items() if call.get(axis) == size
+            }
+            if stretched:
+                solved.update(dict.fromkeys(stretched, sr.ANY))
+                continue
+            held = {axis: size for axis in sr.forms.names(diff) if (size := solved.get(axis)) is not None}
+            if any(not isinstance(size, (int, PolyForm)) for size in held.values()):
+                continue
+            size = sr.forms.substitute(diff, held)  # type: ignore[arg-type]
+            terms = dict(size.terms)
+            if len(terms) == 2 and set(terms.values()) == {1, -1} and all(len(f) == 1 and f[0] in order for f in terms):
+                same.append(frozenset(str(factors[0]) for factors in terms))
+                left.remove(equality)
+                other[-1] = all_of(*left)
+                continue
+            found = []
+            for axis in pinned - set(solved):
+                sign = terms.get((axis,), 0)
+                rest = PolyForm(tuple((factors, -sign * c) for factors, c in size.terms if factors != (axis,)))
+                if sign in (1, -1) and rest.terms and axis not in sr.forms.names(rest):
+                    # `y -> x+1` says the same as `x -> y-1`, with no lower limit.
+                    found.append((any(c < 0 for _, c in rest.terms), -order.index(axis), axis, rest))
+            if found:
+                _, _, axis, rest = min(found)
+                solved[axis] = sr.dim(rest)
+                left.remove(equality)
+                other[-1] = all_of(*left)
+    return _replace_parts(replace(parts, other=all_of(*other)), same, solved)
+
+
+def _replace_parts(parts: GuardParts, same: Iterable[frozenset[str]], solved: Mapping[str, Dim]) -> GuardParts:
+    """``parts`` with other equal and solved sizes. A size that is solved from another solved one is written out."""
+    known = dict(solved)
+    for _ in known:
+        known = {axis: _with_sizes(size, known) for axis, size in known.items()}
+    return GuardParts(
+        same=tuple(same),
+        solved=known,  # type: ignore[arg-type]
+        bounds=parts.bounds,
+        divides=parts.divides,
+        other=parts.other,
+    )
 
 
 def _format_guard_notes(
@@ -495,7 +580,7 @@ def _format_guard_notes(
     other_str = str(parts.other)
     if other_str and other_str != "True":
         notes.append(rewrite_names(other_str))
-    return tuple(notes)
+    return tuple(dict.fromkeys(notes))
 
 
 def _is_made_of(fc: FunctionChain, param: str, rules: frozenset[str] | None = None) -> bool:
@@ -582,20 +667,24 @@ def solve_function(
                 complete=False,
                 skipped_reason=reason,
             )
+        seen: dict[str, set[int]] = {}
+        for call in fc.seen_calls:
+            for axis, size in call.items():
+                seen.setdefault(axis, set()).add(size)
         selected = _select_generic_paths(pre.paths)
         # Prefer the generic path when there is a single non-degenerate path.
-        parts = selected[0].parts(generic=True) if len(selected) == 1 else pre.parts(generic=True)
-        extra_solved = _extra_solved_from_other(parts.other, set(parts.solved))
-        given = {**parts.solved, **extra_solved}
-        ones = _axes_of_size_one(fc, parts, given)
+        parts = _generic_parts(selected[0].when if len(selected) == 1 else pre.guard)
+        full = _with_extra_equalities(fc, parts, frozenset(), seen)
+        ones = _axes_of_size_one(fc, pre.paths, full, seen)
         if ones:
             selected = _select_generic_paths(pre.paths, ones)
             condition = _without_degenerate(any_of(*(path.when for path in selected)), ones)
             parts = Path(when=condition, shape=()).parts()
-            extra_solved = _extra_solved_from_other(parts.other, set(parts.solved) | ones)
+            full = _with_extra_equalities(fc, parts, ones, seen)
             # What another step says of an axis holds. A name of its own would say that it differs from the others.
             free = ones - set(parts.solved) - {axis for group in parts.same for axis in group}
-            extra_solved.update(dict.fromkeys(free, sr.ANY))
+            full = _replace_parts(full, full.same, {**full.solved, **dict.fromkeys(free, sr.ANY)})
+        parts = full
         complete = pre.complete and not fc.incomplete_reasons
         return_shape = selected[0].shape if fc.has_return_array else None
         # With these the shape depends on the call, unless `_declared_return` finds that it does not.
@@ -611,18 +700,6 @@ def solve_function(
         complete = not fc.incomplete_reasons
         return_shape = None
         several = False
-        extra_solved = {}
-
-    if extra_solved:
-        merged_solved = dict(parts.solved)
-        merged_solved.update(extra_solved)
-        parts = GuardParts(
-            same=parts.same,
-            solved=merged_solved,  # type: ignore[arg-type]
-            bounds=parts.bounds,
-            divides=parts.divides,
-            other=parts.other,
-        )
 
     declared = _declared_sizes(fc, existing_annotated_params)
     rename, solved_dims = _choose_canonical_names(

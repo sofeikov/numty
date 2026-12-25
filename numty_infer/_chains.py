@@ -169,6 +169,14 @@ class ObservedArray:
     library: str = "numpy"
     # One of NOT_ARRAYS for a call that gives no array.
     kind: str = "array"
+    # The shapes of all arrays of the same call, by parameter.
+    beside: tuple[tuple[str, tuple[int | None, ...]], ...] = ()
+
+
+def of_one_call(given: Mapping[str, ObservedArray]) -> dict[str, ObservedArray]:
+    """What one call gives to each parameter, where each array knows the shapes of the others."""
+    beside = tuple((name, obs.shape) for name, obs in given.items() if obs.kind == "array" and obs.shape is not None)
+    return {name: replace(obs, beside=beside) for name, obs in given.items()}
 
 
 # What a call can give in place of an array. A "scalar" is a NumPy number.
@@ -201,8 +209,8 @@ class FunctionChain:
     same_kind: frozenset[int] = frozenset()
     # The axes that `broadcast_to` and `expand` can repeat when their size is 1.
     repeated: frozenset[str] = frozenset()
-    # internal axis name -> the sizes that the calls of the function give it
-    seen_sizes: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    # For each call of the function: internal axis name -> the size that it gives, where it is known.
+    seen_calls: tuple[Mapping[str, int], ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -677,18 +685,21 @@ def collect_same_file_callsites(
         pos_params = [a.arg for a in (*fn_def.args.posonlyargs, *fn_def.args.args)]
         if skip_self and pos_params and pos_params[0] in ("self", "cls"):
             pos_params = pos_params[1:]
+        given: dict[str, ObservedArray] = {}
         for i, arg in enumerate(sub.args):
             if isinstance(arg, ast.Starred):
                 break
             if i < len(pos_params):
                 obs = eval_obs(arg, env, local)
                 if obs is not None:
-                    observed.setdefault(qualname, {}).setdefault(pos_params[i], []).append(obs)
+                    given[pos_params[i]] = obs
         for kw in sub.keywords:
             if kw.arg is not None:
                 obs = eval_obs(kw.value, env, local)
                 if obs is not None:
-                    observed.setdefault(qualname, {}).setdefault(kw.arg, []).append(obs)
+                    given[kw.arg] = obs
+        for name, obs in of_one_call(given).items():
+            observed.setdefault(qualname, {}).setdefault(name, []).append(obs)
 
     def scan_block(
         stmts: list[ast.stmt],
@@ -1849,9 +1860,10 @@ def lower_function(
                 ref_dtypes[arg_ref.to] = layer.dtype
             if layer.channels_last:
                 return add_step(Step("matmul", arg_ref, (layer.in_channels, layer.out_channels)), dt)
-            swapped = add_step(Step("swapaxes", arg_ref, 1, -1), dt)
+            channels = -layer.spatial - 1  # torch takes an image with no batch axis too
+            swapped = add_step(Step("swapaxes", arg_ref, channels, -1), dt)
             projected = add_step(Step("matmul", swapped, (layer.in_channels, layer.out_channels)), dt)
-            return add_step(Step("swapaxes", projected, 1, -1), dt)
+            return add_step(Step("swapaxes", projected, channels, -1), dt)
         if isinstance(layer, FlattenLayer):
             if layer.start_dim is None or layer.end_dim is None:
                 return None
@@ -2830,19 +2842,29 @@ def lower_function(
         incomplete_reasons=incomplete_reasons,
         same_kind=frozenset(same_kind),
         repeated=frozenset(repeated),
-        seen_sizes={
-            axis: frozenset(sizes)
-            for pname in array_params
-            for i, axis in enumerate(param_axis_names[pname])
-            if (sizes := {
-                size for o in callsites.get(pname, ())
-                if o.shape is not None and len(o.shape) == ranks[pname] and (size := o.shape[i]) is not None
-            })
-        },
+        seen_calls=_seen_calls(callsites, param_axis_names),
     ), None
 
 
 _UNRESOLVED = object()
+
+
+def _seen_calls(
+    callsites: Mapping[str, list[ObservedArray]], axes: Mapping[str, tuple[str, ...]]
+) -> tuple[dict[str, int], ...]:
+    """The sizes that each call gives to the axes in ``axes``, each combination once."""
+    shapes = {
+        obs.beside or ((name, obs.shape),)
+        for name, found in callsites.items() for obs in found if obs.kind == "array" and obs.shape is not None
+    }
+    calls = {
+        frozenset(
+            (axis, size) for name, shape in call if len(shape) == len(axes.get(name, ()))
+            for axis, size in zip(axes[name], shape) if size is not None
+        )
+        for call in shapes
+    }
+    return tuple(dict(call) for call in sorted(map(sorted, calls)) if call)
 
 
 def equal_batches(name: str, left: sr.Shape | None, right: sr.Shape | None) -> list[Step] | None:

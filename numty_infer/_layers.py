@@ -73,6 +73,7 @@ class ConvSameSpatialLayer:
     out_channels: int | None
     dtype: str = "F32"
     channels_last: bool = False
+    spatial: int = 2  # the axes after the channels, with or without a batch axis before them
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,7 +415,7 @@ def _parse_layer_call(
                 same_spatial = True
         if same_spatial and in_c is not None and out_c is not None and in_c > 0 and out_c > 0:
             dtype = _layer_head(call, aliases, 10)
-            return ConvSameSpatialLayer(in_channels=in_c, out_channels=out_c, dtype=dtype)
+            return ConvSameSpatialLayer(in_c, out_c, dtype=dtype, spatial=int(layer_name[-2]))
         return None
     if layer_name == "Sequential":
         children: list[LayerSpec] = []

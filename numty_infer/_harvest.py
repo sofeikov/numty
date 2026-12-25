@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from ._chains import NOT_ARRAYS, ObservedArray
+from ._chains import NOT_ARRAYS, ObservedArray, of_one_call
 
 _MYPY_ERR_RE = re.compile(r"^(.+?):(\d+): (error|note): (.*)$")
 
@@ -169,11 +169,11 @@ def harvest_repo(
             args = rec.get("args")
             if not isinstance(args, dict):
                 continue
-            bucket = harvested.setdefault((orig, qualname), {})
+            given: dict[str, ObservedArray] = {}
             for pname, desc in args.items():
                 lib = desc.get("lib") if isinstance(desc, dict) else None
                 if lib in NOT_ARRAYS:
-                    bucket.setdefault(pname, []).append(ObservedArray(rank=0, kind=lib))
+                    given[pname] = ObservedArray(rank=0, kind=lib)
                     continue
                 if not isinstance(desc, dict) or lib not in ("numpy", "jax", "torch", "mlx", "array-api-strict"):
                     continue
@@ -185,14 +185,15 @@ def harvest_repo(
                 shape: tuple[int | None, ...] | None = None
                 if isinstance(shape_raw, list):
                     shape = tuple(d if isinstance(d, int) else None for d in shape_raw)
-                bucket.setdefault(pname, []).append(
-                    ObservedArray(
-                        rank=rank,
-                        dtype=dtype if isinstance(dtype, str) else None,
-                        shape=shape,
-                        library=lib,
-                    )
+                given[pname] = ObservedArray(
+                    rank=rank,
+                    dtype=dtype if isinstance(dtype, str) else None,
+                    shape=shape,
+                    library=lib,
                 )
+            bucket = harvested.setdefault((orig, qualname), {})
+            for pname, obs in of_one_call(given).items():
+                bucket.setdefault(pname, []).append(obs)
         return harvested
 
 
