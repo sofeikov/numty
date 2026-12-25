@@ -5,17 +5,19 @@ import ast
 import itertools
 import keyword
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from typing import Any
 
 import shaperules as sr
 from shaperules import AnyDim, Dim, Run
 from shaperules.cases import AllOf, AnyOf, Compare, Condition, compare
-from shaperules.chains import GuardParts, Path
+from shaperules.chains import GuardParts, Path, Ref
 from shaperules.forms import Floor, PolyForm
 
+from ._bindings import default_values
 from ._chains import FunctionChain
 from ._guards import parse_param_annotation
-from ._ir import UNKNOWN_DTYPE, ArraySpec, InferredFunction
+from ._ir import UNKNOWN_DTYPE, ArraySpec, InferredFunction, is_int_token
 
 # Default clean short names when the function body did not unpack `.shape`.
 _FALLBACK_NAMES = (
@@ -373,6 +375,44 @@ def _format_guard_notes(
     return tuple(notes)
 
 
+def _is_made_of(fc: FunctionChain, param: str, rules: frozenset[str] | None = None) -> bool:
+    """Whether the returned array is computed from ``param``, by steps of ``rules`` alone when they are given."""
+    steps = fc.chain.steps if fc.chain is not None and fc.has_return_array else ()
+
+    def reads(value: Any) -> bool:
+        if isinstance(value, Ref):
+            if isinstance(value.to, str):
+                return value.to == param
+            step = steps[value.to]
+            return (rules is None or step.rule in rules) and reads(step.args)
+        return type(value) in (list, tuple) and any(map(reads, value))
+
+    return bool(steps) and reads(Ref(len(steps) - 1))
+
+
+def _with_defaults(fc: FunctionChain, params: dict[str, ArraySpec]) -> tuple[dict[str, ArraySpec], bool]:
+    """The annotations that also hold for the defaults, and whether the return shape holds for them.
+
+    ``w=None`` gives ``F64[n] | None``. mypy checks another default against
+    the annotation, and no array has the size ``n`` of every call: such a
+    parameter gets no annotation.
+    """
+    out, holds = dict(params), True
+    for name, default in default_values(fc.node):
+        if name not in fc.param_ranks:
+            continue
+        spec = params.get(name)
+        without_names = not any(isinstance(sub, ast.Name) for sub in ast.walk(default))  # a number, and no array
+        if isinstance(default, ast.Constant) and default.value is None:
+            if spec is not None:
+                out[name] = replace(spec, optional=True)
+            holds = holds and not _is_made_of(fc, name, frozenset({"like"}))
+        elif without_names or (spec is not None and any(d != "int" and not is_int_token(d) for d in spec.dims)):
+            out.pop(name, None)
+            holds = holds and not _is_made_of(fc, name)
+    return out, holds
+
+
 def solve_function(
     fc: FunctionChain,
     *,
@@ -466,9 +506,10 @@ def solve_function(
             continue
         dims = tuple(axis_token(ax) for ax in fc.param_axis_names[pname])
         inferred_params[pname] = ArraySpec(head=resolved_param_dtypes[pname], dims=dims)
+    inferred_params, holds_for_defaults = _with_defaults(fc, inferred_params)
 
     inferred_return: ArraySpec | None = None
-    if not has_existing_return and return_shape is not None:
+    if not has_existing_return and return_shape is not None and holds_for_defaults:
         ret_dt = fc.return_dtype or default_dtype
         if ret_dt is not None and ret_dt != UNKNOWN_DTYPE:
             ret_dims = tuple(_format_linear_dim(d, rename) for d in return_shape)

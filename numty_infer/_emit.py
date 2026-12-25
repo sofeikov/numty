@@ -14,6 +14,7 @@ import tokenize
 
 from _numty_source import Edit, Source, import_insert_position, imported_names, splice
 
+from ._bindings import default_values
 from ._chains import is_refinable_array_annotation
 from ._dialects import aliases_of_module
 from ._ir import LIBRARY_IMPORT_MODULE, PRELUDE_DIMS, InferredFunction
@@ -145,6 +146,7 @@ def splice_inferred(
     for fn, inf in active:
         all_args = list(fn.args.posonlyargs) + list(fn.args.args) + list(fn.args.kwonlyargs)
         arg_by_name = {a.arg: a for a in all_args}
+        defaults = dict(default_values(fn))
         mod_key = inf.import_module
 
         # Collect 1-d bare names to check whether any would shadow a module binding.
@@ -171,7 +173,11 @@ def splice_inferred(
             rendered = render_spec(spec.format(), inf.library)
             if arg_node.annotation is None:
                 _, end = source.span(arg_node)
-                edits.append((end, end, f": {rendered}"))
+                default = defaults.get(pname)
+                if default is not None and source.text[end : source.span(default)[0]] == "=":
+                    edits.append((end, end + 1, f": {rendered} = "))
+                else:
+                    edits.append((end, end, f": {rendered}"))
             elif refine and is_refinable_array_annotation(arg_node.annotation, aliases)[0]:
                 a_start, a_end = source.span(arg_node.annotation)
                 edits.append((a_start, a_end, rendered))

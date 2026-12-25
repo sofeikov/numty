@@ -311,6 +311,32 @@ def test_generators_and_coroutines(tmp_path: Path) -> None:
     assert checked.returncode == 0, checked.stdout
 
 
+@pytest.mark.parametrize("params, body, header", [
+    ("x, w=None", "if w is None:\n        return x\n    return x * w", "x: F64[n], w: F64[n] | None = None):"),
+    ("x, *, w = None", "assert w is not None\n    return x * w", "x: F64[n], *, w: F64[n] | None = None) -> F64[n]:"),
+    # The default comes back as it is.
+    ("x, w=None", "return w", "x: F64[n], w: F64[m] | None = None):"),
+    # No array has the size of every call, and a number is no array.
+    ("x, w=np.ones(1)", "return x * w", "x: F64[n], w=np.ones(1)):"),
+    ("x, w=np.ones(1)", "return x * 2", "x: F64[n], w=np.ones(1)) -> F64[n]:"),
+    ("x, w=0.0", "return x * w", "x: F64[n], w=0.0):"),
+    ("x, w=1", "return x * 2", "x: F64[n], w=1) -> F64[n]:"),
+    ("x, w=()", "return x * 2", "x: F64[n], w=()) -> F64[n]:"),
+])
+def test_defaults_of_arrays(params: str, body: str, header: str, tmp_path: Path) -> None:
+    calls = "f(np.ones(3), w=np.ones(3))\nf(np.ones(5), w=np.ones(5))\n"
+    out = infer_source(f"import numpy as np\n\ndef f({params}):\n    {body}\n\n{calls}").source_out
+    assert f"def f({header}" in out, out
+    exec(out, {})
+    path = tmp_path / "defaults_out.py"
+    path.write_text(out + ("f(np.ones(3))\n" if "is not None" not in body else ""))
+    checked = run_mypy(path)
+    assert ("[return-value]" not in checked.stdout) and checked.returncode == 0, checked.stdout
+    if "x * w" in body and "None" in params:
+        path.write_text(out + "f(np.ones(3), w=np.ones(4))\n")
+        assert "call-site shape conflict for 'n': 3" in run_mypy(path).stdout
+
+
 def test_a_call_of_a_decorated_function_does_not_say_what_its_body_gets() -> None:
     src = (
         "import jax\nimport jax.numpy as jnp\n\n@{}\ndef g(q):\n    return q * 2\n\n"
