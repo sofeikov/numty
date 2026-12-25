@@ -42,6 +42,7 @@ from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
     _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _is_extreme_call, _report_names,
+    _dtype_of_array,
     _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _dims_fit_intp,
     INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
@@ -841,6 +842,9 @@ def _named_dtype(ctx: FunctionContext | MethodContext) -> Type | None:
     jax_name = _jax_dtype_name(expr)
     if jax_name is not None:
         return _construct_dtype(ctx, jax_name)
+    held = _dtype_of_array(ctx, expr)
+    if held is not None and _dtype_fullname(held) is not None:
+        return held
     if isinstance(proper, LiteralType) and isinstance(proper.value, str):
         name = _DTYPE_STRINGS.get(proper.value)
         if name is not None:

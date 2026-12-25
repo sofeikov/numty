@@ -41,7 +41,7 @@ from ._exprs import (
 )
 from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
-from ._library import is_array_class as _is_array_class
+from ._library import LIB, is_array_class as _is_array_class
 from ._guards import _equal_there, _site_facts
 from ._unknowns import _held_origin, _is_single_site
 
@@ -883,6 +883,21 @@ def _parts_or_unpack(tp: Type) -> tuple[list[int | Type], Type] | None:
         return None
     (prefix, unpack, suffix), dtype = split
     return prefix + [unpack] + suffix, dtype
+
+
+def _dtype_of_array(ctx: FunctionContext | MethodContext, expr: Expression | None) -> Type | None:
+    """The dtype of `x` for the expression `x.dtype`, else None.
+
+    torch and MLX type it as their one class of dtypes, which does not
+    say which one it is. NumPy's stubs do say it, so there it is None.
+    """
+    if not LIB.carriers or not isinstance(expr, MemberExpr) or expr.name != "dtype":
+        return None
+    lookup = getattr(ctx.api, "lookup_type_or_none", None)
+    owner = get_proper_type(lookup(expr.expr)) if lookup is not None else None
+    if not isinstance(owner, Instance) or len(owner.args) != 2 or not _is_array_class(owner.type.fullname):
+        return None
+    return owner.args[1]
 
 
 def _has_unpack(dims: list[int | Type]) -> bool:

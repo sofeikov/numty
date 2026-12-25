@@ -44,12 +44,15 @@ from ._library import (
 )
 from ._library import torch_mode
 from ._types import (
-    INT_FULLNAME, _dims_str, _int_value, _mul_dims, _ndarray_type, _parts_or_unpack, shape_attribute_hook,
+    INT_FULLNAME, _dim_eq, _dim_value, _dims_str, _dtype_of_array, _int_value, _mul_dims, _ndarray_type,
+    _parts_or_unpack, _shape_from_arg, shape_attribute_hook,
 )
 from ._broadcast import _broadcast_shapes
 from ._indexing import _unpack_target_count
 from ._repairs import _message_count, _report_lists
-from ._reshape import _construct_dtype, _dtype_fullname, _dtype_kind_size, _is_none_type, _is_numpy_scalar
+from ._reshape import (
+    _construct_dtype, _dtype_fullname, _dtype_kind_size, _is_none_type, _is_numpy_scalar, _is_plain_int, _movable_parts,
+)
 from ._sequences import ndim_attribute_hook, size_attribute_hook
 from ._jax import TORCH, TORCH_MODULE, _carrier, as_jax, unknown_array, widened
 
@@ -555,8 +558,11 @@ def _is_int(tp: Type) -> bool:
     return isinstance(proper, Instance) and proper.type.fullname in (INT_FULLNAME, "torch.SymInt")
 
 
-def dtype_argument(expr: Expression | None) -> str | None:
-    """The numpy name of a dtype written as torch writes it (`torch.float32`, `float`), else None."""
+def dtype_argument(ctx: Any, expr: Expression | None) -> str | None:
+    """The numpy name of a dtype written as torch writes it (`torch.float32`, `float`, `x.dtype`), else None."""
+    held = _dtype_of_array(ctx, expr)
+    if held is not None:
+        return _dtype_fullname(held)
     fullname = getattr(expr, "fullname", None) if isinstance(expr, RefExpr) else None
     if not fullname:
         return None
@@ -775,7 +781,7 @@ def _wide_among(ctx: Any, actuals: Sequence[_Actual], dtype: _Actual | None) -> 
         _leaves(ctx, expr, found)
     named = None
     if dtype is not None and not _is_none_type(dtype[0]):
-        named = dtype_argument(dtype[1])
+        named = dtype_argument(ctx, dtype[1])
         if named is None:
             return None, True
     if named in _WIDE or any(name in _WIDE for name in found):
@@ -943,20 +949,34 @@ def _float_only(tp: Type) -> Type:
     return made.copy_modified(args=[made.args[0], AnyType(TypeOfAny.special_form)])
 
 
+def _asked_size(tp: Type) -> int | Type | None:
+    """One size given to `expand`: an int, a name or a plain `int`, else None."""
+    size = _int_value(tp)
+    if size is not None:
+        return size
+    named, plain = _dim_value(tp), get_proper_type(tp)
+    return plain if named is None and _is_plain_int(plain) else named
+
+
 def _expand(twin: Callable[..., Type | None]) -> Callable[..., Type | None]:
     """`x.expand(2, -1)`: `-1` keeps the axis as it is, which `np.broadcast_to` has no word for."""
 
     def solve(ctx: FunctionContext | MethodContext) -> Type | None:
         bound = _actuals(ctx)
-        parts = _parts_or_unpack(bound["input"][0][0]) if bound and bound.get("input") else None
         sizes = None if bound is None else bound.get("size")
-        if parts is None or not sizes:
+        if bound is None or not bound.get("input") or not sizes:
             return twin(ctx)
         first = get_proper_type(sizes[0][0])
         types = list(first.items) if len(sizes) == 1 and isinstance(first, TupleType) else [tp for tp, _ in sizes]
-        wanted = [_int_value(tp) for tp in types]
+        wanted = [_asked_size(tp) for tp in types]
+        if len(sizes) == 1 and isinstance(sizes[0][1], ListExpr):
+            wanted = list(_shape_from_arg(*sizes[0]) or wanted)
         if -1 not in wanted:
             return twin(ctx)
+        given = bound["input"][0][0]
+        parts = _parts_or_unpack(given) or _movable_parts(given)
+        if parts is None:
+            return None
         dims, lead = parts[0], len(wanted) - len(parts[0])
         if lead < 0 or any(isinstance(dim, UnpackType) for dim in dims):
             return None
@@ -965,7 +985,9 @@ def _expand(twin: Callable[..., Type | None]) -> Callable[..., Type | None]:
             have = dims[at - lead] if at >= lead else None
             if size == -1 and have is not None:
                 out.append(have)
-            elif size is not None and size >= 0 and (have is None or have == 1 or have == size):
+            elif size is None or isinstance(size, int) and size < 0:
+                return None
+            elif have is None or have == 1 or _is_plain_int(have) or _dim_eq(have, size):
                 out.append(size)
             else:
                 return None
@@ -998,7 +1020,7 @@ def _to(ctx: MethodContext) -> Type | None:
         return None
     dtype: Type | None = parts[1]
     if "dtype" in bound and not _is_none_type(bound["dtype"][0][0]):
-        name = dtype_argument(bound["dtype"][0][1])
+        name = dtype_argument(ctx, bound["dtype"][0][1])
         dtype = None if name is None else _construct_dtype(ctx, name)
     elif "other" in bound:
         other = _parts_or_unpack(bound["other"][0][0]) if _is_tensor(bound["other"][0][0]) else None
@@ -1098,7 +1120,7 @@ def _activation(ctx: FunctionContext | MethodContext) -> Type | None:
         return None
     given = bound["input"][0][0]
     cast = "dtype" in bound and not _is_none_type(bound["dtype"][0][0])
-    named = dtype_argument(bound["dtype"][0][1]) if cast else None
+    named = dtype_argument(ctx, bound["dtype"][0][1]) if cast else None
     if named is None or not named.startswith("numpy.float"):
         if _float_kept(given) is None or named is not None:
             return None

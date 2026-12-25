@@ -853,6 +853,46 @@ def test_calls_torch_answers_otherwise(tmp_path: Path) -> None:
     }, result.stdout
 
 
+def test_expand_with_minus_one(tmp_path: Path) -> None:
+    # -1 keeps an axis, one of a plain `int` size too. An empty tuple of
+    # axes is no axis to `roll`, and `x.dtype` is the dtype of `x`.
+    import torch
+
+    result = _mypy(tmp_path, FIXTURES / "expand.py")
+    f16 = F32.replace("32Bit", "16Bit")
+
+    def named(shape: str, dtype: str = F32) -> str:
+        return f'"{T}[tuple[{shape}], {dtype}]"'
+
+    assert _reveals(result) == {
+        15: named("B, int, D"),
+        16: named("Literal[4], int, D"),
+        17: named("int, int, D"),
+        18: named("Literal[1], Literal[7], D"),
+        23: named("Literal[3], B, int"),
+        34: named("N, D"),
+        35: named("N, D", f16),
+        36: named("D", f16),
+        37: named("Literal[3]", f16),
+        38: named("N, D", "Any"),
+        42: _t(F32, 2, 3),
+        43: _t(F32, 5, 2, 3),
+        44: _t(F32, 2, 3),
+        45: _t(F32, 2, 3),
+    }, result.stdout
+    assert _errors(result) == {
+        46: ["roll shift has 2 entries for 1 axes (shift (1, 2), axis (), shape (2, 3))  [numty-axis]"],
+        47: [
+            "expand of shape (2, 3) is incompatible with target shape (4, 4): 2 vs 4 at trailing axis 1  [numty-shape]"
+        ],
+    }, result.stdout
+    a = torch.ones(2, 3)
+    assert a.unsqueeze(1).expand(-1, 3, -1).shape == (2, 3, 3)
+    assert a.expand([-1, 3]).shape == a.roll((1,), dims=()).shape == torch.roll(a, 1, ()).shape == (2, 3)
+    with pytest.raises(RuntimeError):
+        torch.roll(a, (1, 2), ())
+
+
 def test_python_numbers_by_value(tmp_path: Path) -> None:
     # `numty-value`: torch wraps an int that fits int64 into an int8
     # tensor and refuses one from 2**64, and refuses some exponents by

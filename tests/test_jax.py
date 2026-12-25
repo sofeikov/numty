@@ -318,6 +318,41 @@ def test_arguments_jax_has_and_numpy_does_not(tmp_path: Path) -> None:
     assert wide[27] == _arr(F32, 4), wide
 
 
+def test_sizes_and_dtypes_read_from_another_array(tmp_path: Path) -> None:
+    # `total_repeat_length=2 * n` is the size it says, but for an axis of
+    # size 0, which JAX returns as it is; `x.dtype` is the dtype of `x`.
+    import jax.numpy as jnp
+
+    result = _mypy(FIXTURES / "named_sizes.py", tmp_path)
+    f16 = f"numpy.dtype[numpy.floating[{_NBIT}_16Bit]]"
+
+    def named(shape: str, dtype: str = F32) -> str:
+        return f'"{A}[tuple[{shape}], {dtype}]"'
+
+    assert _reveals(result) == {
+        15: named("2*N, M"),
+        16: named("N, M+1"),
+        17: named("M*N//2"),
+        18: named("?U@18, M"),
+        24: named("N, N", f16),
+        25: named("N, M", f16),
+        26: named("N, M"),
+        31: _arr(F32, 0, 3),
+        32: _arr(F32, 0, 5),
+        33: _arr(F32, 0),
+        34: _arr(F32, 3, 4),
+    }, result.stdout
+    assert _errors(result) == {
+        19: ["reshape changes total size: 2*M*N -> M*N (shapes (2*N, M) vs (N, M))  [numty-shape]"],
+    }, result.stdout
+    none, x, h = jnp.zeros((0, 3)), jnp.ones((4, 3)), jnp.ones((4, 3), dtype=jnp.float16)
+    assert jnp.repeat(none, 2, axis=0, total_repeat_length=5).shape == (0, 3)
+    assert jnp.repeat(none, 2, axis=1, total_repeat_length=5).shape == (0, 5)
+    assert none.repeat(2, total_repeat_length=5).shape == (0,)
+    assert jnp.repeat(x, 2, axis=0, total_repeat_length=8).shape == (8, 3)
+    assert jnp.tensordot(h, h.T, 1, preferred_element_type=h.dtype).dtype == jnp.float16
+
+
 def test_x64_mode(tmp_path: Path) -> None:
     # JAX_ENABLE_X64 is the variable JAX reads. Set for the mypy run, the
     # defaults are float64 and int64 and a 64-bit type stays one.

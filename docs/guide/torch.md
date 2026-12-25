@@ -145,7 +145,7 @@ A tensor of no axes widens the result only into a higher kind: an int tensor wit
 
 ### torch's names
 
-torch spells most calls otherwise than NumPy, and numty reads them as written: `view`, `permute`, `unsqueeze`, `expand`, `cat`, `repeat`, `clamp`, `dim=` and `keepdim=`, and the shape given as one sequence or as several ints (`x.view(2, 3)`, `torch.zeros(2, 3)`). A message names the torch call: `x.view(5, -1)` of six elements is `view cannot infer -1: total size 6 is not divisible by 5`, and `torch.cat` of mismatched tensors is `cat dimension 1 differs`.
+torch spells most calls otherwise than NumPy, and numty reads them as written: `view`, `permute`, `unsqueeze`, `expand`, `cat`, `repeat`, `clamp`, `dim=` and `keepdim=`, and the shape given as one sequence or as several ints (`x.view(2, 3)`, `torch.zeros(2, 3)`). A -1 of `expand` keeps the axis, one of a plain `int` size too, and a dtype can be another tensor's (`dtype=y.dtype`). A message names the torch call: `x.view(5, -1)` of six elements is `view cannot infer -1: total size 6 is not divisible by 5`, and `torch.cat` of mismatched tensors is `cat dimension 1 differs`.
 
 ## What is solved
 

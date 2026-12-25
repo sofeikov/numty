@@ -126,7 +126,8 @@ EXPRESSIONS = [
     "mx.fft.fft(a, n=6, axis=0)", "mx.arange(10, step=None)", "mx.split(a, 2)[0]",
     # Keywords in MLX's spelling.
     "mx.eye(3, 4)", "mx.eye(3, m=2)", "mx.eye(n=3, m=2)", "mx.tri(3, m=4)", "mx.tri(n=3, m=4)",
-    "mx.arange(start=1, stop=5)",
+    "mx.eye(n=3)", "mx.tri(n=3)", "mx.identity(n=3)", "mx.arange(start=1, stop=5)",
+    "mx.zeros((3,), dtype=h.dtype)", "a.astype(h.dtype)", "mx.random.normal((4, 3), dtype=h.dtype)",
     "mx.arange(stop=5, start=1, step=2)", "mx.arange(start=1.0, stop=5)",
     # A Python number has no axes, and MLX broadcasts it as an array.
     "mx.broadcast_to(1.0, (2, 3))", "mx.broadcast_to(1, (2, 3))", "mx.broadcast_to(True, (2, 3))",
@@ -141,11 +142,11 @@ EXPRESSIONS = [
     "mx.vecdot(i8, i8)", "mx.vecdot(i8, u)", "mx.vecdot(i8, i8, axis=0)", "mx.vecdot(h, h)",
     "mx.einsum('ij->i', i8)", "mx.einsum('ij->ji', i8)", "mx.einsum('ij->', u)", "mx.einsum('ij,ij->ij', i8, i8)",
     "mx.einsum('ij->j', m)", "mx.einsum('ij->i', h)",
-    "nn.Identity()(a)", "nn.Identity()(k)", "lin(h)", "lin(k)",
     # Operands of two integer dtypes, added up before or after their product.
     "mx.einsum('ij,kl->i', i8, u)", "mx.einsum('ij,kj->kj', u, i8)", "mx.einsum('ij,kj->kj', i8, u)",
     "mx.einsum('ij,kl->', u64, m)", "mx.einsum('ij,kl->i', i8, k)", "mx.einsum('ij,kl->', i8, i8)",
     "mx.einsum('ij,kl->i', h, i8)", "mx.einsum('ij,kl,mn->i', u, u, i8)", "mx.einsum('ij,i->i', i8, u[:, 0])",
+    "nn.Identity()(a)", "nn.Identity()(k)", "lin(h)", "lin(k)",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "mx.vecdot(i8, mx.zeros((4, 5), dtype=mx.int8))", "mx.broadcast_to(v, (3, 4))",
@@ -255,9 +256,9 @@ def test_known_types(tmp_path: Path) -> None:
         "mx.eye(3, m=2)", "mx.tri(3, m=4)", "mx.arange(start=1, stop=5)", "mx.broadcast_to(1.0, (2, 3))",
         "mx.random.normal((4, 3), loc=v)", "mx.random.uniform(0.0, v, (4, 3))", "m - m", "mx.subtract(m, m)",
         "mx.vecdot(i8, i8)", "mx.vecdot(u, u)", "mx.vecdot(m, m)", "mx.einsum('ij->i', i8)",
-    ]
         "mx.eye(n=3, m=2)", "mx.eye(n=3)", "mx.tri(n=3, m=4)", "mx.identity(n=3)", "a.astype(h.dtype)",
         "mx.einsum('ij,kl->i', i8, k)", "mx.einsum('ij,kl->', i8, i8)", "mx.einsum('ij,kl->i', h, i8)",
+    ]
     source = PRELUDE + "".join(f"reveal_type({expr})\n" for expr in must)
     path = tmp_path / "known.py"
     path.write_text(source)
@@ -278,21 +279,27 @@ def test_roll_shifts_and_axes(tmp_path: Path) -> None:
         "reveal_type(mx.roll(a, (1, 2), (0, 1)))  # type: ignore[arg-type]\n"
         "reveal_type(mx.roll(a, (1, 2), 0))  # type: ignore[arg-type]\n"
         "mx.roll(a, (1,), (0, 1))  # type: ignore[arg-type]\n"
+        "reveal_type(mx.roll(a, (), 0))  # type: ignore[arg-type]\n"
+        "reveal_type(mx.roll(a, 1, ()))  # type: ignore[arg-type]\n"
+        "mx.roll(a, (), (0, 1))  # type: ignore[arg-type]\n"
     )
     result = _mypy(tmp_path / "cache", path)
     reveals = _by_line(result.stdout, "Revealed type is")
     assert {line: _numty_type(reveals[line]) for line in reveals} == {
         3: ((4, 3), "float32"), 4: ((4, 3), "float32"), 5: ((4, 3), "float32"),
+        7: ((4, 3), "float32"), 8: ((4, 3), "float32"),
     }, result.stdout
     errors = _by_line(result.stdout, ": error: ")
     assert errors == {
-        6: "roll shift has 1 entries for 2 axes (shift (1,), axis (0, 1), shape (4, 3))  [numty-axis]"
+        6: "roll shift has 1 entries for 2 axes (shift (1,), axis (0, 1), shape (4, 3))  [numty-axis]",
+        9: "roll shift has 0 entries for 2 axes (shift (), axis (0, 1), shape (4, 3))  [numty-axis]",
     }, result.stdout
     a = mx.zeros((4, 3))
-    for shift, axes in ((1, (0, 1)), ((1, 2), (0, 1)), ((1, 2), 0)):
+    for shift, axes in ((1, (0, 1)), ((1, 2), (0, 1)), ((1, 2), 0), ((), 0), (1, ())):
         assert mx.roll(a, shift, axes).shape == (4, 3)
-    with pytest.raises(ValueError):
-        mx.roll(a, (1,), (0, 1))
+    for few in ((1,), ()):
+        with pytest.raises(ValueError):
+            mx.roll(a, few, (0, 1))
 
 
 def test_integer_past_the_end(tmp_path: Path) -> None:
