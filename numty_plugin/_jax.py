@@ -33,8 +33,9 @@ from mypy.types import (
     get_proper_type,
 )
 
-from ._dtypes import _UFUNC_NAMES, _library_fullname
+from ._dtypes import _UFUNC_NAMES, _integers_as_float, _library_fullname, _promote_many
 from ._broadcast import _ufunc_types
+from ._builders import _explicit_dtype, _named_dtype
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._export import export_jitted_call
 from ._library import (
@@ -42,8 +43,10 @@ from ._library import (
     STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode,
     carriers_in_build, file_imports, jax_mode, jax_x64, mlx_mode, numpy_mode, strict_mode, torch_mode,
 )
-from ._reshape import _construct_dtype, _dtype_fullname, _dtype_kind_size, _formal_pair, _is_numpy_scalar
-from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _parts_or_unpack
+from ._reshape import (
+    _construct_dtype, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair, _is_none_type, _is_numpy_scalar,
+)
+from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _ndarray_type, _parts_or_unpack
 
 JAX_NUMPY = "jax.numpy."
 JAX_MODULE = "numty.jax"
@@ -359,7 +362,8 @@ def jax_hook(
         bail = widen_hook
     if hook is None:
         return bail
-    return flavored_hook(hook, JAX, guard=_JAX_GUARDS.get(name), bail=bail)
+    own = _JAX_DTYPES.get(name)
+    return flavored_hook(hook if own is None else own(hook), JAX, guard=_JAX_GUARDS.get(name), bail=bail)
 
 
 def flavored_hook(
@@ -641,6 +645,124 @@ _JAX_GUARDS: dict[str, Callable[[Any], bool]] = {
     **{name: _guard_float_result for name in JAX_LINALG - {
         "cross", "diagonal", "matmul", "matrix_power", "multi_dot", "outer", "tensordot", "trace",
     }},
+}
+
+
+def _redone(ctx: FunctionContext | MethodContext, result: Type, dtype: Type | None) -> Type:
+    """A solver's answer with another dtype, an unknown one for None. What is no array keeps no claim."""
+    if dtype is None:
+        dtype = AnyType(TypeOfAny.special_form)
+    proper = get_proper_type(result)
+    if _is_numpy_scalar(proper):
+        return _ndarray_type(ctx, [], dtype)
+    if not isinstance(proper, Instance) or len(proper.args) != 2 or _parts_or_unpack(proper) is None:
+        return _default(ctx)
+    return proper.copy_modified(args=[proper.args[0], dtype])
+
+
+def _in_named_dtype(formal: str, *, wider: bool = False) -> Callable[[Callable[..., Type]], Callable[..., Type]]:
+    """A call NumPy has no `formal` for (`preferred_element_type`, `argsort`'s `dtype`): the result has that dtype.
+
+    With `wider` JAX refuses a dtype that cannot hold the arrays' own,
+    and there is no claim for one.
+    """
+
+    def wrap(hook: Callable[..., Type]) -> Callable[..., Type]:
+        def solved(ctx: FunctionContext | MethodContext) -> Type:
+            result = hook(ctx)
+            pair = _formal_pair(ctx, formal)
+            if result is _default(ctx) or pair is None or _is_none_type(pair[0]):
+                return result
+            names = ["dtype" if name == formal else name for name in ctx.callee_arg_names]
+            dtype = _named_dtype(ctx._replace(callee_arg_names=names))
+            parts = _parts_or_unpack(result)
+            if wider and parts is not None and dtype is not None and not _holds(dtype, parts[1]):
+                return _default(ctx)
+            return _redone(ctx, result, dtype)
+
+        return solved
+
+    return wrap
+
+
+def _holds(wide: Type, narrow: Type) -> bool:
+    """Whether `convolve` and `correlate` of arrays in `narrow` take `wide` as the dtype of the result."""
+    to, of = _dtype_kind_size(wide), _dtype_kind_size(narrow)
+    if to is None or of is None or of[0] == "b":
+        return True
+    return to[1] >= of[1] and to[0] in {"i": "if", "u": "uif", "f": "f", "c": "c"}.get(of[0], "")
+
+
+def _unpromoted(hook: Callable[..., Type]) -> Callable[..., Type]:
+    """`jnp.sum(x, promote_integers=False)`: an integer array keeps its dtype, and a bool one is counted in int32."""
+
+    def solved(ctx: FunctionContext | MethodContext) -> Type:
+        result = hook(ctx)
+        pair = _formal_pair(ctx, "promote_integers")
+        if result is _default(ctx) or pair is None or _explicit_dtype(ctx) or _fold_flag(pair) is True:
+            return result
+        parts = _first_array(ctx)
+        kind = None if parts is None else _dtype_kind_size(parts[1])
+        if parts is None or kind is None:
+            return _redone(ctx, result, None)
+        if kind[0] in "fc":
+            return result
+        if _fold_flag(pair) is None:
+            return _redone(ctx, result, None)
+        return _redone(ctx, result, _construct_dtype(ctx, "numpy.int32") if kind[0] == "b" else parts[1])
+
+    return solved
+
+
+def _interpolated(hook: Callable[..., Type]) -> Callable[..., Type]:
+    """`jnp.interp(x, xp, fp)`: the float type of its arguments together, where NumPy always answers float64.
+
+    The points `x` and `xp` are made one float type, `fp` one of its
+    own, and the result is their promotion.
+    """
+
+    def solved(ctx: FunctionContext | MethodContext) -> Type:
+        result = hook(ctx)
+        if result is _default(ctx):
+            return result
+        kinds = _array_kinds(ctx)
+        if not jax_x64() and all(kind is not None and kind != ("f", 2) for kind in kinds):
+            return result  # one float type is left: float32
+        names: list[str] = []
+        for formal in ("x", "xp", "fp"):
+            pair = _formal_pair(ctx, formal)
+            parts = None if pair is None else _parts_or_unpack(pair[0])
+            name = None if parts is None else _dtype_fullname(parts[1])
+            if name is None:
+                return _redone(ctx, result, None)
+            names.append(name)
+        points = _float_name(_promote_many(names[:2]))
+        values = _float_name(names[2])
+        made = None if points is None or values is None else _promote_many([points, values])
+        return _redone(ctx, result, None if made is None else _construct_dtype(ctx, made))
+
+    return solved
+
+
+def _float_name(name: str | None) -> str | None:
+    """A dtype as JAX makes it float: an integer or a bool one by its width, a float one itself."""
+    if name is None or name.startswith(("numpy.float", "numpy.complex")):
+        return name
+    return _integers_as_float(name)
+
+
+# JAX's own arguments and rules for the dtype of a result: each takes
+# the NumPy hook, whose shape stands, and answers with JAX's dtype.
+_JAX_DTYPES: dict[str, Callable[[Callable[..., Type]], Callable[..., Type]]] = {
+    **{name: _in_named_dtype("preferred_element_type") for name in (
+        "matmul", "dot", "inner", "vdot", "vecdot", "tensordot", "einsum",
+    )},
+    "convolve": _in_named_dtype("preferred_element_type", wider=True),
+    "correlate": _in_named_dtype("preferred_element_type", wider=True),
+    "argsort": _in_named_dtype("dtype"),
+    "sum": _unpromoted,
+    "prod": _unpromoted,
+    "interp": _interpolated,
 }
 
 # The ufunc each unary operator of an array is.

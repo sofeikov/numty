@@ -276,6 +276,48 @@ def test_documented_examples(tmp_path: Path) -> None:
     }, result.stdout
 
 
+def test_arguments_jax_has_and_numpy_does_not(tmp_path: Path) -> None:
+    # A keyword NumPy lacks (`preferred_element_type`, `promote_integers`,
+    # `total_repeat_length`, the `dtype` of argsort), and the answers
+    # where JAX's rule is another than NumPy's.
+    fixture = FIXTURES / "arguments.py"
+    result = _mypy(fixture, tmp_path)
+    u8 = f"numpy.dtype[numpy.unsignedinteger[{_NBIT}_8Bit]]"
+    u32 = f"numpy.dtype[numpy.unsignedinteger[{_NBIT}_32Bit]]"
+    i16 = f"numpy.dtype[numpy.signedinteger[{_NBIT}_16Bit]]"
+    pieces = f'"list[{_arr(F32, 1)[1:-1]}]"'
+    assert _reveals(result) == {
+        11: _arr(F32, 4, 4),
+        12: _arr(F32, 4, 4),
+        13: _arr(u8),
+        14: _arr(u8, 3),
+        15: _arr(i16, 4, 3),
+        16: _arr(u32),
+        18: _arr(F32, 5, 3),
+        19: _arr(F32, 9),
+        21: _arr(I32, 4),
+        22: _arr(I32, 2),
+        24: _arr(I32, 4, 3),
+        25: _arr(u32, 4, 3),
+        26: _arr(F32, 4, 3),
+        27: _arr(F32, 4),
+        28: _arr(F32, 4, 3),
+        30: pieces,
+    }, result.stdout
+    assert _errors(result) == {
+        32: ["vsplit cannot divide axis 0 of size 3 into 2 equal sections (shape (3,))  [numty-shape]"],
+        33: ["vsplit needs at least 1 dimension, got shape ()  [numty-shape]"],
+        34: ["matmul inner dimensions disagree: 3 vs 4  [numty-shape]"],
+        35: ["sum axis 2 is out of range for 2 dimensions (shape (4, 3))  [numty-axis]"],
+        36: ["repeat axis 2 is out of range for 2 dimensions (shape (4, 3))  [numty-axis]"],
+    }, result.stdout
+    # In x64 mode an int32 still gives float32 here, and a sum widens to 64 bits.
+    wide = _reveals(_mypy(fixture, tmp_path, x64=True))
+    assert wide[24] == _arr(I64, 4, 3), wide
+    assert wide[26] == _arr(F32, 4, 3), wide
+    assert wide[27] == _arr(F32, 4), wide
+
+
 def test_x64_mode(tmp_path: Path) -> None:
     # JAX_ENABLE_X64 is the variable JAX reads. Set for the mypy run, the
     # defaults are float64 and int64 and a 64-bit type stays one.

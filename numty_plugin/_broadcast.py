@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from ._errors import NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial
 from ._memo import expression_type
+from ._library import LIB
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
@@ -1003,6 +1004,10 @@ def _solve_ufunc(ctx: FunctionContext | MethodContext, name: str, integers: str 
         return ctx.default_return_type
     if _formal_pair(ctx, "where") is not None:
         return ctx.default_return_type
+    if LIB.jax:
+        # JAX makes integers float by their width in every one of these,
+        # as `name` itself does: float32 below 64 bits.
+        integers = None
     dist = _distribute_solve([pairs[0][0]], lambda t: _ufunc_types(ctx, name, t, integers))
     if dist is not None:
         return _apply_out_dtype(ctx, dist)

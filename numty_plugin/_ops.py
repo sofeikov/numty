@@ -46,7 +46,7 @@ from ._reshape import (
 from ._reshape import (
     _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only,
 )
-from ._builders import _default_dtype, _scalar_spec
+from ._builders import _builder_single_dim, _default_dtype, _scalar_spec
 from ._linalg import (
     _string_value,
 )
@@ -793,6 +793,52 @@ def _repeat_solve(
     return _ndarray_type(ctx, out, dtype)
 
 
+def _repeat_to_length(
+    ctx: FunctionContext | MethodContext,
+    dims: list[int | Type],
+    dtype: Type,
+    repeats: tuple[Type, Expression | None],
+    axis: int | None,
+    total: tuple[Type, Expression | None],
+) -> Type:
+    """`jnp.repeat(x, n, total_repeat_length=k)`: `k` entries along the axis, whatever the counts add up to.
+
+    JAX cuts the repeated values off at `k`, or repeats the last one. A
+    `k` that cannot be read leaves the size unknown.
+    """
+    from numty_plugin import _fresh_unknown
+    target = 0
+    if axis is not None:
+        found = _check_axis(ctx, "repeat axis", axis, dims, zero_d=True)
+        if found is None:
+            return ctx.default_return_type
+        target = found
+    entries = _repeat_display(repeats)
+    if entries is not None and len(entries) != 1 and _repeat_display_size(ctx, dims, axis, entries) is None:
+        return ctx.default_return_type
+    size: int | Type | None = _builder_single_dim(total)
+    if isinstance(size, int) and size < 0:
+        return ctx.default_return_type
+    if size is None:
+        size = _fresh_unknown(ctx, "repeat", target)
+    out = [size] if axis is None or not dims else [size if i == target else d for i, d in enumerate(dims)]
+    return _ndarray_type(ctx, out, dtype)
+
+
+def _repeated(
+    ctx: FunctionContext | MethodContext,
+    dims: list[int | Type],
+    dtype: Type,
+    repeats: tuple[Type, Expression | None],
+    axis: int | None,
+) -> Type:
+    """The repeat of an array, to the length JAX is told where `total_repeat_length` is given."""
+    total = _formal_pair(ctx, "total_repeat_length")
+    if total is not None and not _is_none_type(total[0]):
+        return _repeat_to_length(ctx, dims, dtype, repeats, axis, total)
+    return _repeat_solve(ctx, dims, dtype, repeats, axis)
+
+
 def repeat_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -819,7 +865,7 @@ def repeat_function_hook(ctx: FunctionContext) -> Type:
             return ctx.default_return_type
     if found_repeats is None:
         return ctx.default_return_type
-    return _repeat_solve(ctx, dims, dtype, found_repeats, axis)
+    return _repeated(ctx, dims, dtype, found_repeats, axis)
 
 
 def repeat_method_hook(ctx: MethodContext) -> Type:
@@ -857,7 +903,7 @@ def repeat_method_hook(ctx: MethodContext) -> Type:
             axis = parsed[0]
         else:
             return ctx.default_return_type
-    return _repeat_solve(ctx, dims, dtype, repeats_pair, axis)
+    return _repeated(ctx, dims, dtype, repeats_pair, axis)
 
 
 def _pad_side(
@@ -1064,7 +1110,8 @@ def split_function_hook(ctx: FunctionContext, op: str = "split") -> Type:
     from numty_plugin import _fresh_unknown
     if not pairs:
         return ctx.default_return_type
-    need = {"vsplit": 2, "hsplit": 1, "dsplit": 3}.get(op, 0)
+    # JAX splits a vector with `vsplit`, where numpy and torch want two axes.
+    need = {"vsplit": 1 if LIB.jax else 2, "hsplit": 1, "dsplit": 3}.get(op, 0)
     known = _ndarray_parts(pairs[0][0]) or _known_rank_parts(pairs[0][0])
     if known is not None and not _has_unpack(known[0]) and len(known[0]) < need:
         # numpy raises ValueError ("vsplit only works on arrays of 2 or more dimensions").

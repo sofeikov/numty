@@ -133,6 +133,7 @@ Each name below is solved by the hook of the NumPy function of the same name, ru
 - **Indexing and search:** `x[...]`, `take`, `take_along_axis`, `diag`, `diagonal`, `tril`, `triu`, `searchsorted`, `nonzero`, `argwhere`, `isin`, `unique`, `digitize`.
 - **`jnp.linalg`:** `solve`, `inv`, `det`, `slogdet`, `norm`, `cholesky`, `qr`, `svd`, `eig`, `eigh`, `eigvals`, `eigvalsh`, `lstsq`, `pinv`, `matrix_power`, `matrix_rank`, `multi_dot`, `cond`.
 - **`jnp.fft`:** `fft`, `ifft`, `rfft`, `irfft` and their `2` and `n` forms, `fftshift`, `ifftshift`.
+- **Arguments only JAX has:** `preferred_element_type` of the products, `promote_integers` of `sum` and `prod`, the `dtype` of `argsort`, and `total_repeat_length` of `repeat`.
 - **Array methods and attributes:** the operators, `reshape`, `ravel`, `flatten`, `transpose`, `swapaxes`, `squeeze`, `astype`, `repeat`, the reductions, `dot`, `clip`, `round`, `take`, `diagonal`, `trace`, `shape`, `size`, `ndim`, `T`, `mT`, and `x.at[i].set(v)` and the other `.at` updates, which keep `x`'s shape and dtype.
 - **`jax.random`:** `normal`, `uniform`, `cauchy`, `exponential`, `gumbel`, `laplace`, `logistic` return floats of the `shape` they are given.
 - **`jax.nn`:** `relu`, `relu6`, `sigmoid`, `softplus`, `silu`, `swish`, `mish`, `log_sigmoid`, `selu`, `gelu`, `elu`, `celu`, `leaky_relu`, `soft_sign`, `hard_sigmoid`, `hard_silu`, `hard_swish`, `hard_tanh`, `sparse_plus`, `softmax`, `log_softmax`, `squareplus` return a float array with the shape and dtype it had.
