@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from numty_infer import _dtypes, infer_source
+from numty_infer import _dtypes, infer_repo, infer_source
 from numty_infer._guards import guard_for_source
 from tests.test_static import run_mypy
 
@@ -377,6 +377,52 @@ class Net(nn.Module):
 """
     found = next(fn for fn in infer_source(src).functions if fn.name == "forward")
     assert (None if found.returns is None else found.returns.dims[-1]) == expected
+
+
+_NET = """
+import torch
+import torch.nn as nn
+
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.body = nn.Linear(4, 6)
+        self.fc = nn.Linear(6, 8)
+
+    def forward(self, x):
+        assert x.ndim == 2
+        return self.fc(self.body(x))
+"""
+
+
+@pytest.mark.parametrize("code, last", [
+    ("net = Net()", 8),
+    ("net = Net()\nnet.fc = nn.Linear(6, 5)", 5),
+    ("net = Net()\nsetattr(net, 'fc', nn.Linear(6, 5))", 5),
+    ("net = Net()\nnet.add_module('fc', nn.Linear(6, 5))", 5),
+    ("class Trainer:\n    def __init__(self):\n        self.net = Net()\n        self.net.fc = nn.Linear(6, 5)\n\n"
+     "net = Trainer().net", 5),
+    ("class Wide(Net):\n    def __init__(self):\n        super().__init__()\n        self.fc = nn.Linear(6, 5)\n\n"
+     "class Wider(Wide): ...\n\nnet = Wider()", 5),
+    # None of these changes the layer of `Net`.
+    ("class Other(nn.Module):\n    def __init__(self):\n        self.fc = nn.Linear(6, 5)\n\nnet = Net()", 8),
+    ("class Config: ...\n\nconfig = Config()\nconfig.fc = 5\nnet = Net()", 8),
+    ("net = Net()\nnet.fc.weight.requires_grad = False\nnet.fc.weight.data *= 0.1", 8),
+])
+@pytest.mark.parametrize("in_two_files", [True, False])
+def test_layers_that_other_code_replaces(code: str, last: int, in_two_files: bool, tmp_path: Path) -> None:
+    if in_two_files:
+        (tmp_path / "net.py").write_text(_NET)
+        (tmp_path / "app.py").write_text(f"import torch.nn as nn\nfrom net import Net\n\n{code}\n")
+        functions = infer_repo([tmp_path], harvest=False).files[tmp_path / "net.py"].functions
+    else:
+        functions = infer_source(f"{_NET}\n{code}\n").functions
+    returns = next(fn for fn in functions if fn.qualname == "Net.forward").returns
+    assert (None if returns is None else returns.dims[-1]) == ("8" if last == 8 else None)
+    torch = pytest.importorskip("torch")
+    scope: dict[str, Any] = {}
+    exec(f"{_NET}\n{code}\n", scope)
+    assert tuple(scope["net"](torch.ones(3, 4)).shape) == (3, last)
 
 
 # --- The element type of a result ----------------------------------------------------------

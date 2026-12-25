@@ -427,3 +427,25 @@ def test_names_of_a_star_import(whole_repo: bool, tmp_path: Path, monkeypatch: p
 def test_names_of_a_star_import_of_numty() -> None:
     src = "from numty import *\n\ndef f(x):\n    (batch,) = x.shape\n    return x * 1\n\ndef g(y: F64[hid]): ...\n"
     assert "def f(x: F64[batch]) -> F64[batch]:" in infer_source(src, default_dtype="F64").source_out
+
+
+def test_names_of_a_module_with_a_star_import_of_this_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A size gets no name that the importers have: the star import would put a ``TypeVar`` in its place."""
+    body = "(x, y):\n    assert x.ndim == 1\n    assert y.ndim == 1\n    return x[:, None] * y\n"
+    (tmp_path / "star_ops.py").write_text(f"def outer{body}")
+    (tmp_path / "star_middle.py").write_text("m = 5\nfrom star_ops import *\n")
+    (tmp_path / "star_listed.py").write_text(f"__all__ = ['row']\n\ndef row{body}")
+    app = "n = 9\nfrom star_middle import *\nfrom star_listed import *\ntotal = n + m\n"
+    (tmp_path / "star_app.py").write_text(app)
+    res = infer_repo([tmp_path], default_dtype="F64", harvest=False)
+    dims = {path.stem: fn.params["x"].dims + fn.params["y"].dims for path, r in res.files.items() for fn in r.functions}
+    assert not {"n", "m"} & set(dims["star_ops"])
+    assert dims["star_listed"] == ("n", "m")  # `__all__` keeps them in
+    for path, result in res.files.items():
+        path.write_text(result.source_out)
+    monkeypatch.syspath_prepend(tmp_path)
+    scope: dict[str, Any] = {}
+    exec(app, scope)
+    assert scope["total"] == 14
