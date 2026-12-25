@@ -43,6 +43,7 @@ def bad(i: int, idx: I64[3]) -> None:
 
 def beside_two(z: F64[0, P], two: I64[2], one: I64[1], any_number: I64[K]) -> None:
     z[one, any_number]
+    z[any_number]
     try:
         z[two, any_number]  # E: two positions take two at least
     except IndexError:

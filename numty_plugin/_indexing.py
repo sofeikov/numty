@@ -1330,7 +1330,7 @@ def _index_refusal(
 def _may_be_empty(block: Sequence[int | Type], arrays: Sequence[Sequence[int | Type]]) -> bool:
     """Whether index arrays that broadcast to `block` can hold no positions: a length of 2 or more fits no 0."""
     return any(
-        not (isinstance(d, int) and d > 0)
+        not (isinstance(d, int) and d > 0) and not _dims_provably_ne(d, 0)
         and not any(len(a) >= k and isinstance(size := a[-k], int) and size > 1 for a in arrays)
         for k, d in enumerate(reversed(block), 1)
     )

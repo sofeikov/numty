@@ -43,7 +43,8 @@ from ._types import (
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
     _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _is_extreme_call, _report_names,
     _dtype_of_array,
-    _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name, _union_members, _union_results, _dims_fit_intp,
+    _count_of_one_mask, _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name,
+    _union_members, _union_results, _dims_fit_intp,
     INT_FULLNAME, FLOAT64_FULLNAME, DTYPE_FULLNAME,
 )
 from ._returns import _return_any_for_dynamic
@@ -1732,7 +1733,7 @@ def _concat_merge(
                 # Issue 333: a name against an unknown is the name, as
                 # the items must agree there; two unknowns, or two names
                 # (reported under the numty-names code), are an unknown.
-                kept = _kept_name(out[i], d)
+                kept = _kept_name(out[i], d) or _count_of_one_mask(ctx, out[i], d)
                 if kept is None:
                     _report_names(
                         ctx, out[i], d, f"{op} dimension {i} (shapes {_dims_str(out)} vs {_dims_str(dims)})"

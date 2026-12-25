@@ -6,7 +6,7 @@ tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Sequence, Set
 from functools import partial
 
 from mypy.expandtype import expand_type, expand_type_by_instance
@@ -495,9 +495,25 @@ def _type_names(tp: Type) -> set[str]:
     return {name for tv in _iter_tvarlikes(tp) for name in _form_names(tv)}
 
 
-def _takes_function(tp: Type) -> bool:
-    """Whether a parameter is a function, or a union with one."""
-    return any(isinstance(part, CallableType) for part in _members(tp))
+def _holds_function(
+    tp: Type, inside: bool = False, names: Set[str] | None = None, seen: frozenset[Type] = frozenset()
+) -> bool:
+    """Whether `tp` is or holds a function; `inside` asks for one in a container.
+
+    With `names`, the sizes of a class, only a function whose result has
+    a formula or one of these sizes counts.
+    """
+    proper = get_proper_type(tp)
+    if isinstance(proper, CallableType):
+        result = proper.ret_type
+        return not inside and (names is None or _has_expr_var(result) or not names.isdisjoint(_type_names(result)))
+    if proper in seen:
+        return False
+    seen |= {proper}
+    if isinstance(proper, UnionType):
+        return any(_holds_function(item, inside, names, seen) for item in proper.items)
+    held = proper.args if isinstance(proper, Instance) else proper.items if isinstance(proper, TupleType) else ()
+    return any(_holds_function(item, False, names, seen) for item in held)
 
 
 def _with_open_sizes(ctx: MethodSigContext, formals: list[Type], fixed: set[str]) -> list[Type]:
@@ -559,7 +575,7 @@ def _subst_method_sig(ctx: MethodSigContext, sig: CallableType, name: str) -> tu
         out: list[Type] = []
         left: set[str] = set()
         for want, have in zip(wants, given):
-            if len(out) < len(given) - 1 and _takes_function(have):
+            if len(out) < len(given) - 1 and _holds_function(want, names=sizes.keys()):
                 # mypy solves no `N+1` of a function that is given, so
                 # its formulas are compared as they are declared.
                 out.append(have)
@@ -757,12 +773,6 @@ def _put_in(ctx: AttributeContext, receiver: Type, declarer: str, name: str, def
     return expand_type(default, env) if env else default
 
 
-def _members(tp: Type) -> list[ProperType]:
-    """The members of a union, or the type itself."""
-    proper = get_proper_type(tp)
-    return [get_proper_type(item) for item in proper.items] if isinstance(proper, UnionType) else [proper]
-
-
 def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
     """Generic attribute access: substitute class args into expr dims and guard leaks (#128, #560).
 
@@ -775,7 +785,8 @@ def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
     try:
         # A function put in a field is compared as it is: the `N+1` of
         # `fit.f = grown` is the `N+1` the class declares.
-        written = ctx.is_lvalue and _takes_function(default)
+        # So is one in a list: `fit.fs.append(grown)`.
+        written = _holds_function(default, inside=not ctx.is_lvalue)
         if _has_expr_var(default) and not written:
             receiver = get_proper_type(ctx.type)
             members: list[Type] = [ctx.type]

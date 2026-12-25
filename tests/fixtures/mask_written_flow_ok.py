@@ -1,7 +1,7 @@
 """The counts of a mask that is written: one per pass of a loop, and a local can hold them in turn."""
 import queue
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 import numpy as np
 
@@ -136,6 +136,21 @@ def outliers(X: F64[N, D], y: F64[N]) -> F64[K]:
     return r
 
 
+def refit(X: F64[N, D], y: F64[N]) -> F64[Any, Any]:
+    keep = np.ones(len(y), dtype=bool)
+    A, B = np.column_stack([X[keep], y[keep]]), np.vstack([y[keep], y[keep]])
+    d = np.diff(y[keep])
+    for _ in range(3):
+        keep[np.argmax(np.where(keep, y, -np.inf))] = False
+        A, B = np.column_stack([X[keep], y[keep]]), np.vstack([y[keep], y[keep]])
+        d = np.diff(y[keep])
+        mid = (y[keep][1:] + y[keep][:-1]) / 2
+        mid = mid * d
+        d = mid - d
+        np.append(d, 0.0) - y[keep]
+    return A
+
+
 class Fold:
     def __init__(self, x: F64[N]) -> None:
         keep = x > 0
@@ -159,6 +174,6 @@ if __name__ == "__main__":
     pairs(x, y)
     behind_a_name(x, y)
     print([a.shape for a in settle(x, y)])
-    print(combined(x, y).shape, outliers(X, np.arange(9.0) ** 2).shape)
+    print(combined(x, y).shape, outliers(X, np.arange(9.0) ** 2).shape, refit(X, X[:, 1]).shape)
     folds([Fold(x), Fold(x)], Fold(x), Fold(x))
     print([a.shape for a in written_inside(x, y)], [a.shape for a in queued(x, y, queue.Queue())])

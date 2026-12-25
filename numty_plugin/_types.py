@@ -27,23 +27,23 @@ if TYPE_CHECKING:
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from shaperules import forms as _sf
-from ._forms import _ANY_TIME, _as_name, _extreme, _masks_in, _names, _one_mask, _substitute
+from ._forms import _ANY_TIME, _as_name, _at_any_time, _extreme, _masks_in, _names, _one_mask, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import (
     _DYNAMIC_MARK, _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_never_equal, _forms_provably_eq,
-    _forms_provably_ne, _is_unknown_fullname, _linear_coeffs,
+    _forms_provably_ne, _is_rewritten_fullname, _is_unknown_fullname, _linear_coeffs,
 )
 from ._memo import expression_type
 from ._rules import Dim, Run, _compared, _run
 from ._exprs import (
-    _expr_constituents, _expr_str, _form_of, _normalize_ns, _seen_vars,
+    _expr_constituents, _expr_str, _expr_var, _form_of, _normalize_ns, _ns_of_ctx, _seen_vars,
 )
 from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
 from ._library import LIB, is_array_class as _is_array_class
 from ._guards import _equal_there, _site_facts
-from ._unknowns import _held_origin, _is_single_site
+from ._unknowns import _fresh_mask_count, _held_origin, _is_single_site, _unknown_names
 
 INT_FULLNAME = "builtins.int"
 TUPLE_FULLNAME = "builtins.tuple"
@@ -197,6 +197,41 @@ def _named_size(d: int | Type) -> bool:
         return False
     form = _resolve_dim(d)
     return form is not None and not _form_has_unknown(form)
+
+
+def _count_of_one_mask(
+    ctx: FunctionContext | MethodContext, x: int | Type, y: int | Type
+) -> int | Type | None:
+    """The size for two counts of one mask that a write may stand between, or one formula over them, else None.
+
+    It proves nothing in the plugin. mypy has one type for all the counts
+    of a mask, so `r = r - y[keep]` is taken where `r = x[keep]` is.
+    """
+    from numty_plugin import _resolve_dim
+    if not (isinstance(x, TypeVarType) and isinstance(y, TypeVarType)):
+        return None
+    a, b = _resolve_dim(x), _resolve_dim(y)
+    if a is None or b is None or not any(".maskcount_" in name for name in _names(a)):
+        return None
+    counts = {name: _sf.atom(_one_mask(name)) for name in (*_names(a), *_names(b)) if ".maskcount_" in name}
+    if _substitute(a, counts) != _substitute(b, counts):
+        return None
+    if a == b and not any(map(_is_rewritten_fullname, _names(a))):
+        return None
+    late = {name: _at_any_time(name) for name in _names(a) if ".maskcount_" in name}
+    for name, any_time in late.items():
+        _unknown_names.setdefault(any_time, _unknown_names.get(name, "?U"))
+    if x.fullname in late:
+        return x.copy_modified(fullname=late[x.fullname])
+    held = {any_time: _fresh_mask_count(ctx, any_time.split(".maskcount_", 1)[1]) for any_time in late.values()}
+    only = _as_name(a)
+    if only is not None:
+        return held[late[only]]
+    size = _expr_var(ctx, "count", 0, _substitute(a, {name: _sf.atom(late[name]) for name in late}))
+    # A later `?U-1` plus 1 is the count itself.
+    known = _expr_constituents.setdefault(size.fullname, {})
+    known.update({(_ns_of_ctx(ctx), name): count for name, count in held.items()})
+    return size
 
 
 def _kept_name(x: int | Type, y: int | Type) -> int | Type | None:
@@ -426,8 +461,7 @@ def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
         if fa is None or fb is None:
             return True
         # Nor are the counts of one mask before and after a write into it
-        # (`keep[i] = False`), or in two objects: how far apart they are
-        # is not known.
+        # (`keep[i] = False`): how far apart they are is not known.
         return _sf.as_constant(_sf.sub(fa, fb)) is None and not _masks_in(fa) & _masks_in(fb)
     other: int | Type | None = None
     if ma is not None:

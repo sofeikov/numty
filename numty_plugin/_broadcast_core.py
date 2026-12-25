@@ -17,7 +17,8 @@ from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_BROADCAST, NUMTY_NAMES, _swallowed
 from ._rules import Doubt, Known, Refused, Run, Unknown, _run, _sr
 from ._types import (
-    _clash_dim, _dim_str, _kept_name, _named_sizes_differ, _names_enabled, _report_mask_names, _report_names,
+    _clash_dim, _count_of_one_mask, _dim_str, _kept_name, _named_sizes_differ, _names_enabled,
+    _report_mask_names, _report_names,
     _rule_dim, _rule_size,
 )
 from shaperules import AnyDim, dims as _sd, forms as _sf
@@ -42,9 +43,8 @@ def _never_equal_pair(sizes: tuple[object, ...]) -> bool:
     return _sd.unequal(a, b)
 
 
-from ._forms import _UNKNOWN_PREFIX, _at_any_time, _forms_provably_ne, _is_rewritten_fullname, _one_mask
+from ._forms import _forms_provably_ne
 from ._guards import _asked, _one_there, _site_facts
-from ._unknowns import _unknown_names
 from ._joint import _broadcast_conflict
 from ._bindings import _same_operand
 from ._repairs import _message_count, _operand_exprs, _repair_note
@@ -231,30 +231,11 @@ def _doubtful_axis(
     kept = _kept_name(x, y)
     if kept is not None:
         return kept
-    count = _count_of_one_mask(x, y)
+    count = _count_of_one_mask(ctx, x, y)
     if count is not None:
         return count
     clash = _named_sizes_differ(x, y) or _clash_dim(x) or _clash_dim(y)
     return _fresh_unknown(ctx, "clash" if clash else "bcast", k)
-
-
-def _count_of_one_mask(x: int | Type, y: int | Type) -> TypeVarType | None:
-    """The count for two counts of one mask that a write may stand between, else None.
-
-    It proves nothing in the plugin. mypy has one type for all the counts
-    of a mask, so `r = r - y[keep]` is taken where `r = x[keep]` is.
-    """
-    if not (isinstance(x, TypeVarType) and isinstance(y, TypeVarType)):
-        return None
-    if not (x.fullname.startswith(_UNKNOWN_PREFIX) and ".maskcount_" in x.fullname):
-        return None
-    if _one_mask(x.fullname) != _one_mask(y.fullname):
-        return None
-    if x.fullname == y.fullname and not _is_rewritten_fullname(x.fullname):
-        return None
-    name = _at_any_time(x.fullname)
-    _unknown_names.setdefault(name, x.name)
-    return x.copy_modified(fullname=name)
 
 
 def _one_value(ctx: FunctionContext | MethodContext, x: int | Type, y: int | Type) -> bool:

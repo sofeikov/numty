@@ -110,7 +110,7 @@ def test_a_wrong_size_next_to_a_class_formula_is_reported() -> None:
 
 def test_a_formula_is_the_one_of_the_class_that_declares_it() -> None:
     _check_marked("class_formula_owner.py")
-    assert _run_fixture("class_formula_owner.py") == ["(3,) (4,) (6,)", "(4,) (6,)"]
+    assert _run_fixture("class_formula_owner.py") == ["(3,) (4,) (6,)", "(4,) (6,) (5,)"]
 
 
 def test_the_fields_of_a_named_tuple_and_a_typed_dict() -> None:
