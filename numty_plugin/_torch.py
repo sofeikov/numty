@@ -40,8 +40,8 @@ from mypy.types import (
 
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._library import (
-    DTYPES, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_DTYPE_NAMES, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME,
-    file_imports,
+    DTYPES, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_BASE_PARAMETER_FULLNAME, TORCH_DTYPE_NAMES,
+    TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, file_imports,
 )
 from ._library import torch_mode
 from ._types import (
@@ -55,7 +55,8 @@ from ._reshape import (
     _construct_dtype, _dtype_fullname, _dtype_kind_size, _is_none_type, _is_numpy_scalar, _is_plain_int, _movable_parts,
 )
 from ._sequences import ndim_attribute_hook, size_attribute_hook
-from ._jax import MAPS, TORCH, TORCH_MODULE, _carrier, as_jax, mapped_function_hook, unknown_array, widened
+from ._jax import MAPS, TORCH, TORCH_MODULE, _carrier, as_jax, mapped_function_hook, unknown_array
+from ._jax import unknown_parameter, widened
 
 __all__ = [
     "TORCH_CARRIER_METHOD", "TORCH_HEAD_DTYPES", "TORCH_MODULE", "TORCH_TENSOR_NAMES", "TorchRouter",
@@ -1002,6 +1003,14 @@ def _keep(ctx: MethodContext) -> Type | None:
     return ctx.type if _is_tensor(ctx.type) else None
 
 
+def _data(ctx: AttributeContext) -> Type | None:
+    """`x.data`: a tensor as `x` is, for an `nn.Parameter` too: a tensor is what a program assigns to it."""
+    tp = get_proper_type(ctx.type)
+    if not isinstance(tp, Instance) or not _is_tensor(tp):
+        return None
+    return tp if tp.type.fullname == TORCH_TENSOR_FULLNAME else _carrier(ctx.api, tp.args[0], tp.args[1], TORCH)
+
+
 def _cast(name: str) -> Callable[[MethodContext], Type | None]:
     """`x.float()`, `x.long()`: the receiver's shape, the dtype of the name."""
 
@@ -1634,7 +1643,7 @@ class TorchRouter:
         twin = _ATTRIBUTES.get(short)
         hook = None if twin is None else self._attribute_hook(twin)
         if hook is None:
-            return solved(_keep, bail=unknown_hook) if short == "data" else unknown_hook
+            return solved(_data, bail=unknown_hook) if short == "data" else unknown_hook
 
         def solve(ctx: AttributeContext) -> Type | None:
             if not _is_tensor(ctx.type):
@@ -1726,6 +1735,7 @@ _WRAPPED: dict[str, Callable[[Callable[..., Type | None]], Callable[..., Type | 
 
 # The names a user writes the tensor type by.
 TORCH_TENSOR_NAMES = frozenset({TORCH_BASE_FULLNAME, "torch.Tensor"})
+TORCH_PARAMETER_NAMES = frozenset({TORCH_BASE_PARAMETER_FULLNAME, "torch.nn.Parameter"})
 
 
 def torch_annotation_hook(ctx: Any) -> Type:
@@ -1738,28 +1748,21 @@ def torch_annotation_hook(ctx: Any) -> Type:
     torch (the file then depends on `numty.torch`,
     `get_additional_deps`), and not in torch's own modules, where
     `Tensor` is the class itself.
-
-    A parameter of a method that overrides one of a base class keeps the
-    plain class: the subclass would otherwise take less than its base
-    does (`log_prob(self, value: Tensor)` of a `Distribution`), which
-    mypy reports.
     """
     analyzer = ctx.api
     semanal = getattr(analyzer, "api", None)
     plain = analyzer.named_type(TORCH_BASE_FULLNAME, [], ctx.context.line, ctx.context.column)
-    if ctx.type.args or not file_imports(semanal, imports_torch) or _overrides(semanal):
+    if ctx.type.args or not file_imports(semanal, imports_torch):
         return plain
     made = unknown_array(semanal, TORCH)
     return plain if made is None else made
 
 
-def _overrides(semanal: Any) -> bool:
-    """Whether the function being analyzed is a method some base class has under the same name."""
-    info = getattr(semanal, "type", None)
-    stack = getattr(semanal, "function_stack", None)
-    if not isinstance(info, TypeInfo) or not stack:
-        return False
-    name = stack[-1].name
-    if name in ("__init__", "__new__", "__init_subclass__", "__post_init__", "forward"):
-        return False
-    return any(name in base.names for base in info.mro[1:] if base.fullname != "builtins.object")
+def parameter_annotation_hook(ctx: Any) -> Type:
+    """`torch.nn.Parameter` written in an annotation: `numty.torch.Parameter[Any, Any]`, as `torch.Tensor` is read."""
+    analyzer = ctx.api
+    semanal = getattr(analyzer, "api", None)
+    plain = analyzer.named_type(TORCH_BASE_PARAMETER_FULLNAME, [], ctx.context.line, ctx.context.column)
+    if ctx.type.args or not file_imports(semanal, imports_torch):
+        return plain
+    return unknown_parameter(semanal) or plain

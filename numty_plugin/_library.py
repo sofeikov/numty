@@ -44,6 +44,7 @@ JAX_BASE_FULLNAME = "jax._src.basearray.Array"
 TORCH_TENSOR_FULLNAME = "numty.torch.Tensor"
 TORCH_PARAMETER_FULLNAME = "numty.torch.Parameter"
 TORCH_BASE_FULLNAME = "torch._tensor.Tensor"
+TORCH_BASE_PARAMETER_FULLNAME = "torch.nn.parameter.Parameter"
 # The same pair for MLX (numty/mlx.py).
 MLX_ARRAY_FULLNAME = "numty.mlx.Array"
 MLX_BASE_FULLNAME = "mlx.core.array"

@@ -435,6 +435,17 @@ def test_a_function_under_vmap(tmp_path: Path) -> None:
     assert _by_line(result.stdout, ": error: ") == {20: "Too many arguments  [call-arg]"}, result.stdout
 
 
+def test_mlx_functions_as_values(tmp_path: Path) -> None:
+    """A function of MLX that is a value keeps the return type of the stubs, the plain class."""
+    result = _mypy(tmp_path / "cache", FIXTURES / "as_values.py")
+    assert _by_line(result.stdout, ": note: ") == {
+        19: 'Revealed type is "numty.mlx.Array[Any, Any]"'
+    }, result.stdout
+    errors = _by_line(result.stdout, ": error: ")
+    assert sorted(errors) == [33], result.stdout
+    assert errors[33].startswith('Argument 1 to "same" has incompatible type'), result.stdout
+
+
 def test_runtime_heads() -> None:
     """At runtime a head matches the MLX arrays of its dtype, and neither it nor `Array` builds one."""
     from numty.mlx import F32, I32, Array, Floating, Integer

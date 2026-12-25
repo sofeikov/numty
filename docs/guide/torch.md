@@ -123,7 +123,7 @@ To infer `numty.torch` heads automatically on an existing PyTorch codebase (incl
 
 ### Code that already says `torch.Tensor`
 
-In a file that imports torch, the annotation `torch.Tensor` is read as `numty.torch.Tensor[Any, Any]`: a tensor of which nothing is known. So a function declared `-> torch.Tensor` can pass its result to one declared `x: F32["n d"]`, and the other way round, with no error. A torch call numty has no solver for returns the same type, as an unsolved NumPy call returns `ndarray[Any, Any]`.
+In a file that imports torch, the annotation `torch.Tensor` is read as `numty.torch.Tensor[Any, Any]`: a tensor of which nothing is known. So a function declared `-> torch.Tensor` can pass its result to one declared `x: F32["n d"]`, and the other way round, with no error. A torch call numty has no solver for returns the same type, as an unsolved NumPy call returns `ndarray[Any, Any]`. A function of torch given as a value, such as `torch.tanh` where `Callable[[Tensor], Tensor]` is declared, returns such a tensor too. `nn.Parameter` in an annotation is read in the same way, as `numty.torch.Parameter[Any, Any]`.
 
 ## torch's rules, not NumPy's
 

@@ -50,7 +50,7 @@ from ._array_api import ArrayApiRouter, _is_object, named_item
 from ._errors import _quiet_type
 from ._exprs import _EXPR_PREFIX, _form_names, _iter_tvarlikes
 from ._jax import (
-    ARRAY_API_MODULE, JAX_JIT, JAX_SCAN, MAPS, jitted_function, mapped_function, scan_signature,
+    ARRAY_API_MODULE, JAX_JIT, JAX_SCAN, MAPS, jitted_function, library_value_hook, mapped_function, scan_signature,
 )
 from ._library import (
     JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NAMESPACE_FULLNAME,
@@ -329,7 +329,7 @@ def partial_call_hook(ctx: MethodContext) -> Type:
         return jitted_function(ctx, get_proper_type(made))
     if isinstance(name, str) and name in MAPS:
         return mapped_function(ctx.api, made, MAPS[name])
-    return made
+    return library_value_hook(ctx._replace(default_return_type=made), hook=None)
 
 
 def field_hook(hook: Callable[..., Type] | None) -> Callable[[AttributeContext], Type]:

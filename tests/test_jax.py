@@ -211,6 +211,15 @@ def test_functions_under_vmap_scan_and_a_decorated_jit(tmp_path: Path) -> None:
     assert errors[91][0].startswith('Argument 1 to "scan" has incompatible type'), result.stdout
 
 
+def test_jax_functions_as_values(tmp_path: Path) -> None:
+    # A function of JAX that is a value keeps the return type of the stubs, the plain class.
+    result = _mypy(FIXTURES / "as_values.py", tmp_path)
+    assert _reveals(result) == {19: f'"{A}[Any, Any]"'}, result.stdout
+    errors = _errors(result)
+    assert sorted(errors) == [33], result.stdout
+    assert errors[33][0].startswith('Argument 1 to "same" has incompatible type'), result.stdout
+
+
 def test_a_decorated_jit_read_from_the_cache(tmp_path: Path) -> None:
     (tmp_path / "lib.py").write_text((FIXTURES / "transforms.py").read_text().partition("x = jnp.ones")[0])
     caller = tmp_path / "caller.py"

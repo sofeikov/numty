@@ -262,6 +262,23 @@ def test_a_function_under_vmap(tmp_path: Path) -> None:
     assert _errors(result) == {21: ["Too many arguments  [call-arg]"]}, result.stdout
 
 
+def test_torch_functions_and_parameters_as_values(tmp_path: Path) -> None:
+    # A function of torch that is a value keeps the return type of the
+    # stubs, the plain class, and `parameters()` yields plain ones.
+    result = _mypy(tmp_path, FIXTURES / "as_values.py")
+    unknown = "numty.torch.Tensor[Any, Any]"
+    assert _reveals(result) == {
+        43: f'"{unknown}"',
+        44: f'"{unknown} | {_t(F32, 2, 3)[1:-1]}"',
+        61: '"typing.Iterator[numty.torch.Parameter[Any, Any]]"',
+        68: _t(F32, 3),
+    }, result.stdout
+    errors = _errors(result)
+    assert sorted(errors) == [69, 70], result.stdout
+    assert errors[69][0].startswith('Argument 1 to "same" has incompatible type'), result.stdout
+    assert "[assignment]" in errors[70][0], result.stdout
+
+
 def test_numpy_and_torch_in_one_file(tmp_path: Path) -> None:
     # Each call is answered by its own library: `np.zeros` is float64 and
     # `torch.zeros` float32, `a.sum()` a scalar and `t.sum()` a tensor.

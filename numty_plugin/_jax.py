@@ -27,7 +27,7 @@ from typing import Any, NamedTuple, cast
 from mypy.expandtype import expand_type
 from mypy.nodes import (
     ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Decorator, Expression, Import, ImportAll, ImportBase, ImportFrom, IntExpr,
-    ListExpr, MemberExpr, NameExpr, OpExpr, RefExpr, StrExpr, TypeInfo, UnaryExpr,
+    ListExpr, MemberExpr, MypyFile, NameExpr, OpExpr, RefExpr, StrExpr, TypeInfo, UnaryExpr,
 )
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import (
@@ -43,7 +43,8 @@ from ._errors import NUMTY_SHAPE, _swallowed
 from ._export import export_jitted_call
 from ._library import (
     JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME,
-    STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode,
+    STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME, TORCH_BASE_PARAMETER_FULLNAME,
+    TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, both_arrays_mode,
     carriers_in_build, file_imports, jax_mode, jax_x64, mlx_mode, numpy_mode, strict_mode, torch_mode,
 )
 from ._reshape import (
@@ -230,9 +231,48 @@ def _carrier(api: Any, shape: Type, dtype: Type, flavor: Flavor = JAX) -> Instan
     return Instance(info, [shape, dtype])
 
 
+# The class of a library's own stubs, and numty's subclass of it that holds a shape.
+_SUBCLASSES = (
+    (JAX_BASE_FULLNAME, JAX_ARRAY_FULLNAME), (TORCH_BASE_FULLNAME, TORCH_TENSOR_FULLNAME),
+    (TORCH_BASE_PARAMETER_FULLNAME, TORCH_PARAMETER_FULLNAME), (MLX_BASE_FULLNAME, MLX_ARRAY_FULLNAME),
+)
+
+
+def let_plain_arrays_fit(modules: dict[str, MypyFile]) -> None:
+    """Let an array of a library's own class go where numty's subclass of it is declared.
+
+    The hooks give the result of a call numty's class. A function of the
+    library that is a value (`act: Callable[[Tensor], Tensor] =
+    torch.tanh`) keeps the stubs' own, and no hook sees it compared. An
+    array of which nothing is known fits every head, so mypy is told
+    that the plain class does, with the field that lets its native
+    integers go where `int` is declared. It holds for the class itself
+    and not for its subclasses, so two heads are still compared. The
+    field must not be in the cache, where mypy reads it back both ways:
+    the library's modules are in it before numty's are read.
+    """
+    for base, array in _SUBCLASSES:
+        plain, made = (_class_in(modules, name) for name in (base, array))
+        if plain is not None and made is not None and made.type_vars and plain.alt_promote is None:
+            unknown: list[Type] = [AnyType(TypeOfAny.special_form) for _ in made.type_vars]
+            plain.alt_promote = Instance(made, unknown)
+
+
+def _class_in(modules: dict[str, MypyFile], fullname: str) -> TypeInfo | None:
+    module, _, name = fullname.rpartition(".")
+    found = modules.get(module)
+    sym = found.names.get(name) if found is not None else None
+    return sym.node if sym is not None and isinstance(sym.node, TypeInfo) else None
+
+
 def unknown_array(api: Any, flavor: Flavor = JAX) -> Instance | None:
     """`numty.jax.Array[Any, Any]`: a JAX array of which nothing is known."""
     return _carrier(api, AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form), flavor)
+
+
+def unknown_parameter(api: Any) -> Instance | None:
+    """`numty.torch.Parameter[Any, Any]`: what `model.parameters()` gives."""
+    return unknown_array(api, TORCH._replace(array=TORCH_PARAMETER_FULLNAME))
 
 
 def widened(api: Any, tp: Type, *, erase: bool = False, flavor: Flavor = JAX) -> Type:
@@ -253,6 +293,8 @@ def widened(api: Any, tp: Type, *, erase: bool = False, flavor: Flavor = JAX) ->
         if fullname == flavor.base or (erase and fullname == flavor.array):
             made = unknown_array(api, flavor)
             return tp if made is None else made
+        if fullname == TORCH_BASE_PARAMETER_FULLNAME and flavor is TORCH:
+            return unknown_parameter(api) or tp
         if proper.args and fullname != flavor.array:
             args = [widened(api, arg, erase=erase, flavor=flavor) for arg in proper.args]
             if any(new is not old for new, old in zip(args, proper.args)):
@@ -927,6 +969,20 @@ def user_hook(hook: Callable[..., Any] | None) -> Callable[..., Any] | None:
             return hook(ctx)
 
     return solved
+
+
+def library_value_hook(ctx: Any, *, hook: Callable[..., Type] | None) -> Type:
+    """A call of a name of the user's that holds what a library defines.
+
+    `red = torch.mean if whole else torch.sum`, and `parameters()` of
+    the user's own `nn.Module`: the name is not the library's, so its
+    router is not asked, and the stubs' plain class is made to fit a
+    head here.
+    """
+    made = ctx.default_return_type if hook is None else hook(ctx)
+    for flavor in (JAX, TORCH, MLX):
+        made = widened(ctx.api, made, flavor=flavor)
+    return made
 
 
 def _mentions_carrier(tp: Type, flavor: Flavor = JAX) -> bool:

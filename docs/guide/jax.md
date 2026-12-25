@@ -91,7 +91,7 @@ The heads are `F32`, `F16`, `F64`, `I32`, `I16`, `I8`, `I64`, `U8`, `U16`, `U32`
 
 ### Code that already says `jax.Array`
 
-In a file that imports JAX, the annotation `jax.Array` is read as `numty.jax.Array[Any, Any]`: an array of which nothing is known. So a function declared `-> jax.Array` can pass its result to one declared `x: F32["n d"]`, and the other way round, with no error. A `jax.numpy` call numty has no solver for returns the same type, as an unsolved NumPy call returns `ndarray[Any, Any]`.
+In a file that imports JAX, the annotation `jax.Array` is read as `numty.jax.Array[Any, Any]`: an array of which nothing is known. So a function declared `-> jax.Array` can pass its result to one declared `x: F32["n d"]`, and the other way round, with no error. A `jax.numpy` call numty has no solver for returns the same type, as an unsolved NumPy call returns `ndarray[Any, Any]`. A function of JAX given as a value, such as `jnp.tanh` where `Callable[[jax.Array], jax.Array]` is declared, returns such an array too.
 
 To infer `numty.jax` heads automatically on an existing JAX codebase (or upgrade bare `jax.Array` annotations with `--refine`), see [Inferring annotations](infer.md) and [Inferring a whole repo](../examples/infer-repo.md).
 

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
     ARG_POS, CallExpr, Decorator, Expression, FuncDef, ListExpr, MypyFile, OpExpr,
-    OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr,
+    OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr, Var,
 )
 from mypy.argmap import map_actuals_to_formals
 from mypy.build import PRI_MED
@@ -118,10 +118,12 @@ from ._guards import at_site
 from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
     JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN, JaxRouter, array_annotation_hook,
-    builtin_hook, imports_jax as _imports_jax, numpy_hook, scan_signature_hook, user_hook,
+    builtin_hook, imports_jax as _imports_jax, let_plain_arrays_fit, library_value_hook, numpy_hook,
+    scan_signature_hook, user_hook,
 )
 from ._torch import (
-    TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_TENSOR_NAMES, imports_torch, torch_annotation_hook,
+    TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_PARAMETER_NAMES, TORCH_TENSOR_NAMES, imports_torch,
+    parameter_annotation_hook, torch_annotation_hook,
 )
 from ._torch_layers import TORCH_CARRIER_PREFIX, TorchLayerRouter
 from ._mlx import (
@@ -309,6 +311,11 @@ class NumtyPlugin(Plugin):
         except Exception:
             _swallowed(None, "startup_check")
 
+    def _start(self) -> None:
+        """What must hold before the first types are compared, for each hook that mypy asks for early."""
+        watch_checker()
+        let_plain_arrays_fit(self._modules or {})
+
     @at_site
     def get_function_signature_hook(
         self, fullname: str
@@ -317,7 +324,7 @@ class NumtyPlugin(Plugin):
         # shape TypeVars in its formals gets the call-site conflict
         # check. Overloads are skipped: the hook runs per candidate and
         # a non-matching item would false-positive.
-        watch_checker()
+        self._start()
         if fullname == "numpy.linalg._linalg.norm":
             return _norm_signature_hook
         if fullname == "numpy._core.einsumfunc.einsum":
@@ -363,7 +370,7 @@ class NumtyPlugin(Plugin):
         # Instance/class/static methods and __call__ get the call-site
         # conflict check plus rank notes; anything else the checker
         # resolves without shape generics stays unhooked.
-        watch_checker()
+        self._start()
         if fullname == "numpy.ndarray.reshape":
             return _reshape_signature_hook
         # Broadcast operators: suppress mechanical [operator] duplicate
@@ -729,6 +736,7 @@ class NumtyPlugin(Plugin):
 
             def watched(ctx: AnalyzeTypeContext) -> Type:
                 watch_analyzer(ctx)
+                let_plain_arrays_fit(self._modules or {})
                 return hook(ctx)
 
             return watched
@@ -737,6 +745,7 @@ class NumtyPlugin(Plugin):
 
         def alias_hook(ctx: AnalyzeTypeContext) -> Type:
             watch_analyzer(ctx)
+            let_plain_arrays_fit(self._modules or {})
             self._alias_guard.add(fullname)
             try:
                 return ctx.api.analyze_type(ctx.type)
@@ -775,6 +784,8 @@ class NumtyPlugin(Plugin):
             return array_annotation_hook
         if fullname in TORCH_TENSOR_NAMES:
             return torch_annotation_hook
+        if fullname in TORCH_PARAMETER_NAMES:
+            return parameter_annotation_hook
         if fullname in MLX_ARRAY_NAMES:
             return mlx_annotation_hook
         for heads, arr, mode in (
@@ -1012,7 +1023,26 @@ class NumtyPlugin(Plugin):
             return array_namespace_hook
         if self._returns_its_parameters(fullname):
             hook = decorator_hook
-        return wrap_infer_export(self, fullname, user_hook(hook), method=False)
+        hook = user_hook(hook)
+        if self._holds_a_library_value(fullname):
+            hook = partial(library_value_hook, hook=hook)
+        return wrap_infer_export(self, fullname, hook, method=False)
+
+    def _holds_a_library_value(self, fullname: str) -> bool:
+        """Whether a name that is called is a variable, or a method that its class has from a library."""
+        owner, _, name = fullname.rpartition(".")
+        if not owner:
+            return True  # a local name
+        try:
+            sym = self.lookup_fully_qualified(owner)
+            info = sym.node if sym is not None else None
+            found = info.get(name) if isinstance(info, TypeInfo) else self.lookup_fully_qualified(fullname)
+        except Exception:
+            _swallowed(None, "_holds_a_library_value")
+            return False
+        node = found.node if found is not None else None
+        defined = getattr(node, "fullname", "")
+        return isinstance(node, Var) or defined.partition(".")[0] in LIBRARY_PACKAGES
 
     def _returns_its_parameters(self, fullname: str) -> bool:
         """Whether a function returns one with the parameters of its argument (`-> Callable[P, T]`)."""
@@ -1087,7 +1117,7 @@ class NumtyPlugin(Plugin):
     def get_attribute_hook(
         self, fullname: str
     ) -> Callable[[AttributeContext], Type] | None:
-        watch_checker()
+        self._start()
         if fullname.startswith("jax."):
             return self._jax.attribute(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
@@ -1127,7 +1157,10 @@ class NumtyPlugin(Plugin):
         hook = self._solved_method_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
-        return wrap_infer_export(self, fullname, user_hook(hook), method=True)
+        hook = user_hook(hook)
+        if self._holds_a_library_value(fullname):
+            hook = partial(library_value_hook, hook=hook)
+        return wrap_infer_export(self, fullname, hook, method=True)
 
     def _solved_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
         self._ensure_startup_check(fullname)
