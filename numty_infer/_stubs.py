@@ -278,6 +278,11 @@ class SourceModule:
                 found |= self.others[source].exported(seen | {source})
         return found
 
+    def names_of_stars(self) -> dict[int, set[str]]:
+        """What each star import from the repository binds, by its line."""
+        sources = {star.lineno: self.others.get(self.source_of(star)) for star in self.stars}
+        return {line: source.exported() for line, source in sources.items() if source is not None}
+
     def unseen_star(self) -> ast.ImportFrom | None:
         """A star import whose names are not known here, and are exported too."""
         unseen = [star for star in self.stars if self.source_of(star) not in self.others]

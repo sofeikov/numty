@@ -16,7 +16,7 @@ API:
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 
 from ._bindings import bound_names, keeps_calls, module_functions
 from ._chains import (
@@ -94,6 +94,7 @@ def infer_source(
     callee_defs: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]] | None = None,
     refine: bool = False,
     skip_functions: set[str] | None = None,
+    star_names: Mapping[int, Set[str]] | None = None,
 ) -> InferResult:
     """Infer shape annotations for functions in ``src``.
 
@@ -108,6 +109,8 @@ def infer_source(
             ``NDArray[...]``, ``LooseArray``) with inferred shaped heads.
         skip_functions: Optional set of function ``qualname``s to skip (used
             by per-function ``--rollback``).
+        star_names: The names that ``from module import *`` binds, by the line
+            of the import, where they are known.
 
     Returns:
         ``InferResult`` holding the rewritten source, unified diff,
@@ -120,6 +123,9 @@ def infer_source(
         )
 
     tree = ast.parse(src)
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.names[0].name == "*" and (star_names or {}).get(stmt.lineno):
+            stmt.names = [ast.alias(name) for name in sorted((star_names or {})[stmt.lineno])]
     aliases = aliases_of_module(tree)
     local_callsites = collect_same_file_callsites(tree, aliases)
     forbidden = module_non_typevar_names(tree)

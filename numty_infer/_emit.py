@@ -10,6 +10,7 @@ import builtins
 import difflib
 import io
 import keyword
+import symtable
 import tokenize
 from collections.abc import Container, Iterable
 
@@ -32,9 +33,28 @@ def is_typevar(stmt: ast.stmt) -> bool:
     )
 
 
+def _names_from_elsewhere(tree: ast.Module) -> set[str]:
+    """The names that the module reads and nothing in it binds. With ``from config import *`` they come from there."""
+    found: set[str] = set()
+    todo = [symtable.symtable(ast.unparse(tree), "<module>", "exec")]
+    while todo:
+        table = todo.pop()
+        todo += table.get_children()
+        found |= {
+            symbol.get_name() for symbol in table.get_symbols()
+            if symbol.is_referenced() and (symbol.is_global() or table.get_type() == "module")
+        }
+    return found - set(dir(builtins)) - {name for stmt in tree.body for name in bound_names(stmt)}
+
+
 def names_of_others(tree: ast.Module, modules: Container[str | None]) -> set[str]:
     """The module's names, without those that it imports under the same name from one of ``modules``."""
-    found = {name for sub in ast.walk(tree) if isinstance(sub, ast.Global) for name in sub.names}
+    stars = [stmt for stmt in ast.walk(tree) if isinstance(stmt, ast.ImportFrom) and stmt.names[0].name == "*"]
+    if any(star.level or star.module not in LIBRARY_IMPORT_MODULE.values() for star in stars):
+        found = _names_from_elsewhere(tree)
+    else:
+        found = set()
+    found |= {name for sub in ast.walk(tree) if isinstance(sub, ast.Global) for name in sub.names}
     for stmt in tree.body:
         for name, part in bindings(stmt):
             ours = (

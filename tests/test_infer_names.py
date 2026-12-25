@@ -8,13 +8,14 @@ from __future__ import annotations
 import ast
 import itertools
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from numty_infer import infer_source
+from numty_infer import infer_repo, infer_source
 from numty_infer._bindings import bound_names, nonlocal_names, value_bindings
 from numty_infer._guards import guard_for_source
 from tests.test_static import run_mypy
@@ -376,3 +377,51 @@ def test_bound_names() -> None:
     values = [(name, value and ast.unparse(value)) for name, value in value_bindings(branch)]
     assert values == [("p", "x.T"), ("q", "p * 2"), ("eps", "1")]
     assert nonlocal_names(branch) == set()
+
+
+_CONFIG = "batch = 32\nn = 7\nseq = 5\nF64 = 'text'\n"
+_READS_CONFIG = """import numpy as np
+from config import *
+
+def center(x):
+    (batch,) = x.shape
+    return x - 1
+
+def flat(x):
+    (n,) = x.shape
+    return x - 1
+
+def last(x):
+    (seq,) = x.shape
+    return x * 2
+
+def scale(x):
+    b, d = x.shape
+    return x / batch + n * len(F64)
+"""
+
+
+@pytest.mark.parametrize("whole_repo", [True, False])
+def test_names_of_a_star_import(whole_repo: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The names that the module reads from `config` stay what they are there."""
+    (tmp_path / "config.py").write_text(_CONFIG)
+    (tmp_path / "model_of_config.py").write_text(_READS_CONFIG)
+    if whole_repo:
+        res = infer_repo([tmp_path], default_dtype="F64", harvest=False)
+        out = res.files[tmp_path / "model_of_config.py"].source_out
+    else:
+        out = infer_source(_READS_CONFIG, default_dtype="F64").source_out
+    # `seq` is not read here. Only the whole repository shows that `config` has it.
+    names = re.findall(r"x: _numty\.F64\[(\w+)\]", out)
+    assert len(names) == 3 and not {"batch", "n"} & set(names) and ("seq" in names) != whole_repo, out
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, "config", raising=False)
+    scope: dict[str, Any] = {}
+    exec(out, scope)
+    assert (scope["batch"], scope["n"], scope["F64"]) == (32, 7, "text")
+    np.testing.assert_allclose(scope["scale"](np.ones((2, 2))), 1 / 32 + 28)
+
+
+def test_names_of_a_star_import_of_numty() -> None:
+    src = "from numty import *\n\ndef f(x):\n    (batch,) = x.shape\n    return x * 1\n\ndef g(y: F64[hid]): ...\n"
+    assert "def f(x: F64[batch]) -> F64[batch]:" in infer_source(src, default_dtype="F64").source_out

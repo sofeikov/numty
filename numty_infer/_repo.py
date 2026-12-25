@@ -256,6 +256,11 @@ def infer_repo(
     current: dict[Path, str] = dict(originals)
     accumulated: dict[tuple[Path, str], dict[str, list[ObservedArray]]] = {}
     callees_by_file = _resolve_repo_callees(originals, repo_root)
+    modules: dict[str, SourceModule] = {}
+    module_of = {p: _module_name(p, repo_root) for p in py_files}
+    for p, name in module_of.items():
+        modules[name] = SourceModule(ast.parse(originals[p]), name, p.name == "__init__.py", modules)
+    star_names = {p: modules[name].names_of_stars() for p, name in module_of.items()}
     results: dict[Path, InferResult] = {}
     rounds_run = 0
 
@@ -280,6 +285,7 @@ def infer_repo(
                 external_callsites=file_obs,
                 callee_defs=callees_by_file.get(p),
                 refine=refine,
+                star_names=star_names[p],
             )
             next_results[p] = res
             next_sources[p] = res.source_out
@@ -332,6 +338,7 @@ def infer_repo(
                         callee_defs=callees_by_file.get(p),
                         refine=refine,
                         skip_functions=skip_q,
+                        star_names=star_names[p],
                     )
                     res_map[p] = r
                     srcs[p] = r.source_out
@@ -392,10 +399,6 @@ def infer_repo(
             verify_diags = remaining_errs
 
     stubs: dict[Path, str] = {}
-    modules: dict[str, SourceModule] = {}
-    module_of = {p: _module_name(p, repo_root) for p in py_files}
-    for p, name in module_of.items():
-        modules[name] = SourceModule(ast.parse(originals[p]), name, p.name == "__init__.py", modules)
     for p in py_files:
         stub_text = render_stub(originals[p], results[p].functions, module=modules[module_of[p]])
         if stub_text:
