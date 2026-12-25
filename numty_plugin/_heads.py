@@ -973,16 +973,16 @@ def _fam_bind_declared(
 
 
 def _note_overload_late(ctx: AnalyzeTypeContext, analyzer: TypeAnalyser, tv: TypeVarLikeType) -> None:
-    """Make a size bound late in an overload signature one of its variables.
+    """Make a size bound late in a signature one of the function's variables.
 
     mypy fixes a function's type variables from the written signature,
     before any hook runs, so a word only a string spec names is not one
-    of them. A call of a plain function gets them added back by the
-    call-site hook; the overload checks (the implementation accepts
-    every item, a call picks an item) run on the items' own types. So
-    for an overload item or implementation, the word's TypeVar is added
-    to the function's variables once semantic analysis is done, the
-    same as the bare-TypeVar spelling of the overload (issue 324).
+    of them. A call by name gets them added back by the call-site hook,
+    but no hook runs where the function is a value (`partial(f, x)`,
+    `mx.grad(f)`, a decorator), or for the overload checks (the
+    implementation accepts every item, a call picks an item). So the
+    word's TypeVar is added to the function's variables once semantic
+    analysis is done, the same as the bare-TypeVar spelling (issue 324).
 
     A formula (`F64["L+1"]`) is not made a variable of the
     implementation. Its id is the formula's own, so the implementation's
@@ -1008,7 +1008,10 @@ def _note_overload_late(ctx: AnalyzeTypeContext, analyzer: TypeAnalyser, tv: Typ
                 return
             expected = defn.fullname
         else:
-            return
+            # A size of the class, or a formula, is not the function's own.
+            expected = defn.fullname
+            if tv.id.namespace != expected or tv.fullname.startswith("__numty_expr__."):
+                return
         if analyzer.tvar_scope.namespace != expected:
             return
         pending = _overload_late.get(defn)

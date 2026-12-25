@@ -126,3 +126,29 @@ def test_a_wrong_field_of_a_named_tuple_is_reported() -> None:
 
 def test_a_product_is_not_one_of_the_sizes() -> None:
     _check_marked("bad_folded_sizes.py")
+
+
+def test_a_function_used_as_a_value() -> None:
+    # mypy applies `partial` and a decorator itself, so the words of a
+    # string are variables of the function, as declared names are. A
+    # formula over them is a size that is not known.
+    assert _shapes("functions_as_values_ok.py") == [
+        "(Any)", *["(Literal[5], Literal[4])"] * 5, "(Any)", "(Any)",
+    ]
+    assert _run_fixture("functions_as_values_ok.py") == ["(5, 4) (5, 4) (4,)"]
+
+
+def test_a_wrong_argument_of_a_function_used_as_a_value() -> None:
+    _check_marked("bad_functions_as_values.py")
+
+
+def test_a_lambda_that_names_the_variable_of_its_call() -> None:
+    # The arguments are read before mypy checks the call, where the
+    # variable has no type yet: `t = Timer(0.0, lambda: t.cancel())`.
+    result = run_mypy(FIXTURES / "lambda_names_own_target_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("lambda_names_own_target_ok.py") == ["Timer off 1 (4,)"]
+
+
+def test_a_wrong_size_next_to_such_a_lambda_is_reported() -> None:
+    _check_marked("bad_lambda_names_own_target.py")
