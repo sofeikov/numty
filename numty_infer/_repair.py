@@ -55,7 +55,7 @@ from ._adapters import (
     Axes, Part, axes_after, axes_after_step, choose_adapter, contradicts, cuts_closed, has_few_factors, render,
     search_rules, whole_axes, written_axes,
 )
-from ._chains import _BINARY_BROADCAST_NP_FUNCS, _REDUCTION_NAMES, _int_literal
+from ._chains import _BINARY_BROADCAST_NP_FUNCS, _REDUCTION_NAMES, _int_literal, is_refinable_array_annotation
 from ._dialects import (
     ARRAY_API, TORCH_REDUCTION_NAMES, LibAliases, aliases_of_module, attr_of_dotted, function_aliases,
 )
@@ -121,6 +121,7 @@ class _Lowered:
     returned: Ref
     expect: Shape
     namespace: str | None  # the function's name for its Array API namespace
+    stated: list[tuple[int, Shape | None]]  # the step of each annotated local, and its shape when that is known
 
     @property
     def facts(self) -> sr.Facts:
@@ -215,7 +216,8 @@ def _lower(
         return None
     if not all(has_few_factors(_dims(shape)) for shape in (*guard.param_shapes.values(), expect)):
         return None  # the search takes too long
-    if not _Reader(trace, aliases, guard).reads(fn):
+    reader = _Reader(trace, aliases, guard)
+    if not reader.reads(fn):
         return None
     chain, kept, returned = _pruned(guard.param_shapes, trace.steps, trace.returned)
     if len(kept) < len(trace.steps):
@@ -223,7 +225,7 @@ def _lower(
     namespace = function_aliases(fn, aliases).xp
     if guard.library == ARRAY_API and namespace is None:
         return None  # the standard's arrays have no methods to write an edit with
-    return _Lowered(fn, guard, trace, chain, kept, returned, expect, namespace)
+    return _Lowered(fn, guard, trace, chain, kept, returned, expect, namespace, reader.stated)
 
 
 def _sizes_only(shape: Shape) -> bool:
@@ -424,6 +426,7 @@ class _Reader:
         self.aliases = aliases
         self.library = guard.library
         self.shapes = guard.param_shapes
+        self.stated: list[tuple[int, Shape | None]] = []
 
     def reads(self, fn: ast.FunctionDef) -> bool:
         """The body is straight-line code, and the returned value and all it is made of are known."""
@@ -445,6 +448,7 @@ class _Reader:
                 target, value = stmt.targets[0], stmt.value
             elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
                 target, value = stmt.target, stmt.value
+                self.state(stmt.annotation, value)
             else:
                 return False
             if isinstance(target, (ast.Tuple, ast.List)) and _is_shape(value, parameters):
@@ -462,6 +466,14 @@ class _Reader:
             sizes |= bound - arrays
         last = body[-1]
         return isinstance(last, ast.Return) and last.value is not None and self.known(last.value)
+
+    def state(self, annotation: ast.expr, value: ast.expr) -> None:
+        """Note what ``s: F64[N] = value`` says of the step that makes ``value``."""
+        ref = self.ref(value)
+        if ref is None or not isinstance(ref.to, int) or is_refinable_array_annotation(annotation, self.aliases)[0]:
+            return  # `s: np.ndarray` states no shape
+        shape, _ = parse_param_annotation(annotation, {})
+        self.stated.append((ref.to, shape if shape is not None and _sizes_only(shape) else None))
 
     def is_about_sizes(self, test: ast.expr, parameters: set[str], sizes: set[str]) -> bool:
         """Whether a test may say something of the sizes of an array.
@@ -621,7 +633,10 @@ def _candidates(lowered: _Lowered) -> list[GraphRepair] | None:
         if rules is not lowered.rules:
             found = [repair for repair in found if _fits(lowered, repair.chain, lowered.expect) is not None]
         changes = [(_changes(lowered, repair), repair) for repair in found if repair.edits]
-        sound = [(change, repair) for change, repair in changes if change is not None]
+        sound = [
+            (change, repair) for change, repair in changes
+            if change is not None and _keeps_annotations(lowered, repair)
+        ]
         smallest: dict[frozenset[Change], GraphRepair] = {}
         for change, repair in sorted(sound, key=lambda item: _reshapes(item[1])):
             if not any(other < change for other, _ in sound):
@@ -634,6 +649,20 @@ def _candidates(lowered: _Lowered) -> list[GraphRepair] | None:
         if kept:
             return kept
     return []
+
+
+def _keeps_annotations(lowered: _Lowered, repair: GraphRepair) -> bool:
+    """Whether each annotated local still has the shape that its annotation states: ``s: F64[N] = x.sum(axis=1)``."""
+    changed = {_place(repair, edit.step if isinstance(edit, StepEdit) else edit.consumer) for edit in repair.edits}
+    for i, step in enumerate(repair.chain.steps):
+        if any(ref.to in changed for ref in _refs(step.args)):
+            changed.add(i)
+    return all(
+        _place(repair, step) not in changed
+        if shape is None
+        else _same_shape(_shape_of(repair, Ref(_place(repair, step))), shape)
+        for step, shape in lowered.stated
+    )
 
 
 def _reshapes(repair: GraphRepair) -> int:

@@ -411,6 +411,38 @@ def test_no_edit_that_does_nothing(signature: str, body: list[str]) -> None:
     assert "swapaxes(1, 1)" not in out and "None" not in out, notes
 
 
+@pytest.mark.parametrize(
+    ("body", "change"),
+    [
+        # The local keeps the shape that its annotation states.
+        (["s: F64[N] = x.sum(axis=1)", "return x / s"], ("x / s", "x / s[..., None]")),
+        (['s: "F64[N]" = np.max(x, axis=1)', "return x - s"], ("x - s", "x - s[..., None]")),
+        (["s: Row = x.sum(axis=1)", "return x / s"], ("x / s", "x / s[..., None]")),
+        # The edit makes the annotation true, or does not touch the local.
+        (['s: F64["N 1"] = x.sum(axis=1)', "return x / s"], ("axis=1", "axis=1, keepdims=True")),
+        (['y: F64["N M"] = x * 2', "return y / x.sum(axis=1)"], ("axis=1", "axis=1, keepdims=True")),
+        # An annotation without a shape.
+        (["s: np.ndarray = x.sum(axis=1)", "return x / s"], ("axis=1", "axis=1, keepdims=True")),
+        (["s = x.sum(axis=1)", "return x / s"], ("axis=1", "axis=1, keepdims=True")),
+    ],
+)
+def test_annotated_locals(body: list[str], change: tuple[str, str], tmp_path: Path) -> None:
+    names = "N = TypeVar('N', bound=int)\nRow = np.ndarray[tuple[N], np.dtype[np.float64]]\n"
+    src = _function('x: F64["N M"]) -> F64["N M"]', *body).replace(
+        "import F64\n", f"import F64\nfrom typing import TypeVar\n\n{names}"
+    )
+    out, _ = _repaired(src)
+    assert out == src.replace(*change)
+    scope: dict[str, Any] = {}
+    exec(out, scope)
+    assert scope["f"](np.ones((5, 4))).shape == (5, 4)
+    path = tmp_path / "locals_after.py"
+    path.write_text(out)
+    checked = run_mypy(path)
+    assert "[numty-names]" not in checked.stdout, checked.stdout
+    assert "Row" in body[0] or checked.returncode == 0, checked.stdout
+
+
 def test_guard_lines_and_methods() -> None:
     src = '''\
 import numpy as np
