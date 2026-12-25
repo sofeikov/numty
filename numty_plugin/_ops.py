@@ -803,8 +803,9 @@ def _repeat_to_length(
 ) -> Type:
     """`jnp.repeat(x, n, total_repeat_length=k)`: `k` entries along the axis, whatever the counts add up to.
 
-    JAX cuts the repeated values off at `k`, or repeats the last one. A
-    `k` that cannot be read leaves the size unknown.
+    JAX cuts the repeated values off at `k`, or repeats the last one. An
+    axis of size 0 has none to repeat and stays 0. A `k` that cannot be
+    read leaves the size unknown.
     """
     from numty_plugin import _fresh_unknown
     target = 0
@@ -818,8 +819,12 @@ def _repeat_to_length(
         return ctx.default_return_type
     size: int | Type | None = _builder_single_dim(total)
     if isinstance(size, int) and size < 0:
+    if size is None and total[1] is not None:
+        size = _builder_fold_dim_expr(ctx, total[1], target)
+    if dims and 0 in (dims if axis is None else [dims[target]]):
+        size = 0
         return ctx.default_return_type
-    if size is None:
+    if size is None or _is_plain_int(size):
         size = _fresh_unknown(ctx, "repeat", target)
     out = [size] if axis is None or not dims else [size if i == target else d for i, d in enumerate(dims)]
     return _ndarray_type(ctx, out, dtype)
