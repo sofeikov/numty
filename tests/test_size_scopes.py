@@ -47,3 +47,8 @@ def test_a_fold_of_sizes_is_an_int() -> None:
     assert _run_fixture("folded_sizes_ok.py") == [
         "(12,)", "(12,)", "(16,)", "(16,)", "(16,)", "(9,)", "(8,)", "(4,)", "(4,)", "(4,)",
     ]
+
+
+def test_an_unknown_size_that_self_holds_is_silent() -> None:
+    _check_marked("attribute_selections.py")
+    assert _run_fixture("attribute_selections.py") == ["(2,)", "(3,)"]

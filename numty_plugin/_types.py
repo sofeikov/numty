@@ -43,7 +43,7 @@ from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
 from ._library import is_array_class as _is_array_class
 from ._guards import _equal_there, _site_facts
-from ._unknowns import _is_single_site
+from ._unknowns import _held_origin, _is_single_site
 
 INT_FULLNAME = "builtins.int"
 TUPLE_FULLNAME = "builtins.tuple"
@@ -398,10 +398,15 @@ def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
     A mask count against a named size, or two different masks' counts,
     must be equal where they meet (broadcast, assignment, call) and are
     reported with the code on. The same mask variable is the same count.
-    Generic unknowns, literals, `int` and `Any` never count.
+    Generic unknowns, literals, `int` and `Any` never count, and neither
+    does a generic unknown that an attribute holds (`self.x = x[keep]`
+    and `self.y = y[keep]` may have one size). It counts only against
+    the same attribute of another object: `p.sel` and `q.sel`.
     """
     from numty_plugin import _resolve_dim
     if _same_own_size(a, b):
+        return False
+    if _held_origin(a) != _held_origin(b):
         return False
     ma = _is_mask_count_dim(a)
     mb = _is_mask_count_dim(b)

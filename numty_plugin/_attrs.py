@@ -24,7 +24,7 @@ from ._exprs import _EXPR_PREFIX, _expr_var, _form_of, _iter_tvarlikes, _normali
 from ._forms import _is_single_site_fullname, _is_unknown_fullname
 from ._returns import _holder_key
 from ._types import INT_FULLNAME, _dim_value
-from ._unknowns import _fresh_own_size, _fresh_unknown
+from ._unknowns import _HELD_MARK, _fresh_own_size, _fresh_unknown
 
 if TYPE_CHECKING:
     pass
@@ -341,7 +341,7 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type) -> Type:
                         env[tv.id] = _fresh_unknown(ctx, "attr_u", idx)
                     else:
                         env[tv.id] = _fresh_own_size(
-                            ctx, tv.name, f"{cls_fullname}.{attr_name}::{tv.fullname}", holder
+                            ctx, tv.name, f"{_HELD_MARK}{cls_fullname}.{attr_name}::{tv.fullname}", holder
                         )
                     idx += 1
                 continue

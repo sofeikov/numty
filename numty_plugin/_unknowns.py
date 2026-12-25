@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 from typing import TYPE_CHECKING
 
 from mypy.types import AnyType, TypeOfAny, TypeVarId, TypeVarType
@@ -226,6 +227,16 @@ def _fresh_mask_count(
 
 
 _OWN_SIZE_MARK = ".ownsize_"
+# In the name key of an unknown that an attribute holds (`self.sel = x[x > 0]`).
+_HELD_MARK = "heldunknown_"
+
+
+def _held_origin(a: int | Type) -> str | None:
+    """The attribute and the site of an unknown read from an attribute, without the object it is of, else None."""
+    found = re.search(rf"{_HELD_MARK}([^'\",\s()]+)", a.fullname) if isinstance(a, TypeVarType) else None
+    return found[1] if found else None
+
+
 _own_size_per_line: dict[tuple[str, int, str], int] = {}
 
 
