@@ -63,6 +63,8 @@ class NumtyState:
     unknown_names: dict[str, str] = field(default_factory=dict)
     unknown_per_line: dict[tuple[str, int], int] = field(default_factory=dict)
     recheck_depth: int = 0
+    # `--shadow-file`: the files checked, each with the file read in its place.
+    shadow_files: list[tuple[str, str]] = field(default_factory=list)
     # Instance-mirrored sets (per-Plugin lifetime; STATE fields alias the
     # owning plugin's objects - see NumtyPlugin.__init__).
     fam_late_bound: set[str] = field(default_factory=set)

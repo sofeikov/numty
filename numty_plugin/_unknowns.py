@@ -11,6 +11,7 @@ import ast
 import hashlib
 import os
 import re
+import sys
 from typing import TYPE_CHECKING
 
 from mypy.types import AnyType, TypeOfAny, TypeVarId, TypeVarType
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
     )
     from mypy.types import Type
 
+# The path mypy gives the program of `mypy -c`.
+COMMAND_PATH = "<string>"
 
 _unknown_ids = STATE.unknown_ids
 # Display names of unknowns by fullname, and how many distinct unknowns
@@ -113,14 +116,39 @@ def _unknown_display_name(module: str, line: int, fullname: str) -> str:
 _MODULE_AST_CACHE: dict[str, tuple[float, ast.Module]] = {}
 
 
+def _command_text() -> str:
+    """The program of `mypy -c PROGRAM`: mypy gives a plugin no other way to it."""
+    if "mypy" not in os.path.normpath(sys.argv[0]).removesuffix(".exe").split(os.sep)[-2:]:
+        raise FileNotFoundError(COMMAND_PATH)
+    given = [value for flag, value in zip(sys.argv[1:], sys.argv[2:]) if flag in ("-c", "--command")]
+    return "\n".join(given)
+
+
+def source_path(path: str) -> str:
+    """The file mypy reads for the module at `path`: another one under `--shadow-file`."""
+    for checked, read in STATE.shadow_files:
+        if path == checked or (os.path.exists(path) and os.path.exists(checked) and os.path.samefile(path, checked)):
+            return read
+    return path
+
+
 def _module_ast(path: str) -> ast.Module | None:
+    """The module at `path` as `ast` reads it, None where it cannot be read.
+
+    It is parsed from its bytes, as Python and mypy do: a byte order mark
+    and an encoding cookie count.
+    """
     try:
-        mtime = os.path.getmtime(path)
+        path = source_path(path)
+        mtime = 0.0 if path == COMMAND_PATH else os.path.getmtime(path)
         hit = _MODULE_AST_CACHE.get(path)
         if hit is not None and hit[0] == mtime:
             return hit[1]
-        with open(path, "r", encoding="utf-8") as fh:
-            mod = ast.parse(fh.read())
+        if path == COMMAND_PATH:
+            mod = ast.parse(_command_text())
+        else:
+            with open(path, "rb") as fh:
+                mod = ast.parse(fh.read())
     except (OSError, SyntaxError, ValueError):
         return None
     _MODULE_AST_CACHE[path] = (mtime, mod)

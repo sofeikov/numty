@@ -265,6 +265,7 @@ class NumtyPlugin(Plugin):
         # Bundle fields mirror the owning plugin's set objects (identity).
         self.state.fam_late_bound = self._fam_late_bound
         self.state.startup_canary_checked = self._startup_canary_checked
+        self.state.shadow_files = [(checked, read) for checked, read in options.shadow_file or []]
 
     def _ensure_startup_check(self, fullname: str) -> None:
         """Warn once about hooked names missing from the loaded stubs.
