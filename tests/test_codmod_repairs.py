@@ -577,4 +577,4 @@ def test_eight_axes_take_no_longer() -> None:
     start = time.process_time()
     out, _ = _repaired(src)
     assert out == src.replace("return z", "return z.transpose(7, 6, 5, 4, 3, 2, 1, 0)")
-    assert time.process_time() - start < 10  # 30 seconds before shaperules 0.20.1, and a CI machine is slow
+    assert time.process_time() - start < 5  # 30 seconds before shaperules 0.20.1

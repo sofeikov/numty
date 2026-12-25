@@ -541,8 +541,14 @@ def _bad_reshape_request(ctx: FunctionContext | MethodContext, raw: Sequence[int
     return True
 
 
-def _reshape_question(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> tuple[Shape, list[Dim]] | None:
-    """The operand's sizes and the requested ones for shaperules' `reshape`; -1 stays -1, a run of axes is None."""
+def _reshape_question(
+    dims_old: Sequence[int | Type], raw: Sequence[int | Type],
+) -> tuple[Shape, tuple[Dim, ...]] | None:
+    """The operand's sizes and the requested ones for shaperules' `reshape`; -1 stays -1, a run of axes is None.
+
+    A tuple: array-api-strict refuses a list, and what is asked here is
+    the shape and not how the call writes it.
+    """
     held: dict[object, int | Type] = {}
     operand = tuple(_rule_size(d, held) for d in dims_old)
     asked: list[Dim] = []
@@ -551,7 +557,7 @@ def _reshape_question(dims_old: Sequence[int | Type], raw: Sequence[int | Type])
         if isinstance(size, Run):
             return None
         asked.append(size)
-    return operand, asked
+    return operand, tuple(asked)
 
 
 def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> Outcome[Shape]:
@@ -576,7 +582,7 @@ def _reshape_inferred(dims_old: Sequence[int | Type], raw: Sequence[int | Type])
     if question is None or facts is None:
         return size
     operand = tuple(_there(d, facts) if isinstance(d, PolyForm) else d for d in question[0])
-    asked = [_there(d, facts) if isinstance(d, PolyForm) else d for d in question[1]]
+    asked = tuple(_there(d, facts) if isinstance(d, PolyForm) else d for d in question[1])
     return _inferred_size(_sr.reshape(operand, asked, facts=facts), at)
 
 
