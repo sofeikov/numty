@@ -33,6 +33,7 @@ from mypy.types import (
 from shaperules import Known, Refused
 
 from ._broadcast import _ufunc_types
+from ._dtypes import _promote_strong
 from ._errors import NUMTY_SHAPE
 from ._jax import (
     JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, MLX, _carrier, activation_hook, flavored_hook, random_hook, unknown_array,
@@ -417,11 +418,16 @@ _PRODUCTS = {
 }
 
 
-def _in_dtype(ctx: Any, tp: Type, name: str) -> Type:
-    """An array type with another dtype, by its numpy name (`int32`). Another type is returned as it is."""
+def _in_dtype(ctx: Any, tp: Type, name: str | None) -> Type:
+    """An array type with another dtype, by its numpy name (`int32`), None for not known.
+
+    Another type is returned as it is.
+    """
     proper = get_proper_type(tp)
     if not isinstance(proper, Instance) or proper.type.fullname != MLX_ARRAY_FULLNAME or len(proper.args) != 2:
         return tp
+    if name is None:
+        return proper.copy_modified(args=[proper.args[0], AnyType(TypeOfAny.special_form)])
     if _dtype_fullname(proper.args[1]) == "numpy." + name:
         return tp
     dtype = _dtype_named(ctx, "numpy." + name)
@@ -477,15 +483,49 @@ def _einsum_contracts(subscripts: str) -> bool:
     return any(count >= 2 for count in _einsum_summed(subscripts).values())
 
 
-def _summed_dtype(ctx: FunctionContext, result: Type) -> Type:
-    """An einsum that sums over a letter, in the dtype MLX's `sum` gives: int8 is added up in int32."""
-    proper = get_proper_type(result)
-    name = _dtype_fullname(proper.args[1]) if isinstance(proper, Instance) and len(proper.args) == 2 else None
-    if name is None or not name.startswith("numpy."):
-        return result
+def _summed_dtype(ctx: FunctionContext, result: Type, subscripts: str, operands: list[Type]) -> Type:
+    """An einsum that sums over a letter, in the dtype MLX's `sum` gives: int8 is added up in int32.
+
+    MLX adds up an operand's own letters before the product or after it,
+    in an order of its choice: int8 and uint8 give int64 one way and
+    int32 the other. The dtype is claimed where both ways give one.
+    """
     with mlx_mode():
-        answer = LIB.facade().reduce_dtype("sum", name[len("numpy."):])
-    return _in_dtype(ctx, result, answer.value) if isinstance(answer, Known) else result
+        held = [_parts_or_unpack(tp) for tp in operands]
+        names = [None if parts is None else _dtype_fullname(parts[1]) for parts in held]
+    given = [name for name in names if name is not None]
+    if len(given) < len(names):
+        return _in_dtype(ctx, result, None)
+    if any(name.startswith(("numpy.float", "numpy.complex")) for name in given):
+        return result
+    letters = _einsum_summed(subscripts).keys()
+    summed = [bool(letters & set(term)) for term in subscripts.partition("->")[0].split(",")]
+    return _in_dtype(ctx, result, _sum_of_product(given, summed))
+
+
+def _sum_of_product(names: list[str], summed: list[bool]) -> str | None:
+    """The dtype of a product of integer arrays summed over letters of the `summed` ones, None where it is not known."""
+    with mlx_mode():
+        def total(name: str | None) -> str | None:
+            answer = None if name is None else LIB.facade().reduce_dtype("sum", name[len("numpy."):])
+            return "numpy." + answer.value if isinstance(answer, Known) else None
+
+        if len(set(names)) == 1:
+            found = {total(names[0])}
+        elif len(names) == 2:
+            first = [total(name) if own else name for name, own in zip(names, summed)]
+            later: list[tuple[str | None, str | None]] = [(names[0], names[1])]
+            if all(summed):
+                later += [(first[0], names[1]), (names[0], first[1])]
+            found = {_promoted(first[0], first[1]), *(total(_promoted(*pair)) for pair in later)}
+        else:
+            found = {None}
+    name = found.pop()
+    return None if found or name is None else name[len("numpy."):]
+
+
+def _promoted(a: str | None, b: str | None) -> str | None:
+    return None if a is None or b is None else _promote_strong(a, b)
 
 
 def _einsum_guard(hook: Callable[..., Type]) -> Callable[..., Type]:
@@ -495,7 +535,7 @@ def _einsum_guard(hook: Callable[..., Type]) -> Callable[..., Type]:
         sub_expr = ctx.args[0][0] if ctx.args and ctx.args[0] else None
         operands = ctx.arg_types[1] if len(ctx.arg_types) >= 2 else []
         if isinstance(sub_expr, StrExpr) and not _einsum_contracts(sub_expr.value) and _einsum_summed(sub_expr.value):
-            return _summed_dtype(ctx, hook(ctx))
+            return _summed_dtype(ctx, hook(ctx), sub_expr.value, operands)
         if not isinstance(sub_expr, StrExpr) or len(operands) < 2 or not _einsum_contracts(sub_expr.value):
             return hook(ctx)
         names: list[str] = []

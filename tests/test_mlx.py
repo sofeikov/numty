@@ -142,6 +142,10 @@ EXPRESSIONS = [
     "mx.einsum('ij->i', i8)", "mx.einsum('ij->ji', i8)", "mx.einsum('ij->', u)", "mx.einsum('ij,ij->ij', i8, i8)",
     "mx.einsum('ij->j', m)", "mx.einsum('ij->i', h)",
     "nn.Identity()(a)", "nn.Identity()(k)", "lin(h)", "lin(k)",
+    # Operands of two integer dtypes, added up before or after their product.
+    "mx.einsum('ij,kl->i', i8, u)", "mx.einsum('ij,kj->kj', u, i8)", "mx.einsum('ij,kj->kj', i8, u)",
+    "mx.einsum('ij,kl->', u64, m)", "mx.einsum('ij,kl->i', i8, k)", "mx.einsum('ij,kl->', i8, i8)",
+    "mx.einsum('ij,kl->i', h, i8)", "mx.einsum('ij,kl,mn->i', u, u, i8)", "mx.einsum('ij,i->i', i8, u[:, 0])",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
     "mx.vecdot(i8, mx.zeros((4, 5), dtype=mx.int8))", "mx.broadcast_to(v, (3, 4))",
@@ -252,6 +256,8 @@ def test_known_types(tmp_path: Path) -> None:
         "mx.random.normal((4, 3), loc=v)", "mx.random.uniform(0.0, v, (4, 3))", "m - m", "mx.subtract(m, m)",
         "mx.vecdot(i8, i8)", "mx.vecdot(u, u)", "mx.vecdot(m, m)", "mx.einsum('ij->i', i8)",
     ]
+        "mx.eye(n=3, m=2)", "mx.eye(n=3)", "mx.tri(n=3, m=4)", "mx.identity(n=3)", "a.astype(h.dtype)",
+        "mx.einsum('ij,kl->i', i8, k)", "mx.einsum('ij,kl->', i8, i8)", "mx.einsum('ij,kl->i', h, i8)",
     source = PRELUDE + "".join(f"reveal_type({expr})\n" for expr in must)
     path = tmp_path / "known.py"
     path.write_text(source)
