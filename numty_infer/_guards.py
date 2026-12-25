@@ -58,12 +58,14 @@ from ._dialects import (
     TORCH_BINARY_BROADCAST_FUNCS,
     TORCH_CAST_METHODS,
     TORCH_REDUCTION_NAMES,
+    TORCH_SHAPE_OF_OTHER,
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
     adds_ends,
     adds_initial,
     aliases_of_module,
+    argument,
     array_api_function,
     attr_of_dotted,
     detect_function_library,
@@ -980,7 +982,9 @@ def _eval_block(
 
     def shape_of(node: ast.AST) -> Shape | None:
         """The shape of the array that the name ``node`` holds now, None when it is not known."""
-        ref = env.get(node.id) if isinstance(node, ast.Name) else None
+        return shape_of_ref(env.get(node.id)) if isinstance(node, ast.Name) else None
+
+    def shape_of_ref(ref: Ref | None) -> Shape | None:
         if ref is None:
             return None
         shape = _origin_input_shape(ref)
@@ -1372,7 +1376,8 @@ def _eval_block(
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):
             if call.func.attr in ("size", "dim", "numel", "item", "tolist"):
                 return None
-            recv = lower_expr(call.func.value)
+            receiver = call.func.value
+            recv = lower_expr(receiver)
             if recv is None:
                 # Check if an argument is a tracked array passed to an unknown method
                 if any(_expr_references_tracked(a, set(env)) for a in call.args):
@@ -1464,6 +1469,20 @@ def _eval_block(
                     return add_step(Step("broadcast_to", recv, shape))
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
                 return None
+            if is_torch and m in TORCH_SHAPE_OF_OTHER:
+                sizes = shape_of_ref(lower_expr(argument(call, 0, "other") or ast.Constant(None)))
+                if sizes is not None and not any(isinstance(size, (AnyDim, Run)) for size in sizes):
+                    return add_step(Step(TORCH_SHAPE_OF_OTHER[m], recv, sizes))
+            if is_torch and m == "masked_fill":
+                mask = lower_expr(argument(call, 0, "mask") or ast.Constant(None))
+                if mask is not None:
+                    return add_step(Step("broadcast", recv, mask))
+            if is_torch and m == "where" and len(call.args) == 2:
+                c, other = lower_expr(call.args[0]), lower_expr(call.args[1])
+                if c is not None and other is not None:
+                    return add_step(Step("where", c, recv, other))
+            if is_torch and m in TORCH_BINARY_BROADCAST_FUNCS and call.args:
+                return combine(recv, lower_expr(call.args[0]), receiver, call.args[0])
             if m == "repeat" and call.args:
                 if is_torch:
                     reps = resolve_shape_arg(list(call.args))
@@ -1914,6 +1933,9 @@ def _lower_torch_call(
     if torch_fn in TORCH_BINARY_BROADCAST_FUNCS and len(call.args) >= 2:
         a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
         return combine(a, b, call.args[0], call.args[1])
+    if torch_fn == "masked_fill" and call.args:
+        a, mask = lower_expr(call.args[0]), lower_expr(argument(call, 1, "mask") or ast.Constant(None))
+        return add_step(Step("broadcast", a, mask)) if a is not None and mask is not None else _UNRESOLVED
     if torch_fn == "where" and len(call.args) == 3:
         c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
         if c is not None and a is not None and b is not None:

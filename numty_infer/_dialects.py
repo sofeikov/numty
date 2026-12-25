@@ -618,6 +618,34 @@ TORCH_REDUCTION_NAMES = frozenset({
 })
 
 
+# `x.view_as(y)` is `x.view(y.shape)`.
+TORCH_SHAPE_OF_OTHER = {"view_as": "reshape", "reshape_as": "reshape", "expand_as": "broadcast_to"}
+
+
+def argument(call: ast.Call, position: int, name: str) -> ast.expr | None:
+    """The argument of ``call`` that is given by position or by name."""
+    if len(call.args) > position:
+        return call.args[position]
+    return next((kw.value for kw in call.keywords if kw.arg == name), None)
+
+
+def rounds(call: ast.Call) -> bool:
+    """Whether ``torch.div`` gets a ``rounding_mode``, after which integers stay integers."""
+    mode = next((kw.value for kw in call.keywords if kw.arg == "rounding_mode"), None)
+    return mode is not None and not (isinstance(mode, ast.Constant) and mode.value is None)
+
+
+def bool_masks(fn: ast.AST, aliases: LibAliases) -> set[str]:
+    """The names that ``fn`` gives to ``masked_fill`` as the mask, which takes only an array of bools."""
+    found: set[str] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "masked_fill":
+            mask = argument(node, 0 if attr_of_dotted(node.func, aliases.torch) is None else 1, "mask")
+            if isinstance(mask, ast.Name):
+                found.add(mask.id)
+    return found
+
+
 def detect_function_library(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     aliases: LibAliases,

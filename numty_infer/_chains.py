@@ -50,14 +50,17 @@ from ._dialects import (
     TORCH_BINARY_BROADCAST_FUNCS,
     TORCH_CAST_METHODS,
     TORCH_REDUCTION_NAMES,
+    TORCH_SHAPE_OF_OTHER,
     TORCH_SHAPE_PRESERVING_FUNCS,
     TORCH_SHAPE_PRESERVING_METHODS,
     LibAliases,
     adds_ends,
     adds_initial,
+    argument,
     array_api_function,
     attr_of_dotted,
     average_weights,
+    bool_masks,
     detect_function_library,
     dtype_argument,
     dtype_from_expr,
@@ -68,6 +71,7 @@ from ._dialects import (
     out_argument,
     random_shape,
     reduction_arguments,
+    rounds,
     sort_rule,
     stated_head,
     states_total,
@@ -1212,6 +1216,8 @@ def lower_function(
     is_jax = library == "jax"
     is_mlx = library == "mlx"
     is_strict = library == ARRAY_API
+    if is_torch:
+        param_dtypes = {**dict.fromkeys(bool_masks(fn, aliases) & set(array_params), "Bool"), **param_dtypes}
     if is_strict:
         # numty.array_api has no head for NumPy's float16 and intp.
         param_dtypes = {p: {"F16": None, "Intp": "I64"}.get(dt or "", dt) for p, dt in param_dtypes.items()}
@@ -1378,7 +1384,9 @@ def lower_function(
 
     def axes_of(node: ast.AST) -> Sequence[Any] | None:
         """The sizes of the array that the name ``node`` holds now, None when they are not known."""
-        ref = env.get(node.id) if isinstance(node, ast.Name) else None
+        return sizes_of_ref(env.get(node.id)) if isinstance(node, ast.Name) else None
+
+    def sizes_of_ref(ref: Ref | tuple[Any, ...] | None) -> Sequence[Any] | None:
         if not isinstance(ref, Ref):
             return None
         axes = _origin_input_axes(ref)
@@ -1839,7 +1847,8 @@ def lower_function(
 
         # 1. Method calls on a tracked array/tensor: `a.reshape(...)`, `a.view(...)`, `a.sum(dim=1)`, ...
         if isinstance(call.func, ast.Attribute) and not _is_module_call(call.func):
-            recv = lower_expr(call.func.value)
+            receiver = call.func.value
+            recv = lower_expr(receiver)
             if recv is None:
                 return None
             m = call.func.attr
@@ -1917,6 +1926,24 @@ def lower_function(
                 if shape is not None and -1 not in shape:
                     return repeat_to(recv, shape, dt)
                 return None
+            if is_torch and m in TORCH_SHAPE_OF_OTHER:
+                sizes = sizes_of_ref(lower_expr(argument(call, 0, "other") or ast.Constant(None)))
+                if sizes is None:
+                    return None
+                return repeat_to(recv, tuple(sizes), dt) if m == "expand_as" else (
+                    add_step(Step("reshape", recv, tuple(sizes)), dt)
+                )
+            if is_torch and m == "masked_fill":
+                mask = lower_expr(argument(call, 0, "mask") or ast.Constant(None))
+                return None if mask is None else add_step(Step("broadcast", recv, mask), dt)
+            if is_torch and m == "where" and len(call.args) == 2:
+                c, other = lower_expr(call.args[0]), lower_expr(call.args[1])
+                if c is not None and other is not None:
+                    return add_step(Step("where", c, recv, other), promote_two(*joined(recv, other)))
+                return None
+            if is_torch and m in TORCH_BINARY_BROADCAST_FUNCS and call.args:
+                name = "floor_divide" if rounds(call) else m
+                return combine(name, recv, lower_expr(call.args[0]), receiver, call.args[0])
             if m == "repeat" and call.args:
                 if is_torch:
                     reps = resolve_shape_arg(list(call.args))
@@ -2014,10 +2041,12 @@ def lower_function(
                 return add_step(Step("like", arg), "Bool" if torch_fn in _BOOL_RESULTS else head)
             if torch_fn in TORCH_BINARY_BROADCAST_FUNCS and len(call.args) >= 2:
                 a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
-                rounding = _kwarg(call, "rounding_mode")
-                if rounding is not None and not (isinstance(rounding, ast.Constant) and rounding.value is None):
-                    torch_fn = "floor_divide"
-                return combine(torch_fn, a, b, call.args[0], call.args[1])
+                return combine("floor_divide" if rounds(call) else torch_fn, a, b, call.args[0], call.args[1])
+            if torch_fn == "masked_fill" and call.args:
+                a, mask = lower_expr(call.args[0]), lower_expr(argument(call, 1, "mask") or ast.Constant(None))
+                if a is None or mask is None:
+                    return None
+                return add_step(Step("broadcast", a, mask), dtype_of(a))
             if torch_fn == "where" and len(call.args) == 3:
                 c, a, b = lower_expr(call.args[0]), lower_expr(call.args[1]), lower_expr(call.args[2])
                 if c is not None and a is not None and b is not None:
