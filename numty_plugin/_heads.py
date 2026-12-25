@@ -964,12 +964,15 @@ def _outer_bare(analyzer: TypeAnalyser, word: str, bound: TypeVarType) -> TypeVa
     inner `F64[N]` to the inner function. A name that the inner
     signature has outside the heads too (`n: N`) stays the inner one.
     """
-    here = _normalize_ns(analyzer.tvar_scope.namespace)
+    here = _normalize_ns(bound.id.namespace)
+    scope: TypeVarLikeScope | None = analyzer.tvar_scope
+    while scope is not None and _normalize_ns(scope.namespace) != here:
+        scope = scope.parent  # inside a `Callable[...]`
     stack = getattr(analyzer.api, "function_stack", None) or []
     # The signature is read before the function is put on the stack.
     funcs = [getattr(analyzer.api, "statement", None), *stack[-1:]]
     func = next((f for f in funcs if isinstance(f, FuncDef) and _normalize_ns(f.fullname) == here), None)
-    if not stack or func is None or _normalize_ns(bound.id.namespace) != here:
+    if not stack or func is None or scope is None:
         return bound
 
     def alone(tp: Type) -> bool:
@@ -987,7 +990,7 @@ def _outer_bare(analyzer: TypeAnalyser, word: str, bound: TypeVarType) -> TypeVa
     written = func.unanalyzed_type
     if written is None or alone(written):
         return bound
-    return _outer_size(analyzer, analyzer.tvar_scope, lambda _: bound.fullname) or bound
+    return _outer_size(analyzer, scope, lambda _: bound.fullname) or bound
 
 
 def _fam_bind_declared(

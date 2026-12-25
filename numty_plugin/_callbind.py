@@ -744,22 +744,25 @@ def _enclosing_names(sig: CallableType, ctx: FunctionSigContext | MethodSigConte
     return _signature_names(scope, func) if func is not None else set()
 
 
-def outer_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
+def outer_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext, value: bool = False) -> set[str]:
     """The sizes that only the return of a local function names and a function around it binds, by fullname.
 
     `def resid(b: F64[D]) -> F64[N]` inside `fit(x: F64[N, D])`: its `N`
     is the `N` of `fit`, one size for every call. A name that a
-    parameter mentions takes its size from the argument.
+    parameter mentions takes its size from the argument. With `value`
+    (a parameter `f: Callable[[F64[D]], F64[N]]`) all sizes are the caller's.
     """
     owner = getattr(sig.definition, "fullname", None)
     stack = getattr(getattr(ctx.api, "scope", None), "stack", None) or []
     around = {getattr(item, "fullname", None) for item in stack[1:]} - {owner}
-    if not around or not _is_local(sig, ctx):
+    if not around or not value and not _is_local(sig, ctx):
         return set()
-    solved = {name for tp in sig.arg_types for tv in _iter_tvarlikes(tp) for name in (tv.fullname, *_form_names(tv))}
+    solved = set() if value else {
+        name for tp in sig.arg_types for tv in _iter_tvarlikes(tp) for name in (tv.fullname, *_form_names(tv))
+    }
     outer: set[str] = set()
     formulas: list[TypeVarType] = []
-    for tv in _iter_tvarlikes(sig.ret_type):
+    for tv in (tv for tp in [*(sig.arg_types if value else ()), sig.ret_type] for tv in _iter_tvarlikes(tp)):
         if not isinstance(tv, TypeVarType) or tv.fullname in solved or not _is_int_bound(tv):
             continue
         if tv.fullname.startswith(_EXPR_PREFIX):

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
     ARG_POS, CallExpr, Decorator, Expression, FuncDef, ListExpr, MypyFile, OpExpr,
-    OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr,
+    OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr, Var,
 )
 from mypy.argmap import map_actuals_to_formals
 from mypy.build import PRI_MED
@@ -681,7 +681,8 @@ class NumtyPlugin(Plugin):
         is_func = isinstance(callee_node, (FuncDef, Decorator))
         have = {v.fullname for v in sig.variables}
         missing: list[TypeVarLikeType] = []
-        outer = outer_sizes(sig, ctx)
+        value = isinstance(callee_node, Var) and sig.definition is None and not sig.variables
+        outer = outer_sizes(sig, ctx, value)
         for formal in list(sig.arg_types) + [sig.ret_type]:
             for tvar in _iter_tvarlikes(formal):
                 if tvar.fullname in have or tvar.fullname in outer:

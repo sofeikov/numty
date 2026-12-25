@@ -58,6 +58,14 @@ def outer(x: F64["N D"]) -> None:
     both(x[0]) + w
 
 
+def given(f: Callable[[F64["D"]], F64["N"]], x: F64["N D"]) -> F64["N"]:
+    return f(x[0])
+
+
+def given_wrong(f: Callable[[F64["D"]], F64["N"]], x: F64["N D"]) -> F64["N"]:
+    return f(x[:, 0])  # E: arg-type
+
+
 def own_size(x: F64["N D"]) -> None:
     def zeros(n: N) -> F64[N]:
         return np.zeros(n)
@@ -78,10 +86,11 @@ def wrong(x: F64["N D"]) -> None:
         return v
 
     fwd(x[0]) + x[0] if len(x) == 99 else None  # E: numty-names
-    scaled(x[0])  # E: arg-type
+    scaled(x[0]) + x[0]
     print(fwd(x[0]).shape)
 
 
 outer(np.ones((5, 4)))
+given(np.ones((5, 4)).dot, np.ones((5, 4)))
 own_size(np.ones((5, 4)))
 wrong(np.ones((5, 4)))
