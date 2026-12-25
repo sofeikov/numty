@@ -88,7 +88,25 @@ def _same_state(a: _State, b: _State) -> bool:
 
 
 def expression_type(checker: Any, expr: Expression) -> Type:
-    """`checker.get_expression_type(expr)`, with its errors, checked once for each state of the names in it."""
+    """`checker.get_expression_type(expr)`, with its errors, checked once for each state of the names in it.
+
+    An argument may be read before mypy checks the call, and a name in
+    it may have no type yet: `t = Timer(1.0, lambda: t.cancel())`. mypy
+    then checks the function again, and infers no variable until it
+    does. It leaves that mark out for a lambda it checks with the type
+    of the parameter, so `t` gets its type from the call. The read here
+    knows no parameter: it leaves the mark as it was, and mypy's own
+    check of the argument sets it where it must.
+    """
+    deferred = getattr(checker, "current_node_deferred", False)
+    try:
+        return _expression_type(checker, expr)
+    finally:
+        if not deferred and isinstance(checker, TypeChecker):
+            checker.current_node_deferred = False
+
+
+def _expression_type(checker: Any, expr: Expression) -> Type:
     if (
         isinstance(expr, _NOT_KEPT)
         or not isinstance(checker, TypeChecker)
