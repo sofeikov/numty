@@ -26,7 +26,7 @@ from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._library import is_array_class as _is_array_class
-from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed, _whole_arg_type
+from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _WEAK_DEFAULT
 from ._rules import AnyDim, Known, Run, _names, _sr
 from ._types import (
@@ -1053,8 +1053,7 @@ def append_function_hook(ctx: FunctionContext) -> Type:
     # members pair index-wise (issue 331), as other union inputs do.
     # Not in a loop body (see _in_loop_body): `out = np.append(out, row)`.
     if not _in_loop_body(ctx):
-        whole = [_whole_arg_type(ctx, tp, expr) for tp, expr in pairs[:2]]
-        dist = _distribute_solve(whole, lambda a, b: _append_types(ctx, a, b, axis_pair))
+        dist = _distribute_solve([tp for tp, _ in pairs[:2]], lambda a, b: _append_types(ctx, a, b, axis_pair))
         if dist is not None:
             return dist
     return _append_types(ctx, pairs[0][0], pairs[1][0], axis_pair)

@@ -1094,3 +1094,12 @@ def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
     result = _mypy(tmp_path, FIXTURES / "union_one_source.py")
     assert list(_errors(result)) == [20], result.stdout
     assert _reveals(result) == {17: f'"{_t(F32, "N-1", "N-1")[1:-1]} | {_t(F32, "N", "N")[1:-1]}"'}, result.stdout
+
+
+def test_members_of_two_union_variables_keep_each_pair(tmp_path: Path) -> None:
+    result = _mypy(tmp_path, FIXTURES / "union_two_choices.py")
+    assert set(_errors(result)) == {23, 24}, result.stdout
+    assert _reveals(result) == {
+        15: f'"{_t(F32, "D", "N")[1:-1]} | {_t(F32, "N")[1:-1]}"',
+        17: _t(F32, "D", "N"),
+    }, result.stdout

@@ -12,8 +12,8 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 from mypy.nodes import (
-    BytesExpr, CallExpr, ComparisonExpr, Expression, FloatExpr, IntExpr, ListExpr, MemberExpr, NameExpr, OpExpr, RefExpr, StarExpr,
-    StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
+    BytesExpr, CallExpr, ComparisonExpr, Expression, FloatExpr, IntExpr, ListExpr, MemberExpr, NameExpr, OpExpr,
+    RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
 )
 from mypy.types import Instance, LiteralType, NoneType, TypeVarType, UnionType, get_proper_type
 
