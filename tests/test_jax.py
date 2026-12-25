@@ -689,3 +689,9 @@ def test_python_numbers_by_value(tmp_path: Path) -> None:
     run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip().splitlines() == ["ok OverflowError TypeError OverflowError", "int32 int32"]
+
+
+def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
+    result = _mypy(FIXTURES / "union_one_source.py", tmp_path)
+    assert list(_errors(result)) == [20], result.stdout
+    assert _reveals(result) == {17: f'"{_arr(F32, "D-1", "D-1")[1:-1]} | {_arr(F32, "D", "D")[1:-1]}"'}, result.stdout

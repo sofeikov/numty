@@ -14,10 +14,10 @@ from mypy.plugin import FunctionContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._dtypes import _integers_as_float
-from ._errors import NUMTY_SHAPE, _past_overload_trial
+from ._errors import NUMTY_SHAPE, _past_overload_trial, _whole_arg_type
 from ._types import (
-    _dim_add_const, _dim_eq, _dim_str, _dims_provably_ne, _fold_int, _has_unpack, _int_value, _ndarray_parts,
-    _ndarray_type, _report_names,
+    _dim_add_const, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve, _fold_int, _has_unpack, _int_value,
+    _ndarray_parts, _ndarray_type, _report_names,
 )
 from ._reshape import (
     _all_positionals, _check_axis, _construct_dtype, _dims_str, _dtype_fullname, _dtype_kind_size, _formal_pair,
@@ -326,10 +326,22 @@ def trapezoid_function_hook(ctx: FunctionContext) -> Type:
     other `x` and a `dx` that is not a Python int or float (a numpy scalar
     promotes strongly). An axis out of range, the default -1 of a 0-d `y`
     included, is an error, as numpy raises for it, reported past the
-    trial (a report fails each of the stubs' overloads).
+    trial (a report fails each of the stubs' overloads). The members of
+    two unions pair index-wise.
     """
-    y = _formal_pair(ctx, "y")
-    parts = None if y is None else _ndarray_parts(y[0])
+    y, x = _formal_pair(ctx, "y"), _formal_pair(ctx, "x")
+    if y is None:
+        return ctx.default_return_type
+    if x is None:
+        return _trapezoid_types(ctx, y[0], None)
+    whole = [_whole_arg_type(ctx, *y), _whole_arg_type(ctx, *x)]
+    dist = _distribute_solve(whole, lambda ys, xs: _trapezoid_types(ctx, ys, xs))
+    return dist if dist is not None else _trapezoid_types(ctx, y[0], x[0])
+
+
+def _trapezoid_types(ctx: FunctionContext, y: Type, x: Type | None) -> Type:
+    """np.trapezoid for one type of `y` and of `x`."""
+    parts = _ndarray_parts(y)
     if parts is None or _has_unpack(parts[0]) or _dtype_base(parts[1]) not in _NUMERIC:
         return ctx.default_return_type
     dims, dtype = list(parts[0]), parts[1]
@@ -341,9 +353,8 @@ def trapezoid_function_hook(ctx: FunctionContext) -> Type:
     dx = _formal_pair(ctx, "dx")
     if ax is None or (dx is not None and not _python_number(dx)):
         return ctx.default_return_type
-    x = _formal_pair(ctx, "x")
-    if x is not None and not _is_none_type(x[0]):
-        x_parts = _ndarray_parts(x[0])
+    if x is not None and not _is_none_type(x):
+        x_parts = _ndarray_parts(x)
         if x_parts is None or _dtype_base(x_parts[1]) not in _NUMERIC:
             return ctx.default_return_type
         x_dims = list(x_parts[0])

@@ -1050,3 +1050,9 @@ def test_layer_parameters_after_a_cast_and_without_affine(tmp_path: Path) -> Non
         32: ["Linear expects last dimension 8, got 5 (shape (3, 5))  [numty-shape]"],
     }, result.stdout
     assert _script(path) == ["torch.float16 torch.float64 torch.float64", "None None", "None None"]
+
+
+def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
+    result = _mypy(tmp_path, FIXTURES / "union_one_source.py")
+    assert list(_errors(result)) == [20], result.stdout
+    assert _reveals(result) == {17: f'"{_t(F32, "N-1", "N-1")[1:-1]} | {_t(F32, "N", "N")[1:-1]}"'}, result.stdout

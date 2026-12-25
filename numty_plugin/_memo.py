@@ -113,6 +113,8 @@ def _expression_type(checker: Any, expr: Expression) -> Type:
         or checker.options.disable_expression_cache
         or checker.current_node_deferred
         or checker.expr_checker.in_lambda_expr
+        # One member of a union, which mypy tries an overload with.
+        or expr in checker.expr_checker.type_overrides
     ):
         tp: Type = checker.get_expression_type(expr)
         return tp

@@ -82,6 +82,31 @@ def test_a_mismatch_in_a_pair_of_one_branch_is_reported() -> None:
     _check_marked("bad_union_branch_pairs.py", ("--allow-redefinition",))
 
 
+def test_unions_of_one_branch_pair_in_a_call() -> None:
+    result = run_mypy(FIXTURES / "union_branch_calls_ok.py", flags=("--allow-redefinition",))
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("union_branch_calls_ok.py") == []
+
+
+def test_operands_of_one_variable_pair_and_others_keep_each_pair() -> None:
+    crossed = "(N-1, N-1) | (N-1, N) | (N, N-1) | (N, N)"
+    assert _shapes("union_one_source_ok.py") == [
+        *["(N-1, N-1) | (N, N)"] * 3, *["(D-1, D-1) | (D, D)"] * 2, "(D, N) | (N, D)", "(D) | (N)",
+        "(N) | (N, K)", "Any | (N, K)", "(Literal[7], Literal[2]) | (Literal[7])",
+        "(Literal[3]) | float", "(Literal[3]) | bool", *["(K, 2*D) | (N, 2*D)"] * 2,
+        *[crossed] * 3, "(N, N) | (N, Literal[3]) | (Literal[3], N) | (Literal[3], Literal[3])",
+    ]
+    assert _run_fixture("union_one_source_ok.py") == [
+        *["(4, 4)"] * 6, "(2, 2)", "(2, 2)", "(4, 4)", "(4, 4)", "(3, 5)", "(4, 7)", "(3,)", "(4,)", "(5,)", "(5,)",
+        "(5, 3)", "(5, 3)", "(7, 2)", "(7,)", "(3,)", "(3,)", "()", "()", "(3, 10)", "(3, 10)", "(7, 10)", "(7, 10)",
+        "(3, 4)", "(3, 3)", "(3, 4)",
+    ]
+
+
+def test_a_mismatch_between_operands_of_one_variable_is_reported() -> None:
+    _check_marked("bad_union_one_source.py")
+
+
 def test_a_fold_of_sizes_is_an_int() -> None:
     assert _shapes("folded_sizes_ok.py") == ["(int)"] * 7 + ["(N)", "(N)", "(N) | Literal[0]"] + ["(int)"] * 2
     assert _run_fixture("folded_sizes_ok.py") == [
