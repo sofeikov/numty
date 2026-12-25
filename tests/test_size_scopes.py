@@ -160,7 +160,7 @@ def test_a_function_used_as_a_value() -> None:
     assert _shapes("functions_as_values_ok.py") == [
         "(Any)", *["(Literal[5], Literal[4])"] * 5, "(Any)", "(Any)",
     ]
-    assert _run_fixture("functions_as_values_ok.py") == ["(5, 4) (5, 4) (4,)"]
+    assert _run_fixture("functions_as_values_ok.py") == ["(5, 4) (5, 4) (4,)", "(2, 2) (3, 3) (3, 2) (3, 2)"]
 
 
 def test_a_wrong_argument_of_a_function_used_as_a_value() -> None:

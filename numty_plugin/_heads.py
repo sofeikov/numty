@@ -1095,6 +1095,10 @@ def _add_overload_vars(defn: FuncDef) -> None:
         if not names or not isinstance(typ, CallableType):
             return
         have = {v.fullname for v in typ.variables}
+        if not defn.is_overload:
+            # No argument gives the sizes of `def load(path: str) -> F64["n d"]`: `map(load, paths)` would be
+            # solved as an array of `Never`.
+            names &= {tv.fullname for formal in typ.arg_types for tv in _iter_tvarlikes(formal)}
         add: list[TypeVarLikeType] = []
         for formal in [*typ.arg_types, typ.ret_type]:
             for tv in _iter_tvarlikes(formal):
