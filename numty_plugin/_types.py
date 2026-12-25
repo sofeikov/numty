@@ -31,7 +31,7 @@ from ._forms import _as_name, _extreme, _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import (
-    _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_never_equal, _forms_provably_eq,
+    _DYNAMIC_MARK, _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_never_equal, _forms_provably_eq,
     _forms_provably_ne, _is_unknown_fullname, _linear_coeffs,
 )
 from ._memo import expression_type
@@ -43,7 +43,6 @@ from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
 from ._library import is_array_class as _is_array_class
 from ._guards import _equal_there, _site_facts
-from ._state import STATE
 from ._unknowns import _is_single_site
 
 INT_FULLNAME = "builtins.int"
@@ -577,16 +576,10 @@ def _dim_add2(
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None:
-        u = _fresh_unknown(ctx, op, index)
-        if (
-            isinstance(u, TypeVarType)
-            and (
-                (_is_plain_int_dim(a) and (_is_plain_int_dim(b) or (fb is not None and not _form_has_unknown(fb))))
-                or (_is_plain_int_dim(b) and fa is not None and not _form_has_unknown(fa))
-            )
-        ):
-            STATE.dynamic_unknowns.add(u.fullname)
-        return u
+        dynamic = (
+            _is_plain_int_dim(a) and (_is_plain_int_dim(b) or (fb is not None and not _form_has_unknown(fb)))
+        ) or (_is_plain_int_dim(b) and fa is not None and not _form_has_unknown(fa))
+        return _fresh_unknown(ctx, op + _DYNAMIC_MARK if dynamic else op, index)
     return _materialize_dim(ctx, op, index, _sf.add(fa, fb))
 
 

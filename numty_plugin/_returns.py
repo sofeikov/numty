@@ -61,9 +61,10 @@ from shaperules import Facts, forms as _sf
 from shaperules.forms import PolyForm
 
 from ._bindings import _is_conditional_branch, _single_rvalue_of
-from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname, _linear_coeffs, _scaled_name
+from ._forms import (
+    _form_has_unknown, _forms_provably_ne, _is_dynamic_fullname, _is_unknown_fullname, _linear_coeffs, _scaled_name,
+)
 from ._guards import _NO_FACTS, _equal_there, _forms_equal_there, _site_facts, _tested
-from ._state import STATE
 from ._types import (
     _OWN_NAME_OF, INT_FULLNAME, _dim_eq, _dim_str, _dim_value, _fold_int, _names_enabled, _ndarray_parts,
 )
@@ -84,7 +85,7 @@ def _is_dynamic_return_dim(d: object) -> bool:
     if isinstance(d, Instance):
         return d.type.fullname == INT_FULLNAME and d.last_known_value is None
     if isinstance(d, TypeVarType):
-        return d.fullname in STATE.dynamic_unknowns
+        return _is_dynamic_fullname(d.fullname)
     return False
 
 

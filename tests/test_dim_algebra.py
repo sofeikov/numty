@@ -176,6 +176,41 @@ def test_provably_ne_fires_where_it_should() -> None:
         assert not p._forms_provably_ne(sf.sub(repeated, one), sf.sub(repeated, sf.const(2)))
 
 
+def test_an_unknown_says_what_it_is_in_its_name() -> None:
+    """mypy's cache keeps the name of an unknown and nothing else of it."""
+    from numty_plugin._forms import _form_has_clash, _is_dynamic_fullname, _is_single_site_fullname
+
+    site = p._UNKNOWN_PREFIX + "m_4_2_bcast_0"
+    assert _is_single_site_fullname(site + ".once") and not _is_single_site_fullname(site)
+    for key in ("ownsize_m_1_2_t.K", "maskcount_m::f::keep", "intvar_m::f::n"):
+        assert not _is_single_site_fullname(p._UNKNOWN_PREFIX + key)
+    assert not _is_single_site_fullname("m.N") and not _is_dynamic_fullname(site)
+    dynamic = p._UNKNOWN_PREFIX + "m_4_2_concatenate.dynamic_0"
+    assert _is_dynamic_fullname(dynamic) and _is_dynamic_fullname(dynamic + ".once")
+    clash = p._UNKNOWN_PREFIX + "m_4_2_clash_0"
+    assert _form_has_clash(sf.atom(clash)) and _form_has_clash(sf.atom(clash + ".once"))
+
+
+def test_a_printed_formula_names_the_unknowns_in_it() -> None:
+    """A formula read from the cache prints as it did where it was made; no key reaches a message."""
+    from numty_plugin._exprs import _learn_names
+
+    names = [p._UNKNOWN_PREFIX + key for key in ("t_9_1_a_0", "t_9_1_b_0")]
+    a, b = map(sf.atom, names)
+    form = sf.add(sf.mul(a, sf.atom("t.N")), sf.add(sf.scale(b, 2), sf.add(sf.floor_div(a, 2), sf.const(-1))))
+    try:
+        assert "t_9_1" not in p._expr_str(form)
+        shown = p._expr_str(form, dict(zip(names, ("?U@9", "?p.?U@11b"))))
+        _learn_names("N+1", form)
+        assert not any(name in p._unknown_names for name in names)
+        _learn_names(shown, form)
+        assert [p._unknown_names[name] for name in names] == ["?U@9", "?p.?U@11b"]
+        assert p._expr_str(form) == shown
+    finally:
+        for name in names:
+            p._unknown_names.pop(name, None)
+
+
 # --------------------------------------------------------------------------
 # Spelling: the cache round trip and the printed formula
 

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from mypy.types import AnyType, TypeOfAny, TypeVarId, TypeVarType
 
 from ._errors import _swallowed
-from ._forms import _REPEATS_MARK, _is_own_size_fullname, _is_unknown_fullname
+from ._forms import _ONCE_MARK, _REPEATS_MARK, _is_own_size_fullname, _is_single_site_fullname, _is_unknown_fullname
 from ._state import STATE
 
 if TYPE_CHECKING:
@@ -52,7 +52,7 @@ def _is_single_site(a: int | Type) -> bool:
     Its site ran once, so every use is one size: `q` and `r` of one
     `np.linalg.qr` share it. One minted where it repeats stays unproved.
     """
-    return isinstance(a, TypeVarType) and a.fullname in STATE.single_site_unknowns
+    return isinstance(a, TypeVarType) and _is_single_site_fullname(a.fullname)
 
 
 def _is_one_size_unknown(a: int | Type) -> bool:
@@ -161,14 +161,13 @@ def _fresh_unknown(
     module = getattr(tree, "fullname", "") or ""
     line = ctx.context.line
     column = ctx.context.column
-    key = f"{module}_{line}_{column}_{role}_{index}"
+    mark = "" if _in_repeated_code(ctx) else _ONCE_MARK
+    key = f"{module}_{line}_{column}_{role}_{index}{mark}"
     vid = _unknown_ids.get(key)
     if vid is None:
         vid = TypeVarId.new(0)
         _unknown_ids[key] = vid
     fullname = f"__numty_unknown__.{key}"
-    if fullname not in STATE.single_site_unknowns and not _in_repeated_code(ctx):
-        STATE.single_site_unknowns.add(fullname)
     upper = ctx.api.named_generic_type("builtins.int", [])
     return TypeVarType(
         name=_unknown_display_name(module, line, fullname),

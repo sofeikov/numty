@@ -21,9 +21,8 @@ from shaperules.forms import PolyForm
 
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import _EXPR_PREFIX, _expr_var, _form_of, _iter_tvarlikes, _normalize_ns, _ns_of_ctx
-from ._forms import _is_unknown_fullname
+from ._forms import _is_single_site_fullname, _is_unknown_fullname
 from ._returns import _holder_key
-from ._state import STATE
 from ._types import INT_FULLNAME, _dim_value
 from ._unknowns import _fresh_own_size, _fresh_unknown
 
@@ -337,7 +336,7 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type) -> Type:
                 continue
             # Single-site `?U` stored on an attribute: isolate per receiver instance.
             if _is_unknown_fullname(tv.fullname):
-                if tv.fullname in STATE.single_site_unknowns:
+                if _is_single_site_fullname(tv.fullname):
                     if holder is None:
                         env[tv.id] = _fresh_unknown(ctx, "attr_u", idx)
                     else:

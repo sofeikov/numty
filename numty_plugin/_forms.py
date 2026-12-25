@@ -30,10 +30,12 @@ from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
-    "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_as_name", "_eval_form", "_extreme", "_extreme_of", "_extreme_positive",
+    "_DYNAMIC_MARK", "_ONCE_MARK", "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_as_name", "_eval_form", "_extreme",
+    "_extreme_of", "_extreme_positive",
     "_form_has_clash", "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_never_equal",
     "_forms_provably_eq", "_forms_provably_ne",
-    "_is_extreme_fullname", "_is_own_size_fullname", "_is_site_unknown_fullname", "_is_unknown_fullname",
+    "_is_dynamic_fullname", "_is_extreme_fullname", "_is_own_size_fullname", "_is_single_site_fullname",
+    "_is_site_unknown_fullname", "_is_unknown_fullname",
     "_joined", "_linear_coeffs", "_linear_in", "_names", "_never_size", "_scaled_name", "_substitute",
 ]
 
@@ -304,7 +306,7 @@ def _form_has_unknown(form: object) -> bool:
 # "clash" in `_broadcast_result`). It marks a pairing that is right only
 # when the names are equal, so a later name does not absorb it (issue 333
 # keeps a name against other unknowns).
-_CLASH_RE = re.compile(r"_\d+_\d+_clash_\d+$")
+_CLASH_RE = re.compile(r"_\d+_\d+_clash_\d+(?:\.once)?$")
 
 
 def _form_has_clash(form: object) -> bool:
@@ -319,6 +321,19 @@ _OWN_SIZE_MARKS = (".maskcount_", ".ownsize_")
 # On one minted where it can stand for several sizes: a call in a loop or
 # a comprehension, a mask variable bound in a loop (issue 328).
 _REPEATS_MARK = ".repeats"
+# On a site unknown whose site runs once: outside a loop, a comprehension
+# or a lambda (issue 352). A mark in the name, like the others, because the
+# name is all of an unknown that comes back from mypy's cache.
+_ONCE_MARK = ".once"
+# At the end of the role of one minted when adding a plain `int` to a known
+# or `int` size (#590): `?U@line` in expressions, treated like `int` at a return.
+_DYNAMIC_MARK = ".dynamic"
+_DYNAMIC_RE = re.compile(r"\.dynamic_\d+(?:\.once)?$")
+
+
+def _is_dynamic_fullname(name: str) -> bool:
+    """An unknown that is a known or `int` size plus a plain `int`."""
+    return _is_unknown_fullname(name) and _DYNAMIC_RE.search(name) is not None
 
 
 def _is_own_size_fullname(name: str) -> bool:
@@ -328,6 +343,11 @@ def _is_own_size_fullname(name: str) -> bool:
         and any(mark in name for mark in _OWN_SIZE_MARKS)
         and not name.endswith(_REPEATS_MARK)
     )
+
+
+def _is_single_site_fullname(name: str) -> bool:
+    """A site unknown minted outside a loop, a comprehension or a lambda: one evaluation, so one size on every use."""
+    return _is_unknown_fullname(name) and name.endswith(_ONCE_MARK)
 
 
 def _is_site_unknown_fullname(name: str) -> bool:
