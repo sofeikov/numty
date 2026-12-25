@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from mypy.nodes import Expression, ListExpr, NameExpr, StarExpr, TupleExpr
 
 from ._errors import _swallowed
+from ._forms import _WRITTEN_MARK
 
 if TYPE_CHECKING:
     from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
@@ -535,7 +536,9 @@ def _mask_var_key(ctx: MethodContext | FunctionContext, mask_expr: Expression | 
     Same `Name` in the same function (module::func::name), not rebound
     between uses, reuses one unknown. Inline masks (`x[x > 0]`), member
     access, `flatnonzero` results and any rebinding bail to a fresh
-    per-site unknown (documented limits).
+    per-site unknown (documented limits). A write into the mask
+    (`keep[i] = False`) changes its count: the uses after it share
+    another key than the uses before it.
     """
     if not isinstance(mask_expr, NameExpr):
         return None
@@ -553,9 +556,11 @@ def _mask_var_key(ctx: MethodContext | FunctionContext, mask_expr: Expression | 
                 return None
         elif count > 1:
             return None
-        tree = getattr(ctx.api, "tree", None)
+        writes = _writes_before(scope, mask_expr)
+        if writes is None:
+            return None
         module = getattr(tree, "fullname", "") or ""
-        return f"{module}::{func_fullname}::{varname}"
+        return f"{module}::{func_fullname}::{varname}" + (f"{_WRITTEN_MARK}{writes}" if writes else "")
     except Exception:
         _swallowed(ctx, "_mask_var_key")
         return None

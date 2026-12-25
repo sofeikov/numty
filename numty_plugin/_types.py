@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from shaperules import forms as _sf
-from ._forms import _as_name, _extreme, _names, _substitute
+from ._forms import _as_name, _extreme, _masks_in, _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import (
@@ -411,9 +411,11 @@ def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
         # One size against itself plus a constant (`?K-1` and `?K-2`) is
         # not two names (issue 328): a mismatch, or `_unknown_offset`'s.
         fa, fb = _resolve_dim(a), _resolve_dim(b)
-        if fa is not None and fb is not None and _sf.as_constant(_sf.sub(fa, fb)) is not None:
-            return False
-        return True
+        if fa is None or fb is None:
+            return True
+        # Nor are the counts of one mask before and after a write into it
+        # (`keep[i] = False`): how far apart they are is not known.
+        return _sf.as_constant(_sf.sub(fa, fb)) is None and not _masks_in(fa) & _masks_in(fb)
     other: int | Type | None = None
     if ma is not None:
         other = b

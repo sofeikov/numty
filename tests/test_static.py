@@ -13384,6 +13384,16 @@ def test_index_positions_followed_to_their_use() -> None:
     assert _run_fixture("bad_index_producers.py") == ["IndexError"] * 3
 
 
+def test_mask_written_in_place_has_another_count() -> None:
+    result = run_mypy(FIXTURES / "mask_written_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("mask_written_ok.py") == ["(2,) (6,)", "(3,) (3,)"]
+    errors = _errors_by_line(run_mypy(FIXTURES / "bad_mask_written.py"))
+    assert sorted(errors) == [14, 17], errors
+    assert all(len(texts) == 1 and texts[0].endswith("[numty-broadcast]") for texts in errors.values()), errors
+    assert _run_fixture("bad_mask_written.py") == ["ValueError"]
+
+
 def test_dmypy_drops_the_index_positions_of_an_edited_line(tmp_path: Path) -> None:
     # The daemon keeps the plugin's state: the record of `np.arange(5)`
     # must not outlive the line that made it.

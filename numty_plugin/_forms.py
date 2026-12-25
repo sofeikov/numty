@@ -31,13 +31,14 @@ from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
-    "_DYNAMIC_MARK", "_ONCE_MARK", "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_as_name", "_eval_form", "_extreme",
+    "_DYNAMIC_MARK", "_ONCE_MARK", "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_WRITTEN_MARK", "_as_name", "_eval_form",
+    "_extreme",
     "_extreme_of", "_extreme_positive",
     "_form_has_clash", "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_never_equal",
     "_forms_provably_eq", "_forms_provably_ne",
     "_is_dynamic_fullname", "_is_extreme_fullname", "_is_own_size_fullname", "_is_single_site_fullname",
     "_is_site_unknown_fullname", "_is_unknown_fullname",
-    "_joined", "_linear_coeffs", "_linear_in", "_names", "_never_size", "_scaled_name", "_substitute",
+    "_joined", "_linear_coeffs", "_linear_in", "_masks_in", "_names", "_never_size", "_scaled_name", "_substitute",
 ]
 
 
@@ -381,6 +382,16 @@ _DYNAMIC_RE = re.compile(r"\.dynamic_\d+(?:\.once)?$")
 def _is_dynamic_fullname(name: str) -> bool:
     """An unknown that is a known or `int` size plus a plain `int`."""
     return _is_unknown_fullname(name) and _DYNAMIC_RE.search(name) is not None
+
+
+# On the count of a mask after the n-th write into it (`keep[i] = False`).
+_WRITTEN_MARK = ".written"
+_WRITTEN_RE = re.compile(re.escape(_WRITTEN_MARK) + r"\d+")
+
+
+def _masks_in(form: object) -> set[str]:
+    """The mask variables whose counts a form mentions, whatever was written into them."""
+    return {_WRITTEN_RE.sub("", name) for name in _names(form) if ".maskcount_" in name}
 
 
 def _is_own_size_fullname(name: str) -> bool:
