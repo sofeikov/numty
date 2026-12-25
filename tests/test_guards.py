@@ -615,6 +615,25 @@ def view_torch(x: F32["a b"]):
     assert fg_t_view.complete is True
     assert fg_t_view.guard_str == "a >= 1 and b % 4 == 0"
 
+    # `bmm` broadcasts no batch size, and it and `mm` take one rank only.
+    products = """\
+import torch
+from numty.torch import F32
+
+
+def bmm(x: F32["b t d"], w: F32["c e k"]):
+    return torch.bmm(x, w)
+
+
+def mm(x: F32["b t d"], w: F32["d k"]):
+    return x.mm(w)
+"""
+    fg_bmm = guard_for_source(products, "bmm")
+    assert fg_bmm is not None and fg_bmm.complete is True
+    assert fg_bmm.guard_str == "b == c and d == e"
+    fg_mm = guard_for_source(products, "mm")
+    assert fg_mm is not None and fg_mm.complete is False
+
     # no_copy is NumPy-only: handled cleanly without crashing.
     fg_t_nc = guard_for_source(torch_src, "view_torch", no_copy=True)
     assert fg_t_nc is not None

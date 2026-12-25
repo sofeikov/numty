@@ -148,3 +148,24 @@ def run():
     assert 'def forward(self, x: F32["b t d"], w: F32["d n"]) -> F32["b t n"]:' in tres.source_out
     fn = next(f for f in tres.functions if f.qualname == "Head.forward")
     assert any("d % 4 == 0" in g for g in fn.guard_notes)
+
+
+def test_torch_products_of_one_rank() -> None:
+    """`bmm` takes two stacks of one batch size and `mm` two matrices, where `matmul` broadcasts."""
+    result = infer_source("""\
+import torch
+
+
+def scores(x, y):
+    return torch.bmm(x, y)
+
+
+def product(x, y):
+    return x.mm(y)
+
+
+scores(torch.zeros(2, 3, 4), torch.zeros(2, 4, 5))
+product(torch.zeros(2, 4), torch.zeros(4, 5))
+""", filename="products.py")
+    assert 'def scores(x: F32["n m k"], y: F32["n k p"]) -> F32["n m p"]:' in result.source_out
+    assert 'def product(x: F32["n m"], y: F32["m k"]) -> F32["n k"]:' in result.source_out
