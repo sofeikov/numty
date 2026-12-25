@@ -6,8 +6,8 @@ numty prefers silence to a wrong claim. This page lists where it goes quiet, whe
 
 The full list is in the [JAX guide](../guide/jax.md#what-stays-unknown). In short:
 
-- Only `jax.jit` is seen through. The result of `jax.grad(f)(x)` or `jax.vmap(f)(x)` is `Any`.
-- `jax.lax`, `jax.scipy`, and most of `jax.random` and `jax.nn` return `numty.jax.Array[Any, Any]`: no shape, no report.
+- Only `jax.jit` is seen through. The result of `jax.grad(f)(x)` is `Any`, and an array from `jax.vmap(f)(x)`, `torch.vmap(f)(x)` or `mx.vmap(f)(x)` has no shape.
+- `jax.lax`, `jax.scipy`, and most of `jax.random` and `jax.nn` return `numty.jax.Array[Any, Any]`: no shape, no report. The carry of `jax.lax.scan` is the exception: the step must return it with the shape it takes.
 - The mode (32-bit or 64-bit types) is read from the `JAX_ENABLE_X64` environment variable of the mypy run, not from a `jax.config.update` call in the code.
 - The annotation `jax.Array` is read as `numty.jax.Array[Any, Any]` in a file that imports JAX, so that code annotated either way can call the other. A reveal or an error message names that type.
 - A call of a function under `jax.jit` is checked against the signature as written, so an argument the annotation refuses is an `[arg-type]` error that mypy alone does not report (it types the call as `Any`).

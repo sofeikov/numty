@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from functools import partial
 from typing import Any, cast
 
 from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom, IntExpr, ListExpr, StrExpr, TupleExpr, UnaryExpr
@@ -36,8 +37,8 @@ from ._broadcast import _ufunc_types
 from ._dtypes import _promote_strong
 from ._errors import NUMTY_SHAPE
 from ._jax import (
-    JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, MLX, _carrier, activation_hook, flavored_hook, random_hook, unknown_array,
-    widened,
+    JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, MAPS, MLX, _carrier, activation_hook, flavored_hook, mapped_function_hook,
+    random_hook, unknown_array, widened,
 )
 from ._jax import MLX_MODULE as MLX_MODULE
 from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, file_imports, mlx_mode
@@ -899,6 +900,8 @@ class MlxRouter:
         """The hook of an `mlx.core` function: a solver's, else the stubs' type made to fit a head."""
         if fullname in _MLX_OWN_FUNCTIONS:
             return _MLX_OWN_FUNCTIONS[fullname]
+        if fullname in MAPS:
+            return partial(mapped_function_hook, flavor=MLX)
         if fullname == MLX_CORE + "split":
             return split_hook(self._numpy("split"))
         return self._solver(fullname) or widen_hook

@@ -21,17 +21,20 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import Any, NamedTuple, cast
 
+from mypy.expandtype import expand_type
 from mypy.nodes import (
-    ARG_POS, CallExpr, Decorator, Expression, Import, ImportAll, ImportBase, ImportFrom, IntExpr, ListExpr, MemberExpr,
-    NameExpr, OpExpr, RefExpr, StrExpr, TypeInfo, UnaryExpr,
+    ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Decorator, Expression, Import, ImportAll, ImportBase, ImportFrom, IntExpr,
+    ListExpr, MemberExpr, NameExpr, OpExpr, RefExpr, StrExpr, TypeInfo, UnaryExpr,
 )
-from mypy.plugin import AttributeContext, FunctionContext, MethodContext
+from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import (
-    AnyType, CallableType, Instance, TupleType, Type, TypeAliasType, TypeOfAny, UnionType, UnpackType,
-    get_proper_type,
+    AnyType, CallableType, FunctionLike, Instance, NoneType, Overloaded, TupleType, Type, TypeAliasType,
+    TypeOfAny, TypeVarLikeType, UnionType, UnpackType, get_proper_type,
 )
+from mypy.typevars import has_no_typevars
 
 from ._dtypes import _UFUNC_NAMES, _integers_as_float, _library_fullname, _promote_many
 from ._broadcast import _ufunc_types
@@ -270,6 +273,119 @@ def widened(api: Any, tp: Type, *, erase: bool = False, flavor: Flavor = JAX) ->
 def widen_hook(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
     """The hook of a JAX name no solver answers: the stubs' type, with `jax.Array` made to fit a head."""
     return widened(ctx.api, _default(ctx))
+
+
+# Functions that run another one on parts of its arguments: on one row, or
+# on the share of one device. The stubs give the result the type of the
+# function itself.
+MAPS = {
+    "jax._src.api.vmap": JAX, "jax._src.shard_map.shard_map": JAX, "jax._src.shard_map.smap": JAX,
+    "torch._functorch.apis.vmap": TORCH, "torch._functorch.apis.chunk_vmap": TORCH, "mlx.core.vmap": MLX,
+}
+JAX_JIT = "jax._src.api.jit"
+JAX_SCAN = "jax._src.lax.control_flow.loops.scan"
+
+
+def _without_sizes(api: Any, tp: Type, flavor: Flavor) -> Type:
+    """The type of a stack of `tp`, or of a part of one: an array of unknown shape, and `Any` for the rest.
+
+    A container keeps its arrays and its names apart. A number, or an
+    object of a class of the user's, is something else as a stack.
+    """
+    any_type = AnyType(TypeOfAny.special_form)
+    if isinstance(tp, TypeAliasType) and tp.is_recursive:
+        return any_type
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance):
+        if proper.type.has_base(flavor.base):
+            if all(isinstance(get_proper_type(arg), AnyType) for arg in proper.args):
+                return tp
+            return unknown_array(api, flavor) or any_type
+        if proper.args and proper.type.fullname.startswith(("builtins.", "typing.", "collections.")):
+            return proper.copy_modified(args=[_without_sizes(api, arg, flavor) for arg in proper.args])
+        return tp if proper.type.fullname == "builtins.str" else any_type
+    if isinstance(proper, TupleType):
+        if proper.partial_fallback.type.fullname != TUPLE_FULLNAME:
+            return any_type
+        return proper.copy_modified(items=[_without_sizes(api, item, flavor) for item in proper.items])
+    if isinstance(proper, UnionType):
+        return UnionType.make_union([_without_sizes(api, item, flavor) for item in proper.items])
+    return tp if isinstance(proper, (AnyType, NoneType, TypeVarLikeType)) else any_type
+
+
+def mapped_function(api: Any, tp: Type, flavor: Flavor) -> Type:
+    """The type of `jax.vmap(f)`, for `f` of type `tp`: its parameters, and no size.
+
+    `f` is written for one row, and the mapped function takes and
+    returns a stack of them, along axes that `in_axes` and `out_axes`
+    choose. So a parameter whose type says more than "an array" takes
+    anything, and an array of the result has an unknown shape.
+    """
+    proper = get_proper_type(tp)
+    if isinstance(proper, Overloaded):
+        items = [mapped_function(api, item, flavor) for item in proper.items]
+        return Overloaded([item for item in items if isinstance(item, CallableType)])
+    if isinstance(proper, (AnyType, TypeVarLikeType)):
+        return tp
+    any_type = AnyType(TypeOfAny.special_form)
+    function = api.named_generic_type("builtins.function", [])
+    if not isinstance(proper, CallableType) or proper.is_type_obj():
+        return CallableType([any_type, any_type], [ARG_STAR, ARG_STAR2], [None, None], any_type, function)
+    formals = [
+        formal if _without_sizes(api, formal, flavor) == formal else any_type for formal in proper.arg_types
+    ]
+    ret = widened(api, _without_sizes(api, proper.ret_type, flavor), flavor=flavor)
+    free = all(has_no_typevars(part) for part in (*formals, ret))
+    return proper.copy_modified(
+        arg_types=formals, ret_type=ret, variables=[] if free else proper.variables, type_guard=None, type_is=None
+    )
+
+
+def mapped_function_hook(ctx: FunctionContext, flavor: Flavor) -> Type:
+    """`jax.vmap(f)`, `torch.vmap(f)`, `mx.vmap(f)`, `jax.shard_map(f, ...)`."""
+    if ctx.arg_types and ctx.arg_types[0]:
+        return mapped_function(ctx.api, ctx.default_return_type, flavor)
+    # `@jax.shard_map(mesh=mesh, ...)`: the function comes with the next call.
+    any_type = AnyType(TypeOfAny.special_form)
+    function = ctx.api.named_generic_type("builtins.function", [])
+    return CallableType([any_type], [ARG_POS], [None], any_type, function)
+
+
+def scan_signature(sig: FunctionLike) -> FunctionLike:
+    """`jax.lax.scan` with the row its step takes, and the stack of what it returns, not known.
+
+    The stubs write one `X` for the row and for the stack of rows `xs`,
+    and one `Y` for what a step returns and for the stack of those. True
+    of the plain `jax.Array`, false of an array with a shape. The carry
+    is one type everywhere, and stays checked.
+    """
+    if not isinstance(sig, CallableType) or len(sig.variables) != 3:
+        return sig
+    ret = get_proper_type(sig.ret_type)
+    if not isinstance(ret, TupleType) or len(ret.items) != 2:
+        return sig
+    any_type = AnyType(TypeOfAny.special_form)
+    row = sig.variables[1]
+    return expand_type(sig, {row.id: any_type}).copy_modified(
+        ret_type=ret.copy_modified(items=[ret.items[0], any_type]),
+        variables=[v for v in sig.variables if v.id != row.id],
+    )
+
+
+def scan_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
+    return scan_signature(ctx.default_signature)
+
+
+def scan_hook(ctx: FunctionContext) -> Type:
+    """`jax.lax.scan(step, init, xs)`: the last carry, and a stack of each array a step returns."""
+    ret = get_proper_type(ctx.default_return_type)
+    step = get_proper_type(ctx.arg_types[0][0]) if ctx.arg_types and ctx.arg_types[0] else None
+    made = get_proper_type(step.ret_type) if isinstance(step, CallableType) else None
+    if isinstance(ret, TupleType) and isinstance(made, TupleType) and len(ret.items) == len(made.items) == 2:
+        rows = _without_sizes(ctx.api, made.items[1], JAX)
+        if has_no_typevars(rows):
+            ret = ret.copy_modified(items=[ret.items[0], rows])
+    return widened(ctx.api, ctx.default_return_type if ret is None else ret)
 
 
 def _jax_dtype(ctx: FunctionContext | MethodContext | AttributeContext, dtype: Type) -> Type:
@@ -953,15 +1069,52 @@ def activation_hook(ctx: FunctionContext) -> Type:
     return ctx.arg_types[0][0]
 
 
+# Where the type of a function under `@jax.jit` is kept, when another
+# decorator made it something else than the signature as written.
+_JITTED = "__numty_jitted"
+_KEEPS_SIGNATURE = frozenset({JAX_JIT, "jax._src.ad_checkpoint.checkpoint"})
+
+
+def _keeps_signature(decorator: Expression) -> bool:
+    """Whether a decorator is one of `_KEEPS_SIGNATURE`, plain or with settings (`@partial(jax.jit, ...)`)."""
+    if isinstance(decorator, CallExpr):
+        named = [decorator.callee, *decorator.args[:1]]
+        return any(isinstance(expr, RefExpr) and expr.fullname in _KEEPS_SIGNATURE for expr in named)
+    return isinstance(decorator, RefExpr) and decorator.fullname in _KEEPS_SIGNATURE
+
+
+def jitted_function(ctx: FunctionContext | MethodContext, made: Type) -> Type:
+    """The type `made` of `jax.jit(f)`, which holds the type of `f` where `jit` is a decorator.
+
+    `@jax.jit` over `@jax.grad` or a decorator of the user's jits what
+    that one returns. The type of the variable is what mypy keeps in its
+    cache, so the type of `f` is kept there and not read from the
+    decorators.
+    """
+    node = ctx.context
+    if not isinstance(node, Decorator) or not isinstance(made, Instance) or not ctx.arg_types:
+        return made
+    if len(ctx.arg_types[0]) != 1 or all(_keeps_signature(expr) for expr in node.original_decorators):
+        return made
+    given = ctx.arg_types[0][0]
+    return made if get_proper_type(given) == node.func.type else made.copy_with_extra_attr(_JITTED, given)
+
+
+def jit_hook(ctx: FunctionContext) -> Type:
+    """`jax.jit(f)`: the stubs' type (see `jitted_function`)."""
+    return jitted_function(ctx, get_proper_type(widen_hook(ctx)))
+
+
 def _jitted(ctx: MethodContext) -> tuple[CallExpr, str, CallableType] | None:
-    """The call, name and written signature of the jitted function `ctx` calls."""
+    """The call, name and signature of the jitted function `ctx` calls."""
     call = ctx.context
     if not isinstance(call, CallExpr) or not isinstance(call.callee, RefExpr):
         return None
     node = call.callee.node
     if not isinstance(node, Decorator) or node.func.info:
         return None
-    signature = get_proper_type(node.func.type)
+    held = ctx.type.extra_attrs if isinstance(ctx.type, Instance) else None
+    signature = get_proper_type(held.attrs[_JITTED] if held and _JITTED in held.attrs else node.func.type)
     if not isinstance(signature, CallableType) or not node.func.fullname:
         return None
     return call, node.func.fullname, signature
@@ -974,7 +1127,7 @@ def jit_call_hook(ctx: MethodContext) -> Type:
     so the arguments go unchecked and the shape is lost: of the user's
     own functions, and of JAX's (`jnp.linalg.solve`, `inv`, `norm`).
     `jit` changes neither what a function takes nor what it returns, so
-    the call is checked against the signature as written, hooks included.
+    the call is checked against the signature it was given, hooks included.
     """
     found = _jitted(ctx)
     checker = getattr(ctx.api, "expr_checker", None)
@@ -1051,6 +1204,12 @@ class JaxRouter:
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
         """The hook of a JAX function: a solver's, else the stubs' type made to fit a head."""
+        if fullname in MAPS:
+            return partial(mapped_function_hook, flavor=JAX)
+        if fullname == JAX_SCAN:
+            return scan_hook
+        if fullname == JAX_JIT:
+            return jit_hook
         return self._solver(fullname) or widen_hook
 
     def method(self, fullname: str) -> Callable[..., Type] | None:

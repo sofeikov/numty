@@ -143,8 +143,8 @@ Each name below is solved by the hook of the NumPy function of the same name, ru
 
 Anything not listed returns `numty.jax.Array[Any, Any]` or the type of JAX's stubs, and nothing is reported about it:
 
-- `jax.grad`, `jax.vmap`, `jax.value_and_grad` and the other transformations return a plain callable, so the result of `jax.grad(loss)(w)` is `Any`. `jax.jit` is the one transformation seen through.
-- `jax.lax`, `jax.scipy`, and the `jax.random` and `jax.nn` functions outside the lists above.
+- `jax.grad`, `jax.value_and_grad` and the other transformations return a plain callable, so the result of `jax.grad(loss)(w)` is `Any`. `jax.vmap(f)` takes arrays of any shape, and its results are arrays of unknown shape. `jax.jit` is the one transformation seen through.
+- `jax.lax`, `jax.scipy`, and the `jax.random` and `jax.nn` functions outside the lists above. Of `jax.lax.scan`, the carry keeps its shape, the row the step takes is `Any`, and the stacked outputs have no shape.
 - Pytrees: a dict or tuple of arrays keeps the type mypy gives it.
 - A NumPy array on the left of a JAX one (`np_array + jax_array`) is typed by NumPy's stubs, as `Any`. `jax_array + np_array` is solved.
 - Some calls JAX and NumPy answer differently and shaperules does not decide are left unanswered rather than guessed: `clip` or `divmod` of a complex array, a power with a bool array, `convolve` or `correlate` of integer arrays (JAX returns floats), `cross` of bool arrays (JAX raises), `percentile` and `quantile`, `append` and `insert`, and in 64-bit mode `jnp.linalg`, `jnp.fft`, `angle` and `gradient` of an integer array.

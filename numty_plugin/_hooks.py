@@ -117,8 +117,8 @@ from ._require import reveal_guard_hook
 from ._guards import at_site
 from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
-    JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JaxRouter, array_annotation_hook, builtin_hook,
-    imports_jax as _imports_jax, numpy_hook, user_hook,
+    JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN, JaxRouter, array_annotation_hook,
+    builtin_hook, imports_jax as _imports_jax, numpy_hook, scan_signature_hook, user_hook,
 )
 from ._torch import (
     TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_TENSOR_NAMES, imports_torch, torch_annotation_hook,
@@ -337,6 +337,8 @@ class NumtyPlugin(Plugin):
             return partial(join_signature_hook, op=join)
         if fullname.startswith(("numpy.", "numty.")):
             return contraction_signature_hook(fullname)  # np.dot, np.inner (issue 326), else None
+        if fullname == JAX_SCAN:
+            return scan_signature_hook
         if fullname.startswith(("jax.", "torch.", "mlx.")):
             return None
         if fullname.startswith("array_api_strict."):

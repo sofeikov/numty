@@ -427,6 +427,14 @@ def test_documented_examples(tmp_path: Path, name: str) -> None:
             assert f":{line}: error: {message}" in text, (page, message)
 
 
+def test_a_function_under_vmap(tmp_path: Path) -> None:
+    """`mx.vmap(f)` takes a stack of what `f` takes, so neither has a shape."""
+    result = _mypy(tmp_path / "cache", FIXTURES / "transforms.py")
+    unknown = 'Revealed type is "numty.mlx.Array[Any, Any]"'
+    assert _by_line(result.stdout, ": note: ") == {18: unknown, 19: unknown}, result.stdout
+    assert _by_line(result.stdout, ": error: ") == {20: "Too many arguments  [call-arg]"}, result.stdout
+
+
 def test_runtime_heads() -> None:
     """At runtime a head matches the MLX arrays of its dtype, and neither it nor `Array` builds one."""
     from numty.mlx import F32, I32, Array, Floating, Integer

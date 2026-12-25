@@ -24,6 +24,7 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any, NamedTuple
 
 from mypy.nodes import (
@@ -54,7 +55,7 @@ from ._reshape import (
     _construct_dtype, _dtype_fullname, _dtype_kind_size, _is_none_type, _is_numpy_scalar, _is_plain_int, _movable_parts,
 )
 from ._sequences import ndim_attribute_hook, size_attribute_hook
-from ._jax import TORCH, TORCH_MODULE, _carrier, as_jax, unknown_array, widened
+from ._jax import MAPS, TORCH, TORCH_MODULE, _carrier, as_jax, mapped_function_hook, unknown_array, widened
 
 __all__ = [
     "TORCH_CARRIER_METHOD", "TORCH_HEAD_DTYPES", "TORCH_MODULE", "TORCH_TENSOR_NAMES", "TorchRouter",
@@ -1497,6 +1498,8 @@ class TorchRouter:
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
         """The hook of a torch function: a solver's, else the stubs' type made to fit a head."""
+        if fullname in MAPS:
+            return partial(mapped_function_hook, flavor=TORCH)
         for prefix in TORCH_FUNCTIONS:
             if fullname.startswith(prefix):
                 short = fullname[len(prefix):]

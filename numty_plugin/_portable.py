@@ -39,13 +39,15 @@ from mypy.nodes import Expression, FuncItem, ListExpr, MypyFile, RefExpr, TupleE
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 from mypy.plugins.functools import partial_call_callback, partial_new_callback
 from mypy.types import (
-    AnyType, CallableType, FunctionLike, Instance, TupleType, Type, TypeAliasType, TypeOfAny, UnionType,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, TupleType, Type, TypeAliasType, TypeOfAny, UnionType,
     get_proper_type,
 )
 
 from ._array_api import ArrayApiRouter, _is_object, named_item
 from ._errors import _quiet_type
-from ._jax import ARRAY_API_MODULE
+from ._jax import (
+    ARRAY_API_MODULE, JAX_JIT, JAX_SCAN, MAPS, jitted_function, mapped_function, scan_signature,
+)
 from ._library import (
     JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NAMESPACE_FULLNAME,
     NDARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME, TORCH_PARAMETER_FULLNAME,
@@ -257,13 +259,20 @@ def _applied(sig: Type, ctx: FunctionContext | MethodContext, first: int) -> Cal
     return None if changed is function else changed
 
 
+# Marks a `partial(jax.vmap, in_axes=...)` or a `partial(jax.jit, ...)` with the name of the function.
+_OF = "__numty_partial_of"
+
+
 def partial_hook(ctx: FunctionContext) -> Type:
     """`partial(norms, np)`: the function in NumPy's arrays, for mypy to apply."""
-    if ctx.arg_types and len(ctx.arg_types[0]) == 1:
-        changed = _applied(ctx.arg_types[0][0], ctx, 1)
-        if changed is not None:
-            ctx = ctx._replace(arg_types=[[changed], *ctx.arg_types[1:]])
-    return partial_new_callback(ctx)
+    held = ctx.args[0][0] if ctx.args and len(ctx.args[0]) == 1 else None
+    name = held.fullname if isinstance(held, RefExpr) else None
+    if name == JAX_SCAN and isinstance(scan := get_proper_type(ctx.arg_types[0][0]), CallableType):
+        ctx = ctx._replace(arg_types=[[scan_signature(scan)], *ctx.arg_types[1:]])
+    made = partial_new_callback(ctx)
+    if name is not None and (name in MAPS or name == JAX_JIT) and isinstance(made, Instance):
+        return made.copy_with_extra_attr(_OF, LiteralType(name, ctx.api.named_generic_type("builtins.str", [])))
+    return made
 
 
 def partial_call_hook(ctx: MethodContext) -> Type:
@@ -277,7 +286,14 @@ def partial_call_hook(ctx: MethodContext) -> Type:
             receiver = ctx.type.copy_modified()
             receiver.extra_attrs = attrs
             ctx = ctx._replace(type=receiver)
-    return partial_call_callback(ctx)
+    made = partial_call_callback(ctx)
+    of = get_proper_type(held.attrs[_OF]) if held is not None and _OF in held.attrs else None
+    name = of.value if isinstance(of, LiteralType) else None
+    if name == JAX_JIT:
+        return jitted_function(ctx, get_proper_type(made))
+    if isinstance(name, str) and name in MAPS:
+        return mapped_function(ctx.api, made, MAPS[name])
+    return made
 
 
 def field_hook(hook: Callable[..., Type] | None) -> Callable[[AttributeContext], Type]:

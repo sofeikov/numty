@@ -255,6 +255,13 @@ def test_annotated_functions_and_modules(tmp_path: Path) -> None:
     }, result.stdout
 
 
+def test_a_function_under_vmap(tmp_path: Path) -> None:
+    # The mapped function takes a stack of what the function takes.
+    result = _mypy(tmp_path, FIXTURES / "transforms.py")
+    assert _reveals(result) == {line: '"numty.torch.Tensor[Any, Any]"' for line in (18, 19, 20)}, result.stdout
+    assert _errors(result) == {21: ["Too many arguments  [call-arg]"]}, result.stdout
+
+
 def test_numpy_and_torch_in_one_file(tmp_path: Path) -> None:
     # Each call is answered by its own library: `np.zeros` is float64 and
     # `torch.zeros` float32, `a.sum()` a scalar and `t.sum()` a tensor.

@@ -182,6 +182,58 @@ def test_annotated_functions_and_jit(tmp_path: Path) -> None:
     assert errors[55][0].endswith("[arg-type]"), result.stdout
 
 
+def test_functions_under_vmap_scan_and_a_decorated_jit(tmp_path: Path) -> None:
+    # `jax.vmap(f)` and the step of `jax.lax.scan` see one row of a stack,
+    # and JAX's stubs write one type for both. `jit` over another
+    # decorator jits what that one returns.
+    unknown = f"{A}[Any, Any]"
+    result = _mypy(FIXTURES / "transforms.py", tmp_path)
+    assert _reveals(result) == {
+        76: f'"{unknown}"',
+        77: f'"tuple[{unknown}, {unknown}]"',
+        78: f'"{unknown}"',
+        79: f'"{unknown}"',
+        80: '"Any"',
+        81: f'"tuple[{A}[{_shape(6)}, {F32}], float]"',
+        82: _arr(F32, 6),
+        87: _arr(F32, 3),
+        88: f'"{unknown}"',
+        89: f'"tuple[{A}[{_shape(3)}, {F32}], {unknown}]"',
+        90: f'"tuple[{A}[tuple[Any], {F32}], Any]"',
+    }, result.stdout
+    errors = _errors(result)
+    assert sorted(errors) == [83, 84, 91], result.stdout
+    assert errors[83] == [
+        "call-site shape conflict for 'N': 6 (argument 'a', axis 0) vs 5 (argument 'b', axis 0)  [numty-callsite]"
+    ]
+    assert errors[84] == ['Too many arguments for "total"  [call-arg]']
+    # The carry of a scan has one shape.
+    assert errors[91][0].startswith('Argument 1 to "scan" has incompatible type'), result.stdout
+
+
+def test_a_decorated_jit_read_from_the_cache(tmp_path: Path) -> None:
+    (tmp_path / "lib.py").write_text((FIXTURES / "transforms.py").read_text().partition("x = jnp.ones")[0])
+    caller = tmp_path / "caller.py"
+    lines = [
+        "import jax.numpy as jnp",
+        "from lib import double, norms, slope",
+        "norms(jnp.ones((5, 3)))[4]",
+        "slope(jnp.ones(3))[2]",
+        "reveal_type(double(jnp.ones(3)))",
+    ]
+    for extra in ([], ["reveal_type(norms(jnp.ones((5, 3))))"]):
+        caller.write_text("\n".join([*lines, *extra]) + "\n")
+        result = subprocess.run(
+            [sys.executable, "-m", "mypy", "--config-file", str(ROOT / "mypy.ini"), "--cache-dir", "cache",
+             "caller.py"],
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=600,
+        )
+        assert _errors(result) == {}, result.stdout
+        reveals = _reveals(result)
+        assert reveals[5] == f'"tuple[{A}[{_shape(3)}, {F32}], float]"', result.stdout
+    assert reveals[6] == f'"{A}[Any, Any]"', result.stdout
+
+
 def test_numpy_and_jax_in_one_file(tmp_path: Path) -> None:
     # Each call is answered by its own library's rules: float64 and a
     # numpy scalar for NumPy, float32 and an array of no axes for JAX.
