@@ -1134,6 +1134,8 @@ class NumtyPlugin(Plugin):
         return TorchLayerRouter(**self._solvers, lookup=self.lookup_fully_qualified)
 
     def _solved_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
+        if fullname in CONTAINER_READS:
+            return container_read_hook
         self._ensure_startup_check(fullname)
         hook = masked_function_hook(fullname, self._function_hook(fullname))
         if hook is not None and fullname in _DISPLAY_FUNCTIONS:
@@ -1197,6 +1199,8 @@ class NumtyPlugin(Plugin):
         return wrap_infer_export(self, fullname, hook, method=True)
 
     def _solved_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
+        if fullname in CONTAINER_READS:
+            return container_read_hook  # not through _guard_mixed: the item is the array that was put in
         self._ensure_startup_check(fullname)
         hook = masked_method_hook(fullname, self._method_hook(fullname), self._method_hook)
         short = fullname[len("numpy.ndarray."):] if fullname.startswith("numpy.ndarray.") else ""
@@ -1243,8 +1247,6 @@ class NumtyPlugin(Plugin):
             return len_function_hook
         if fullname in ("builtins.list", "builtins.iter", "builtins.enumerate", "builtins.zip"):
             return rows_function_hook
-        if fullname == "builtins.reversed":
-            return container_read_hook
         if fullname == "builtins.divmod":
             return divmod_function_hook
         if fullname in ("builtins.max", "builtins.min"):
@@ -1299,8 +1301,6 @@ class NumtyPlugin(Plugin):
             return partial(frame_to_numpy_hook, rank=1)
         if fullname == POLARS_FRAME_TO_NUMPY:
             return partial(frame_to_numpy_hook, rank=2)
-        if fullname in CONTAINER_READS:
-            return container_read_hook
         reflected = _reflected_name(fullname)
         if reflected is not None:
             # Issues #252, #255, #256: a reflected operator on a union of arrays.

@@ -269,3 +269,16 @@ def test_an_attribute_set_again_has_no_size_of_its_first_value() -> None:
     shown = reveals_by_line(run_mypy(FIXTURES / "attributes_set_again.py")).values()
     assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["int"], ["int, Literal[3]"]]
     assert _run_fixture("attributes_set_again.py") == ["(2,) (1,) (1, 3) (3, 1) (8,) (1, 3)", "(2,)", "(1, 3)"]
+
+
+def test_an_item_of_a_container_keeps_its_known_sizes() -> None:
+    # The read was taken for an operation on an array, which can move an axis.
+    _check_marked("container_items.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "container_items.py")).values()
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown] == [
+        *["int, Literal[3]"] * 8, "Literal[3]",
+    ]
+    assert _run_fixture("container_items.py") == [
+        "(8, 3)", "train (8,)", "(2, 3)", "test (2,)", "(2, 3)", "(2, 3)", "(8, 3)", "(4, 3)", "(2, 3)", "(4, 3)",
+        "(5, 3)", "(3,)",
+    ]
