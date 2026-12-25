@@ -147,3 +147,17 @@ def test_the_checks_of_mypy_itself_stay() -> None:
 def test_the_arguments_of_a_generic_class() -> None:
     _check_marked("class_arguments.py")
     assert _run_fixture("class_arguments.py") == ["(2, 3) () (2, 3, 4)", "(5, 3)", "(4,)"]
+
+
+def test_a_formula_over_the_size_of_a_container() -> None:
+    # `diffs(b: Box[N]) -> F64["N-1"]` was unknown, and two unknown sizes
+    # of one result had one name.
+    _check_marked("container_sizes.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "container_sizes.py"))
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown.values()] == [
+        "?U@120", "?U@121-1", "?U@122", "?U@127", "?U@127b", "?U@131",
+        "Literal[4], Literal[9]", "Literal[2], Literal[8]", "Literal[6]", "Literal[2]",
+    ]
+    assert _run_fixture("container_sizes.py") == [
+        "(2,) (2,)", "(1,)", "(2,)", "(2,)", "(4, 9)", "(2, 8)", "(6,)", "(2,)", "(3,)", "(4,)", "(3,)", "(3,)",
+    ]
