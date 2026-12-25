@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
     ARG_POS, CallExpr, Decorator, Expression, FuncDef, ListExpr, MypyFile, OpExpr,
-    OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr, Var,
+    OverloadedFuncDef, StarExpr, SymbolNode, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr, Var,
 )
 from mypy.argmap import map_actuals_to_formals
 from mypy.build import PRI_MED
@@ -101,7 +101,9 @@ from ._values import value_checked_method
 from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_index_call_site, minmax_function_hook
 from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
-from ._callsite import FOLDS, decorator_hook, folded_sizes_hook, keep_returned_sizes
+from ._callsite import (
+    FOLDS, decorator_hook, folded_sizes_hook, keep_returned_sizes, solved_sizes_hook, takes_a_function, with_open_sizes,
+)
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
     _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, alias_with_args, base_has_formula,
@@ -615,9 +617,9 @@ class NumtyPlugin(Plugin):
         if isinstance(sig, CallableType) and not overloaded:
             if not quiet:
                 _report_call_site_names(sig, ctx)
-            sig = widen_protocol_formals(
+            sig = with_open_sizes(widen_protocol_formals(
                 _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx), ctx
-            )
+            ))
         _note_rank_mismatches(ctx, sig)
         return sig
 
@@ -728,9 +730,9 @@ class NumtyPlugin(Plugin):
             _swallowed(ctx, "_callsite_check")
             pass
         _report_call_site_names(sig, ctx)
-        return widen_protocol_formals(
+        return with_open_sizes(widen_protocol_formals(
             _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx), ctx
-        )
+        ))
 
     # Familiar-style heads (_FAM_HEAD_DTYPES, defined in numty/__init__.py): the
     # dtype rides the head name, dims ride flat args. Hooked here because
@@ -1045,44 +1047,51 @@ class NumtyPlugin(Plugin):
         hook = self._solved_function_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
+        if fullname == "builtins.map":
+            return self._given_a_function(fullname, None)
         if fullname.startswith("builtins."):
             return builtin_hook(hook, fullname[len("builtins."):])
         if is_array_namespace(fullname):
             return array_namespace_hook
-        if self._returns_its_parameters(fullname):
-            hook = decorator_hook
+        hook = decorator_hook if self._returns_its_parameters(fullname) else self._given_a_function(fullname, hook)
         hook = user_hook(hook)
         if self._holds_a_library_value(fullname):
             hook = partial(library_value_hook, hook=hook)
         return wrap_infer_export(self, fullname, hook, method=False)
 
-    def _holds_a_library_value(self, fullname: str) -> bool:
-        """Whether a name that is called is a variable, or a method that its class has from a library."""
+    def _declared(self, fullname: str) -> SymbolNode | None:
+        """What declares the function `fullname`, or the method of a class, one it has from a base included."""
         owner, _, name = fullname.rpartition(".")
         if not owner:
-            return True  # a local name
+            return None  # a local name
         try:
             sym = self.lookup_fully_qualified(owner)
             info = sym.node if sym is not None else None
             found = info.get(name) if isinstance(info, TypeInfo) else self.lookup_fully_qualified(fullname)
         except Exception:
-            _swallowed(None, "_holds_a_library_value")
-            return False
-        node = found.node if found is not None else None
-        defined = getattr(node, "fullname", "")
-        return isinstance(node, Var) or defined.partition(".")[0] in LIBRARY_PACKAGES
+            _swallowed(None, "_declared")
+            return None
+        return found.node if found is not None else None
+
+    def _holds_a_library_value(self, fullname: str) -> bool:
+        """Whether a name that is called is a variable, or a method that its class has from a library."""
+        if "." not in fullname:
+            return True
+        node = self._declared(fullname)
+        return isinstance(node, Var) or getattr(node, "fullname", "").partition(".")[0] in LIBRARY_PACKAGES
 
     def _returns_its_parameters(self, fullname: str) -> bool:
         """Whether a function returns one with the parameters of its argument (`-> Callable[P, T]`)."""
-        try:
-            sym = self.lookup_fully_qualified(fullname)
-        except Exception:
-            _swallowed(None, "_returns_its_parameters")
-            return False
-        node = sym.node if sym is not None else None
+        node = self._declared(fullname)
         made = get_proper_type(node.type) if isinstance(node, FuncDef) else None
         ret = get_proper_type(made.ret_type) if isinstance(made, CallableType) else None
         return isinstance(ret, CallableType) and ret.param_spec() is not None
+
+    def _given_a_function(self, fullname: str, hook: Callable[..., Type] | None) -> Callable[..., Type] | None:
+        """`hook`, with no size of the result left `Never` where the call may be given a function (`map`, `submit`)."""
+        if "." in fullname and not takes_a_function(self._declared(fullname)):
+            return hook
+        return partial(solved_sizes_hook, hook=hook)
 
     def _numpy_fullname(self, name: str) -> str | None:
         """The name mypy reports for a public numpy name: `numpy._core.fromnumeric.sum` for `numpy.sum`."""
@@ -1193,7 +1202,7 @@ class NumtyPlugin(Plugin):
         hook = self._solved_method_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
-        hook = user_hook(hook)
+        hook = user_hook(self._given_a_function(fullname, hook))
         if self._holds_a_library_value(fullname):
             hook = partial(library_value_hook, hook=hook)
         return wrap_infer_export(self, fullname, hook, method=True)

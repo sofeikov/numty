@@ -282,3 +282,16 @@ def test_an_item_of_a_container_keeps_its_known_sizes() -> None:
         "(8, 3)", "train (8,)", "(2, 3)", "test (2,)", "(2, 3)", "(2, 3)", "(8, 3)", "(4, 3)", "(2, 3)", "(4, 3)",
         "(5, 3)", "(3,)",
     ]
+
+
+def test_a_size_that_no_argument_gives_is_unknown() -> None:
+    # mypy wrote `Never` for it, and asked for an annotation of the variable.
+    _check_marked("unsolved_sizes.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "unsolved_sizes.py")).values()
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown] == [
+        "Literal[3], Any", "Literal[3], Literal[2]", "Literal[5], Literal[2]",
+    ]
+    assert _run_fixture("unsolved_sizes.py") == [
+        "(3, 3) (3, 1) (3, 1) (3, 1) (3, 1) (3, 2)", "(3, 2) (3, 1)",
+        "(3, 1) (3, 1) (3, 1) (3, 1) 1 (3, 1) (3, 1)", "(3, 1)", "(3, 2)", "(5, 2)",
+    ]

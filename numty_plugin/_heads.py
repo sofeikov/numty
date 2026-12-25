@@ -1104,6 +1104,9 @@ def _add_overload_vars(defn: FuncDef) -> None:
             for tv in _iter_tvarlikes(formal):
                 if tv.fullname in names and tv.fullname not in have:
                     have.add(tv.fullname)
+                    if isinstance(tv, TypeVarType) and not defn.is_overload:
+                        # What the size is where no argument of a call gives it, instead of `Never`.
+                        tv = tv.copy_modified(default=AnyType(TypeOfAny.special_form))
                     add.append(tv)
         if add:
             # In place: the overload's own type holds this same object.

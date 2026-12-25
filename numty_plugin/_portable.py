@@ -47,6 +47,7 @@ from mypy.types import (
 )
 
 from ._array_api import ArrayApiRouter, _is_object, named_item
+from ._callsite import without_never
 from ._errors import _quiet_type
 from ._exprs import _EXPR_PREFIX, _form_names, _iter_tvarlikes
 from ._jax import (
@@ -322,7 +323,7 @@ def partial_call_hook(ctx: MethodContext) -> Type:
             receiver = ctx.type.copy_modified()
             receiver.extra_attrs = attrs
             ctx = ctx._replace(type=receiver)
-    made = partial_call_callback(ctx)
+    made = without_never(partial_call_callback(ctx))
     of = get_proper_type(held.attrs[_OF]) if held is not None and _OF in held.attrs else None
     name = of.value if isinstance(of, LiteralType) else None
     if name == JAX_JIT:
