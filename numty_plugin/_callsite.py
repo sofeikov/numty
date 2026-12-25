@@ -39,8 +39,8 @@ from ._types import (
     _report_mask_names, _report_names, _shape_note_str,
 )
 from ._callbind import (
-    ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _ranked_member, _shape_tvar_formals,
-    _strip_optional, _where,
+    ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _is_int_bound, _ranked_member,
+    _shape_tvar_formals, _strip_optional, _where,
 )
 from ._reshape import _is_plain_int, _known_rank_parts, _scalar_key
 from ._reshape import _is_numpy_scalar
@@ -651,6 +651,55 @@ def minmax_function_hook(ctx: FunctionContext) -> Type:
     except Exception:
         _swallowed(ctx, "minmax_function_hook")
         return ctx.default_return_type
+
+
+FOLDS = frozenset({"builtins.sum", "math.prod", "functools.reduce", "itertools.accumulate"})
+
+
+def folded_sizes_hook(ctx: FunctionContext) -> Type:
+    """`sum`, `math.prod`, `reduce` and `accumulate` of sizes: an `int`, not the size of one item.
+
+    The stubs give the type of an item, so `sum(len(a) for a in xs)` of
+    `xs: list[F64[N]]` was `N`, and `np.zeros` of it an `(N,)` array. A
+    fold with `max` or `min` does give one of its items and keeps its
+    type, and so does a fold of anything that is not a size.
+    """
+    try:
+        if any(
+            isinstance(arg, NameExpr) and arg.fullname in ("builtins.max", "builtins.min")
+            for group in ctx.args
+            for arg in group
+        ):
+            return ctx.default_return_type
+        default = get_proper_type(ctx.default_return_type)
+        if isinstance(default, Instance) and default.type.fullname == "itertools.accumulate":
+            items = [_folded_size(ctx, arg) for arg in default.args]
+            if all(item is None for item in items):
+                return default
+            return default.copy_modified(args=[item or arg for item, arg in zip(items, default.args)])
+        return _folded_size(ctx, default) or ctx.default_return_type
+    except Exception:
+        _swallowed(ctx, "folded_sizes_hook")
+        return ctx.default_return_type
+
+
+def _folded_size(ctx: FunctionContext, tp: Type) -> Type | None:
+    """`tp` with its sizes made one `int`, or None where it holds no size.
+
+    `sum` adds `Literal[0]` and `math.prod` `Literal[1]` for an empty
+    argument. Next to an item that is no size (an array) it stays.
+    """
+    proper = get_proper_type(tp)
+    members = list(proper.items) if isinstance(proper, UnionType) else [proper]
+
+    def is_size(member: Type) -> bool:
+        value = _dim_value(member)
+        return isinstance(value, int) or (isinstance(value, TypeVarType) and _is_int_bound(value))
+
+    rest = [m for m in members if not is_size(m)]
+    if len(rest) == len(members) or (rest and all(_dim_value(m) in (0, 1) for m in members if m not in rest)):
+        return None
+    return make_simplified_union([ctx.api.named_generic_type(INT_FULLNAME, []), *rest])
 
 
 def _overloaded_method(ctx: MethodSigContext, fullname: str) -> bool:

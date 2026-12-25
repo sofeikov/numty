@@ -40,3 +40,10 @@ def test_unions_of_one_branch_pair_in_an_operator() -> None:
 
 def test_a_mismatch_in_a_pair_of_one_branch_is_reported() -> None:
     _check_marked("bad_union_branch_pairs.py", ("--allow-redefinition",))
+
+
+def test_a_fold_of_sizes_is_an_int() -> None:
+    assert _shapes("folded_sizes_ok.py") == ["(int)"] * 7 + ["(N)", "(N)", "(N) | Literal[0]"]
+    assert _run_fixture("folded_sizes_ok.py") == [
+        "(12,)", "(12,)", "(16,)", "(16,)", "(16,)", "(9,)", "(8,)", "(4,)", "(4,)", "(4,)",
+    ]

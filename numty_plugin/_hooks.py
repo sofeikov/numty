@@ -100,6 +100,7 @@ from ._values import value_checked_method
 from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_index_call_site, minmax_function_hook
 from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
+from ._callsite import FOLDS, folded_sizes_hook
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
     _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, substituted_attribute_hook,
@@ -1142,6 +1143,8 @@ class NumtyPlugin(Plugin):
             return divmod_function_hook
         if fullname in ("builtins.max", "builtins.min"):
             return minmax_function_hook
+        if fullname in FOLDS:
+            return folded_sizes_hook
         reflected = _reflected_name(fullname)
         if reflected is not None:
             # Issues #252, #255, #256: a reflected operator on a union of arrays.
