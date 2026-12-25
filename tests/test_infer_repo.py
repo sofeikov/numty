@@ -350,17 +350,183 @@ def test_documented_stub_command(tmp_path: Path) -> None:
             env={**env, "PYTHONPATH": str(tmp_path / "src")},
         )
         assert (ran.returncode == 0) == ok, ran.stderr
-    assert 'Module "layers" has no attribute "SCALES"' in check("from layers import SCALES\n")
+    # The guide says so: a name that the stub does not state comes from its `__getattr__`.
+    assert "Success" in check("from layers import SCALES\n")
     guide = (ROOT / "docs/guide/infer.md").read_text(encoding="utf-8")
     assert "python -m numty_infer src/ --stubs stubs/\nMYPYPATH=stubs:src mypy app.py\n" in guide
 
 
-def test_stub_of_a_module_with_unseen_names() -> None:
-    src = "import numpy as np\nfrom shapes import *\n\ndef f(x):\n    n, m = x.shape\n    return x.T\n"
-    stub = render_stub(src, infer_source(src, default_dtype="F64").functions)
+_KINDS = {
+    "pk/__init__.py": (
+        "from .layers import relu as activation\nfrom .layers import *\nfrom . import base as foundation\n"
+        "from math import *\n"
+    ),
+    "pk/base.py": (
+        "import enum\n\nclass Meta(type):\n    def __iter__(cls):\n        return iter([1, 2])\n\n"
+        "class Base(metaclass=Meta):\n    pass\n\n"
+        "class Named(enum.Enum):\n    def low(self):\n        return self.name.lower()\n"
+    ),
+    "pk/layers.py": (
+        "import enum\nimport functools\nfrom dataclasses import dataclass\n"
+        "from typing import Callable, Generic, NamedTuple, ParamSpec, TypedDict, TypeVar\n"
+        "import numpy as np\nfrom numpy.typing import NDArray\nfrom .base import Base, Named\n\n"
+        "T = TypeVar('T')\nP = ParamSpec('P')\nSCALE = 3\n\n"
+        "def relu(x):\n    n, d = x.shape\n    return np.maximum(x, 0)\n\n"
+        "def turned(x, y: NDArray | None = None):\n    n, d = x.shape\n    return x.T\n\n"
+        "@functools.lru_cache\ndef cached(x):\n    n, d = x.shape\n    return x.T\n\n"
+        "class Model:\n    def predict(self, x):\n        n, d = x.shape\n        return x.sum(axis=1)\n\n"
+        "class Same(Model):\n    def predict(self, x):\n        n, d = x.shape\n        return x.mean(axis=1)\n\n"
+        "class Other(Model):\n    def predict(self, x):\n        a, b = x.shape\n        return x.T\n\n"
+        "class Buffer(Generic[T]):\n    def __init__(self, item: T):\n        self.item = item\n"
+        "    def center(self, x):\n        n, d = x.shape\n        return x - x.mean(axis=0)\n\n"
+        "class Mode(enum.Enum):\n    TRAIN = 1\n    TEST = enum.auto()\n"
+        "    def turn(self, x):\n        n, d = x.shape\n        return x.T\n"
+        "    def label(self):\n        return self.name.lower()\n\n"
+        "class Plain(Named):\n    A = 1\n\n"
+        "class Child(Base):\n    def turn(self, x):\n        n, d = x.shape\n        return x.T\n\n"
+        "class Point(NamedTuple):\n    x: int\n    y: int = 2\n\n"
+        "class Row(TypedDict, total=False):\n    a: int\n\n"
+        "@dataclass\nclass Config:\n    width: int\n"
+        "    def turn(self, x):\n        n, d = x.shape\n        return x.T\n\n"
+        "class Scaled:\n    def __init__(self, w, name='s'):\n        self.w = w\n        self.n, self.d = w.shape\n"
+        "    def __rmul__(self, other):\n        return self\n\n"
+        "class Field:\n    def __get__(self, owner, kind=None):\n        return 3\n"
+        "    def __init_subclass__(cls, tag=1):\n        pass\n"
+    ),
+}
+_RIGHT_CALLERS = {
+    "named.py": (
+        "import dataclasses\nimport numpy as np\nfrom typing import Callable, Literal\n"
+        "from pk import SCALE, activation, foundation, pi\n"
+        "from pk.layers import Buffer, Child, Config, Field, Mode, Model, NDArray, Other, P, Plain, Point, Row\n"
+        "from pk.layers import Same, Scaled, T, cached\n\n"
+        "x = np.ones((4, 3))\n"
+        "reveal_type((Same().predict(x), Other().predict(x), activation(x), Mode.TRAIN.turn(x), Config(3).turn(x)))\n"
+        "buf: Buffer[int] = Buffer[int](3)\nbuf.center(x)\n"
+        "print([m.name for m in Mode], Mode['TRAIN'], Mode(1), Mode.TEST.label().upper(), Plain.A.low())\n"
+        "print([i + 1 for i in Child], Child().turn(x), foundation.Meta, SCALE + pi)\n"
+        "def run(mode: Literal[Mode.TRAIN], plain: Literal[Plain.A]) -> None: ...\n"
+        "run(Mode.TRAIN, Plain.A)\n"
+        "def number(mode: Mode) -> int:\n    match mode:\n        case Mode.TRAIN:\n            return 1\n"
+        "        case Mode.TEST:\n            return 2\n"
+        "def first(p: Point) -> int:\n    match p:\n        case Point(a, b):\n            return a\n"
+        "class More(Row):\n    b: int\n"
+        "row: More = {'a': 1, 'b': 2}\n"
+        "print(number(Mode.TEST), first(Point(1)), row)\n"
+        "print(cached.cache_info())\ncached.cache_clear()\n"
+        "def same(f: Callable[P, T]) -> Callable[P, T]:\n    return f\n"
+        "print(same(number)(Mode.TRAIN), (2.0 * Scaled(x)).w)\n"
+        "print(dataclasses.replace(Config(width=3), width=4).width)\n"
+        "class User(Field, tag=2):\n    field = Field()\n"
+        "print(User().field + 1, [m().predict(x) for m in (Model, Same)])\n"
+        "z: NDArray[np.float64] = x\n"
+    ),
+    "star.py": (
+        "import numpy as np\nimport enum\nfrom typing import Literal\nfrom pk.layers import *\n\n"
+        "def run(mode: Literal[Mode.TRAIN]) -> None: ...\n"
+        "def same(f: Callable[P, T]) -> Callable[P, T]:\n    return f\n"
+        "same(run)(Mode.TRAIN)\nprint(relu(np.ones((4, 3))) + SCALE)\n"
+    ),
+    "again.py": (
+        "from pk import *\nimport numpy as np\nprint(sqrt(pi) * SCALE, activation(np.ones((4, 3))), Mode.TRAIN)\n"
+    ),
+}
+
+
+def test_stubs_give_no_error_for_right_callers(tmp_path: Path) -> None:
+    """A stub says no more of a class or a name than it knows, whatever kind it is."""
+    _write_tree(tmp_path / "src", _KINDS)
+    _write_tree(tmp_path, {
+        **_RIGHT_CALLERS, "mypy.ini": "[mypy]\nplugins = numty_plugin\n",
+        "wrong.py": (
+            "import numpy as np\nfrom pk import activation\nfrom pk.layers import Mode, Same, Scaled\n\n"
+            "Same().predict(np.ones(3))\nMode.TRAIN.turn(np.ones(3))\nactivation(np.ones(3))\nScaled(np.ones(3))\n"
+        ),
+    })
+    rc = main(["numty_infer", str(tmp_path / "src"), "--stubs", str(tmp_path / "stubs"), "--default-dtype", "F64",
+               "--no-harvest"])
+    assert rc == 0
+
+    def check(*names: str) -> str:
+        return subprocess.run(
+            [sys.executable, "-m", "mypy", *names], cwd=tmp_path, capture_output=True, text=True,
+            env={**os.environ, "PYTHONPATH": str(ROOT), "MYPYPATH": os.pathsep.join(["stubs", "src"])},
+        ).stdout
+
+    out = check(*_RIGHT_CALLERS)
+    assert "Success" in out, out
+    turned, rows = "tuple[Literal[3], Literal[4]]", "ndarray[tuple[Literal[4]], numpy.dtype[numpy.float64]]"
+    assert out.count(turned) == 3 and rows in out, out
+    out = check("wrong.py")
+    assert [f"wrong.py:{line}: error" in out for line in (5, 6, 7, 8)] == [True] * 4, out
+    # Without the header, mypy finds only what the header is there for.
+    for stub in (tmp_path / "stubs").rglob("*.pyi"):
+        text = stub.read_text(encoding="utf-8")
+        assert text.startswith("# mypy: ignore-errors\n")
+        stub.write_text(text.partition("\n")[2], encoding="utf-8")
+    errors = [line for line in check(*_RIGHT_CALLERS).splitlines() if ": error: " in line]
+    assert all("[override]" in line or 'Module "math" has no attribute "__all__"' in line for line in errors), errors
+    for name, text in _RIGHT_CALLERS.items():
+        (tmp_path / name).write_text(text.replace("reveal_type", "print"), encoding="utf-8")
+        ran = subprocess.run(
+            [sys.executable, name], cwd=tmp_path, capture_output=True, text=True,
+            env={**os.environ, "PYTHONPATH": str(tmp_path / "src")},
+        )
+        assert ran.returncode == 0, ran.stderr
+
+
+def test_stub_lists_the_names_of_a_star_import() -> None:
+    src = (
+        "import numpy as np\nimport os.path\nfrom shapes import *\nfrom shapes import f as g, h\n"
+        "try:\n    import torch\nexcept ImportError:\n    torch = None\n"
+        "_hidden = 1\nshown = 2\ngone = 3\ndel gone\n\ndef f(x, y: np.ndarray):\n    n, m = x.shape\n    return x.T\n"
+    )
+
+    def stub_of(text: str) -> str:
+        return render_stub(text, infer_source(text, default_dtype="F64").functions)
+
+    stub = stub_of(src)
+    assert '\n__all__ += ["f", "g", "h", "np", "os", "shown", "torch"]\n' in stub, stub
+    assert "import numpy as np\nimport os.path\nfrom shapes import f as g, h\nimport torch\nfrom shapes import *\n" in (
+        stub
+    )
+    assert "\nshown: Any\n" in stub and "gone" not in stub and "_hidden" not in stub
     assert stub.endswith("def __getattr__(name: str) -> Any: ...\n")
-    assert "__getattr__" not in render_stub(src.replace("from shapes import *\n", ""), infer_source(
-        src.replace("from shapes import *\n", ""), default_dtype="F64").functions)
+    # `__all__` in the source decides. What the stub needs for itself stays out of the star import, if it can.
+    listed = stub_of("from os import sep\n" + src.replace("y: np.ndarray", "y: sep") + "\n__all__ = ['f', '_hidden']\n")
+    assert '\n__all__ = ["_hidden", "f"]\n' in listed and "from os import sep as sep\n" in listed, listed
+    # A stub with nothing to say would only hide the types of the source.
+    assert stub_of("import functools\n\n@functools.lru_cache\ndef f(x):\n    n, m = x.shape\n    return x.T\n") == ""
+
+
+def test_stub_keeps_the_attributes_of_a_jitted_function(tmp_path: Path) -> None:
+    pytest.importorskip("jax")
+    body = "(x, k=2):\n    n, m = x.shape\n    return jnp.transpose(x)\n\n"
+    src = (
+        "from functools import partial\nimport jax\nimport jax.numpy as jnp\nimport numpy as np\n\n"
+        f"@jax.jit\ndef step{body}@partial(jax.jit, static_argnames='k')\ndef fixed{body}"
+        f"def late{body}late = jax.jit(late, static_argnames='k')\n\n@jax.custom_vjp\ndef clip(x):\n    return x * 1\n"
+    )
+    app = (
+        "import jax.numpy as jnp\nfrom nets import clip, fixed, late, step\nx = jnp.ones((3, 4))\n"
+        "reveal_type((step(x), fixed(x, k=3), late(x)))\n"
+        "print(step.lower(x).compile(), fixed.lower(x, k=3), late.lower(x))\n"
+        "clip.defvjp(lambda x: (clip(x), None), lambda r, g: (g,))\n"
+    )
+    _write_tree(tmp_path, {
+        "stubs/nets.pyi": render_stub(src, infer_source(src, default_dtype="F32").functions),
+        "mypy.ini": "[mypy]\nplugins = numty_plugin\n", "app.py": app, "wrong.py": app + "step(x[0])\nlate(x[0])\n",
+        "run/nets.py": src, "run/app.py": app.replace("reveal_type", "print"),
+    })
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "MYPYPATH": "stubs"}
+    mypy = [sys.executable, "-m", "mypy"]
+    outs = [
+        subprocess.run([*mypy, name], cwd=tmp_path, capture_output=True, text=True, env=env).stdout
+        for name in ("app.py", "wrong.py")
+    ]
+    assert "Success" in outs[0] and outs[0].count("Array[tuple[Literal[4], Literal[3]]") == 3, outs[0]
+    assert "wrong.py:7: error" in outs[1] and "wrong.py:8: error" in outs[1], outs[1]
+    subprocess.run([sys.executable, "app.py"], cwd=tmp_path / "run", check=True, capture_output=True)
 
 
 def test_stub_calls_a_module_through_its_forward(tmp_path: Path) -> None:

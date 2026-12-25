@@ -90,7 +90,11 @@ MYPYPATH=stubs:src mypy app.py
 
 Name only the callers on the command line, and put `stubs` before `src` in `MYPYPATH`. mypy reads a file that you name in place of its stub, so `mypy src/` does not use the stubs. To check the calls inside `src/` too, annotate the files with `--in-place`.
 
-Give `numty_infer` the directory that your imports start from: `stubs/` gets the same tree. A stub has the inferred signatures, and each other name of the module as `Any`, so `from layers import SCALE` is no error. A package with a stub in it gets an `__init__.pyi`, since mypy skips the stub without one.
+Give `numty_infer` the directory that your imports start from: `stubs/` gets the same tree. A package with a stub in it gets an `__init__.pyi`, since mypy skips the stub without one.
+
+A stub is partial. It states the inferred signatures, the classes with their bases, the members of each enum, and the fields of each `TypedDict` and `NamedTuple`. The rest is `Any`: `def __getattr__(name: str) -> Any` in the stub answers for each name that it does not state. So `from layers import SCALE` is no error, and a misspelled name, as in `from layers import SCALES`, is no error either. mypy without the stubs reports that one.
+
+Some functions and classes have no signature in a stub, since a caller would get an error for right code: a class that is `Generic`, a `Protocol` or has a metaclass, an enum with a base that `numty_infer` does not know, and a function under a decorator that adds attributes, such as `@jax.custom_vjp` or `@functools.lru_cache`. `@jax.jit` stays in the stub, so `step.lower(x)` and the shape of `step(x)` are both there. A stub starts with `# mypy: ignore-errors`. It is about the stub alone: a method can override another one with other sizes. The errors in your callers stay.
 
 Already have bare `np.ndarray`, `npt.NDArray[np.float32]`, `jax.Array`, or `torch.Tensor` annotations? Pass `--refine` to upgrade them to shaped `F32[...]` / `F64[...]` heads without touching already-shaped signatures.
 

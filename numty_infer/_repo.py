@@ -15,7 +15,7 @@ from ._chains import ObservedArray
 from ._dialects import LibAliases, aliases_of_module
 from ._harvest import MypyDiagnostic, harvest_repo, verify_repo
 from ._ir import InferResult
-from ._stubs import render_stub
+from ._stubs import SourceModule, render_stub
 
 _SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", ".venv", "venv", ".tox", ".nox",
@@ -392,14 +392,17 @@ def infer_repo(
             verify_diags = remaining_errs
 
     stubs: dict[Path, str] = {}
-    own_modules = {_module_name(p, repo_root) for p in py_files}
+    modules: dict[str, SourceModule] = {}
+    module_of = {p: _module_name(p, repo_root) for p in py_files}
+    for p, name in module_of.items():
+        modules[name] = SourceModule(ast.parse(originals[p]), name, p.name == "__init__.py", modules)
     for p in py_files:
-        stub_text = render_stub(originals[p], results[p].functions, own_modules=own_modules)
+        stub_text = render_stub(originals[p], results[p].functions, module=modules[module_of[p]])
         if stub_text:
             stubs[p] = stub_text
     # mypy skips a stub in a package that has no stub of its own.
     for p in sorted(_packages_of(stubs) & set(py_files) - set(stubs)):
-        stubs[p] = render_stub(originals[p], results[p].functions, own_modules=own_modules, always=True)
+        stubs[p] = render_stub(originals[p], results[p].functions, module=modules[module_of[p]], always=True)
 
     return RepoInferResult(
         repo_root=repo_root,

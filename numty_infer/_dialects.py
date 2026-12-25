@@ -646,9 +646,8 @@ def detect_function_library(
         if not mlx:
             return "torch"
     for dec in fn.decorator_list:
-        if aliases.jax is not None and is_dotted_attr(dec, aliases.jax, "jit"):
-            return "jax"
-        if isinstance(dec, ast.Call) and aliases.jax is not None and is_dotted_attr(dec.func, aliases.jax, "jit"):
+        # `@jax.jit`, `@jax.jit(static_argnums=1)` and `@partial(jax.jit, static_argnums=1)`.
+        if aliases.jax is not None and any(is_dotted_attr(sub, aliases.jax, "jit") for sub in ast.walk(dec)):
             return "jax"
         if aliases.mx is not None and attr_of_dotted(dec, aliases.mx) == "compile":
             return "mlx"
