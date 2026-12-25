@@ -915,3 +915,29 @@ def test_python_numbers_by_value(tmp_path: Path) -> None:
         "ok OverflowError OverflowError RuntimeError RuntimeError RuntimeError RuntimeError OverflowError",
         "torch.int64",
     ]
+
+
+def test_tensors_and_layers_in_containers(tmp_path: Path) -> None:
+    """A list or dict of tensors or layers goes to torch, and an item read from it is used."""
+    path = FIXTURES / "containers.py"
+    result = _mypy(tmp_path, path)
+    assert _reveals(result) == {
+        59: _t(F32, "?U@59", 4),
+        60: _t(F32, 2, "?U@60"),
+        61: f'"{T}[Any, Any]"',
+        62: _t("Any", 3),
+        63: _t(F32, 2, "int"),
+        64: _t(F32, 1, 8, "int", "int"),
+        65: _t(F32, "int", 4),
+    }, result.stdout
+    errors = _errors(result)
+    assert set(errors) == {69, 70, 71, 72, 73, 74}, result.stdout
+    assert 'incompatible type "deque[' in errors[69][0], result.stdout
+    assert 'incompatible type "list[int]"' in errors[70][1], result.stdout
+    assert errors[71] == ["cat dimension 1 differs: 3 vs 4 (shapes (2, 3) vs (2, 4))  [numty-shape]"], result.stdout
+    assert errors[72] == ["Linear expects last dimension 4, got 5 (shape (2, 5))  [numty-shape]"], result.stdout
+    assert 'expected "list[Linear]"' in errors[73][0], result.stdout
+    assert errors[74] == [
+        "broadcast shapes disagree at trailing axis 0: 4 vs 3 (shapes (4,) vs (3,))  [numty-broadcast]"
+    ], result.stdout
+    assert _script(path)[-1] == "2 1"

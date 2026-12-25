@@ -36,13 +36,16 @@ from numty import (  # noqa: F401
 )
 
 _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
-_DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
-_InT = TypeVar("_InT", bound=int, default=Any)
-_OutT = TypeVar("_OutT", bound=int, default=Any)
-_SpecT = TypeVar("_SpecT", default=Any)
-_BiasT = TypeVar("_BiasT", bound=bool, default=Any)
-_AffineT = TypeVar("_AffineT", bound=bool, default=Any)
-_TrackT = TypeVar("_TrackT", bound=bool, default=Any)
+# No bound: the dtypes of a float32 and an int64 array join to `object`. With a bound of `np.dtype`
+# mypy would then join the two arrays to `object` too.
+_DTypeT_co = TypeVar("_DTypeT_co", default=np.dtype[Any], covariant=True)
+# Covariant: a list of two `Linear` layers of other sizes is a list of `Linear`, not of `object`.
+_InT_co = TypeVar("_InT_co", bound=int, default=Any, covariant=True)
+_OutT_co = TypeVar("_OutT_co", bound=int, default=Any, covariant=True)
+_SpecT_co = TypeVar("_SpecT_co", default=Any, covariant=True)
+_BiasT_co = TypeVar("_BiasT_co", bound=bool, default=Any, covariant=True)
+_AffineT_co = TypeVar("_AffineT_co", bound=bool, default=Any, covariant=True)
+_TrackT_co = TypeVar("_TrackT_co", bound=bool, default=Any, covariant=True)
 _LayersTs = TypeVarTuple("_LayersTs")
 
 if TYPE_CHECKING:
@@ -55,7 +58,7 @@ if TYPE_CHECKING:
         of `mlx.core` calls; write a head (`F32[2, 3]`) in annotations.
         """
 
-    class Linear(mlx.nn.Linear, Generic[_InT, _OutT, _BiasT]):
+    class Linear(mlx.nn.Linear, Generic[_InT_co, _OutT_co, _BiasT_co]):
         """An `mlx.nn.Linear` whose type holds its input/output sizes and bias flag.
 
         `Linear[Literal[784], Literal[128], Literal[True]]` is an `nn.Linear(784, 128)`
@@ -63,61 +66,61 @@ if TYPE_CHECKING:
         `layer(x)`, `layer.weight`, and `layer.bias` check statically.
         """
 
-    class Embedding(mlx.nn.Embedding, Generic[_InT, _OutT]):
+    class Embedding(mlx.nn.Embedding, Generic[_InT_co, _OutT_co]):
         """An `mlx.nn.Embedding` whose type holds `(num_embeddings, dims)`."""
 
-    class LayerNorm(mlx.nn.LayerNorm, Generic[_OutT, _AffineT, _BiasT]):
+    class LayerNorm(mlx.nn.LayerNorm, Generic[_OutT_co, _AffineT_co, _BiasT_co]):
         """An `mlx.nn.LayerNorm` whose type holds `(dims, affine, bias)`."""
 
-    class RMSNorm(mlx.nn.RMSNorm, Generic[_OutT]):
+    class RMSNorm(mlx.nn.RMSNorm, Generic[_OutT_co]):
         """An `mlx.nn.RMSNorm` whose type holds `dims`, the size of the last axis it normalizes."""
 
-    class GroupNorm(mlx.nn.GroupNorm, Generic[_InT, _OutT, _AffineT]):
+    class GroupNorm(mlx.nn.GroupNorm, Generic[_InT_co, _OutT_co, _AffineT_co]):
         """An `mlx.nn.GroupNorm` whose type holds `(num_groups, dims, affine)`; `dims` is the last axis."""
 
-    class BatchNorm(mlx.nn.BatchNorm, Generic[_OutT, _AffineT, _TrackT]):
+    class BatchNorm(mlx.nn.BatchNorm, Generic[_OutT_co, _AffineT_co, _TrackT_co]):
         """An `mlx.nn.BatchNorm` whose type holds `(num_features, affine, track_running_stats)`."""
 
-    class Conv1d(mlx.nn.Conv1d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+    class Conv1d(mlx.nn.Conv1d, Generic[_InT_co, _OutT_co, _SpecT_co, _BiasT_co]):
         """An `mlx.nn.Conv1d` whose type holds its channels, spatial spec, and bias flag."""
 
-    class Conv2d(mlx.nn.Conv2d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+    class Conv2d(mlx.nn.Conv2d, Generic[_InT_co, _OutT_co, _SpecT_co, _BiasT_co]):
         """An `mlx.nn.Conv2d` whose type holds its channels, spatial spec, and bias flag."""
 
-    class Conv3d(mlx.nn.Conv3d, Generic[_InT, _OutT, _SpecT, _BiasT]):
+    class Conv3d(mlx.nn.Conv3d, Generic[_InT_co, _OutT_co, _SpecT_co, _BiasT_co]):
         """An `mlx.nn.Conv3d` whose type holds its channels, spatial spec, and bias flag."""
 
-    class MaxPool3d(mlx.nn.MaxPool3d, Generic[_SpecT]):
+    class MaxPool3d(mlx.nn.MaxPool3d, Generic[_SpecT_co]):
         """An `mlx.nn.MaxPool3d` whose type holds its kernel, stride and padding per axis."""
 
-    class AvgPool3d(mlx.nn.AvgPool3d, Generic[_SpecT]):
+    class AvgPool3d(mlx.nn.AvgPool3d, Generic[_SpecT_co]):
         """An `mlx.nn.AvgPool3d` whose type holds its kernel, stride and padding per axis."""
 
-    class RNN(mlx.nn.RNN, Generic[_InT, _OutT, _BiasT]):
+    class RNN(mlx.nn.RNN, Generic[_InT_co, _OutT_co, _BiasT_co]):
         """An `mlx.nn.RNN` whose type holds `(input_size, hidden_size, bias)`."""
 
-    class GRU(mlx.nn.GRU, Generic[_InT, _OutT, _BiasT]):
+    class GRU(mlx.nn.GRU, Generic[_InT_co, _OutT_co, _BiasT_co]):
         """An `mlx.nn.GRU` whose type holds `(input_size, hidden_size, bias)`."""
 
-    class LSTM(mlx.nn.LSTM, Generic[_InT, _OutT, _BiasT]):
+    class LSTM(mlx.nn.LSTM, Generic[_InT_co, _OutT_co, _BiasT_co]):
         """An `mlx.nn.LSTM` whose type holds `(input_size, hidden_size, bias)`."""
 
-    class MultiHeadAttention(mlx.nn.MultiHeadAttention, Generic[_OutT]):
+    class MultiHeadAttention(mlx.nn.MultiHeadAttention, Generic[_OutT_co]):
         """An `mlx.nn.MultiHeadAttention` whose type holds `dims`, the last axis of its inputs and its answer."""
 
     class Sequential(mlx.nn.Sequential, Generic[Unpack[_LayersTs]]):
         """An `mlx.nn.Sequential` whose type holds its layers' types, in order."""
 
-    class MaxPool1d(mlx.nn.MaxPool1d, Generic[_SpecT]):
+    class MaxPool1d(mlx.nn.MaxPool1d, Generic[_SpecT_co]):
         """An `mlx.nn.MaxPool1d` whose type holds its kernel, stride and padding per axis."""
 
-    class MaxPool2d(mlx.nn.MaxPool2d, Generic[_SpecT]):
+    class MaxPool2d(mlx.nn.MaxPool2d, Generic[_SpecT_co]):
         """An `mlx.nn.MaxPool2d` whose type holds its kernel, stride and padding per axis."""
 
-    class AvgPool1d(mlx.nn.AvgPool1d, Generic[_SpecT]):
+    class AvgPool1d(mlx.nn.AvgPool1d, Generic[_SpecT_co]):
         """An `mlx.nn.AvgPool1d` whose type holds its kernel, stride and padding per axis."""
 
-    class AvgPool2d(mlx.nn.AvgPool2d, Generic[_SpecT]):
+    class AvgPool2d(mlx.nn.AvgPool2d, Generic[_SpecT_co]):
         """An `mlx.nn.AvgPool2d` whose type holds its kernel, stride and padding per axis."""
 
 else:

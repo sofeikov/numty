@@ -21,7 +21,7 @@ import numpy as np
 from .array_api import Array, Namespace
 
 _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
-_DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
+_DTypeT_co = TypeVar("_DTypeT_co", default=np.dtype[Any], covariant=True)
 
 _Array: TypeAlias = Array[Any, Any]
 _Operand: TypeAlias = _Array | complex
