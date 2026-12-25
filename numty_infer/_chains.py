@@ -68,6 +68,7 @@ from ._dialects import (
     reduction_arguments,
     sort_rule,
     stated_head,
+    states_total,
     torch_cast_head,
     torch_gives_pair,
     with_positional,
@@ -77,6 +78,7 @@ from ._dtypes import (
     elementwise,
     elementwise_of_two,
     filled,
+    product,
     promote,
     reduced,
     with_number,
@@ -1562,8 +1564,8 @@ def lower_function(
         dt: str | None,
     ) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
-        start_node = pos_args[0] if len(pos_args) >= 1 else kw_map.get("start_dim")
-        end_node = pos_args[1] if len(pos_args) >= 2 else kw_map.get("end_dim")
+        start_node = pos_args[0] if len(pos_args) >= 1 else kw_map.get("start_dim", kw_map.get("start_axis"))
+        end_node = pos_args[1] if len(pos_args) >= 2 else kw_map.get("end_dim", kw_map.get("end_axis"))
         start_dim = 0 if start_node is None else _int_literal(start_node)
         end_dim = -1 if end_node is None else _int_literal(end_node)
         if start_dim is None or end_dim is None:
@@ -1860,7 +1862,7 @@ def lower_function(
                 rep_n = _int_literal(call.args[0])
                 ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
                 ax = None if ax_node is None else _int_literal(ax_node)
-                if rep_n is not None and (ax_node is None or ax is not None):
+                if rep_n is not None and (ax_node is None or ax is not None) and not states_total(call):
                     return add_step(Step("repeat", recv, rep_n, axis=ax), dt)
                 return None
             if m == "repeat_interleave" and is_torch and call.args:
@@ -2184,7 +2186,8 @@ def lower_function(
             ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
             ax = -1 if ax_node is None else _int_literal(ax_node)
             if a is not None and b is not None and ax is not None:
-                return add_step(Step("vecdot", a, b, axis=ax), promote_two(dtype_of(a), dtype_of(b)))
+                head = product("vecdot", dtype_of(a), dtype_of(b), rules, x64=x64())
+                return add_step(Step("vecdot", a, b, axis=ax), head)
             return None
 
         if fn_name == "tensordot" and len(call.args) >= 2:
@@ -2328,6 +2331,8 @@ def lower_function(
             rep_n = _int_literal(call.args[1])
             ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
             ax = None if ax_node is None else _int_literal(ax_node)
+            if states_total(call):
+                return None
             if arg is not None and rep_n is not None and (ax_node is None or ax is not None):
                 return add_step(Step("repeat", arg, rep_n, axis=ax), dtype_of(arg))
             return None

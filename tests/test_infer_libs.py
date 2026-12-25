@@ -818,3 +818,35 @@ def test_mlx_cross_file_harvest(tmp_path: Path) -> None:
     lib_out = res.files[(tmp_path / "lib.py").resolve()].source_out
     assert "from numty.mlx import F32" in lib_out
     assert "def proj(x: F32[" in lib_out
+
+
+def test_jax_repeat_with_a_total_length() -> None:
+    def returned(call: str) -> str | None:
+        src = f"import jax.numpy as jnp\n\ndef f(x):\n    n, m = x.shape\n    return {call}\n"
+        fn = infer_source(src, default_dtype="F32").functions[0]
+        return None if fn.returns is None else " ".join(fn.returns.dims)
+
+    assert returned("jnp.repeat(x, 2, axis=0, total_repeat_length=5)") is None
+    assert returned("jnp.repeat(x, 2, axis=0, total_repeat_length=n)") is None
+    assert returned("x.repeat(2, axis=0, total_repeat_length=5)") is None
+    assert returned("jnp.repeat(x, 2, axis=0, total_repeat_length=None)") == "2*n m"
+    assert returned("jnp.repeat(x, 2, axis=0)") == "2*n m"
+
+
+@pytest.mark.parametrize("args, expected", [
+    ("start_axis=0, end_axis=1", "int k"),
+    ("start_axis=1", "n int"),
+    ("end_axis=1", "int k"),
+    ("0, end_axis=1", "int k"),
+    ("0, 1", "int k"),
+    ("", "int"),
+])
+def test_mlx_flatten_of_some_axes(args: str, expected: str) -> None:
+    src = f"import mlx.core as mx\n\ndef f(x):\n    return x.flatten({args})\n\nf(mx.ones((2, 4, 3)))\n"
+    fn = infer_source(src).functions[0]
+    assert fn.returns is not None and " ".join(fn.returns.dims) == expected
+    mx = pytest.importorskip("mlx.core")
+    out = eval(f"x.flatten({args})", {"x": mx.ones((2, 4, 3))})
+    known = {"n": 2, "k": 3}
+    assert out.ndim == len(fn.returns.dims)
+    assert all(size == "int" or known[size] == n for size, n in zip(fn.returns.dims, out.shape))

@@ -14,7 +14,8 @@ import pytest
 from numty_infer import infer_source
 
 _HEADS = {
-    "F16": "float16", "F32": "float32", "F64": "float64", "I32": "int32", "I64": "int64", "Bool": "bool",
+    "F16": "float16", "F32": "float32", "F64": "float64", "I8": "int8", "I32": "int32", "I64": "int64",
+    "U32": "uint32", "Bool": "bool",
     "C64": "complex64", "C128": "complex128",
 }
 _UNKNOWN = "no annotation"
@@ -141,6 +142,14 @@ _MLX = [
     ("mx.abs(x.astype(mx.complex64))", "F32"),
     ("x.astype(mx.complex64) * x.astype(mx.float32)", "C64"),
     ("x.astype(DT)", _UNKNOWN),
+    # A sum of small integers has 32 bits.
+    ("mx.vecdot(x.astype(mx.int8), x.astype(mx.int8))", "I32"),
+    ("mx.vecdot(x.astype(mx.int16), x.astype(mx.uint8))", "I32"),
+    ("mx.vecdot(x.astype(mx.uint8), x.astype(mx.uint8))", "U32"),
+    ("mx.vecdot(x.astype(mx.bool_), x.astype(mx.bool_))", "I32"),
+    ("mx.vecdot(x.astype(mx.int64), x.astype(mx.int8))", "I64"),
+    ("mx.vecdot(x, x.astype(mx.int8))", "F32"),
+    ("mx.outer(x[0].astype(mx.int8), x[0].astype(mx.int8))", "I8"),
 ]
 _IMPORTS = {
     "torch": "import torch\nimport torch.nn.functional as F\nDT = torch.float64\n",

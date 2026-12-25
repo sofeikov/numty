@@ -275,6 +275,12 @@ def adds_initial(call: ast.Call) -> bool:
     return any(not (isinstance(value, ast.Constant) and value.value is False) for value in given)
 
 
+def states_total(call: ast.Call) -> bool:
+    """Whether ``jnp.repeat`` gets the size of its result: ``total_repeat_length=5`` cuts or fills the axis."""
+    given = [keyword.value for keyword in call.keywords if keyword.arg == "total_repeat_length"]
+    return any(not (isinstance(value, ast.Constant) and value.value is None) for value in given)
+
+
 def function_aliases(fn: ast.FunctionDef | ast.AsyncFunctionDef, aliases: LibAliases) -> LibAliases:
     """The aliases inside one function: with its Array API namespace, when it has one of its own.
 

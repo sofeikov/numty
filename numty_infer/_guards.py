@@ -75,6 +75,7 @@ from ._dialects import (
     random_shape,
     reduction_arguments,
     sort_rule,
+    states_total,
     torch_gives_pair,
     with_positional,
 )
@@ -1091,8 +1092,8 @@ def _eval_block(
 
     def lower_flatten(recv: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
         kw_map = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
-        start_node = pos_args[0] if len(pos_args) >= 1 else kw_map.get("start_dim")
-        end_node = pos_args[1] if len(pos_args) >= 2 else kw_map.get("end_dim")
+        start_node = pos_args[0] if len(pos_args) >= 1 else kw_map.get("start_dim", kw_map.get("start_axis"))
+        end_node = pos_args[1] if len(pos_args) >= 2 else kw_map.get("end_dim", kw_map.get("end_axis"))
         start_dim = 0 if start_node is None else _int_literal(start_node)
         end_dim = -1 if end_node is None else _int_literal(end_node)
         if start_dim is None or end_dim is None:
@@ -1478,7 +1479,7 @@ def _eval_block(
                 rep_n = _int_literal(call.args[0])
                 ax_node = call.args[1] if len(call.args) >= 2 else _kwarg(call, "axis")
                 ax = None if ax_node is None else _int_literal(ax_node)
-                if rep_n is not None and (ax_node is None or ax is not None):
+                if rep_n is not None and (ax_node is None or ax is not None) and not states_total(call):
                     return add_step(Step("repeat", recv, rep_n, axis=ax))
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
                 return None
@@ -2247,7 +2248,7 @@ def _lower_np_call(
         rep_n = _int_literal(call.args[1])
         ax_node = call.args[2] if len(call.args) >= 3 else _kwarg(call, "axis")
         ax = None if ax_node is None else _int_literal(ax_node)
-        if arg is not None and rep_n is not None and (ax_node is None or ax is not None):
+        if arg is not None and rep_n is not None and (ax_node is None or ax is not None) and not states_total(call):
             return add_step(Step("repeat", arg, rep_n, axis=ax))
         return _UNRESOLVED
     if fn_name == "broadcast_to" and len(call.args) >= 2:

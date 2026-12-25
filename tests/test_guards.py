@@ -626,6 +626,23 @@ def view_torch(x: F32["a b"]):
     assert any("only supported for NumPy" in w for w in warns_nc)
 
 
+def test_keywords_of_one_library() -> None:
+    def guard(imports: str, body: str) -> tuple[str, bool]:
+        found = guard_for_source(f"{imports}\n\ndef f(x: F32['n m 3'], y: F32['k p']):\n    {body}\n", "f")
+        assert found is not None
+        return found.guard_str, found.complete
+
+    # `flatten` leaves two axes, which `@` needs.
+    mlx = "import mlx.core as mx\nfrom numty.mlx import F32"
+    assert guard(mlx, "return x.flatten(start_axis=0, end_axis=1) @ y") == ("k == 3", True)
+    assert guard(mlx, "return x.flatten(0, 1) @ y") == ("k == 3", True)
+    # `total_repeat_length` gives the size, and what the size is here is not read.
+    jax = "import jax.numpy as jnp\nfrom numty.jax import F32"
+    assert guard(jax, "return jnp.repeat(y, 2, axis=1) @ x[0]") == ("n >= 1 and 2*p == m", True)
+    assert not guard(jax, "return jnp.repeat(y, 2, axis=1, total_repeat_length=4) @ x[0]")[1]
+    assert not guard(jax, "return y.repeat(2, axis=1, total_repeat_length=4) @ x[0]")[1]
+
+
 # ---------------------------------------------------------------------------
 # mypy plugin integration: `reveal_guard` helper + decorator + no_copy
 # ---------------------------------------------------------------------------
