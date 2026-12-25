@@ -17,7 +17,7 @@ from mypy.types import AnyType, Type, TypeOfAny, TypeVarId, TypeVarLikeType, Typ
 
 from ._errors import _swallowed
 from shaperules import forms as _sf
-from ._forms import _as_name, _extreme_of, _is_unknown_fullname, _joined, _names
+from ._forms import _as_name, _extreme_of, _is_unknown_fullname, _joined, _names, _one_mask
 from shaperules.forms import PolyForm
 
 from ._forms import _eval_form
@@ -297,6 +297,19 @@ def _expr_str(form: PolyForm, shown: Mapping[str, str] | None = None) -> str:
     return _sf.format_form(form, lambda name: _short_var(name, shown))
 
 
+def _expr_id(fullname: str) -> TypeVarId:
+    """The id of the variable for the formula `fullname`: one per canonical form.
+
+    A formula over the count of a mask has one id before and after a write
+    into the mask, as the count has (`_unknowns._fresh_mask_count`).
+    """
+    key = _one_mask(fullname)
+    vid = _expr_ids.get(key)
+    if vid is None:
+        vid = _expr_ids[key] = TypeVarId.new(0)
+    return vid
+
+
 def _expr_var(
     ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
     op: str,
@@ -321,10 +334,7 @@ def _expr_var(
     line = ctx.context.line
     column = ctx.context.column
     fullname = f"__numty_expr__.{form!r}"
-    vid = _expr_ids.get(fullname)
-    if vid is None:
-        vid = TypeVarId.new(0)
-        _expr_ids[fullname] = vid
+    vid = _expr_id(fullname)
     _expr_forms[fullname] = form
     upper = ctx.api.named_generic_type("builtins.int", [])
     obj = TypeVarType(

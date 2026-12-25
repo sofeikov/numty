@@ -32,7 +32,7 @@ from ._errors import _swallowed
 from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
 
-from ._exprs import _EXPR_PREFIX, _expr_forms, _expr_ids, _expr_str, _form_of
+from ._exprs import _EXPR_PREFIX, _expr_forms, _expr_id, _expr_str, _form_of
 from ._memo import expression_type
 
 _SINGLE = (ARG_POS, ARG_OPT, ARG_NAMED, ARG_NAMED_OPT)
@@ -134,10 +134,7 @@ def _renamed(
         fullname = f"{_EXPR_PREFIX}{new_form!r}"
         mine = theirs.get(fullname)
         if mine is None:
-            vid = _expr_ids.get(fullname)
-            if vid is None:
-                vid = TypeVarId.new(0)
-                _expr_ids[fullname] = vid
+            vid = _expr_id(fullname)
             _expr_forms[fullname] = new_form
             mine = TypeVarType(
                 name=_expr_str(new_form),

@@ -328,7 +328,8 @@ def _recorded_for_name(
     An Index[...] annotation on the variable's own parameter or local
     wins. A variable bound again has no record (`clip` and `- 1` clear
     the positions), nor has one written in place before this use
-    (`idx[idx == n] = n - 1`, `out=idx`). A name assigned in several
+    (`idx[idx == n] = n - 1`, `out=idx`), by its own name or by another
+    one of the same array (`base` after `idx = base`). A name assigned in several
     branches has the record of the one that gave this shape.
     """
     varname = expr.name
@@ -367,7 +368,7 @@ def _recorded_for_name(
     if has_ann and scope is not module:
         # A non-Index annotation carries no record (plain I64 stays silent).
         return None
-    if _writes_before(scope, expr) != 0:
+    if _writes_before(scope, expr):
         return None
     values = _bound_values(scope, node)
     if len(values) == 1 and not values[0][1]:

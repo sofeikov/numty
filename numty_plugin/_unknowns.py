@@ -15,7 +15,10 @@ from typing import TYPE_CHECKING
 from mypy.types import AnyType, TypeOfAny, TypeVarId, TypeVarType
 
 from ._errors import _swallowed
-from ._forms import _ONCE_MARK, _REPEATS_MARK, _is_own_size_fullname, _is_single_site_fullname, _is_unknown_fullname
+from ._forms import (
+    _ONCE_MARK, _REPEATS_MARK, _is_own_size_fullname, _is_rewritten_fullname, _is_single_site_fullname,
+    _is_unknown_fullname, _one_mask,
+)
 from ._state import STATE
 
 if TYPE_CHECKING:
@@ -59,9 +62,13 @@ def _is_single_site(a: int | Type) -> bool:
 def _is_one_size_unknown(a: int | Type) -> bool:
     """An unknown that is one size on every use: a site that ran once or an own size.
 
-    Not one minted in a loop or a comprehension (issues #63, 328).
+    Not one minted in a loop or a comprehension (issues #63, 328). The
+    count of a mask that a loop writes is one size in each pass, and an
+    operation on it (`X[keep].T @ X[keep]`) is read as one of one pass.
     """
-    return _is_single_site(a) or (isinstance(a, TypeVarType) and _is_own_size_fullname(a.fullname))
+    return _is_single_site(a) or (
+        isinstance(a, TypeVarType) and (_is_own_size_fullname(a.fullname) or _is_rewritten_fullname(a.fullname))
+    )
 
 
 def _unknown_display_name(module: str, line: int, fullname: str) -> str:
@@ -201,13 +208,19 @@ def _fresh_mask_count(
     `N-1` against `N` is (issue 328). `repeats` says the variable is
     bound in a loop or a comprehension, where it holds a mask per run:
     then nothing is proved from the count.
+
+    The key ends with the writes into the mask before the use
+    (`_bindings._count_writes`). The counts of one mask have one id,
+    whatever was written: mypy compares sizes by the id, and
+    `sel = x[keep]` in a loop that writes into `keep` is right. The
+    plugin compares them by their full names, which differ.
     """
     tree = getattr(ctx.api, "tree", None)
     module = getattr(tree, "fullname", "") or ""
     line = ctx.context.line
     column = ctx.context.column
     mark = _REPEATS_MARK if repeats else ""
-    key = f"{module}_maskcount_{var_key}{mark}"
+    key = _one_mask(f"{module}.maskcount_{var_key}{mark}")
     vid = _unknown_ids.get(key)
     if vid is None:
         vid = TypeVarId.new(0)

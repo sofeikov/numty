@@ -161,7 +161,7 @@ def _sliced_size(
             return None
         bounds.append(bound if isinstance(bound, int) else None)
     held: dict[object, int | Type] = {}
-    axis = _rule_size(size, held)
+    axis = _rule_size(size, held, sizing=True)
     if isinstance(axis, Run):
         return None
     answer = _sr.slice_length(axis, slice(*bounds))

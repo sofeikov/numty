@@ -61,6 +61,34 @@ def written(x: F64[3]) -> None:
     x[m]
 
 
+def written_by_place(x: F64[3]) -> None:
+    i = np.arange(5)
+    i.clip(0, 2, i)
+    x[i]
+    j = np.arange(5)
+    np.divmod(j, 3, np.zeros(5, dtype=np.int64), j)  # the second output
+    x[j]
+    k = np.arange(5)
+    np.cumsum(np.zeros(5, dtype=np.int64), 0, np.int64, k)
+    x[k]
+
+
+def written_behind_a_name(x: F64[3], a: F64[N]) -> None:
+    i = np.arange(5)
+    h = i
+    i[i > 2] = 0
+    x[h]
+    j = np.arange(5)
+    tail = j[3:]
+    tail[:] = 0
+    x[j]
+    n = len(a)
+    base = np.arange(n + 1)
+    idx = base
+    base[base == n] = n - 1
+    a[idx]
+
+
 order = np.arange(5)
 order = order % 3
 np.zeros(3)[order]
@@ -73,3 +101,5 @@ if __name__ == "__main__":
     print(looked_up(np.ones(3), np.array([0, 1, 2, 0, 1])).shape)
     print(unravel(np.ones((3, 4))).shape, unravel(np.ones((5, 2))).shape)
     written(np.ones(3))
+    written_by_place(np.ones(3))
+    written_behind_a_name(np.ones(3), np.ones(6))

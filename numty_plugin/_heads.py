@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, cast
 from ._library import LIB
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
-    _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_names, _form_of, _implicit_scope_vars,
+    _expr_constituents, _expr_forms, _expr_id, _expr_str, _form_names, _form_of, _implicit_scope_vars,
     _iter_tvarlikes, _normalize_ns, _seen_vars,
 )
 from shaperules import forms as _sf
@@ -685,10 +685,7 @@ def _fam_expr(
     if existing is not None:
         _note_overload_late(ctx, analyzer, existing)
         return existing
-    vid = _expr_ids.get(fullname)
-    if vid is None:
-        vid = TypeVarId.new(0)
-        _expr_ids[fullname] = vid
+    vid = _expr_id(fullname)
     _expr_forms[fullname] = form
     display = _expr_str(form)
     upper = cast(TypeAnalyser, ctx.api).named_type("builtins.int", [], node.line, node.column)

@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from mypy.nodes import Expression, ListExpr, NameExpr, StarExpr, TupleExpr
 
 from ._errors import _swallowed
-from ._forms import _WRITTEN_MARK
+from ._forms import _ANY_TIME, _WRITTEN_MARK
 
 if TYPE_CHECKING:
     from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
@@ -394,26 +394,108 @@ def _bound_values(scope: object, var: object) -> list[tuple[Expression, bool]]:
     return found
 
 
-# Calls that write into an array: methods of it, and functions (or
-# methods of another object) that take it first.
+# Calls that write into an array: methods of it, and functions of numpy
+# that take it first.
 _WRITING_METHODS = frozenset({"fill", "itemset", "partition", "put", "resize", "sort"})
-_WRITING_FUNCTIONS = frozenset({
-    "at", "copyto", "fill_diagonal", "place", "put", "put_along_axis", "putmask", "shuffle",
-})
-# The stubs' type of a ufunc names how many inputs it takes; an argument past them is its `out`.
+_WRITING_FUNCTIONS = frozenset({"copyto", "fill_diagonal", "place", "put", "put_along_axis", "putmask"})
+# The stubs' type of a ufunc names how many inputs it takes; the arguments past them are its outputs.
 _UFUNC_INPUTS = re.compile(r"_UFunc_Nin(\d+)_")
+# The place of `out` in the methods of an array (a function declares it, see `_out_place`).
+_METHOD_OUT = {
+    **dict.fromkeys(("all", "any", "argmax", "argmin", "choose", "dot", "max", "min", "round"), 1),
+    **dict.fromkeys(("clip", "compress", "cumprod", "cumsum", "mean", "prod", "std", "sum", "take", "var"), 2),
+}
+# Calls whose result can be a view of the array, or the array itself.
+_VIEW_CALLS = frozenset({
+    "asanyarray", "asarray", "ascontiguousarray", "asfortranarray", "atleast_1d", "atleast_2d", "atleast_3d",
+    "broadcast_to", "diagonal", "expand_dims", "flip", "fliplr", "flipud", "moveaxis", "ravel", "require", "reshape",
+    "rollaxis", "rot90", "squeeze", "swapaxes", "transpose", "view",
+})
+_VIEW_ATTRS = frozenset({"T", "mT", "flat", "real"})
+
+
+def _is_module(expr: object) -> bool:
+    """Whether an expression is a module (`np`, `np.random`)."""
+    from mypy.nodes import MypyFile as _MypyFile
+
+    return isinstance(getattr(expr, "node", None), _MypyFile)
+
+
+def _ufunc_inputs(callee: object) -> int | None:
+    """How many inputs a ufunc takes, None for anything else."""
+    tp = getattr(getattr(callee, "node", None), "type", None)
+    found = _UFUNC_INPUTS.search(str(getattr(getattr(tp, "type", None), "name", "")))
+    return int(found.group(1)) if found is not None else None
+
+
+def _out_place(callee: object) -> int | None:
+    """The place of the `out` argument of a function or an array method, None without one.
+
+    A function declares it (`np.clip` at 3, `np.cumsum` at 3). A method
+    is not resolved yet where this is asked, so its place is listed.
+    """
+    from mypy.nodes import ARG_OPT as _ARG_OPT
+    from mypy.nodes import ARG_POS as _ARG_POS
+    from mypy.nodes import Decorator as _Decorator
+    from mypy.nodes import MemberExpr as _MemberExpr
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
+
+    if isinstance(callee, _MemberExpr) and not _is_module(callee.expr):
+        return _METHOD_OUT.get(callee.name)
+    node = getattr(callee, "node", None)
+    for item in node.items if isinstance(node, _OverloadedFuncDef) else [node]:
+        func = item.func if isinstance(item, _Decorator) else item
+        names, kinds = getattr(func, "arg_names", None) or [], getattr(func, "arg_kinds", None) or []
+        if "out" in names and kinds[names.index("out")] in (_ARG_POS, _ARG_OPT):
+            return int(names.index("out"))
+    return None
+
+
+def _shared_arrays(value: object) -> list[NameExpr]:
+    """The names of the arrays that `value` is, or can be a view of: `b`, `b[1:]`, `b.T`, `b if c else d`."""
+    from mypy.nodes import AssignmentExpr as _AssignmentExpr
+    from mypy.nodes import CallExpr as _CallExpr
+    from mypy.nodes import ConditionalExpr as _ConditionalExpr
+    from mypy.nodes import EllipsisExpr as _EllipsisExpr
+    from mypy.nodes import IndexExpr as _IndexExpr
+    from mypy.nodes import IntExpr as _IntExpr
+    from mypy.nodes import MemberExpr as _MemberExpr
+    from mypy.nodes import SliceExpr as _SliceExpr
+
+    if isinstance(value, NameExpr):
+        return [value]
+    if isinstance(value, _ConditionalExpr):
+        return _shared_arrays(value.if_expr) + _shared_arrays(value.else_expr)
+    if isinstance(value, _AssignmentExpr):
+        return [value.target, *_shared_arrays(value.value)]
+    if isinstance(value, _IndexExpr):
+        keys = value.index.items if isinstance(value.index, TupleExpr) else [value.index]
+        plain = all(isinstance(key, (_SliceExpr, _IntExpr, _EllipsisExpr)) for key in keys)
+        return _shared_arrays(value.base) if plain else []
+    if isinstance(value, _MemberExpr):
+        return _shared_arrays(value.expr) if value.name in _VIEW_ATTRS else []
+    if not isinstance(value, _CallExpr) or not isinstance(value.callee, (NameExpr, _MemberExpr)):
+        return []
+    callee = value.callee
+    # With `copy=False` these give the array itself where they can.
+    if callee.name not in _VIEW_CALLS and not (callee.name in ("array", "astype") and "copy" in value.arg_names):
+        return []
+    if isinstance(callee, _MemberExpr) and not _is_module(callee.expr):
+        return _shared_arrays(callee.expr)
+    return _shared_arrays(value.args[0]) if value.args else []
 
 
 def _written_names(node: object) -> list[NameExpr]:
     """The names of the arrays a statement or a call writes into without binding them again.
 
-    `x[i] = v` and `x[i] += v`, an `out=` (by keyword, or past the inputs
-    of a ufunc), `x.fill(v)` and torch's `x.fill_(v)`, `np.copyto(x, v)`.
-    A write through a view in one expression (`x[1:][0] = v`,
-    `x.flat[0] = v`) is one into `x`. A write behind another name of the
-    array, or inside a function it is passed to, is not seen.
+    `x[i] = v` and `x[i] += v`, an `out` (by keyword or by place),
+    `x.fill(v)` and torch's `x.fill_(v)`, `np.copyto(x, v)`,
+    `np.add.at(x, i, v)`, `rng.shuffle(x)`. A write through a view in one
+    expression (`x[1:][0] = v`, `x.flat[0] = v`) is one into `x`. A write
+    inside a function the array is passed to is not seen.
     """
     from mypy.nodes import ARG_NAMED as _ARG_NAMED
+    from mypy.nodes import ARG_POS as _ARG_POS
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import CallExpr as _CallExpr
     from mypy.nodes import IndexExpr as _IndexExpr
@@ -453,24 +535,45 @@ def _written_names(node: object) -> list[NameExpr]:
         called in _WRITING_METHODS or (called.endswith("_") and not called.endswith("__"))
     ):
         written += _root(callee.expr)
-    if called in _WRITING_FUNCTIONS and node.args:
+    # Another object can have a method of the same name (`queue.put(x)`);
+    # a `shuffle` of any object shuffles what it is given.
+    writes_first = (
+        called == "shuffle"
+        or (called in _WRITING_FUNCTIONS and callee.fullname.startswith("numpy."))
+        or (called == "at" and isinstance(callee, _MemberExpr) and _ufunc_inputs(callee.expr) is not None)
+    )
+    if writes_first and node.args:
         written += _root(node.args[0])
-    tp = getattr(callee.node, "type", None)
-    inputs = _UFUNC_INPUTS.search(str(getattr(getattr(tp, "type", None), "name", "")))
-    first_out = int(inputs.group(1)) if inputs is not None else 3 if called == "clip" else None
-    if first_out is not None and node.arg_names[: first_out + 1] == [None] * (first_out + 1):
-        written += _root(node.args[first_out])
-    return written
+    by_place = node.args[: next((i for i, k in enumerate(node.arg_kinds) if k != _ARG_POS), len(node.args))]
+    inputs = _ufunc_inputs(callee)
+    place = _out_place(callee) if inputs is None else None
+    outputs = by_place[inputs:] if inputs is not None else by_place[place : place + 1] if place is not None else []
+    return written + [name for arg in outputs for name in _root(arg)]
 
 
-# Per scope: its statements, the writes into each variable, and the
-# loops and nested functions.
-_Writes = tuple[dict[tuple[str, int, int], list[object]], list[object], list[object]]
+_VarKey = tuple[str, int, int]
+
+
+class _Writes(NamedTuple):
+    """The in-place writes of a scope by variable, and what decides the order they run in."""
+
+    writes: dict[_VarKey, list[object]]
+    # The variables that can hold one array, or views of it, with a variable: itself among them.
+    shared: dict[_VarKey, set[_VarKey]]
+    # What the assignments give each variable.
+    values: dict[_VarKey, list[object]]
+    loops: list[object]
+    functions: list[object]
+
+
+# Per scope: its statements, and what `_writes_of` found in them.
 _WRITES: dict[int, tuple[object, _Writes]] = {}
 
 
 def _writes_of(scope: object) -> _Writes:
-    """The in-place writes of a scope by variable, its loops and its nested functions."""
+    """The in-place writes of a scope, its variables that share an array, its loops and its nested functions."""
+    from mypy.nodes import AssignmentExpr as _AssignmentExpr
+    from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ForStmt as _ForStmt
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import LambdaExpr as _LambdaExpr
@@ -480,54 +583,117 @@ def _writes_of(scope: object) -> _Writes:
     cached = _WRITES.get(id(scope))
     if cached is not None and cached[0] is statements:
         return cached[1]
-    writes: dict[tuple[str, int, int], list[object]] = {}
-    loops: list[object] = []
-    functions: list[object] = []
+    found = _Writes({}, {}, {}, [], [])
+
+    def _bind(target: object, value: object) -> None:
+        if isinstance(target, (TupleExpr, ListExpr)):
+            if isinstance(value, (TupleExpr, ListExpr)) and len(value.items) == len(target.items):
+                for part, item in zip(target.items, value.items):
+                    _bind(part, item)
+            return
+        if not isinstance(target, NameExpr) or target.node is None:
+            return
+        found.values.setdefault(_variable_key(target.node), []).append(value)
+        for name in _shared_arrays(value):
+            one, other = _variable_key(target.node), _variable_key(name.node)
+            if name.node is not None and one != other:
+                together = found.shared.get(one, {one}) | found.shared.get(other, {other})
+                found.shared.update(dict.fromkeys(together, together))
+
     for node in _walk_nodes(statements):
         if isinstance(node, (_ForStmt, _WhileStmt)):
-            loops.append(node)
+            found.loops.append(node)
         elif isinstance(node, (_FuncDef, _LambdaExpr)):
-            functions.append(node)
+            found.functions.append(node)
+        elif isinstance(node, _AssignmentStmt):
+            for lvalue in node.lvalues:
+                _bind(lvalue, node.rvalue)
+        elif isinstance(node, _AssignmentExpr):
+            _bind(node.target, node.value)
         for name in _written_names(node):
             if name.node is not None:
-                writes.setdefault(_variable_key(name.node), []).append(node)
+                found.writes.setdefault(_variable_key(name.node), []).append(node)
+    found.loops.sort(key=_start_of)
     if len(_WRITES) > 256:
         _WRITES.clear()
-    _WRITES[id(scope)] = (statements, (writes, loops, functions))
-    return writes, loops, functions
+    _WRITES[id(scope)] = (statements, found)
+    return found
 
 
-def _writes_before(scope: object, use: NameExpr) -> int | None:
-    """How many in-place writes into the variable stand before this use of it.
+def _start_of(node: object) -> tuple[int, int]:
+    return getattr(node, "line", 0) or 0, getattr(node, "column", 0) or 0
 
-    Two uses with the same count read the same values, since no write
-    stands between them. None when the order of the text is not the order
-    of the run: a loop around both the use and a write does not bind the
-    variable anew, or a nested function holds the write or the use.
+
+def _end_of(node: object) -> tuple[int, int]:
+    return getattr(node, "end_line", None) or 0, getattr(node, "end_column", None) or 0
+
+
+def _holds(outer: object, inner: object) -> bool:
+    return _start_of(outer) <= _start_of(inner) < _end_of(outer)
+
+
+def _writes_before(scope: object, use: NameExpr) -> str:
+    """Which writes into the array of a variable stand before this use of it: "" for none.
+
+    Two uses with the same answer read the same values, since no write
+    stands between them: `.written2` is after the second write in the
+    text. In a loop that holds a write and the use, and not the binding,
+    the text says so for one pass only, and the answer names the
+    innermost such loop (`.written2in1`). Where a nested function holds
+    the write or the use, the order of the text says nothing
+    (`_ANY_TIME`). A write through a name bound to the array or to a view
+    of it (`h = i`, `h = i[1:]`) counts too.
     """
-    writes, loops, functions = _writes_of(scope)
-    found = writes.get(_variable_key(use.node), [])
-    if not found:
-        return 0
+    found = _writes_of(scope)
+    key = _variable_key(use.node)
+    shared = found.shared.get(key, {key})
+    writes = {id(write): write for one in shared for write in found.writes.get(one, [])}.values()
+    if not writes:
+        return ""
 
-    def _start(node: object) -> tuple[int, int]:
-        return getattr(node, "line", 0) or 0, getattr(node, "column", 0) or 0
+    def _around(outer: object, inner: object) -> bool:
+        """Whether `outer` holds `inner`, and a binding of the array is outside."""
+        return _holds(outer, inner) and not all(_start_of(outer) <= one[1:] < _end_of(outer) for one in shared)
 
-    def _end(node: object) -> tuple[int, int]:
-        return getattr(node, "end_line", None) or 0, getattr(node, "end_column", None) or 0
+    if any(_around(function, node) for function in found.functions for node in (use, *writes)):
+        return _ANY_TIME
+    before = sum(1 for write in writes if _end_of(write) <= _start_of(use))
+    again = [
+        n
+        for n, loop in enumerate(found.loops, 1)
+        if _around(loop, use) and any(_around(loop, write) for write in writes)
+    ]
+    if again:
+        return f"{_WRITTEN_MARK}{before}in{again[-1]}"
+    return f"{_WRITTEN_MARK}{before}" if before else ""
 
-    def _holds(outer: object, inner: object) -> bool:
-        return _start(outer) <= _start(inner) < _end(outer)
 
-    for write in found:
-        if any(
-            (_holds(function, write) or _holds(function, use)) and not _holds(function, use.node)
-            for function in functions
-        ):
-            return None
-        if any(_holds(loop, write) and _holds(loop, use) and not _holds(loop, use.node) for loop in loops):
-            return None
-    return sum(1 for write in found if _end(write) <= _start(use))
+def _count_writes(scope: object, use: NameExpr) -> str:
+    """`_writes_before` for the count of a mask, `_ANY_TIME` where a local holds counts from before and after a write.
+
+    mypy reads such a local with the type of one of its bindings: after
+    `sel = x[keep]; keep[0] = False; sel = x[keep]` the size of `sel` can
+    be either count, so nothing is proved from it.
+    """
+    label = _writes_before(scope, use)
+    found = _writes_of(scope)
+    key = _variable_key(use.node)
+    shared = found.shared.get(key, {key})
+    if label == _ANY_TIME or not any(one in found.writes for one in shared):
+        return label
+    for target, values in found.values.items():
+        if not any(_holds(value, use) for value in values):
+            continue
+        for one in found.shared.get(target, {target}):
+            for value in found.values.get(one, []):
+                for node in _walk_nodes(value):
+                    if (
+                        isinstance(node, NameExpr)
+                        and _variable_key(node.node) in shared
+                        and _writes_before(scope, node) != label
+                    ):
+                        return _ANY_TIME
+    return label
 
 
 def _mask_var_key(ctx: MethodContext | FunctionContext, mask_expr: Expression | None) -> str | None:
@@ -538,7 +704,7 @@ def _mask_var_key(ctx: MethodContext | FunctionContext, mask_expr: Expression | 
     access, `flatnonzero` results and any rebinding bail to a fresh
     per-site unknown (documented limits). A write into the mask
     (`keep[i] = False`) changes its count: the uses after it share
-    another key than the uses before it.
+    another key than the uses before it (`_count_writes`).
     """
     if not isinstance(mask_expr, NameExpr):
         return None
@@ -556,11 +722,8 @@ def _mask_var_key(ctx: MethodContext | FunctionContext, mask_expr: Expression | 
                 return None
         elif count > 1:
             return None
-        writes = _writes_before(scope, mask_expr)
-        if writes is None:
-            return None
         module = getattr(tree, "fullname", "") or ""
-        return f"{module}::{func_fullname}::{varname}" + (f"{_WRITTEN_MARK}{writes}" if writes else "")
+        return f"{module}::{func_fullname}::{varname}{_count_writes(scope, mask_expr)}"
     except Exception:
         _swallowed(ctx, "_mask_var_key")
         return None

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from shaperules import forms as _sf
-from ._forms import _as_name, _extreme, _masks_in, _names, _substitute
+from ._forms import _ANY_TIME, _as_name, _extreme, _masks_in, _names, _one_mask, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import (
@@ -300,8 +300,8 @@ def _is_mask_count_dim(d: int | Type) -> str | None:
     return None
 
 
-# A free return name -> the unknowns that took it in the body (see
-# `_returns._name_born_sizes`): `sel = x[keep]`, returned as `F64[K]`,
+# A free return name -> the unknowns that took it in the body, a mask
+# count by its mask (see `_returns._name_born_sizes`): `sel = x[keep]`, returned as `F64[K]`,
 # is `(K,)`, and `K` is the count of `keep`.
 _OWN_NAME_OF: dict[TypeVarId, set[str]] = {}
 
@@ -313,7 +313,9 @@ def _same_own_size(a: int | Type, b: int | Type) -> bool:
     (issue 352): `q` and `r` of one `np.linalg.qr` share their size.
 
     Also a free name against the unknown that took it: `sel * y[keep]`
-    with `sel = x[keep]` named `K` is one count on both sides.
+    with `sel = x[keep]` named `K` is one count on both sides. A write
+    into `keep` is no difference here: the two sizes may be equal, and
+    the operation needs them to be.
     """
     if not isinstance(a, TypeVarType) or not isinstance(b, TypeVarType):
         return False
@@ -321,13 +323,13 @@ def _same_own_size(a: int | Type, b: int | Type) -> bool:
     ib = _is_mask_count_dim(b)
     if ia is not None and ia == ib:
         return True
-    if b.fullname in _OWN_NAME_OF.get(a.id, ()) or a.fullname in _OWN_NAME_OF.get(b.id, ()):
+    if _one_mask(b.fullname) in _OWN_NAME_OF.get(a.id, ()) or _one_mask(a.fullname) in _OWN_NAME_OF.get(b.id, ()):
         return True
     # One site unknown minted where it runs once (issue 352): `q @ r`.
     return a.fullname == b.fullname and _is_single_site(a)
 
 
-def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim | Run:
+def _rule_size(d: int | Type, held: dict[object, int | Type], sizing: bool = False) -> Dim | Run:
     """A dim of the plugin's as a size for a shaperules rule that compares sizes.
 
     A literal is itself and a named size or a formula over names is its
@@ -337,6 +339,11 @@ def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim | Run:
     nothing is proven from them. A `*Ts` is its run of axes. `held`
     remembers the object behind each size, for `_rule_dim` to bring the
     answer back.
+
+    With `sizing` the caller takes a size from the answer and no refusal:
+    then the count of a mask that is written goes in as itself, so
+    `x[keep][1:]` before a write into `keep` and after it is one formula,
+    which a local can hold in turn.
     """
     from numty_plugin import _resolve_dim
     if isinstance(d, int) and d >= 0:
@@ -347,7 +354,7 @@ def _rule_size(d: int | Type, held: dict[object, int | Type]) -> Dim | Run:
         return run
     # A negative literal is no size (see `_carry`): a name of its own.
     form = _resolve_dim(d) if isinstance(d, TypeVarType) else None
-    if form is not None and _form_has_site_unknown(form):
+    if form is not None and _form_has_site_unknown(form, sizing):
         form = None
     size = _compared(form)
     if isinstance(size, int):
@@ -419,7 +426,8 @@ def _mask_counts_differ(a: int | Type, b: int | Type) -> bool:
         if fa is None or fb is None:
             return True
         # Nor are the counts of one mask before and after a write into it
-        # (`keep[i] = False`): how far apart they are is not known.
+        # (`keep[i] = False`), or in two objects: how far apart they are
+        # is not known.
         return _sf.as_constant(_sf.sub(fa, fb)) is None and not _masks_in(fa) & _masks_in(fb)
     other: int | Type | None = None
     if ma is not None:
@@ -498,6 +506,9 @@ def _unknown_offset(a: int | Type, b: int | Type) -> int:
     fa = _resolve_dim(a)
     fb = _resolve_dim(b)
     if fa is None or fb is None or _sf.as_constant(fa) is not None or not _form_has_unknown(fa):
+        return 0
+    if any(_ANY_TIME in name for name in _names(fa)):
+        # A write can stand between any two uses of the mask.
         return 0
     return _sf.as_constant(_sf.sub(fa, fb)) or 0
 

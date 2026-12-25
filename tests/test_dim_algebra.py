@@ -176,6 +176,19 @@ def test_provably_ne_fires_where_it_should() -> None:
         assert not p._forms_provably_ne(sf.sub(repeated, one), sf.sub(repeated, sf.const(2)))
 
 
+def test_a_written_mask_has_counts_that_prove_nothing_in_a_loop() -> None:
+    """A write with one place in the code order gives a count of its own; any other proves nothing."""
+    from numty_plugin._forms import _one_mask
+
+    mask = p._UNKNOWN_PREFIX + "maskcount_m::f::keep"
+    one = sf.const(1)
+    for label, proves in ((".written2", True), (".written2in1", False), (".writtenanytime", False)):
+        count = sf.atom(mask + label)
+        assert p._forms_provably_ne(sf.sub(count, one), count) is proves, label
+        assert _one_mask(mask + label) == mask
+    assert not p._forms_provably_ne(sf.sub(sf.atom(mask + ".written2"), one), sf.atom(mask))
+
+
 def test_an_unknown_says_what_it_is_in_its_name() -> None:
     """mypy's cache keeps the name of an unknown and nothing else of it."""
     from numty_plugin._forms import _form_has_clash, _is_dynamic_fullname, _is_single_site_fullname

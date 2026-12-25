@@ -25,6 +25,11 @@ def certain(x: F64[3], a: F64[N], b: F64["N+1"], flag: bool) -> None:
     x[m]  # E: before the write
     m[:] = 0
     x[m]
+    h = np.arange(5)
+    copy, same = h.copy(), h
+    x[same]  # E: nothing is written yet
+    h[:] = 0
+    x[copy]  # E: a copy is another array
 
 
 def possible(a: F64[N], b: F64["N+1"]) -> None:

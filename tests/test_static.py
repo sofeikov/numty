@@ -13386,9 +13386,9 @@ def test_index_positions_followed_to_their_use() -> None:
     named = "index positions on N+1 used on axis 0 of size N (shape (N,))"
     possible = f"{named}: they may run past the axis  [numty-names]"
     assert errors == {
-        **{line: [literal] for line in (13, 15, 16, 17, 18, 20, 22, 25, 39, 45, 51)},
+        **{line: [literal] for line in (13, 15, 16, 17, 18, 20, 22, 25, 30, 32, 44, 50, 56)},
         23: [f"{named}  [numty-axis]"],
-        **{line: [possible] for line in (31, 33, 34)},
+        **{line: [possible] for line in (36, 38, 39)},
     }, errors
     assert _run_fixture("bad_index_producers.py") == ["IndexError"] * 3
 
@@ -13401,6 +13401,26 @@ def test_mask_written_in_place_has_another_count() -> None:
     assert sorted(errors) == [14, 17], errors
     assert all(len(texts) == 1 and texts[0].endswith("[numty-broadcast]") for texts in errors.values()), errors
     assert _run_fixture("bad_mask_written.py") == ["ValueError"]
+
+
+def test_counts_of_a_written_mask_in_turn() -> None:
+    # The count of each pass was a type of its own: `return x[keep], y[keep]`
+    # and `sel = x[keep]` after a write were errors.
+    for flags in ((), ("--allow-redefinition",)):
+        result = run_mypy(FIXTURES / "mask_written_flow_ok.py", flags=flags)
+        assert result.returncode == 0, result.stdout
+    assert _run_fixture("mask_written_flow_ok.py") == [
+        "[(2,), (2,)] [(2,), (3,), (1,)]", "[(2,), (8, 2), (8,)] (2,)", "[(2,), (2,)]",
+        "[(2,), (2,)] [(3,), (3,)]",
+    ]
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_mask_written_loop.py"))
+    shapes = "broadcast at trailing axis 0 (shapes"
+    assert errors == {
+        14: [f"{shapes} (?U@14-1,) vs (?U@14,)): ?U@14-1 and ?U@14 are 1 apart  [numty-names]"],
+        15: [f"{shapes} (?U@14,) vs (?U@15,)): ?U@14 and ?U@15 are different names  [numty-names]"],
+        16: [f"{shapes} (?U@14,) vs (N,)): ?U@14 and N are different names  [numty-names]"],
+    }, errors
+    assert _run_fixture("bad_mask_written_loop.py") == ["ValueError"]
 
 
 def test_index_array_on_an_empty_axis() -> None:

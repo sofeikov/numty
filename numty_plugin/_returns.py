@@ -62,7 +62,8 @@ from shaperules.forms import PolyForm
 
 from ._bindings import _is_conditional_branch, _single_rvalue_of
 from ._forms import (
-    _form_has_unknown, _forms_provably_ne, _is_dynamic_fullname, _is_unknown_fullname, _linear_coeffs, _scaled_name,
+    _form_has_unknown, _forms_provably_ne, _is_dynamic_fullname, _is_unknown_fullname, _linear_coeffs, _names,
+    _one_mask, _scaled_name, _substitute,
 )
 from ._guards import _NO_FACTS, _equal_there, _forms_equal_there, _site_facts, _tested
 from ._types import (
@@ -502,15 +503,18 @@ def _formula_base(want: TypeVarType, have: Type, names: frozenset[str]) -> tuple
 
 
 def _size_key(dim: object) -> object:
-    """`dim` for comparing sizes given to one free name: a literal or a variable as its form."""
+    """`dim` for comparing sizes given to one free name: a literal or a variable as its form.
+
+    The counts of one mask are one key (`_one_mask`).
+    """
     if isinstance(dim, PolyForm):
-        return dim
+        return _substitute(dim, {name: _sf.atom(_one_mask(name)) for name in _names(dim)})
     if isinstance(dim, Type):
         value = _literal_value(dim)
         if value is not None:
             return _sf.const(value)
         if isinstance(dim, TypeVarType):
-            return _form_of(dim) or _sf.atom(dim.fullname)
+            return _size_key(_form_of(dim) or _sf.atom(dim.fullname))
     return dim
 
 
@@ -785,7 +789,8 @@ def _fits_first(key: tuple[str, int, int, str], where: tuple[int, ...], dim: obj
     then the items of the `return` from the left). `int` is not
     followed, so it fits anything, as it fits a name a parameter binds,
     and it is not the reference: `int`, then two selection counts, is
-    still two sizes.
+    still two sizes. The counts of one mask before and after a write into
+    it fit too: they may be equal, and nothing is reported between them.
     """
     seen = _OWN_RETURN_SIZES.setdefault(key, {})
     seen[where] = dim
@@ -1239,7 +1244,7 @@ def _name_born_array(
                 if isinstance(have, TypeVarType) and _is_unknown_fullname(have.fullname):
                     # The name is this unknown: one count is not two
                     # sizes when it meets itself under the name.
-                    _OWN_NAME_OF.setdefault(want.id, set()).add(have.fullname)
+                    _OWN_NAME_OF.setdefault(want.id, set()).add(_one_mask(have.fullname))
         if all(new is old for new, old in zip(new_items, shape.items)):
             return tp
         return proper.copy_modified(args=[shape.copy_modified(items=new_items), proper.args[1]])

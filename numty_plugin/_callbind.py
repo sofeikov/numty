@@ -33,7 +33,7 @@ from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_in, _scaled_name
 from ._exprs import (
-    _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_names, _form_of, _iter_tvarlikes,
+    _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_id, _expr_str, _form_names, _form_of, _iter_tvarlikes,
     _lookup_ns, _normalize_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
 )
 from ._types import (
@@ -1712,10 +1712,7 @@ def _substitute_return_exprs(
                 changed = True
                 continue
             new_fullname = f"__numty_expr__.{new_form!r}"
-            vid = _expr_ids.get(new_fullname)
-            if vid is None:
-                vid = TypeVarId.new(0)
-                _expr_ids[new_fullname] = vid
+            vid = _expr_id(new_fullname)
             _expr_forms[new_fullname] = new_form
             upper = getattr(d, "upper_bound", None)
             if upper is None:

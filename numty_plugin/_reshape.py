@@ -388,11 +388,7 @@ def _solve_reshape(
         quot = _reshape_inferred(dims_old, raw)
         if quot is not None:
             inferred = _materialize_dim(ctx, "reshape", 0, quot)
-            return _ndarray_type(
-                ctx,
-                [inferred if d == -1 else d for d in raw],
-                dtype,
-            )
+            return _ndarray_type(ctx, [inferred if d == -1 else d for d in raw], dtype)
         # The literal sizes alone can refuse it when every name of the
         # input is also asked for: 3 elements into `(3, 3, M, -1)` need
         # 9*M to divide 3, and `(6, N)` into `(4, N, K, -1)` needs 4*K to
@@ -542,22 +538,24 @@ def _bad_reshape_request(ctx: FunctionContext | MethodContext, raw: Sequence[int
     return True
 
 
-def _reshape_question(old: Sequence[int | Type], raw: Sequence[int | Type]) -> tuple[Shape, tuple[Dim, ...]] | None:
+def _reshape_question(
+    old: Sequence[int | Type], raw: Sequence[int | Type], sizing: bool = False
+) -> tuple[Shape, tuple[Dim, ...]] | None:
     """The operand's sizes and the requested ones for `reshape`, a tuple as array-api-strict asks; -1 stays -1."""
     held: dict[object, int | Type] = {}
-    operand = tuple(_rule_size(d, held) for d in old)
+    operand = tuple(_rule_size(d, held, sizing) for d in old)
     asked: list[Dim] = []
     for d in raw:
-        size = d if isinstance(d, int) and d == -1 else _rule_size(d, held)
+        size = d if isinstance(d, int) and d == -1 else _rule_size(d, held, sizing)
         if isinstance(size, Run):  # a run of axes has no one size
             return None
         asked.append(size)
     return operand, tuple(asked)
 
 
-def _reshape_answer(dims_old: Sequence[int | Type], raw: Sequence[int | Type]) -> Outcome[Shape]:
+def _reshape_answer(old: Sequence[int | Type], raw: Sequence[int | Type], sizing: bool = False) -> Outcome[Shape]:
     """shaperules' answer for a reshape of the plugin's sizes."""
-    question = _reshape_question(dims_old, raw)
+    question = _reshape_question(old, raw, sizing)
     return Unknown("reshape does not take a run of axes") if question is None else _asked(_sr.reshape, *question)
 
 
@@ -571,7 +569,7 @@ def _reshape_inferred(dims_old: Sequence[int | Type], raw: Sequence[int | Type])
     the quotient (`d % 4 == 0`, `d == h * k`), it is read the same way.
     """
     at = list(raw).index(-1)
-    size = _inferred_size(_reshape_answer(dims_old, raw), at)
+    size = _inferred_size(_reshape_answer(dims_old, raw, sizing=True), at)
     question = _reshape_question(dims_old, raw) if size is None and _site_facts() != _NO_FACTS else None
     facts = _nonempty_facts(*question) if question is not None else None
     if question is None or facts is None:

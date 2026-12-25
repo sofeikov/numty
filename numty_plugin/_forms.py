@@ -31,14 +31,17 @@ from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 
 __all__ = [
-    "_DYNAMIC_MARK", "_ONCE_MARK", "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_WRITTEN_MARK", "_as_name", "_eval_form",
+    "_ANY_TIME", "_DYNAMIC_MARK", "_ONCE_MARK", "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_WRITTEN_MARK", "_as_name",
+    "_eval_form",
     "_extreme",
     "_extreme_of", "_extreme_positive",
     "_form_has_clash", "_form_has_floor", "_form_has_site_unknown", "_form_has_unknown", "_forms_never_equal",
     "_forms_provably_eq", "_forms_provably_ne",
-    "_is_dynamic_fullname", "_is_extreme_fullname", "_is_own_size_fullname", "_is_single_site_fullname",
+    "_is_dynamic_fullname", "_is_extreme_fullname", "_is_own_size_fullname", "_is_rewritten_fullname",
+    "_is_single_site_fullname",
     "_is_site_unknown_fullname", "_is_unknown_fullname",
-    "_joined", "_linear_coeffs", "_linear_in", "_masks_in", "_names", "_never_size", "_scaled_name", "_substitute",
+    "_joined", "_linear_coeffs", "_linear_in", "_masks_in", "_names", "_never_size", "_one_mask", "_scaled_name",
+    "_substitute",
 ]
 
 
@@ -384,14 +387,35 @@ def _is_dynamic_fullname(name: str) -> bool:
     return _is_unknown_fullname(name) and _DYNAMIC_RE.search(name) is not None
 
 
-# On the count of a mask after the n-th write into it (`keep[i] = False`).
+# On the count of a mask after a write into it (`keep[i] = False`):
+# `.written2` after the second one. `.written2in1` is a use in loop 1 of
+# the function, which holds a write too: each pass has a count of its
+# own. `.writtenanytime` is a count that a write can change between any
+# two uses: a nested function holds the write, or one local holds counts
+# from before and after it.
 _WRITTEN_MARK = ".written"
-_WRITTEN_RE = re.compile(re.escape(_WRITTEN_MARK) + r"\d+")
+_ANY_TIME = f"{_WRITTEN_MARK}anytime"
+_WRITTEN_RE = re.compile(re.escape(_WRITTEN_MARK) + r"(?:\d+(?:in\d+)?|anytime)")
+_REWRITTEN_RE = re.compile(re.escape(_WRITTEN_MARK) + r"(?:\d+in\d+|anytime)")
+# Before the mask in the name of a count read from an attribute
+# (`self.a = x[m]`): the object it was read from. Two objects hold two
+# counts. An attribute given another object's (`self.t = s.a`) has both.
+_HOLDER_RE = re.compile(r"(?<=\.maskcount_)(?:held:[^|]*\|)+")
+
+
+def _one_mask(name: str) -> str:
+    """The name of a mask count, or of a formula over one, without the writes and the object: which mask it counts."""
+    return _HOLDER_RE.sub("", _WRITTEN_RE.sub("", name)) if ".maskcount_" in name else name
 
 
 def _masks_in(form: object) -> set[str]:
     """The mask variables whose counts a form mentions, whatever was written into them."""
-    return {_WRITTEN_RE.sub("", name) for name in _names(form) if ".maskcount_" in name}
+    return {_one_mask(name) for name in _names(form) if ".maskcount_" in name}
+
+
+def _is_rewritten_fullname(name: str) -> bool:
+    """The count of one mask, where a write can stand between two uses with one name."""
+    return ".maskcount_" in name and _REWRITTEN_RE.search(name) is not None
 
 
 def _is_own_size_fullname(name: str) -> bool:
@@ -400,6 +424,7 @@ def _is_own_size_fullname(name: str) -> bool:
         _is_unknown_fullname(name)
         and any(mark in name for mark in _OWN_SIZE_MARKS)
         and not name.endswith(_REPEATS_MARK)
+        and not _is_rewritten_fullname(name)
     )
 
 
@@ -413,15 +438,18 @@ def _is_site_unknown_fullname(name: str) -> bool:
     return _is_unknown_fullname(name) and not _is_own_size_fullname(name)
 
 
-def _form_has_site_unknown(form: object) -> bool:
+def _form_has_site_unknown(form: object, except_counts: bool = False) -> bool:
     """Whether a form mentions an unknown that is not one size on every use.
 
     A site unknown (`?U@14`) is named after the line that minted it, and
     one site can stand for several sizes (the items of a comprehension),
     so nothing is proved from it; so is an own size minted in a loop or
-    a comprehension. Any other own size is one size, like a name.
+    a comprehension. Any other own size is one size, like a name. With
+    `except_counts` the count of a mask that is written is no such size.
     """
-    return any(_is_site_unknown_fullname(n) for n in _names(form))
+    return any(
+        _is_site_unknown_fullname(n) and not (except_counts and _is_rewritten_fullname(n)) for n in _names(form)
+    )
 
 
 def _forms_provably_ne(fa: object, fb: object, nonzero: bool = False) -> bool:
