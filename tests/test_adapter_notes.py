@@ -353,6 +353,61 @@ def test_each_library_in_its_own_words(library: str, module: str, tmp_path: Path
     ], run.stderr
 
 
+_OPERAND_CASE = """\
+from typing import TypeVar
+
+import {module} as {alias}
+from numty.{library} import F32
+
+N = TypeVar("N", bound=int)
+M = TypeVar("M", bound=int)
+K = TypeVar("K", bound=int)
+
+
+def middle(x: F32[N, M, K], y: F32[N, K]) -> F32[N, M, K]:
+    return x + y
+
+
+def turned(x: F32[N, M, K], y: F32[M, K, N]) -> F32[N, M, K]:
+    return x + y
+
+
+print(tuple(middle({alias}.ones((2, 3, 4)), {alias}.ones((2, 4))).shape))
+print(tuple(turned({alias}.ones((2, 3, 4)), {alias}.ones((3, 4, 2))).shape))
+"""
+
+
+@pytest.mark.parametrize(
+    ("library", "module", "alias", "edits"),
+    [
+        ("jax", "jax.numpy", "jnp", ["jnp.expand_dims(y, -2)", "jnp.moveaxis(y, -1, -3)"]),
+        ("torch", "torch", "torch", ["y.unsqueeze(-2)", "y.movedim(-1, -3)"]),
+        ("mlx", "mlx.core", "mx", ["mx.expand_dims(y, -2)", "mx.moveaxis(y, -1, -3)"]),
+    ],
+)
+def test_an_operand_edit_in_the_librarys_own_words(
+    library: str, module: str, alias: str, edits: list[str], tmp_path: Path
+) -> None:
+    # A tensor of torch or MLX is no NumPy array: `np.expand_dims(y, -2)`
+    # raises there. The code of each note, put in place of `y`, runs.
+    if importlib.util.find_spec(library) is None:
+        pytest.skip(f"{library} is not installed")
+    path = tmp_path / f"operand_{library}.py"
+    path.write_text(_OPERAND_CASE.format(library=library, module=module, alias=alias))
+    result = run_mypy(path)
+    found = re.findall(r":(\d+): note: (.*) in place of y gives \(N, M, K\), the declared shape", result.stdout)
+    assert found == [("12", edits[0]), ("16", edits[1])], result.stdout
+    lines = path.read_text().splitlines()
+    for line, code in found:
+        lines[int(line) - 1] = f"    return x + {code}"
+    fixed = tmp_path / f"operand_{library}_applied.py"
+    fixed.write_text("\n".join(lines) + "\n")
+    again = run_mypy(fixed)
+    assert again.returncode == 0, again.stdout
+    run = subprocess.run([sys.executable, str(fixed)], capture_output=True, text=True, env=_env())
+    assert run.stdout.splitlines() == ["(2, 3, 4)", "(2, 3, 4)"], run.stderr
+
+
 _SHAPES = """\
 from typing import TypeVar
 
