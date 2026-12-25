@@ -10,7 +10,7 @@ Q = TypeVar("Q", bound=int)
 K = TypeVar("K", bound=int)
 
 
-def pick(a: F64[P, Q], idx: I64[K]) -> None:
+def pick(a: F64[P, Q], idx: I64[K], some: I64[int]) -> None:
     k = np.flatnonzero(a[0] > 2.0)
     empty = np.empty((2, 0))
     print(empty[:, k].shape, np.empty((0, 0))[idx, idx].shape)
@@ -18,6 +18,18 @@ def pick(a: F64[P, Q], idx: I64[K]) -> None:
         reveal_type(empty[:, k])
         reveal_type(np.empty((0, 3))[idx])
         reveal_type(np.empty((0, 0))[idx, idx])
+    none = np.empty((0, 3))
+    r, c = np.nonzero(none > 0)
+    print(none[r, c].shape, none[np.nonzero(none > 0)].shape, none[some, some].shape)
+    print(none[np.flatnonzero(none[:, 0] > 0), np.argmax(none, axis=1)].shape)
+
+
+def named(z: F64[0, P], idx: I64[2], i: I64[1]) -> None:
+    for key in (0, 1):
+        try:
+            z[idx] if key else z[i, 0]  # E: two positions; E: one
+        except IndexError:
+            print("IndexError")
 
 
 def bad(i: int, idx: I64[3]) -> None:
@@ -30,6 +42,7 @@ def bad(i: int, idx: I64[3]) -> None:
 
 
 if __name__ == "__main__":
-    pick(np.ones((2, 3)), np.array([], dtype=np.int64))
-    pick(np.ones((4, 5)), np.array([], dtype=np.int64))
+    pick(np.ones((2, 3)), np.array([], dtype=np.int64), np.array([], dtype=np.int64))
+    pick(np.ones((4, 5)), np.array([], dtype=np.int64), np.array([], dtype=np.int64))
+    named(np.ones((0, 4)), np.zeros(2, dtype=np.int64), np.zeros(1, dtype=np.int64))
     bad(0, np.zeros(3, dtype=np.int64))

@@ -1427,15 +1427,14 @@ def _solve_getitem(
                 key.append(slice(None))
         # MLX takes an integer past the end alone (`x[7]`) and not in a tuple (`x[7, :]`).
         alone = len(key) == 1 and not isinstance(get_proper_type(pair[0]), TupleType)
-        answer = _sr.index(tuple(sizes), key[0] if alone else tuple(key))
-        for _ in dims:
+        if block is not None and not all(isinstance(d, int) and d > 0 for d in block):
             # Positions of unknown number on an axis of size 0 are right where
             # there are none. The shape is then that of an axis of any size.
-            refused = answer.likely if isinstance(answer, Unknown) else None
-            if not isinstance(refused, Refused) or refused.refusal.kind != "index-out-of-bounds":
-                break
-            sizes[refused.refusal.axis or 0] = _sr.fresh("s")
-            answer = _sr.index(tuple(sizes), key[0] if alone else tuple(key))
+            for n, item in enumerate(items):
+                axis = axes[n] if axes is not None else None
+                if item[0] == "fancy" and axis is not None and sizes[axis] == 0:
+                    sizes[axis] = _sr.fresh("s")
+        answer = _sr.index(tuple(sizes), key[0] if alone else tuple(key))
     except (TypeError, ValueError):
         # An index array or mask over a `*Ts` (shaperules takes none yet).
         return ctx.default_return_type
