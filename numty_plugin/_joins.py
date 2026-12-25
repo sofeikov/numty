@@ -36,7 +36,7 @@ from ._reshape import (
     _all_positionals, _check_axis, _construct_dtype, _dims_str, _fail_axis, _formal_pair, _is_plain_int,
     _known_rank_parts, _promote_all, _scalar_key,
 )
-from ._sequences import _local_list_expr
+from ._sequences import _local_list_expr, _without_empty
 from ._builders import (
     _builder_single_dim, _concat_axis, _concat_dynamic, _concat_merge, _concatenate_array, _default_dtype,
     _dynamic_sequence_element, _is_dynamic_sequence, _is_empty_sequence, _given_other_axes, _join_clash, _join_dtype,
@@ -663,6 +663,7 @@ def _concatenate_items(
     dtype = _join_dtype(ctx, items)
     if dtype is None:
         return ctx.default_return_type
+    items = _without_empty(items)
     axis = _concat_axis(ctx, pairs)
     if isinstance(axis, int) and not isinstance(axis, bool):
         return _join_along(ctx, "concatenate", items, dtype, axis)
@@ -722,6 +723,9 @@ def _join_along(
         return _join_run(ctx, op, axis, items, dtype)
     if len({len(dims) for dims, _ in items}) != 1:
         return _ranks_differ(ctx, op, [dims for dims, _ in items])
+    if all(list(dims) == [0] for dims, _ in items) and isinstance(_sr.concatenate([(0,)] * len(items), axis), Known):
+        # torch looks at no axis when it leaves every item out.
+        return _ndarray_type(ctx, [0], dtype)
     norm = _check_axis(ctx, f"{op} axis", axis, items[0][0], len(items[0][0]))
     if norm is None:
         return ctx.default_return_type

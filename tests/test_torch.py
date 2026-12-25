@@ -807,6 +807,52 @@ def test_model_demo_torch(tmp_path: Path) -> None:
     assert any("[arg-type]" in m for m in errors[51]), result.stdout
 
 
+def test_calls_torch_answers_otherwise(tmp_path: Path) -> None:
+    # `cat` leaves out a tensor of shape (0,), `masked_fill` broadcasts
+    # with its mask, `softmax` takes a dtype, `expand_as` is held to
+    # broadcast_to's rule, and the note names torch's own calls.
+    result = _mypy(tmp_path, FIXTURES / "arguments.py")
+    assert _reveals(result) == {
+        18: _t(F32, 4, 3),
+        19: _t(F32, 4, 3),
+        20: _t(F32, 4, 3),
+        21: _t(F32, 0),
+        23: _t(F32, 4, 3),
+        24: _t(F32, 4, 3),
+        25: _t(F32, 4, 3),
+        26: UNKNOWN,
+        28: _t(F64, 4, 3),
+        29: _t(F64, 4, 3),
+        30: _t(F32, 4, 3),
+        31: UNKNOWN,
+        33: _t(F32, 4, 3),
+        34: _t(F32, 2, 6),
+        35: _t(F32, 12),
+        36: _t(F32, 4, 3),
+        44: f'"{T}[Any, {F32}]"',
+    }, result.stdout
+    errors = _errors(result)
+    assert errors[40][:2] == [
+        "broadcast at trailing axis 1 (shapes (N, M, K) vs (N, K)): M and N are different names  [numty-names]",
+        "note: y.unsqueeze(-2) in place of y gives (N, M, K), the declared shape",
+    ], result.stdout
+    del errors[40]
+    assert errors == {
+        47: ["cat dimension 1 differs: 5 vs 3 (shapes (4, 5) vs (4, 3))  [numty-shape]"],
+        48: ["hstack ranks differ: (4, 3), (3,)  [numty-shape]"],
+        49: [
+            "masked_fill shapes disagree: broadcast shapes disagree at trailing axis 0: 3 vs 4 "
+            "(shapes (4, 3) vs (4,))  [numty-broadcast]"
+        ],
+        50: ["expand_as of shape (4, 3) cannot broadcast to fewer dimensions (3,)  [numty-shape]"],
+        51: ["view_as changes total size: 12 -> 10 (shapes (4, 3) vs (2, 5))  [numty-shape]"],
+        52: ["reshape_as changes total size: 12 -> 5 (shapes (4, 3) vs (5,))  [numty-shape]"],
+        53: ["roll shift has 2 entries for 1 axes (shift (1, 2), shape (4, 3))  [numty-axis]"],
+        54: ["roll shift has 1 entries for 2 axes (shift (1,), axis (0, 1), shape (4, 3))  [numty-axis]"],
+        55: ["roll shift has 2 entries for 1 axes (shift (1, 2), axis (0,), shape (4, 3))  [numty-axis]"],
+    }, result.stdout
+
+
 def test_python_numbers_by_value(tmp_path: Path) -> None:
     # `numty-value`: torch wraps an int that fits int64 into an int8
     # tensor and refuses one from 2**64, and refuses some exponents by

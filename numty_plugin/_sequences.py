@@ -30,6 +30,7 @@ from ._bindings import _enclosing_func, _single_rvalue, _single_rvalue_of, _valu
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._memo import expression_type
+from ._rules import Known, _sr
 from ._unknowns import _OWN_SIZE_MARK, _module_ast
 from ._types import (
     _builder_fold_dim_expr, _dim_eq, _enum_member_count, _is_extreme_call, _kept_name, _linear_product,
@@ -47,6 +48,19 @@ _JOIN_FAMILY_RANK = {
     "numpy.floating": 2,
     "numpy.complexfloating": 3,
 }
+
+
+def _without_empty(items: list[tuple[list[int | Type], Type]]) -> list[tuple[list[int | Type], Type]]:
+    """The items a join puts together: the ones of shape `(0,)` left out where the library takes no notice of them.
+
+    torch takes `torch.empty(0)` beside tensors of any rank in `cat` and
+    `hstack`, and joins the others. numpy, JAX and MLX refuse the ranks.
+    The dtype is still the common one of every item.
+    """
+    rest = [item for item in items if list(item[0]) != [0]]
+    if not rest or len(rest) == len(items) or not isinstance(_sr.concatenate([(0,), (1, 1)], 0), Known):
+        return items
+    return rest
 
 
 def _promote_join_dtypes(ctx: FunctionContext | MethodContext, dtypes: list[Type]) -> Type:

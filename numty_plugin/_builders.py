@@ -58,7 +58,7 @@ from ._types import (
 )
 from ._sequences import (
     _builder_seq_shape, _list_length, _list_of_shape, _list_sum_sides, _local_list_expr, _promote_join_dtypes,
-    _union_item_parts,
+    _union_item_parts, _without_empty,
 )
 from ._reshape import (
     _construct_dtype, _is_mixed_shape, _is_numpy_scalar, _is_plain_int, _literal_positions, _ndarrays_in,
@@ -1870,11 +1870,14 @@ def _stack_items(
     if dtype is None:
         return ctx.default_return_type
     promoted = [_stack_promote(dims, kind) for dims, _ in items]
-    if len({len(dims) for dims in promoted}) != 1:
-        return _ranks_differ(ctx, kind, promoted)
     norm = axis
     if kind == "hstack":
+        # By the first item's rank, also where that item is left out:
+        # torch joins `hstack([torch.empty(0), a, b])` along axis 0.
         norm = 0 if len(promoted[0]) == 1 else 1
+        promoted = [_stack_promote(dims, kind) for dims, _ in _without_empty(items)]
+    if len({len(dims) for dims in promoted}) != 1:
+        return _ranks_differ(ctx, kind, promoted)
     if norm >= len(promoted[0]):
         return ctx.default_return_type
     return _concat_merge(

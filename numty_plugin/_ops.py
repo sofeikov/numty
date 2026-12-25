@@ -10,7 +10,7 @@ from mypy.nodes import Expression, ListExpr, NameExpr, OpExpr, StarExpr, TupleEx
 from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
-from ._library import is_array_class as _is_array_class
+from ._library import LIB, is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._dtypes import _DTYPE_INFO
 from ._rules import Dim, Known, Refused, Run, Unknown, _sr
@@ -65,23 +65,37 @@ def _check_each_axis(
 def _roll_shift_matches(
     ctx: FunctionContext, dims: list[int | Type], axis: list[int] | None | str
 ) -> bool:
-    """roll: shift and axis sequences must broadcast, else a loud error.
+    """roll: shift and axis sequences must fit each other, else a loud error.
 
-    numpy broadcasts shift against axis, so equal lengths or a length of
-    one on either side pass; anything else always raises.
+    numpy and JAX broadcast shift against axis, so equal lengths or a
+    length of one on either side pass; anything else always raises.
+    torch wants one shift for each axis, and one shift alone without
+    an axis. MLX takes one int for every axis and leaves out the shifts
+    past the last axis; fewer shifts than axes raise.
     """
-    if not isinstance(axis, list):
+    if isinstance(axis, list):
+        axes = len(axis)
+    elif LIB.torch and axis in ("absent", "none"):
+        axes = 1
+    else:
         return True
     found = _hook_pair(ctx, "a", "shift", 1)
     if found is None or isinstance(found, str):
         return True
     tp, expr = found
     shift = _shape_from_arg(tp, expr)
-    if shift is None or len(shift) == len(axis) or 1 in (len(shift), len(axis)):
+    if shift is None or len(shift) == axes:
         return True
+    if LIB.mlx:
+        many = isinstance(expr, (TupleExpr, ListExpr)) or isinstance(get_proper_type(tp), TupleType)
+        fits = len(shift) > axes or not many
+    else:
+        fits = not LIB.torch and 1 in (len(shift), axes)
+    if fits:
+        return True
+    over = f"axis {tuple(axis)}, " if isinstance(axis, list) else ""
     ctx.api.fail(
-        f"roll shift has {len(shift)} entries for {len(axis)} axes "
-        f"(shift {tuple(shift)}, axis {tuple(axis)}, shape {_dims_str(dims)})",
+        f"roll shift has {len(shift)} entries for {axes} axes (shift {tuple(shift)}, {over}shape {_dims_str(dims)})",
         ctx.context,
         code=NUMTY_AXIS,
     )
