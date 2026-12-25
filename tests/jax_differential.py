@@ -328,6 +328,14 @@ def library_cases() -> list[tuple[str, str]]:
             f"jnp.einsum('ij,jk->ik', {square}, {square}, preferred_element_type=jnp.float32)",
             f"jnp.convolve({vector}, {vector}, preferred_element_type=jnp.float32)",
             f"jnp.correlate({vector}, {vector}, preferred_element_type=jnp.float32)",
+            # Arrays JAX types weakly: they give way to the dtype of the other one.
+            f"{vector} * jnp.where({vector} > 0, 1.0, 0.0)", f"jnp.where({vector} > 0, 1, 0) + {vector}",
+            f"jnp.asarray(2.0) * {vector}", f"jnp.full((3,), 2) + {vector}", f"{vector} / jnp.sqrt(2.0)",
+            f"jnp.maximum(-jnp.full((1,), 0.5), {vector})", f"({vector} + 1.5) * jnp.ones((3,), dtype=jnp.float16)",
+            f"({vector} * 2) * jnp.ones((3,), dtype=jnp.int8)", f"jnp.stack([jnp.full((3,), 0.5), {vector}])",
+            f"jnp.dot(jnp.full((3,), 0.5), {vector})", f"{vector} * jnp.array([1.0, 2.0, 3.0])",
+            f"jnp.clip({vector}, 0.5, 1.5) * jnp.ones((3,), dtype=jnp.float16)",
+            f"jnp.full((3, 3), 0.5)[0] * {vector}", f"jnp.full((3,), {vector}[0]) * {vector}",
         ):
             cases.append((expr, "library"))
     for expr in (
