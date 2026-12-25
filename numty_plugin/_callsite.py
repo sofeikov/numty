@@ -9,6 +9,7 @@ from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, cast
 
 from mypy.argmap import map_actuals_to_formals
+from mypy.checkexpr import has_uninhabited_component
 from mypy.errorcodes import ARG_TYPE
 from mypy.expandtype import expand_type_by_instance
 from mypy.maptype import map_instance_to_supertype
@@ -20,7 +21,7 @@ from mypy.subtypes import is_same_type
 from mypy.typeops import make_simplified_union
 from mypy.types import (
     AnyType, CallableType, Instance, NoneType, Overloaded, TupleType, Type, TypeOfAny, TypeType, TypeVarTupleType,
-    TypeVarType, UnionType, UnpackType, get_proper_type,
+    TypeVarType, UninhabitedType, UnionType, UnpackType, get_proper_type,
 )
 
 from ._library import is_array_class as _is_array_class
@@ -924,3 +925,68 @@ def _note_closest_overload(ctx: FunctionContext | MethodContext, node: Overloade
         else:
             at.set_line(arg.line, arg.column + 1)
         cast("TypeChecker", ctx.api).note(message, at, code=ARG_TYPE)
+
+
+def _as_written(part: Type, written: Type) -> Type | None:
+    """`written`, when `part` is it with some size names solved to `Never`, else None."""
+    a, b = get_proper_type(part), get_proper_type(written)
+    if isinstance(a, UninhabitedType):
+        return written if isinstance(b, TypeVarType) and _is_int_bound(b) else None
+    if isinstance(a, Instance) and isinstance(b, Instance) and a.type is b.type:
+        pairs = list(zip(a.args, b.args)) if len(a.args) == len(b.args) else None
+    elif isinstance(a, (TupleType, UnionType)) and isinstance(b, (TupleType, UnionType)) and type(a) is type(b):
+        pairs = list(zip(a.items, b.items)) if len(a.items) == len(b.items) else None
+    else:
+        return written if a == b else None
+    if pairs is None or any(_as_written(x, y) is None for x, y in pairs):
+        return None
+    return written
+
+
+def _with_written_sizes(tp: Type, written: Type) -> Type:
+    """`tp` with each part that is `written` with sizes solved to `Never` made `written`."""
+    if not has_uninhabited_component(tp):
+        return tp
+    found = _as_written(tp, written)
+    if found is not None:
+        return found
+    proper = get_proper_type(tp)
+    if isinstance(proper, TupleType):
+        return proper.copy_modified(items=[_with_written_sizes(item, written) for item in proper.items])
+    if isinstance(proper, UnionType):
+        return UnionType([_with_written_sizes(item, written) for item in proper.items], proper.line, proper.column)
+    if isinstance(proper, Instance) and not _is_array_class(proper.type.fullname):
+        return proper.copy_modified(args=[_with_written_sizes(arg, written) for arg in proper.args])
+    return tp
+
+
+def keep_returned_sizes(made: CallableType, function: Type) -> CallableType:
+    """`made`, what a decorator returns for `function`, with the sizes of the result that mypy could not solve.
+
+    `def widths(edges: F64["N+1"]) -> F64[N]` under a decorator typed
+    `(Callable[P, T]) -> Callable[P, T]`: no parameter names `N` alone,
+    so mypy finds nothing for it and writes `Never` in the result. The
+    name is put back, and a call solves it from the formula, as a call
+    of the function without the decorator does.
+    """
+    written = get_proper_type(function)
+    if not isinstance(written, CallableType) or not has_uninhabited_component(made.ret_type):
+        return made
+    ret = _with_written_sizes(made.ret_type, written.ret_type)
+    if ret is made.ret_type:
+        return made
+    have = {v.fullname for v in made.variables}
+    own = [v for v in written.variables if v.fullname not in have]
+    named = {tv.fullname for tv in _iter_tvarlikes(ret)}
+    return made.copy_modified(ret_type=ret, variables=[*made.variables, *(v for v in own if v.fullname in named)])
+
+
+def decorator_hook(ctx: FunctionContext) -> Type:
+    """`timed(f)`, for a user's `timed` that returns a function with the parameters of `f`."""
+    made = get_proper_type(ctx.default_return_type)
+    if not isinstance(made, CallableType):
+        return ctx.default_return_type
+    for group in ctx.arg_types:
+        for given in group:
+            made = keep_returned_sizes(made, given)
+    return made

@@ -164,3 +164,14 @@ def test_the_formula_a_function_returns_along_an_axis() -> None:
 
 def test_a_wrong_formula_along_an_axis_is_reported() -> None:
     _check_marked("bad_apply_along_axis_formulas.py")
+
+
+def test_a_size_only_a_formula_names_under_a_decorator() -> None:
+    # mypy finds nothing for the `N` of `(F64["N+1"]) -> F64[N]` when it
+    # solves `(Callable[P, T]) -> Callable[P, T]`, and wrote `Never`.
+    assert _shapes("decorated_formula_sizes_ok.py") == ["(N)", "(N-1)", "(N-1)", "(N-1)", "(Literal[3])"]
+    assert _run_fixture("decorated_formula_sizes_ok.py") == ["(5,)", "(4,) (3,)"]
+
+
+def test_a_wrong_size_under_a_decorator_is_reported() -> None:
+    _check_marked("bad_decorated_formula_sizes.py")

@@ -1,4 +1,6 @@
 """np.apply_along_axis of a function whose result is a formula over the size of the slice."""
+from typing import reveal_type
+
 import numpy as np
 
 from numty import F64, N

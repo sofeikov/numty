@@ -1,7 +1,7 @@
 """A function whose sizes are words of a string, or formulas, used as a value: partial, a decorator."""
 from collections.abc import Callable
 from functools import partial
-from typing import Generic, ParamSpec, TypeVar
+from typing import Generic, ParamSpec, TypeVar, reveal_type
 
 import numpy as np
 

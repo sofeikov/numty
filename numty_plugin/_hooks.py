@@ -100,7 +100,7 @@ from ._values import value_checked_method
 from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_index_call_site, minmax_function_hook
 from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
-from ._callsite import FOLDS, folded_sizes_hook
+from ._callsite import FOLDS, decorator_hook, folded_sizes_hook, keep_returned_sizes
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
     _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, base_has_formula, fields_with_args,
@@ -673,6 +673,8 @@ class NumtyPlugin(Plugin):
         if isinstance(ctx.context, CallExpr):
             callee_node = getattr(ctx.context.callee, "node", None)
         is_func = isinstance(callee_node, (FuncDef, Decorator))
+        if isinstance(callee_node, Decorator) and callee_node.func.type is not None:
+            sig = keep_returned_sizes(sig, callee_node.func.type)
         have = {v.fullname for v in sig.variables}
         missing: list[TypeVarLikeType] = []
         outer = outer_sizes(sig, ctx)
@@ -1008,7 +1010,21 @@ class NumtyPlugin(Plugin):
             return builtin_hook(hook, fullname[len("builtins."):])
         if is_array_namespace(fullname):
             return array_namespace_hook
+        if self._returns_its_parameters(fullname):
+            hook = decorator_hook
         return wrap_infer_export(self, fullname, user_hook(hook), method=False)
+
+    def _returns_its_parameters(self, fullname: str) -> bool:
+        """Whether a function returns one with the parameters of its argument (`-> Callable[P, T]`)."""
+        try:
+            sym = self.lookup_fully_qualified(fullname)
+        except Exception:
+            _swallowed(None, "_returns_its_parameters")
+            return False
+        node = sym.node if sym is not None else None
+        made = get_proper_type(node.type) if isinstance(node, FuncDef) else None
+        ret = get_proper_type(made.ret_type) if isinstance(made, CallableType) else None
+        return isinstance(ret, CallableType) and ret.param_spec() is not None
 
     def _numpy_fullname(self, name: str) -> str | None:
         """The name mypy reports for a public numpy name: `numpy._core.fromnumeric.sum` for `numpy.sum`."""
