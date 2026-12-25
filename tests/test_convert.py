@@ -385,6 +385,31 @@ def test_imported_name_blocks_typevar() -> None:
     assert warnings == ["line 4: name BATCH already assigned; left as is"]
 
 
+@pytest.mark.parametrize(
+    ("before", "body", "blocked"),
+    [
+        ("from config import *\n", "    return x[:BATCH]\n", True),
+        ("from config import *\n", "    BATCH = 2\n    return x[:BATCH]\n", False),
+        ("from config import *\n", "    return x\n", False),
+        ("def setup():\n    global BATCH\n    BATCH = 2\n", "    return x[:BATCH]\n", True),
+        ("def setup():\n    BATCH = 2\n", "    return x\n", False),
+    ],
+)
+def test_a_name_from_a_star_import_or_a_global_statement(before: str, body: str, blocked: bool) -> None:
+    src = (
+        "import numpy as np\n"
+        "from jaxtyping import Float64\n"
+        f"{before}"
+        'def f(x: Float64[np.ndarray, "batch"]):\n'
+        f"{body}"
+    )
+    out, warnings = convert(src)
+    line = src[: src.index("def f")].count("\n") + 1
+    assert warnings == ([f"line {line}: name BATCH already assigned; left as is"] if blocked else [])
+    assert (out == src) is blocked
+    assert ("BATCH = TypeVar('BATCH', bound=int)" in out) is not blocked
+
+
 def test_header_goes_after_late_imports() -> None:
     # Environment setup between imports runs first, and the decls follow
     # the import that supplies TypeVar.
