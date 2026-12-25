@@ -199,13 +199,122 @@ def test_other_libraries(library: str, expr: str, expected: str, monkeypatch: py
         ("np.zeros(3, dtype=DT)", None),
         ("np.zeros(3, DT)", None),
         ("np.zeros(3).astype(DT)", None),
+        # The arguments decide the type of `arange` and `full`.
+        ("np.arange(3)", "I64"),
+        ("np.arange(len(w))", "I64"),
+        ("np.arange(w.shape[0], 9, 2)", "I64"),
+        ("np.arange(count)", "I64"),
+        ("np.arange(3.0)", "F64"),
+        ("np.arange(0, 1, 0.1)", "F64"),
+        ("np.arange(0, stop=1, step=STEP)", "F64"),
+        ("np.arange(0, 1, unread)", None),
+        ("np.arange(count / 2)", "F64"),
+        ("np.arange(unread / 2)", None),
+        ("np.arange(w.max())", None),
+        ("np.full(3, 1)", "I64"),
+        ("np.full(3, -1)", "I64"),
+        ("np.full(3, -1.5)", "F64"),
+        ("np.full(3, 1 + 2)", "I64"),
+        ("np.full(3, np.nan)", "F64"),
+        ("np.full(3, not 1)", "Bool"),
+        ("np.full(3, STEP)", "F64"),
+        ("np.full(3, 1j)", None),
+        ("np.full(3, unread)", None),
+        ("np.full(3, np.arange(3))", None),
+        # Masks, and parts of arrays.
+        ("w[:, 0]", "F64"),
+        ("w[:, 0] > 0", "Bool"),
+        ("2 <= np.arange(3)", "Bool"),
+        ("np.arange(3) % 2 == 0", "Bool"),
+        ("(w[:, 0] > 0) & (w[:, 1] < 2)", "Bool"),
+        ("np.arange(3) & 1", None),
+        ("np.isfinite(w[:, 0])", "Bool"),
+        ("np.isfinite(unread)", "Bool"),
+        ("~np.isnan(w).any(axis=1)", "Bool"),
+        ("np.logical_and(w[:, 0] > 0, unread)", "Bool"),
+        ("-np.arange(3)", "I64"),
+        ("w[0] > unread[:2]", "Bool"),
+        ("unread > 0", None),
     ],
 )
 def test_call_sites(argument: str, expected: str | None) -> None:
     """A call that states an unknown element type does not decide the parameter's."""
-    src = f"import numpy as np\nDT = np.float32\n\ndef f(q):\n    return q * 2\n\nf({argument})\n"
+    src = (
+        "import numpy as np\nDT = np.float32\nSTEP = 0.5\n\ndef f(q):\n    (n,) = q.shape\n    return q * 2\n\n"
+        f"def main(count: int, unread):\n    w = np.ones((3, 2))\n    f({argument})\n"
+    )
     found = _function(src, None)
     assert (None if found is None or "q" not in found.params else found.params["q"].head) == expected
+    if expected is not None:
+        scope: dict[str, Any] = {"np": np, "DT": np.float32, "STEP": 0.5, "w": np.ones((3, 2)), "count": 3}
+        assert eval(argument, scope | {"unread": np.ones(3)}).dtype == _HEADS[expected]
+
+
+@pytest.mark.parametrize("library, argument, expected", [
+    ("jax.numpy", "arange(4)", "I32"),
+    ("jax.numpy", "arange(4.0)", "F32"),
+    ("jax.numpy", "full((4,), -1)", "I32"),
+    ("torch", "arange(4)", "I64"),
+    ("torch", "arange(0, 1, 0.5)", "F32"),
+    ("torch", "arange(0, end=1, step=0.5)", "F32"),
+    ("torch", "full((4,), -1)", "I64"),
+    ("torch", "full((4,), 1.5)", "F32"),
+    ("torch", "ones(4).isnan()", "Bool"),
+    ("torch", "ones(4).gt(0)", "Bool"),
+    ("mlx.core", "arange(4)", "I32"),
+    ("mlx.core", "arange(4.0)", "F32"),
+    ("mlx.core", "full((4,), -1)", "I32"),
+])
+def test_call_sites_of_other_libraries(library: str, argument: str, expected: str) -> None:
+    src = f"import {library} as xp\n\ndef f(q):\n    return q * 2\n\nf(xp.{argument})\n"
+    assert _function(src, None).params["q"].head == expected
+    module = pytest.importorskip(library)
+    if library == "jax.numpy" and importlib.import_module("jax").config.jax_enable_x64:
+        return
+    assert str(eval(f"xp.{argument}", {"xp": module}).dtype).split(".")[-1] == _HEADS[expected]
+
+
+@pytest.mark.parametrize("calls, expected", [
+    (("np.ones(3, np.int64)", "np.ones(3, np.float32)"), None),
+    (("np.arange(3)", "np.ones(3) > 0"), None),
+    (("np.arange(3)", "np.isfinite(y)"), None),
+    (("np.ones(3)", "np.ones(3, np.float32)"), "Floating"),
+    (("np.ones(3, DT)",), "F64"),  # the type is not known, and the default says it
+])
+def test_calls_with_other_types(calls: tuple[str, ...], expected: str | None) -> None:
+    """The default type is not for a parameter whose calls give types that no head fits."""
+    src = (
+        "import numpy as np\n\ndef f(q, r):\n    (n,) = q.shape\n    (m,) = r.shape\n    return r * 2\n\n"
+        "def main(y, DT):\n" + "".join(f"    f({call}, np.ones(4))\n" for call in calls)
+    )
+    found = _function(src, "F64")
+    assert (found.params["q"].head if "q" in found.params else None) == expected
+    assert found.params["r"].head == found.returns.head == "F64"
+
+
+def test_calls_with_other_types_alone() -> None:
+    src = "import numpy as np\n\ndef f(q):\n    return q * 2\n\nf(np.arange(3))\nf(np.ones(3))\n"
+    assert _function(src, "F64").skipped_reason == "the calls give parameter 'q' the types F64, I64"
+
+
+@pytest.mark.parametrize("calls, expected", [
+    ("f(jnp.tanh(y))", "jax"),
+    ("h = jnp.tanh(y) * 2\n    f(h)", "jax"),
+    ("f(jax.nn.relu(y))", "jax"),
+    ("jax.lax.map(f, y)", "jax"),
+    ("f(np.tanh(y))", "numpy"),
+    ("f(jnp.tanh(y))\n    f(np.tanh(y))", "numpy"),
+    ("f(jnp.shape(y))", "numpy"),
+    ("f(y)", "numpy"),
+])
+def test_library_of_an_argument_that_is_not_read(calls: str, expected: str) -> None:
+    src = (
+        "import jax\nimport jax.numpy as jnp\nimport numpy as np\n\n"
+        f"def f(x):\n    n, d = x.shape\n    return x - x.mean(axis=0)\n\ndef main(y):\n    {calls}\n"
+    )
+    assert _function(src, "F32").library == expected
+    # What the body calls comes first.
+    assert _function(src.replace("x.mean(", "np.mean(x, "), "F32").library == "numpy"
 
 
 @pytest.mark.parametrize("cast, expected", [

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 
 import shaperules as sr
@@ -656,6 +656,7 @@ def detect_function_library(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     aliases: LibAliases,
     observed_libs: set[str],
+    likely_libs: Set[str] = frozenset(),
     *,
     is_nn_module_method: bool = False,
     has_own_namespace: bool = False,
@@ -663,7 +664,9 @@ def detect_function_library(
     """Choose ``"numpy"``, ``"jax"``, ``"torch"``, ``"mlx"`` or ``"array-api-strict"`` for ``fn``.
 
     A function with an Array API namespace of its own (`function_aliases`)
-    is portable whatever arrays its callers give it.
+    is portable whatever arrays its callers give it. ``likely_libs`` are the
+    libraries of arguments that were not read: ``f(jnp.tanh(xs))``. They
+    count where the body calls no library.
     """
     if has_own_namespace:
         return ARRAY_API
@@ -734,4 +737,6 @@ def detect_function_library(
         return "mlx"
     if ARRAY_API in votes and "numpy" not in votes:
         return ARRAY_API
+    if not votes and len(likely_libs) == 1:
+        return next(iter(likely_libs))
     return aliases.default_library()
