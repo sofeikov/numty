@@ -37,6 +37,7 @@ from shaperules import forms as sf
 from shaperules.forms import PolyForm, evaluate
 
 import numty_plugin as p
+from numty_plugin._forms import _counts_apart
 from tests import differential as d
 
 # Fullnames, as the plugin stores them; messages show the last segment.
@@ -482,3 +483,25 @@ def test_size_formulas_mean_what_python_says(seed: int, tmp_path: Path) -> None:
             assert got == expected, (formula, shape[1], env)
         solved += 1
     assert solved >= 150, (solved, refused)
+
+
+def test_counts_apart_against_numbers() -> None:
+    # `_counts_apart` says that no sizes make two element counts equal:
+    # held to the counts themselves for every pair of sizes in reach.
+    b, d = sf.atom("B"), sf.atom("D")
+    sizes = [
+        sf.const(2), sf.const(3), sf.const(8), b, d, sf.floor_div(d, 2), sf.floor_div(d, 8), sf.floor_div(b, 3),
+        sf.add(sf.floor_div(d, 2), sf.const(1)), sf.floor_div(sf.add(d, sf.const(1)), 2),
+        sf.floor_div(sf.add(b, d), 2), sf.add(d, sf.const(1)),
+    ]
+    values = [{"B": m, "D": n} for m in range(1, 13) for n in range(1, 40)]
+    pairs = [sf.mul(x, y) for i, x in enumerate(sizes) for y in sizes[i:]]
+    counts = {form: [evaluate(form, at) for at in values] for form in pairs}
+    apart = 0
+    for i, old in enumerate(pairs):
+        for new in pairs[i + 1:]:
+            if _counts_apart(old, new, frozenset({"B", "D"})):
+                apart += 1
+                equal = [at for at, m, n in zip(values, counts[old], counts[new]) if m == n and m != 0]
+                assert not equal, (sf.format_form(old), sf.format_form(new), equal[0])
+    assert apart > 100

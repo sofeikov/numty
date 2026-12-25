@@ -3517,21 +3517,31 @@ def test_reshape_to_a_floor_division_that_can_be_exact() -> None:
         34: f'"{_ND}[tuple[Literal[2], (D+1)//2], {_F64}]"',
     }, result.stdout
     assert _run_fixture("reshape_floor_division_ok.py") == [
-        "(4, 8, 2)", "(4, 8, 2)", "(4, 8, 2) (2, 2, 3, 2)", "(2, 3)",
+        "(4, 8, 2)", "(4, 8, 2)", "(4, 8, 2) (2, 2, 3, 2)", "(2, 3)", "(3, 1) (9, 1) (3,)",
     ]
 
 
 def test_reshape_to_a_floor_division_that_never_fits() -> None:
-    # 3*(D//2) is past D, 2*(D//4) short of it, and D//2 rows of 3 are
-    # never D//2 rows of 2: these are still reported.
+    # 2*(D//4) is short of D, 4*(D//2) is past it or, for a D of 1, 0,
+    # and D//2 rows of 3 are never D//2 rows of 2, with or without the
+    # other axes of a half spectrum. No size of the input but an empty
+    # one makes these work, so they are reported.
     result = run_mypy(FIXTURES / "bad_reshape_floor_division.py")
     errors = _errors_by_line(result)
-    assert sorted(errors) == [14, 19, 24, 29], result.stdout
-    assert "reshape changes total size: D -> 3*(D//2)" in errors[14][0], result.stdout
-    assert "reshape changes total size: 3*(D//2) -> 2*(D//2)" in errors[19][0], result.stdout
-    assert "reshape changes total size: B*D -> 2*B*(D//4)" in errors[24][0], result.stdout
-    assert "reshape changes total size: B*D -> 4*B*(D//2)" in errors[29][0], result.stdout
-    assert _run_fixture("bad_reshape_floor_division.py") == ["144 of 144 raise"]
+    totals = {
+        15: "3*(D//2) -> 2*(D//2)",
+        20: "B*D -> 2*B*(D//4)",
+        25: "B*D -> 4*B*(D//2)",
+        30: "3*B*(H//2)*(H//2)+3*B*(H//2) -> B*(H//2)*(H//2)+B*(H//2)",
+        35: "3*B*(H//2)*(H//2)+3*B*(H//2) -> 4*B*(H//2)*(H//2)+4*B*(H//2)",
+        40: "3*D*(B//2)+3*(B//2) -> 4*D*(B//2)+4*(B//2)",
+        45: "3*(D//2) -> D//2+1",
+        50: "3*B*(D//2) -> 4*max(B, H)*B*(D//2)",
+    }
+    assert sorted(errors) == sorted(totals), result.stdout
+    for line, total in totals.items():
+        assert f"reshape changes total size: {total} (shapes" in errors[line][0], result.stdout
+    assert _run_fixture("bad_reshape_floor_division.py") == ["266 of 266 raise"]
 
 
 def test_reshape_total_sums_monos_divs() -> None:

@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from collections.abc import Callable, Mapping
-from fractions import Fraction
 from functools import cache
+from itertools import product
 
 from shaperules import Facts, dims as _sd, forms as _sf
 from shaperules.forms import Floor, PolyForm
@@ -295,32 +296,14 @@ def _form_has_floor(form: PolyForm) -> bool:
     return any(isinstance(atom, Floor) for mono, _ in form.terms for atom in mono)
 
 
-def _undivided(form: PolyForm) -> dict[tuple[str, ...], Fraction] | None:
-    """The terms of a form with every division taken as exact: `8*(D//8)` is `D`.
-
-    None for a form that this says nothing of: with a division of a sum
-    in it (`2*((N+1)//2)` is `N` for every even `N`, not `N+1`), or a
-    `max` or `min`.
-    """
-    out: dict[tuple[str, ...], Fraction] = {}
-    for mono, coeff in form.terms:
-        names: list[str] = []
-        factor = Fraction(coeff)
+def _first_division(form: PolyForm) -> Floor | None:
+    """A division in a form whose own argument has none, of the largest divisor there, else None."""
+    found: list[Floor] = []
+    for mono, _ in form.terms:
         for atom in mono:
             if isinstance(atom, Floor):
-                inner = _undivided(atom.inner)
-                if inner is None or len(inner) != 1 or () in inner:
-                    return None
-                ((held, scale),) = inner.items()
-                names.extend(held)
-                factor *= scale / atom.div
-            elif _is_extreme_fullname(atom):
-                return None
-            else:
-                names.append(atom)
-        term = tuple(sorted(names))
-        out[term] = out.get(term, Fraction(0)) + factor
-    return out
+                found.append(_first_division(atom.inner) or atom)
+    return max(found, key=lambda atom: atom.div) if found else None
 
 
 def _factors_decide(old: PolyForm | None, new: PolyForm | None) -> bool:
@@ -328,17 +311,91 @@ def _factors_decide(old: PolyForm | None, new: PolyForm | None) -> bool:
 
     True for two counts with no division. A division hides a factor:
     `D` elements go into `(8, D//8)` whenever 8 divides `D`. So with one,
-    the counts must be one product of names whose factors still differ
-    when every division is exact (`D` into `(3, D//2)`).
+    no sizes of at least 1 may make the counts equal (`_counts_apart`).
     """
     if old is None or new is None:
         return False
-    was, now = _undivided(old), _undivided(new)
-    if was is None or now is None:
-        return False
     if not _form_has_floor(old) and not _form_has_floor(new):
         return True
-    return len(was) == 1 and was.keys() == now.keys() and was != now
+    if new.terms and _sd.never_positive(new):
+        # A size asked for is negative, and a -1 is worked out from the others.
+        return False
+    names = frozenset(name for name in (*_sf.names(old), *_sf.names(new)) if _extreme_positive(name))
+    return _counts_apart(old, new, names)
+
+
+# How many remainders `_counts_apart` tries for one pair of counts: enough
+# for the patches of an image, `(H//16, W//16)`.
+_MOST_REMAINDERS = 256
+
+
+@cache
+def _counts_apart(old: PolyForm, new: PolyForm, positive: frozenset[str], budget: int = _MOST_REMAINDERS) -> bool:
+    """Whether two element counts differ for all sizes that leave an element, each `positive` name at least 1.
+
+    `B*D` and `2*B*(D//4)` do. `D` and `3*(D//2)` are both 3 for a `D`
+    of 3, so they do not. The counts are first compared with each
+    division as a size of its own: `3*(D//2)` is never `2*(D//2)`. Where
+    that leaves it open, a name `N` divided by `d` is written `d*N + r`,
+    once for each remainder `r`, which leaves no division to round. Past
+    `budget` remainders the answer is False: not known.
+    """
+    division = _first_division(old) or _first_division(new)
+    if _whole_counts_apart(_with_named_divisions(old), _with_named_divisions(new), positive):
+        return True
+    if division is None:
+        return False
+    names = _sf.names(division.inner)
+    ways = division.div ** len(names)
+    if ways > budget:
+        return False
+    for rests in product(range(division.div), repeat=len(names)):
+        written = {
+            name: _sf.add(_sf.scale(_sf.atom(name), division.div), _sf.const(rest))
+            for name, rest in zip(names, rests)
+        }
+        # `d*N + r` is at least 1 for every `N` where `r` is.
+        low = positive - {name for name, rest in zip(names, rests) if rest}
+        if not _counts_apart(_sf.substitute(old, written), _sf.substitute(new, written), low, budget // ways):
+            return False
+    return True
+
+
+def _with_named_divisions(form: PolyForm) -> PolyForm:
+    """A form with a name in the place of each division."""
+    out = _sf.ZERO
+    for mono, coeff in form.terms:
+        term = _sf.const(coeff)
+        for atom in mono:
+            term = _sf.mul(term, _sf.atom(repr(atom) if isinstance(atom, Floor) else atom))
+        out = _sf.add(out, term)
+    return out
+
+
+def _whole_counts_apart(old: PolyForm, new: PolyForm, positive: frozenset[str]) -> bool:
+    """`_counts_apart` for two counts with no division in them."""
+    difference = _sf.sub(old, new)
+    if not difference.terms:
+        return False
+    if not old.terms or not new.terms:
+        return True
+    # A name in every term of a count is not 0 where the count is not 0.
+    for count in (old, new):
+        positive |= set.intersection(*(set(mono) for mono, _ in count.terms))
+    # Two sizes that differ still differ times a size that is not 0:
+    # `B*(2*N - 1)` is 0 for no `N`, as `2*N - 1` is.
+    shared = Counter(difference.terms[0][0])
+    for mono, _ in difference.terms:
+        shared &= Counter(mono)
+    left = {True: _sf.ZERO, False: _sf.ZERO}
+    for mono, coeff in difference.terms:
+        own = Counter(mono) - Counter({name: n for name, n in shared.items() if name in positive})
+        term = _sf.const(abs(coeff))
+        for name in own.elements():
+            term = _sf.mul(term, _sf.atom(name))
+        left[coeff > 0] = _sf.add(left[coeff > 0], term)
+    one_more = {name: _sf.add(_sf.atom(name), _sf.const(1)) for name in positive}
+    return _sd.unequal(_sf.substitute(left[True], one_more), _sf.substitute(left[False], one_more))
 
 
 _UNKNOWN_PREFIX = "__numty_unknown__."
