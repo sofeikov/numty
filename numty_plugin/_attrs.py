@@ -495,6 +495,11 @@ def _type_names(tp: Type) -> set[str]:
     return {name for tv in _iter_tvarlikes(tp) for name in _form_names(tv)}
 
 
+def _takes_function(tp: Type) -> bool:
+    """Whether a parameter is a function, or a union with one."""
+    return any(isinstance(part, CallableType) for part in _members(tp))
+
+
 def _with_open_sizes(ctx: MethodSigContext, formals: list[Type], fixed: set[str]) -> list[Type]:
     """The parameters, with `Any` for a formula of `fixed` where the size of the argument is not known to be another.
 
@@ -554,6 +559,12 @@ def _subst_method_sig(ctx: MethodSigContext, sig: CallableType, name: str) -> tu
         out: list[Type] = []
         left: set[str] = set()
         for want, have in zip(wants, given):
+            if len(out) < len(given) - 1 and _takes_function(have):
+                # mypy solves no `N+1` of a function that is given, so
+                # its formulas are compared as they are declared.
+                out.append(have)
+                left.update(tv.fullname for tv in _iter_tvarlikes(have))
+                continue
             sub = (
                 _subst_declared(ctx, want, have, names)
                 if want is not have
@@ -764,7 +775,7 @@ def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
     try:
         # A function put in a field is compared as it is: the `N+1` of
         # `fit.f = grown` is the `N+1` the class declares.
-        written = ctx.is_lvalue and any(isinstance(part, CallableType) for part in _members(default))
+        written = ctx.is_lvalue and _takes_function(default)
         if _has_expr_var(default) and not written:
             receiver = get_proper_type(ctx.type)
             members: list[Type] = [ctx.type]

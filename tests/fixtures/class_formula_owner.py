@@ -1,4 +1,5 @@
-"""A formula of a base class: read through `super()`, declared again by a subclass, and with a class argument `M+1`."""
+"""A formula of a base class: read through `super()`, declared again by a subclass, with a class argument `M+1`, and in a function given."""
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -20,6 +21,9 @@ class Diff(Generic[N]):
 
     def add(self, w: F64["N-1"]) -> F64["N-1"]:
         return self.x[1:] + w
+
+    def through(self, f: Callable[[F64[N]], F64["N+1"]]) -> F64["N+1"]:
+        return f(self.x)
 
 
 class Second(Diff[N]):
@@ -55,7 +59,23 @@ def wrong(s: Diff["M+1"], w: F64[M]) -> F64[M]:
     return s.add(w[1:])  # E: arg-type
 
 
+def longer(x: F64[N]) -> F64["N+1"]:
+    return np.append(x, 0.0)
+
+
+def shorter(x: F64[N]) -> F64["N-1"]:
+    return x[1:]
+
+
+def given_a_function(s: Diff[M]) -> F64["M+1"]:
+    return s.through(longer)
+
+
+def given_a_wrong_function(s: Diff[M]) -> None:
+    s.through(shorter)  # E: arg-type
+
+
 if __name__ == "__main__":
     x = np.arange(5.0)
     print(Second(x).d.shape, Second(x).first().shape, Longer(x).d.shape)
-    print(one_more(Diff(x), x[1:]).shape)
+    print(one_more(Diff(x), x[1:]).shape, given_a_function(Diff(x)).shape)
