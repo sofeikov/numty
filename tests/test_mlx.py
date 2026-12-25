@@ -45,6 +45,7 @@ d = mx.zeros((4, 3), dtype=mx.float64)
 k = mx.zeros((4, 3), dtype=mx.int32)
 q = mx.zeros((4, 3), dtype=mx.int64)
 u = mx.zeros((4, 3), dtype=mx.uint8)
+i8 = mx.zeros((4, 3), dtype=mx.int8)
 cx = mx.zeros((4, 3), dtype=mx.complex64)
 m = a > 0
 i = mx.arange(6)
@@ -123,9 +124,27 @@ EXPRESSIONS = [
     "mx.linalg.cholesky(mx.eye(4))", "mx.fft.fft(a)", "mx.fft.ifft(c, axis=1)", "mx.fft.rfft(a)",
     "mx.fft.rfft(c, n=8)", "mx.fft.irfft(mx.fft.rfft(a))", "mx.fft.irfft(mx.fft.rfft(a), n=7)",
     "mx.fft.fft(a, n=6, axis=0)", "mx.arange(10, step=None)", "mx.split(a, 2)[0]",
+    # Keywords in MLX's spelling.
+    "mx.eye(3, 4)", "mx.eye(3, m=2)", "mx.eye(n=3, m=2)", "mx.tri(3, m=4)", "mx.tri(n=3, m=4)",
+    "mx.arange(start=1, stop=5)",
+    "mx.arange(stop=5, start=1, step=2)", "mx.arange(start=1.0, stop=5)",
+    # A Python number has no axes, and MLX broadcasts it as an array.
+    "mx.broadcast_to(1.0, (2, 3))", "mx.broadcast_to(1, (2, 3))", "mx.broadcast_to(True, (2, 3))",
+    "mx.broadcast_to(1j, (2, 3))", "mx.broadcast_to(mx.array(2.5), (2, 3))",
+    # A sampler gives float32, whatever its bounds are.
+    "mx.random.normal((4, 3), loc=v)", "mx.random.uniform(0.0, v, (4, 3))",
+    "mx.random.normal((4, 3), loc=d, scale=2.0)",
+    "mx.random.normal((4, 3), dtype=mx.float16, loc=v)", "mx.random.laplace((4, 3), loc=1.0)",
+    # Subtraction of two bools, and the dtype of a sum of small integers.
+    "m - m", "m - True", "mx.subtract(m, m)", "mx.vecdot(u, u)", "mx.vecdot(m, m)", "mx.vecdot(k, k)",
+    "mx.vecdot(a, a)",
+    "mx.vecdot(i8, i8)", "mx.vecdot(i8, u)", "mx.vecdot(i8, i8, axis=0)", "mx.vecdot(h, h)",
+    "mx.einsum('ij->i', i8)", "mx.einsum('ij->ji', i8)", "mx.einsum('ij->', u)", "mx.einsum('ij,ij->ij', i8, i8)",
+    "mx.einsum('ij->j', m)", "mx.einsum('ij->i', h)",
     "nn.Identity()(a)", "nn.Identity()(k)", "lin(h)", "lin(k)",
     "gn(c)", "bn(a)", "bn(c)", "drop(a)", "drop(c)",
     # What MLX refuses.
+    "mx.vecdot(i8, mx.zeros((4, 5), dtype=mx.int8))", "mx.broadcast_to(v, (3, 4))",
     "k @ k", "mx.matmul(k, q)", "a[m]", "a @ a", "mx.concatenate([a, b])", "a.reshape(5, 3)", "z.sum(axis=0)",
     "a + mx.ones((5,))", "c @ a", "mx.einsum('ij,jk->ik', k, k.T)", "mx.argsort(z)", "mx.sort(z)",
     "mx.cumsum(z, axis=0)", "lin(b)", "ln(b)",
@@ -229,6 +248,9 @@ def test_known_types(tmp_path: Path) -> None:
         "nn.MultiHeadAttention(3, 1)(c, c, c)", "mx.searchsorted(i, k)", "c.flatten(0, 1)",
         "mx.split(a, 2)[0]", "mx.split(c, [2], axis=1)[0]", "mx.topk(a, 2)", "mx.linalg.inv(mx.eye(3))",
         "mx.fft.irfft(mx.fft.rfft(a), n=7)",
+        "mx.eye(3, m=2)", "mx.tri(3, m=4)", "mx.arange(start=1, stop=5)", "mx.broadcast_to(1.0, (2, 3))",
+        "mx.random.normal((4, 3), loc=v)", "mx.random.uniform(0.0, v, (4, 3))", "m - m", "mx.subtract(m, m)",
+        "mx.vecdot(i8, i8)", "mx.vecdot(u, u)", "mx.vecdot(m, m)", "mx.einsum('ij->i', i8)",
     ]
     source = PRELUDE + "".join(f"reveal_type({expr})\n" for expr in must)
     path = tmp_path / "known.py"
@@ -238,6 +260,33 @@ def test_known_types(tmp_path: Path) -> None:
     for n, expr in enumerate(must):
         shape, dtype = _numty_type(reveals.get(start + n, ""))
         assert shape is not None and dtype is not None, (expr, reveals.get(start + n))
+
+
+def test_roll_shifts_and_axes(tmp_path: Path) -> None:
+    """One int rolls every axis named, more shifts than axes run, and fewer are refused, as in MLX."""
+    path = tmp_path / "rolls.py"
+    path.write_text(
+        "import mlx.core as mx\n"
+        "a = mx.zeros((4, 3))\n"
+        "reveal_type(mx.roll(a, 1, (0, 1)))  # type: ignore[arg-type]\n"
+        "reveal_type(mx.roll(a, (1, 2), (0, 1)))  # type: ignore[arg-type]\n"
+        "reveal_type(mx.roll(a, (1, 2), 0))  # type: ignore[arg-type]\n"
+        "mx.roll(a, (1,), (0, 1))  # type: ignore[arg-type]\n"
+    )
+    result = _mypy(tmp_path / "cache", path)
+    reveals = _by_line(result.stdout, "Revealed type is")
+    assert {line: _numty_type(reveals[line]) for line in reveals} == {
+        3: ((4, 3), "float32"), 4: ((4, 3), "float32"), 5: ((4, 3), "float32"),
+    }, result.stdout
+    errors = _by_line(result.stdout, ": error: ")
+    assert errors == {
+        6: "roll shift has 1 entries for 2 axes (shift (1,), axis (0, 1), shape (4, 3))  [numty-axis]"
+    }, result.stdout
+    a = mx.zeros((4, 3))
+    for shift, axes in ((1, (0, 1)), ((1, 2), (0, 1)), ((1, 2), 0)):
+        assert mx.roll(a, shift, axes).shape == (4, 3)
+    with pytest.raises(ValueError):
+        mx.roll(a, (1,), (0, 1))
 
 
 def test_recurrent_no_bias_is_none(tmp_path: Path) -> None:

@@ -219,9 +219,13 @@ def subtract_method_hook(ctx: MethodContext, reflected: bool = False) -> Type:
         return ctx.default_return_type
     if _operator_no_loop(ctx, ctx.type, args[0]):
         return ctx.default_return_type
-    if _is_bool_operand(ctx.type) and _is_bool_operand(args[0]):
+    if (
+        _is_bool_operand(ctx.type)
+        and _is_bool_operand(args[0])
+        and isinstance(_sr.ufunc_dtype("subtract", "bool", "bool"), Refused)
+    ):
         # A bool the table has no exact type for (a bool of unknown
-        # value in a family): still two bools.
+        # value in a family): still two bools. MLX subtracts them.
         ctx.api.fail(
             "numpy boolean subtract, the `-` operator, is not supported",
             ctx.context,
