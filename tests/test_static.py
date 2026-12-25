@@ -1118,6 +1118,22 @@ def test_tile_reads_a_named_repeat_count() -> None:
     }, result.stdout
 
 
+def test_tile_reps_of_unknown_length_give_no_size() -> None:
+    # A list, an array or a `tuple[int, ...]` was read as one count, so
+    # every axis but the last kept its size.
+    result = run_mypy(FIXTURES / "tile_reps_unknown_length.py")
+    assert reveals_by_line(result) == {
+        **dict.fromkeys((16, 17, 18, 21), f'"{_ND}[Any, Any]"'),
+        25: f'"{_ND}[tuple[N, ?U@25], {_F64}]"',
+        26: f'"{_ND}[tuple[N, ?U@26], {_F64}]"',
+        27: f'"{_ND}[tuple[N, max(N, 2)*M], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [28], result.stdout
+    assert "index 3 is out of range for axis 0 with size 2" in errors[28][0], result.stdout
+    assert _run_fixture("tile_reps_unknown_length.py") == ["(14, 20) (14, 5) (7, 35)", "IndexError"]
+
+
 def test_einsum_literal_one_label_broadcasts_against_a_size() -> None:
     # Issue 413: a label that is 1 on one operand (`row[np.newaxis, ...]`)
     # and a name on another broadcasts, as two literals already did. The
@@ -1182,6 +1198,22 @@ def test_pad_adds_a_named_width() -> None:
     errors = _errors_by_line(result)
     assert "[return-value]" in errors[19][0], result.stdout
     assert _run_fixture("pad_named_width.py") == ["(5,) (2, 7)"]
+
+
+def test_the_shape_of_an_array_of_unknown_rank_has_unknown_length() -> None:
+    # `np.pad(img, r)` with `r: int` and `np.transpose(img, perm)` were
+    # arrays of an Any that mypy's overload check does not see, so
+    # `np.zeros(b.shape)` was 1-D and `rng.normal(size=b.shape)` a float.
+    result = run_mypy(FIXTURES / "shape_of_unknown_array.py")
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[?U@14, ?U@14b], {_F64}]"',
+        25: '"tuple[Any, ...]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [36, 37], result.stdout
+    assert "too many indices for 1 dimensions (got 2, " in errors[36][0], result.stdout
+    assert "too many indices for 2 dimensions (got 3, " in errors[37][0], result.stdout
+    assert _run_fixture("shape_of_unknown_array.py") == ["(9, 10) (6, 5)", "IndexError"]
 
 
 def test_einsum_reads_an_operand_with_an_int_axis() -> None:
@@ -4985,6 +5017,49 @@ def test_trim_zeros_gives_each_trimmed_axis_an_unknown() -> None:
     assert _run_fixture("trim_zeros_shape.py") == ["(1, 2) (3, 2) int16"]
 
 
+def test_an_axis_move_numty_cannot_read_gives_no_size() -> None:
+    # moveaxis, rollaxis, `.transpose(perm)` and `.swapaxes(ax, 0)` kept
+    # the stubs' answer, the input's own shape, as an exact claim. The
+    # rank stays; equal sizes are the same in any order.
+    result = run_mypy(FIXTURES / "axes_unread.py")
+    unknown = f'"{_ND}[tuple[Any, Any], {_F64}]"'
+    assert reveals_by_line(result) == {
+        **dict.fromkeys((22, 23, 24, 25, 26, 27), unknown),
+        28: f'"{_ND}[tuple[N, N], {_F64}]"',
+        29: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        39: f'"{_ND}[tuple[M, K], {_F64}] | {_ND}[tuple[M, N], {_F64}]"',
+        40: f'"{_ND}[tuple[M, K], {_F64}] | {_ND}[tuple[M, N], {_F64}]"',
+        42: f'"{_ND}[tuple[K, N, M], {_F64}]"',
+        43: f'"{_ND}[tuple[K, N, M], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [47, 48, 49], result.stdout
+    assert "too many indices for 2 dimensions (got 3, " in errors[47][0], result.stdout
+    assert "matmul inner dimensions disagree: 2 vs 5" in errors[48][0], result.stdout
+    assert "moveaxis source axis 3 is out of range for " in errors[49][0], result.stdout
+    assert _run_fixture("axes_unread.py") == ["(3, 4, 6)", "(5, 7, 2)", "IndexError"]
+
+
+def test_append_reads_index_arrays_and_an_unread_axis() -> None:
+    # np.arange and np.argsort give the platform's `int`, whose dtype has
+    # no width to promote by: np.append kept the shape of its first array.
+    result = run_mypy(FIXTURES / "append_index_arrays.py")
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[2*N], {intp}]"',
+        17: f'"{_ND}[tuple[2*N], {intp}]"',
+        18: f'"{_ND}[tuple[M+N], {_F64}]"',
+        19: f'"{_ND}[tuple[2*N], numpy.dtype[numpy.str_]]"',
+        20: f'"{_ND}[tuple[2*N], {_F64}]"',
+        21: f'"{_ND}[tuple[Any, Any], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [25, 26], result.stdout
+    assert "broadcast shapes disagree at trailing axis 0: 6 vs 3" in errors[25][0], result.stdout
+    assert "index 6 is out of range for axis 0 with size 6" in errors[26][0], result.stdout
+    assert _run_fixture("append_index_arrays.py") == ["(6,)", "(8,) (9,) (8,) (8, 3)", "ValueError"]
+
+
 def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     # np.unstack was `tuple[Any, ...]` for numty arrays. Each item drops
     # the axis; a literal size gives a tuple of that many, so unpacking
@@ -6436,6 +6511,35 @@ def test_r_and_c_read_a_slice_as_its_range() -> None:
     errors = _errors_by_line(result)
     assert sorted(errors) == [23] and "N+3 vs N" in errors[23][0], errors
     assert _run_fixture("r_slice.py") == ["(7,) int64 (5,) (5,) float64 (9,) (1,) (4,) (3, 2) complex128"]
+
+
+def test_r_and_c_read_a_python_number_as_weak() -> None:
+    # A Python number was promoted as an int64 or float64 array, so
+    # `np.r_[0.0, x]` of a float32 `x` was refused at a float32 return.
+    result = run_mypy(FIXTURES / "r_weak_numbers.py")
+    base = "numpy._typing._nbit_base"
+    f32 = f"numpy.dtype[numpy.floating[{base}._32Bit]]"
+    i64 = f"numpy.dtype[numpy.signedinteger[{base}._64Bit]]"
+    assert reveals_by_line(result) == {
+        21: f'"{_ND}[tuple[N+1], {f32}]"',
+        22: f'"{_ND}[tuple[N+4], {f32}]"',
+        23: f'"{_ND}[tuple[N+2], numpy.dtype[numpy.signedinteger[{base}._32Bit]]]"',
+        24: f'"{_ND}[tuple[N+1], numpy.dtype[numpy.signedinteger[{base}._8Bit]]]"',
+        25: f'"{_ND}[tuple[N+2], numpy.dtype[numpy.unsignedinteger[{base}._8Bit]]]"',
+        26: f'"{_ND}[tuple[Literal[1], Literal[2]], {f32}]"',
+        31: f'"{_ND}[tuple[N+1], {_F64}]"',
+        32: f'"{_ND}[tuple[N+1], {_F64}]"',
+        33: f'"{_ND}[tuple[N+3], {i64}]"',
+        34: '"Any"',
+        35: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+        36: f'"{_ND}[tuple[N+1], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [40] and "[return-value]" in errors[40][0], errors
+    assert _run_fixture("r_weak_numbers.py") == [
+        "float32 int32 float32 float32", "int32 int8 uint8 float32", "float64 float64 int64 float64",
+        "float64 float64 float64",
+    ]
 
 
 def test_polynomial_series_evaluators_give_coefficient_columns_then_x() -> None:

@@ -25,21 +25,22 @@ from mypy.nodes import (
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
-from ._library import is_array_class as _is_array_class
+from ._library import LIB, is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed, _whole_arg_type
 from ._dtypes import _WEAK_DEFAULT
 from ._rules import AnyDim, Known, Run, _names, _sr
 from ._types import (
     _dim_add2, _dim_add_const, _dim_div, _dim_eq, _dim_mul_const, _dim_value, _dims_fit_intp,
     _dims_provably_ne, _dims_str, _distribute_solve, _has_unpack, _in_loop_body, _int_shape_from_arg, _int_value,
-    _is_scalar_member, _mul_dims, _ndarray_parts, _ndarray_type, _parts_or_unpack, _rule_size, shape_attribute_hook,
+    _is_scalar_member, _mul_dims, _ndarray_parts, _ndarray_type, _parts_or_unpack, _rule_size, _unread_sizes,
+    DTYPE_FULLNAME, shape_attribute_hook,
 )
 from ._reshape import (
     _all_positionals, _all_positionals_expanded, _check_axis, _construct_dtype, _dtype_fullname, _dtype_kind_size,
     _fold_flag, _formal_pair, _int_or_none, _is_none_type, _known_rank_parts, _normalize_axis, _parse_axis_arg,
     _promote_all,
 )
-from ._builders import _builder_shape, _display_list_dtype, _named_dtype, _scalar_spec
+from ._builders import _builder_shape, _display_list_dtype, _join_dtype, _named_dtype, _scalar_spec
 from ._joins import _join_along
 from ._linalg import _dtype_base, _kind_of, _string_value
 from ._reductions import _display_operand, _flatten_total_dim, _kth_in_bounds
@@ -1080,10 +1081,19 @@ def _append_types(
         return ctx.default_return_type
     dims_a, dtype_a = parts_a
     dims_b, dtype_b = parts_b
+    # The platform's `int` (np.arange, np.argsort) has no width to promote
+    # by: `_join_dtype` reads it, as for concatenate. A dtype it cannot
+    # name leaves the shape known.
     dtype = _promote_all(ctx, [dtype_a, dtype_b])
+    if dtype is None and not LIB.other:
+        dtype = _join_dtype(ctx, [parts_a, parts_b]) or ctx.api.named_generic_type(
+            DTYPE_FULLNAME, [AnyType(TypeOfAny.explicit)]
+        )
     if dtype is None:
         return ctx.default_return_type
     axis_val = _int_or_none(axis_pair)
+    if axis_val == "bail" and len(dims_a) == len(dims_b) == 1 and not _has_unpack([*dims_a, *dims_b]):
+        axis_val = 0
     if axis_val is None:
         # axis=None ravels both: one axis of size(a) + size(b).
         if _has_unpack(dims_a) or _has_unpack(dims_b):
@@ -1091,7 +1101,7 @@ def _append_types(
         sizes = [_mul_dims(ctx, "append", 0, dims) for dims in (dims_a, dims_b)]
         return _ndarray_type(ctx, [_dim_add2(ctx, "append", 0, *sizes)], dtype)
     if axis_val == "bail":
-        return ctx.default_return_type
+        return _unread_sizes(ctx, dims_a, dtype)
     assert isinstance(axis_val, int)
     # With an axis numpy concatenates the two (past the overload trial:
     # a report fails each of the stubs' overloads).

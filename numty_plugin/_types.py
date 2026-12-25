@@ -934,7 +934,7 @@ def _dtype_of_array(ctx: FunctionContext | MethodContext, expr: Expression | Non
     return owner.args[1]
 
 
-def _has_unpack(dims: list[int | Type]) -> bool:
+def _has_unpack(dims: Sequence[int | Type]) -> bool:
     """Whether a dims list carries a *Ts unpack item."""
     return any(isinstance(d, UnpackType) for d in dims)
 
@@ -1118,6 +1118,11 @@ def shape_attribute_hook(ctx: AttributeContext) -> Type:
 def _shape_type(ctx: AttributeContext, tp: Type, literal: set[int] | None = None) -> Type:
     parts = _parts_or_unpack(tp)
     if parts is None:
+        # mypy's Any for a call with several matching overloads is not
+        # Any to its next overload check: `np.zeros(b.shape)` would take
+        # the first overload, of one size, and answer 1-D.
+        if isinstance(get_proper_type(ctx.default_attr_type), AnyType):
+            return ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)])
         return ctx.default_attr_type
     dims, _ = parts
     int_fallback = ctx.api.named_generic_type("builtins.int", [])
@@ -1397,6 +1402,26 @@ def _ndarray_type(
     element: Type = int_instance if plain_int else AnyType(TypeOfAny.explicit)
     tuple_fallback = checker.named_generic_type(TUPLE_FULLNAME, [element])
     return checker.named_generic_type(NDARRAY_FULLNAME, [TupleType(items, tuple_fallback), dtype])
+
+
+def _unread_sizes(ctx: FunctionContext | MethodContext, dims: Sequence[int | Type], dtype: Type) -> Instance:
+    """An array of the rank of `dims`, every size `Any`: the call changes an axis numty cannot read.
+
+    The stubs answer the input's own shape for such a call, a wrong exact
+    claim. `Any` and not `?U`: it fits a declared name in an assignment.
+    """
+    unknown = AnyType(TypeOfAny.explicit)
+    if _has_unpack(dims):
+        shape = ctx.api.named_generic_type(TUPLE_FULLNAME, [unknown])
+        return ctx.api.named_generic_type(NDARRAY_FULLNAME, [shape, dtype])
+    return _ndarray_type(ctx, [unknown for _ in dims], dtype)
+
+
+def _axes_moved(ctx: FunctionContext | MethodContext, dims: Sequence[int | Type], dtype: Type) -> Instance:
+    """The array after its axes moved in an order numty cannot read; equal sizes are the same in any order."""
+    if dims and not _has_unpack(dims) and all(d == dims[0] or _dim_eq(d, dims[0]) for d in dims):
+        return _ndarray_type(ctx, dims, dtype)
+    return _unread_sizes(ctx, dims, dtype)
 
 
 def _single_shape_arg(ctx: FunctionContext | MethodContext) -> Type | None:

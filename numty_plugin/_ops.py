@@ -8,7 +8,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from mypy.nodes import Expression, ListExpr, NameExpr, OpExpr, StarExpr, TupleExpr
 from mypy.plugin import FunctionContext, MethodContext
-from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
+from mypy.types import (
+    AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, UnionType, get_proper_type,
+)
 
 from ._library import LIB, is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _past_overload_trial, _swallowed
@@ -33,13 +35,9 @@ from ._reshape import (
     _check_axis, _all_positionals, _dims_str, _dtype_kind_size, _fold_flag, _formal_pair, _is_none_type,
     _normalize_axis, _parse_axis_arg,
 )
-from ._linalg import (
-    _linalg_tuple, _maybe_scalar,
-)
+from ._linalg import _linalg_tuple, _maybe_scalar, _string_value
 from ._reductions import _opaque_dim, _reduction_out_dtype
-from ._matmul import (
-    _matmul_promoted,
-)
+from ._matmul import _matmul_promoted
 from ._reshape import (
     _construct_dtype, _is_plain_int, _known_rank_parts, _mixed_parts, _unknown_axis_parts,
 )
@@ -47,9 +45,6 @@ from ._reshape import (
     _bound_args, _check_unique_axes, _int_or_none, _picture_complete, _positionals_only,
 )
 from ._builders import _builder_single_dim, _default_dtype, _scalar_spec
-from ._linalg import (
-    _string_value,
-)
 
 
 def _check_each_axis(
@@ -536,16 +531,17 @@ def _hook_pair(
 
 
 def _tile_reps(ctx: FunctionContext, pair: tuple[Type, Expression | None]) -> list[int | Type | None] | None:
-    """reps entries (None = unknown); None whole when absent or garbage.
+    """reps entries (None = unknown); None whole when absent, garbage or of unknown length.
 
     A count that is a size (a name, `a.shape[0]`, a local holding one)
     is that size, as a builder reads it (issue 418).
     """
     tp, expr = pair
-    if _is_none_type(tp):
+    proper = get_proper_type(tp)
+    stars = isinstance(expr, (TupleExpr, ListExpr)) and any(isinstance(e, StarExpr) for e in expr.items)
+    if _is_none_type(tp) or stars or isinstance(proper, TupleType) and _has_unpack(proper.items):
         return None
     if expr is not None and isinstance(expr, (TupleExpr, ListExpr)):
-        proper = get_proper_type(tp)
         types: list[Type | None]
         if isinstance(proper, TupleType) and len(proper.items) == len(expr.items):
             types = list(proper.items)
@@ -561,7 +557,6 @@ def _tile_reps(ctx: FunctionContext, pair: tuple[Type, Expression | None]) -> li
                 value = _builder_fold_dim_expr(ctx, e, i)
             out.append(value)
         return out
-    proper = get_proper_type(tp)
     if isinstance(proper, TupleType):
         out2: list[int | Type | None] = []
         for item in proper.items:
@@ -575,6 +570,9 @@ def _tile_reps(ctx: FunctionContext, pair: tuple[Type, Expression | None]) -> li
         value = _fold_int(expr)
     if isinstance(value, int) and not isinstance(value, bool):
         return [value]
+    # A list, an array or a `tuple[int, ...]` has any number of counts.
+    if not all(map(_is_single_index, proper.items if isinstance(proper, UnionType) else [tp])):
+        return None
     return [_builder_fold_dim_expr(ctx, expr, 0) if expr is not None else None]
 
 
@@ -1014,8 +1012,8 @@ def _pad_widths(
                 return [(folded, folded)] * ndim
         except Exception:
             _swallowed(ctx, "_pad_widths")
-    dim = _dim_value(tp)
-    return None if dim is None else [(dim, dim)] * ndim
+    side = _pad_side_fallback_single(tp)
+    return None if isinstance(side, str) else [(side, side)] * ndim
 
 
 def _pad_side_fallback(tp: Type) -> tuple[int | Type | None, int | Type | None] | str:

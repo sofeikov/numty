@@ -19,7 +19,7 @@ from mypy.types import (
     get_proper_type,
 )
 
-from ._dtypes import _WEAK_DEFAULT
+from ._dtypes import _WEAK_DEFAULT, _result_type
 from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _quiet_type, _swallowed
 from shaperules.forms import PolyForm
 
@@ -33,8 +33,8 @@ from ._types import (
     _ndarray_parts, _ndarray_type, _parts_or_unpack, _report_names, _rule_dim, _rule_size, _union_results,
 )
 from ._reshape import (
-    _all_positionals, _check_axis, _construct_dtype, _dims_str, _fail_axis, _formal_pair, _is_plain_int,
-    _known_rank_parts, _promote_all, _scalar_key,
+    _all_positionals, _check_axis, _construct_dtype, _dims_str, _dtype_fullname, _fail_axis, _formal_pair,
+    _is_plain_int, _known_rank_parts, _promote_all, _scalar_key, _weak_name,
 )
 from ._sequences import _local_list_expr, _without_empty
 from ._builders import (
@@ -49,7 +49,7 @@ Item = tuple[list[int | Type], Type]
 def _scalar_item_dtype(
     ctx: FunctionContext | MethodContext, tp: Type, expr: Expression | None
 ) -> Type | None:
-    """dtype of a scalar join item: weak dtype for Python, strong for numpy."""
+    """dtype of a scalar join item: the default one for a Python number, its own for a numpy scalar."""
     if expr is not None:
         if isinstance(expr, IntExpr) and not isinstance(expr.value, bool):
             return _construct_dtype(ctx, "numpy.int64")
@@ -114,10 +114,12 @@ def _slice_item(ctx: MethodContext, tp: Type, item: SliceExpr, index: int) -> It
     return ([max(0, length) if isinstance(length, int) else length], dtype)
 
 
-def _index_trick_items(ctx: MethodContext) -> list[Item] | None:
-    """Items of `np.r_[...]` / `np.c_[...]`: arrays as they are, scalars and 0-d arrays as (1,).
+def _index_trick_items(ctx: MethodContext) -> tuple[list[Item], Type] | None:
+    """Items of `np.r_[...]` / `np.c_[...]` and their dtype: arrays as they are, scalars and 0-d arrays as (1,).
 
-    A slice is the range numpy makes of it (`_slice_item`).
+    A slice is the range numpy makes of it (`_slice_item`). A Python
+    number is weak, as in an operator: `np.r_[0.0, x]` of a float32 `x`
+    is float32. A range or a list beside it is an array, so strong.
     """
     pairs = _all_positionals(ctx)
     if len(pairs) != 1:
@@ -135,6 +137,7 @@ def _index_trick_items(ctx: MethodContext) -> list[Item] | None:
     else:
         expr_items = [None] * len(item_types)
     items: list[Item] = []
+    weak: dict[int, str] = {}
     for item_tp, item_expr in zip(item_types, expr_items):
         if isinstance(item_expr, SliceExpr):
             sliced = _slice_item(ctx, item_tp, item_expr, len(items))
@@ -155,8 +158,31 @@ def _index_trick_items(ctx: MethodContext) -> list[Item] | None:
         scalar_dtype = _scalar_item_dtype(ctx, item_tp, item_expr)
         if scalar_dtype is None:
             return None
+        number = _weak_name(item_tp)
+        if number is not None:
+            weak[len(items)] = number
         items.append(([1], scalar_dtype))
-    return items or None
+    if not items:
+        return None
+    dtypes = [dtype for _, dtype in items]
+    dtype = _weak_joined_dtype(ctx, dtypes, weak) if weak else None
+    return items, dtype or _promote_all(ctx, dtypes) or _default_dtype(ctx)
+
+
+def _weak_joined_dtype(ctx: MethodContext, dtypes: list[Type], weak: dict[int, str]) -> Type | None:
+    """The dtype of items of which some (`weak`, index to builtins name) are Python numbers, else None."""
+    specs: list[tuple[str, str]] = []
+    for i, dtype in enumerate(dtypes):
+        name = _dtype_fullname(dtype)
+        if name is None:
+            return None
+        specs.append(("weak", weak[i]) if i in weak else ("strong", name))
+    found = _result_type(specs)
+    if found is None:
+        return None
+    # An array's own spelling of the dtype (`floating[_32Bit]`) is kept.
+    same = (dtype for i, dtype in enumerate(dtypes) if i not in weak and specs[i][1] == found)
+    return next(same, None) or _construct_dtype(ctx, found)
 
 
 def r_getitem_hook(ctx: MethodContext) -> Type:
@@ -164,15 +190,13 @@ def r_getitem_hook(ctx: MethodContext) -> Type:
 
     Minimal solver for the common cases (np.r_[0.0, x], run boundaries
     np.r_[True, x[1:] != x[:-1]]). Each item is an array (dims kept) or
-    a Python/numpy scalar (1-D [1] with the weak dtype). Items promote
-    like concatenate and merge along axis 0.
+    a Python/numpy scalar (1-D [1], a Python number weak). Items merge
+    along axis 0.
     """
-    items = _index_trick_items(ctx)
-    if items is None:
+    found = _index_trick_items(ctx)
+    if found is None:
         return ctx.default_return_type
-    dtype = _promote_all(ctx, [dtype for _, dtype in items])
-    if dtype is None:
-        dtype = _default_dtype(ctx)
+    items, dtype = found
     return _concat_merge(ctx, "r_", items, dtype, 0)
 
 
@@ -182,12 +206,10 @@ def c_getitem_hook(ctx: MethodContext) -> Type:
     numpy's CClass reads each item with ndmin=2 and trans1d=0: a scalar
     is (1, 1) and a 1-D array a column (N, 1); higher ranks are kept.
     """
-    items = _index_trick_items(ctx)
-    if items is None:
+    found = _index_trick_items(ctx)
+    if found is None:
         return ctx.default_return_type
-    dtype = _promote_all(ctx, [dtype for _, dtype in items])
-    if dtype is None:
-        dtype = _default_dtype(ctx)
+    items, dtype = found
     promoted = [_stack_promote(dims, "column_stack") for dims, _ in items]
     if len({len(dims) for dims in promoted}) != 1:
         return _ranks_differ(ctx, "c_", promoted)
