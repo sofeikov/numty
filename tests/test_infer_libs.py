@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import ast
+import itertools
 from pathlib import Path
 
 import pytest
 
 from numty_infer import infer_repo, infer_source, render_stub
 from numty_infer._cli import verify_source
+from numty_infer._guards import guard_for_source
 
 # ---------------------------------------------------------------------------
 # JAX (pure AST + shaperules — runs without JAX installed)
@@ -877,3 +879,119 @@ def test_mlx_flatten_of_some_axes(args: str, expected: str) -> None:
     known = {"n": 2, "k": 3}
     assert out.ndim == len(fn.returns.dims)
     assert all(size == "int" or known[size] == n for size, n in zip(fn.returns.dims, out.shape))
+
+
+_TWO_TENSORS = {
+    "x.masked_fill(y > 0, 0.0)": ("n m", "n m", "n m"),
+    "torch.masked_fill(x, mask=y > 0, value=0.0)": ("n m", "n m", "n m"),
+    "x.expand_as(y)": ("int int", "n m", "n m"),
+    "x.expand_as(other=y.T)": ("int int", "n m", "m n"),
+    "x.view_as(y)": ("n m", "k p", "k p"),
+    "x.reshape_as(y)": ("n m", "k p", "k p"),
+    "x.where(x > 0, y)": ("n m", "n m", "n m"),
+    "x.add(y).mul(2.0).sub(y)": ("n m", "n m", "n m"),
+    "x.div(y, rounding_mode='floor')": ("n m", "n m", "n m"),
+}
+
+
+def test_torch_methods_of_two_tensors() -> None:
+    """The plugin accepts what is written, so the two arrays must have sizes that fit."""
+    src = "import torch\n\n" + "".join(
+        f"def f{i}(x, y):\n    return {body}\n\n"
+        f"f{i}(torch.ones(2, 3), torch.ones({'3, 2' if '.T' in body else '2, 3'}))\n\n"
+        for i, body in enumerate(_TWO_TENSORS)
+    )
+    res = infer_source(src)
+    for fn, (x, y, returned) in zip(res.functions, _TWO_TENSORS.values()):
+        assert fn.returns is not None
+        assert [" ".join(spec.dims) for spec in (*fn.params.values(), fn.returns)] == [x, y, returned]
+    torch = pytest.importorskip("torch")
+    exec(src, {"torch": torch})
+    ok, out = verify_source(res.source_out)
+    assert ok, out
+    ok, out = verify_source(res.source_out + "f0(torch.ones(2, 3), torch.ones(4, 3))\n")
+    assert not ok and "numty-callsite" in out
+
+
+def test_the_mask_of_masked_fill_holds_bools() -> None:
+    src = (
+        "import torch\n\ndef f(x, mask):\n    n, t = x.shape\n    b, s = mask.shape\n"
+        "    return x.masked_fill(mask, float('-inf'))\n"
+    )
+    fn = infer_source(src, default_dtype="F32").functions[0]
+    assert [spec.format() for spec in fn.params.values()] == ['F32["n t"]', 'Bool["n t"]']
+
+
+def test_a_mask_that_a_call_repeats() -> None:
+    src = (
+        "import torch\n\ndef f(x, mask):\n    return x.masked_fill(mask > 0, 0.0)\n\n"
+        "f(torch.ones(4, 5), torch.ones(4, 1))\n"
+    )
+    res = infer_source(src)
+    assert [spec.format() for spec in res.functions[0].params.values()] == ['F32["n m"]', 'F32["n int"]']
+    pytest.importorskip("torch")
+    ok, out = verify_source(res.source_out)
+    assert ok, out
+
+
+_GUARDS = [
+    "x.masked_fill(y > 0, 0.0)", "torch.masked_fill(x, y > 0, 0.0)", "x.expand_as(y)", "x.expand_as(y.T)",
+    "x.view_as(y)", "x.where(x > 0, y)", "x.mul(y)",
+]
+
+
+@pytest.mark.parametrize("body", _GUARDS)
+def test_guard_of_torch_methods_of_two_tensors(body: str) -> None:
+    head = "import torch\nfrom numty.torch import F32\n\n"
+    guard = guard_for_source(f'{head}def f(x: F32["a b"], y: F32["c d"]):\n    return {body}\n', "f")
+    assert guard is not None and guard.complete, guard
+    torch = pytest.importorskip("torch")
+    for a, b, c, d in itertools.product((1, 2, 3), repeat=4):
+        try:
+            eval(body, {"torch": torch, "x": torch.ones(a, b), "y": torch.ones(c, d)})
+            runs = True
+        except RuntimeError:
+            runs = False
+        sizes = {"a": a, "b": b, "c": c, "d": d}
+        assert (str(guard.guard.substitute(sizes)) != "False") == runs, (guard.guard_str, sizes)
+
+
+@pytest.mark.parametrize("body, param, returned", [
+    ("np.broadcast_to(x, (5, c)) + x", "int c", "int c"),  # the plugin does not know that `x` has 5 rows
+    ("np.where(x > 0, np.broadcast_to(x, (5, c)), 2 * x).T", "int c", "c int"),
+    ("np.broadcast_to(x, (5, c)) + x.sum()", "int c", "5 c"),
+    ("np.broadcast_to(x, (5, c)).T", "int c", "c 5"),
+    ("torch.sin(x.expand(5, c)) * x", "int c", "int c"),
+    ("x.expand(5, c) * 2", "int c", "5 c"),
+])
+def test_returned_size_of_an_axis_that_is_repeated(body: str, param: str, returned: str) -> None:
+    library, head = ("torch", "F32") if "expand" in body else ("numpy", "F64")
+    if library == "torch":
+        pytest.importorskip("torch")
+    short = "np" if library == "numpy" else "torch"
+    src = (
+        f"import {library} as {short}\n\ndef f(x):\n    n, c = x.shape\n    return {body}\n\n"
+        f"f({short}.ones((1, 3)))\nf({short}.ones((5, 3)))\n"
+    )
+    res = infer_source(src)
+    fn = res.functions[0]
+    assert fn.returns is not None
+    assert (fn.params["x"].format(), fn.returns.format()) == (f'{head}["{param}"]', f'{head}["{returned}"]')
+    exec(src, {})
+    ok, out = verify_source(res.source_out)
+    assert ok, out
+
+
+@pytest.mark.parametrize("params, body, call, returned", [
+    ("y", "    z = y + np.ones(6)\n    return y\n", "np.ones(6)", "F64[6]"),
+    ("x, y", "    c = x * np.pad(y, 1)\n    return x.T\n", "np.ones((5, 6)), np.ones((3, 4))", 'F64["m+2 n+2"]'),
+])
+def test_returned_size_that_the_body_fixes(params: str, body: str, call: str, returned: str) -> None:
+    """The return has the sizes as the parameters have them, and no name of the solver such as `y__0`."""
+    src = f"import numpy as np\n\ndef f({params}):\n{body}\n\nf({call})\n"
+    res = infer_source(src)
+    fn = res.functions[0]
+    assert fn.returns is not None and fn.returns.format() == returned
+    exec(src, {})
+    ok, out = verify_source(res.source_out)
+    assert ok, out

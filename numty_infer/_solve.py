@@ -11,7 +11,7 @@ from typing import Any
 import shaperules as sr
 from shaperules import AnyDim, Dim, Run
 from shaperules.cases import AllOf, AnyOf, Compare, Condition, all_of, any_of, compare
-from shaperules.chains import Chain, GuardParts, Path, Ref
+from shaperules.chains import Chain, GuardParts, Path, Ref, Step
 from shaperules.forms import Floor, PolyForm
 
 from ._bindings import default_values
@@ -258,6 +258,58 @@ def _declared_return(
         ):
             return None
     return tuple(size if isinstance(size, Run) else _with_sizes(size, sizes) for size in shape)
+
+
+# Rules that repeat an axis of size 1 of one array for another array.
+_REPEATS = frozenset({"broadcast", "where", "clip"})
+
+
+def _seen_by_plugin(
+    fc: FunctionChain, shape: tuple[Dim | Run, ...], written: Mapping[str, Dim], dialect: Any
+) -> tuple[Dim | Run, ...]:
+    """``shape`` with ``ANY`` for each size that mypy cannot prove from the annotations.
+
+    ``x + np.ones(5)`` has 5 columns, which the plugin does not know when those of ``x`` are ``int``.
+    It knows that ``x.expand(5, 3)`` has 5 rows, but not that ``x.expand(5, 3) + x`` has.
+    """
+    chain = fc.chain
+    if chain is None or not any(isinstance(size, AnyDim) for size in written.values()):
+        return shape
+    known: list[Any] = []
+
+    def filled(value: Any) -> Any:
+        """``value`` with the shape of each earlier step, and the sizes that the annotations state."""
+        if isinstance(value, Ref):
+            return filled(tuple(chain.inputs[value.to])) if isinstance(value.to, str) else known[value.to]
+        if type(value) in (tuple, list):
+            return type(value)(filled(sr.dim(part) if isinstance(part, str) else part) for part in value)
+        return _with_sizes(value, written) if isinstance(value, PolyForm) else value
+
+    def result(step: Step, args: list[Any]) -> tuple[Dim | Run, ...] | None:
+        alone = Chain(inputs={}, steps=[Step(step.rule, *args, **step.kwargs)])
+        paths = dialect.requires(alone, facts=fc.facts)
+        return paths.paths[0].shape if len(paths.paths) == 1 and not paths.open else None
+
+    for step in chain.steps:
+        args = [filled(arg) for arg in step.args]
+        if any(arg is None and isinstance(given, Ref) for arg, given in zip(args, step.args)):
+            known.append(None)
+        elif step.rule == "broadcast_to":
+            known.append(args[1])
+        elif step.rule in _REPEATS:
+            operands = [arg for arg in args if isinstance(arg, tuple)]
+            ones = [tuple(1 if isinstance(size, AnyDim) else size for size in arg) for arg in operands]
+            out = result(Step(step.rule), ones)
+            known.append(None if out is None else tuple(
+                sr.ANY if any(len(arg) >= back and isinstance(arg[-back], AnyDim) for arg in operands) else size
+                for back, size in zip(range(len(out), 0, -1), out)
+            ))
+        else:
+            known.append(result(step, args))
+    seen = known[-1] if known else shape
+    if seen is None or len(seen) != len(shape):
+        return tuple(sr.ANY for _ in shape)
+    return tuple(sr.ANY if isinstance(a, AnyDim) else size for a, size in zip(seen, shape))
 
 
 def _same_size(facts: sr.Facts, a: Dim | Run, b: Dim | Run) -> bool:
@@ -536,8 +588,6 @@ def solve_function(
         extra_solved = _extra_solved_from_other(parts.other, set(parts.solved))
         given = {**parts.solved, **extra_solved}
         ones = _axes_of_size_one(fc, parts, given)
-        # `x + np.ones(5)` has 5 columns, which the plugin does not prove when those of `x` are `int`.
-        unproved = {given.get(axis) for axis in ones - fc.repeated} - {None}
         if ones:
             selected = _select_generic_paths(pre.paths, ones)
             condition = _without_degenerate(any_of(*(path.when for path in selected)), ones)
@@ -561,7 +611,6 @@ def solve_function(
         complete = not fc.incomplete_reasons
         return_shape = None
         several = False
-        unproved = set()
         extra_solved = {}
 
     if extra_solved:
@@ -579,12 +628,15 @@ def solve_function(
     rename, solved_dims = _choose_canonical_names(
         fc, parts, forbidden=forbidden_names or set(), declared=declared
     )
-    if return_shape is not None and not has_existing_return and (declared or several):
+    if return_shape is not None and not has_existing_return:
         dialect = sr if fc.library == "numpy" else sr.library(fc.library)
         written = {axis: size if _is_linear_dim(size) else sr.ANY for axis, size in solved_dims.items()}
-        return_shape = _declared_return(fc, written, rename, dialect)
+        if declared or several:
+            return_shape = _declared_return(fc, written, rename, dialect)
+        else:
+            return_shape = tuple(size if isinstance(size, Run) else _with_sizes(size, written) for size in return_shape)
         if return_shape is not None:
-            return_shape = tuple(sr.ANY if size in unproved else size for size in return_shape)
+            return_shape = _seen_by_plugin(fc, return_shape, written, dialect)
     if return_shape == () and fc.library == "numpy" and fc.chain is not None:
         if not _gives_array(fc, Ref(len(fc.chain.steps) - 1)):
             return_shape = None
