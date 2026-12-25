@@ -311,3 +311,15 @@ def test_a_local_function_that_uses_no_outer_array() -> None:
     shown = reveals_by_line(run_mypy(FIXTURES / "local_functions_of_their_own.py")).values()
     assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["D"]] * 3
     assert _run_fixture("local_functions_of_their_own.py") == [*["(3,)"] * 3, "(2,) (3,) True (4,)", "1 (4,)"]
+
+
+def test_a_replace_that_changes_a_size() -> None:
+    # The new arrays were checked against the sizes of the old object.
+    _check_marked("replaced_sizes.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "replaced_sizes.py")).values()
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown] == [
+        "Literal[4], Any", "Literal[4], Literal[3]",
+    ]
+    assert _run_fixture("replaced_sizes.py") == [
+        "(2, 3) (2,) (4, 3)", "(4, 5)", "(2, 3)", "(2,) (5,) (7,)",
+    ]
