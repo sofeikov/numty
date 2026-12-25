@@ -3505,6 +3505,35 @@ def test_reshape_symbolic_total_mismatch() -> None:
     assert "reshape changes total size: N+2 -> N" in errors[1], result.stdout
 
 
+def test_reshape_to_a_floor_division_that_can_be_exact() -> None:
+    # `d // 8` is `d / 8` where 8 divides d, so (B, D) to (B, 8, D//8)
+    # is the usual split of heads and runs. The literal factors of the
+    # two totals (1 and 8) do not decide it.
+    result = run_mypy(FIXTURES / "reshape_floor_division_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert reveals_by_line(result) == {
+        22: f'"{_ND}[tuple[B, Literal[8], D//8], {_F64}]"',
+        23: f'"{_ND}[tuple[B, D//2, Literal[2]], {_F64}]"',
+        34: f'"{_ND}[tuple[Literal[2], (D+1)//2], {_F64}]"',
+    }, result.stdout
+    assert _run_fixture("reshape_floor_division_ok.py") == [
+        "(4, 8, 2)", "(4, 8, 2)", "(4, 8, 2) (2, 2, 3, 2)", "(2, 3)",
+    ]
+
+
+def test_reshape_to_a_floor_division_that_never_fits() -> None:
+    # 3*(D//2) is past D, 2*(D//4) short of it, and D//2 rows of 3 are
+    # never D//2 rows of 2: these are still reported.
+    result = run_mypy(FIXTURES / "bad_reshape_floor_division.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [14, 19, 24, 29], result.stdout
+    assert "reshape changes total size: D -> 3*(D//2)" in errors[14][0], result.stdout
+    assert "reshape changes total size: 3*(D//2) -> 2*(D//2)" in errors[19][0], result.stdout
+    assert "reshape changes total size: B*D -> 2*B*(D//4)" in errors[24][0], result.stdout
+    assert "reshape changes total size: B*D -> 4*B*(D//2)" in errors[29][0], result.stdout
+    assert _run_fixture("bad_reshape_floor_division.py") == ["144 of 144 raise"]
+
+
 def test_reshape_total_sums_monos_divs() -> None:
     # Issue #137: (N+1)*M vs N*M and 2*N*M vs N*M always raise. Since
     # shaperules 0.6 the total of (N+1, M) is the polynomial M*N+M, and

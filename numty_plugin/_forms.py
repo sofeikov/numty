@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Callable, Mapping
+from fractions import Fraction
 from functools import cache
 
 from shaperules import Facts, dims as _sd, forms as _sf
@@ -288,6 +289,52 @@ def _scaled_name(form: PolyForm) -> tuple[str, int] | None:
 def _form_has_floor(form: PolyForm) -> bool:
     """Whether a form has a floored division in it (`N//2+1`, `M*(N//2)`)."""
     return any(isinstance(atom, Floor) for mono, _ in form.terms for atom in mono)
+
+
+def _undivided(form: PolyForm) -> dict[tuple[str, ...], Fraction] | None:
+    """The terms of a form with every division taken as exact: `8*(D//8)` is `D`.
+
+    None for a form that this says nothing of: with a division of a sum
+    in it (`2*((N+1)//2)` is `N` for every even `N`, not `N+1`), or a
+    `max` or `min`.
+    """
+    out: dict[tuple[str, ...], Fraction] = {}
+    for mono, coeff in form.terms:
+        names: list[str] = []
+        factor = Fraction(coeff)
+        for atom in mono:
+            if isinstance(atom, Floor):
+                inner = _undivided(atom.inner)
+                if inner is None or len(inner) != 1 or () in inner:
+                    return None
+                ((held, scale),) = inner.items()
+                names.extend(held)
+                factor *= scale / atom.div
+            elif _is_extreme_fullname(atom):
+                return None
+            else:
+                names.append(atom)
+        term = tuple(sorted(names))
+        out[term] = out.get(term, Fraction(0)) + factor
+    return out
+
+
+def _factors_decide(old: PolyForm | None, new: PolyForm | None) -> bool:
+    """Whether two element counts with other literal factors are other counts.
+
+    True for two counts with no division. A division hides a factor:
+    `D` elements go into `(8, D//8)` whenever 8 divides `D`. So with one,
+    the counts must be one product of names whose factors still differ
+    when every division is exact (`D` into `(3, D//2)`).
+    """
+    if old is None or new is None:
+        return False
+    was, now = _undivided(old), _undivided(new)
+    if was is None or now is None:
+        return False
+    if not _form_has_floor(old) and not _form_has_floor(new):
+        return True
+    return len(was) == 1 and was.keys() == now.keys() and was != now
 
 
 _UNKNOWN_PREFIX = "__numty_unknown__."
