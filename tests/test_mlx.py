@@ -95,6 +95,7 @@ EXPRESSIONS = [
     "a[0]", "a[1:3]", "a[:, 0]", "a[None]", "a[..., 1]", "a[-1]", "a[0, 1]", "c[:, 1:, ::2]", "a[[99]]",
     # Elementwise others.
     "mx.where(m, a, 0.0)", "mx.clip(a, 0, 1)", "mx.round(a)", "mx.isclose(a, a)", "a.astype(mx.int32)",
+    "mx.round(k)", "mx.round(m)", "m.round()",
     "k.astype(mx.float16)", "mx.tril(a)", "mx.diagonal(mx.zeros((3, 3)))", "mx.take(a, mx.array([0, 2]), axis=0)",
     "mx.outer(v, v)", "mx.inner(a, v)", "mx.tensordot(a, b, 1)", "mx.einsum('ij->ji', k)",
     "mx.einsum('ij,ij->ij', k, k)", "mx.einsum('ij,jk->ik', a, k.T)",
