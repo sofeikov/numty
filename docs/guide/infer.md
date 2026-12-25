@@ -104,9 +104,11 @@ Already have bare `np.ndarray`, `npt.NDArray[np.float32]`, `jax.Array`, or `torc
 | Detected from | `np.*`, `ndarray` calls | `@jax.jit`, `jnp.*`, `jax.nn.*`, `jax.random.*` | `nn.Module`, `torch.*`, `F.*`, `view`/`permute`/`dim=` | `@mx.compile`, `mx.*`, an `mlx.nn.Module` in a file without `torch` |
 | Full reduction (`sum()`) | scalar (not array-typed) | `F32[()]` (0-d array) | `F32[()]` (0-d tensor) | `F32[()]` (0-d array) |
 | `argmax` return head | `Intp` | `I32` (`I64` if `JAX_ENABLE_X64=1`) | `I64` | `U32` |
-| `squeeze(1)` on `(b, c)` | pins `c = 1` | pins `c = 1` | no-op (`c` stays symbolic) | pins `c = 1` |
+| `squeeze(1)` on `(b, c)` | pins `c = 1` | pins `c = 1` | `c` stays symbolic, no return annotation | pins `c = 1` |
 | `--refine` targets | `np.ndarray`, `NDArray[...]`, `LooseArray` | `jax.Array` | `torch.Tensor` | `mx.array` |
 | Model method | | | `forward` | `__call__` |
+
+In NumPy, `x[0]`, `x.sum(axis=0)` and `x @ y` of 1-d arrays are numbers too, as `x.sum()` is, so a function that returns one gets no return annotation. `x[0, ...]` is an array, `F64[()]`.
 
 A function over the Array API standard (`xp: Namespace`, `xp = x.__array_namespace__()`, or `import array_api_strict as xp`) gets `from numty.array_api import ...`, whatever arrays its callers give it. A full reduction is `F32[()]`, and `argmax` returns `Integer`, since the standard fixes no width. See [The Array API standard](array-api.md#inferring-annotations).
 
@@ -126,7 +128,9 @@ A name has the shape of the value it holds at that line. `a, b = b.T, a.T` and `
 
 A parameter with the default `None` gets `F64[n] | None`. With a number as the default it gets no annotation. With an array as the default, such as `np.zeros(3)`, it gets one only when that has no named size, since the default does not have the size of every call.
 
-The sizes that your annotations state are used as they are: `x: F64["N 4"]` with `return x.T` gives `F64["4 N"]`. A return annotation is written only when it is right for every call that the annotations allow. With `a: F64["N"]` and `b: F64["M"]`, `a + b` has size `N` except when `N` is 1, so it gets none. `assert a.shape == b.shape` in the body settles it.
+The sizes that your annotations state are used as they are: `x: F64["N 4"]` with `return x.T` gives `F64["4 N"]`. A return annotation is written only when it is right for every call that the annotations allow. With `a: F64["N"]` and `b: F64["M"]`, `a + b` has size `N` except when `N` is 1, so it gets none. `assert a.shape == b.shape` in the body settles it. In PyTorch, `x.squeeze(1)` with `x: F32["n m"]` has one axis less when `m` is 1, so it gets none either.
+
+For `a + b` with no annotations, both arrays get the same sizes. An array that a call gives with size 1 gets `int` there: with `f(np.ones((4, 3)), np.ones((1, 3)))` in the file, `a: F64["n m"]` and `b: F64["int m"]`. `expand` and `broadcast_to` are there to repeat an axis of size 1, so `o.expand(o.shape[0], 5)` gives `o: F32["n int"]` and the return `F32["n 5"]`, whatever the calls are.
 
 Existing user-written annotations on parameters or returns are never overwritten (unless `--refine` is passed for bare unshaped array annotations).
 

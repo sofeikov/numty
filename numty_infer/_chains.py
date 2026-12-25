@@ -181,6 +181,12 @@ class FunctionChain:
     return_dtype: str | None
     return_is_non_array: bool = False
     incomplete_reasons: list[str] = field(default_factory=list)
+    # The `like` steps that give an array for an array and a number for a number: `x.copy()`.
+    same_kind: frozenset[int] = frozenset()
+    # The axes that `broadcast_to` and `expand` can repeat when their size is 1.
+    repeated: frozenset[str] = frozenset()
+    # internal axis name -> the sizes that the calls of the function give it
+    seen_sizes: Mapping[str, frozenset[int]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -1249,6 +1255,9 @@ def lower_function(
     number_steps: set[int] = set()
     # The method calls whose object is a tracked array.
     on_arrays: set[int] = set()
+    # `x.copy()`: a NumPy array gives an array and a NumPy number a number, also when there are no axes.
+    same_kind: set[int] = set()
+    repeated: set[str] = set()
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
@@ -1339,9 +1348,25 @@ def lower_function(
 
     def computed(array: Ref | tuple[Any, ...], head: str | None) -> Ref | tuple[Any, ...]:
         """The result of arithmetic on ``array``. NumPy gives a number for an array with no axes."""
-        if library == "numpy" and isinstance(array, Ref) and isinstance(array.to, str) and not inputs[array.to]:
+        if library == "numpy" and isinstance(array, Ref) and (isinstance(array.to, int) or not inputs[array.to]):
             return add_step(Step("like", array), head)
         return typed(array, head)
+
+    def kept(array: Ref | tuple[Any, ...], head: str | None) -> Ref:
+        """The array itself, or a copy of it."""
+        ref = add_step(Step("like", array), head)
+        assert isinstance(ref.to, int)
+        same_kind.add(ref.to)
+        return ref
+
+    def repeat_to(array: Ref | tuple[Any, ...], shape: tuple[int | str, ...], head: str | None) -> Ref:
+        """``broadcast_to(array, shape)``, which repeats each axis of size 1."""
+        axes: Iterable[Any] = _origin_input_axes(array) or ()
+        if not axes and isinstance(array, Ref) and isinstance(array.to, int):
+            axes = _step_shape(Chain(inputs=inputs, steps=steps[: array.to + 1]), library, facts) or ()
+        names = (size if isinstance(size, str) else sr.forms.as_name(size) for size in axes)
+        repeated.update(name for name in names if name is not None)
+        return add_step(Step("broadcast_to", array, shape), head)
 
     def dtype_of(val: Ref | tuple[Any, ...] | None) -> str | None:
         if isinstance(val, Ref):
@@ -1749,7 +1774,7 @@ def lower_function(
                 # The call returns `out`, whose shape can be larger than that of the result.
                 held = env.get(out.id) if isinstance(out, ast.Name) else None
                 if held is None or library == "numpy":
-                    return None if held is None else add_step(Step("like", held), dtype_of(held))
+                    return None if held is None else kept(held, dtype_of(held))
                 return None if ref is None else typed(ref, dtype_of(held))
         if not isinstance(ref, Ref):
             return ref
@@ -1767,7 +1792,7 @@ def lower_function(
         if isinstance(ref.to, int) and ref.to >= before:
             step_dtypes[ref.to] = head
             return ref
-        return add_step(Step("like", ref), head)
+        return kept(ref, head)
 
     def head_of(node: ast.expr) -> str | None:
         """The head for ``node``: an element type, ``y.dtype`` or a tensor. None when `--default-dtype` decides."""
@@ -1831,7 +1856,7 @@ def lower_function(
                     dt = "Bool"
                 elif m not in _SHAPE_PRESERVING_METHODS and m not in _SAME_TYPE_METHODS:
                     dt = elementwise(m, dt, library)
-                return add_step(Step("like", recv), dt)
+                return kept(recv, dt) if m in ("copy", "astype") else add_step(Step("like", recv), dt)
             if is_torch:
                 named = with_positional(call, m)
                 if named is None:
@@ -1890,7 +1915,7 @@ def lower_function(
             if m == "expand" and is_torch and call.args:
                 shape = resolve_shape_arg(list(call.args))
                 if shape is not None and -1 not in shape:
-                    return add_step(Step("broadcast_to", recv, shape), dt)
+                    return repeat_to(recv, shape, dt)
                 return None
             if m == "repeat" and call.args:
                 if is_torch:
@@ -2102,7 +2127,7 @@ def lower_function(
                 arg = lower_expr(call.args[0])
                 shape = resolve_shape_arg([call.args[1]])
                 if arg is not None and shape is not None:
-                    return add_step(Step("broadcast_to", arg, shape), dtype_of(arg))
+                    return repeat_to(arg, shape, dtype_of(arg))
                 return None
             if torch_fn == "diff" and call.args:
                 arg = lower_expr(call.args[0])
@@ -2380,7 +2405,7 @@ def lower_function(
             arg = lower_expr(call.args[0])
             shape = resolve_shape_arg([call.args[1]])
             if arg is not None and shape is not None:
-                return add_step(Step("broadcast_to", arg, shape), dtype_of(arg))
+                return repeat_to(arg, shape, dtype_of(arg))
             return None
 
         if fn_name in _SHAPE_CONSTRUCTORS and call.args:
@@ -2609,7 +2634,7 @@ def lower_function(
                         ref = None
                     in_place = bool(counts) and 0 not in counts
                 if in_place:
-                    env[name] = add_step(Step("like", held), dtype_of(held))
+                    env[name] = kept(held, dtype_of(held))
                 elif ref is None:
                     lose([name])
                 else:
@@ -2657,7 +2682,7 @@ def lower_function(
         ret_ref = return_refs[0]
         return_dtype = return_dtypes[0]
         if not (isinstance(ret_ref, Ref) and isinstance(ret_ref.to, int) and ret_ref.to == len(steps) - 1):
-            add_step(Step("like", ret_ref), return_dtype)
+            kept(ret_ref, return_dtype)
         has_return_array = True
 
     chain = Chain(inputs=inputs, steps=steps) if steps else None
@@ -2676,6 +2701,17 @@ def lower_function(
         return_dtype=return_dtype,
         return_is_non_array=return_non_array,
         incomplete_reasons=incomplete_reasons,
+        same_kind=frozenset(same_kind),
+        repeated=frozenset(repeated),
+        seen_sizes={
+            axis: frozenset(sizes)
+            for pname in array_params
+            for i, axis in enumerate(param_axis_names[pname])
+            if (sizes := {
+                size for o in callsites.get(pname, ())
+                if o.shape is not None and len(o.shape) == ranks[pname] and (size := o.shape[i]) is not None
+            })
+        },
     ), None
 
 

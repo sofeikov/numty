@@ -233,6 +233,65 @@ def test_a_rank_that_each_call_needs() -> None:
     assert rank("if flag < x.ndim:\n    flag = 1\nreturn x * 2", "f(np.ones((3, 2)))\n") == 2
 
 
+_NO_AXES = [
+    # A number in NumPy, which `F64[()]` does not take.
+    "x[0]", "x[-1]", "x.sum(axis=0)", "np.max(x, axis=(0,))", "np.mean(x, axis=-1)", "x.argmax(0)",
+    "np.argmin(x, axis=0)", "x @ x", "np.dot(x, x)", "x.dot(x)", "np.inner(x, x)", "np.vecdot(x, x)", "x[0] + 1",
+    "x[0] * x[1]", "-x[0]", "np.exp(x[0])", "x[0].copy()", "x[0].T", "x[0].astype(np.float32)", "x[0, ...] + 1",
+    "np.exp(x[0, ...])", "np.clip(x[0], 0, 1)", "x.sum(axis=0).reshape(())",
+    # An array with no axes.
+    "x[0, ...]", "x[0, ...].copy()", "x[0, ...].T", "x[:1].reshape(())", "np.where(x[0] > 0, x[0], x[1])",
+    "np.tensordot(x, x, axes=1)", "np.broadcast_to(x[0], ())", "np.zeros(())",
+]
+
+
+@pytest.mark.parametrize("expr", _NO_AXES)
+def test_a_numpy_number_is_no_array(expr: str) -> None:
+    src = _source("x", f"(n,) = x.shape\nreturn {expr}")
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    out = scope["f"](np.ones(3))
+    assert out.shape == ()
+    assert _returned(src) == (() if isinstance(out, np.ndarray) else None)
+
+
+@pytest.mark.parametrize("expr, expected", [
+    ("x[1:]", 'F64["n-1 m"]'),
+    ("x[2:]", 'F64["n-2 m"]'),
+    ("np.diff(x, 2, 0)", 'F64["n-2 m"]'),
+    ("x[1:-1, 1:-1]", 'F64["n-2 m-2"]'),
+])
+def test_a_second_run_changes_nothing(expr: str, expected: str) -> None:
+    src = _source("x", f"n, m = x.shape\nreturn {expr}")
+    first = infer_source(src, default_dtype="F64").source_out
+    assert f'def f(x: F64["n m"]) -> {expected}:' in first
+    assert infer_source(first, default_dtype="F64").source_out == first
+
+
+_CALLED_WITH_ONE = [
+    # params, returned expression, shapes of the call, parameters, return
+    ("a", "np.broadcast_to(a, (a.shape[0], 5))", [(4, 1)], ["n int"], "n 5"),
+    ("a, b", "np.broadcast_to(a, b.shape)", [(1, 3), (4, 3)], ["int int", "n m"], "n m"),
+    ("a", "a + np.ones(5)", [(4, 1)], ["n int"], "n int"),
+    ("a, b", "a + b", [(4, 3), (1, 3)], ["n m", "int m"], None),
+    ("a, b", "a + b", [(4, 3), (4, 3)], ["n m", "n m"], "n m"),
+    ("a, b", "a + b", [(1, 3), (1, 3)], ["n m", "n m"], "n m"),
+    ("a", "a + np.ones(5)", [(4, 5)], ["n 5"], "n 5"),
+    # A size of 1 that the function does not take is an error at the call.
+    ("a", "a @ np.ones((5, 2))", [(4, 1)], ["n 5"], "n 2"),
+]
+
+
+@pytest.mark.parametrize("params, expr, shapes, axes, returned", _CALLED_WITH_ONE)
+def test_a_call_with_size_one(
+    params: str, expr: str, shapes: list[tuple[int, ...]], axes: list[str], returned: str | None
+) -> None:
+    call = f"f({', '.join(f'np.ones({shape})' for shape in shapes)})\n"
+    found = next(fn for fn in infer_source(_source(params, f"return {expr}") + call).functions if fn.name == "f")
+    assert [" ".join(spec.dims) for spec in found.params.values()] == axes
+    assert (None if found.returns is None else " ".join(found.returns.dims)) == returned
+
+
 def test_call_sites_use_what_the_name_holds_at_the_call() -> None:
     def rank(calls: str) -> int | None:
         src = f"import numpy as np\n\ndef g(q):\n    return q * 2\n\n{calls}\n"
