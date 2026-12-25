@@ -81,12 +81,16 @@ python -m numty_infer src/ --in-place --verify --rollback
 
 With `--rollback`, any inferred function whose signature surfaces a new `mypy` error (such as a real transposed-weight bug in a caller) is rolled back while every other verified function stays annotated, and the surfaced diagnostic is printed to stderr. See the full walkthrough in [Inferring a whole repo](../examples/infer-repo.md).
 
-Prefer not to touch `.py` files at all? Emit `.pyi` stubs instead:
+Prefer not to touch `.py` files at all? Emit `.pyi` stubs instead, and check the code that calls yours:
 
 ```sh
 python -m numty_infer src/ --stubs stubs/
-MYPYPATH=stubs mypy src/
+MYPYPATH=stubs:src mypy app.py
 ```
+
+Name only the callers on the command line, and put `stubs` before `src` in `MYPYPATH`. mypy reads a file that you name in place of its stub, so `mypy src/` does not use the stubs. To check the calls inside `src/` too, annotate the files with `--in-place`.
+
+Give `numty_infer` the directory that your imports start from: `stubs/` gets the same tree. A stub has the inferred signatures, and each other name of the module as `Any`, so `from layers import SCALE` is no error. A package with a stub in it gets an `__init__.pyi`, since mypy skips the stub without one.
 
 Already have bare `np.ndarray`, `npt.NDArray[np.float32]`, `jax.Array`, or `torch.Tensor` annotations? Pass `--refine` to upgrade them to shaped `F32[...]` / `F64[...]` heads without touching already-shaped signatures.
 
@@ -133,7 +137,7 @@ Existing user-written annotations on parameters or returns are never overwritten
 | *(default)* | Print a unified diff to stdout; leave files unchanged. |
 | `--default-dtype HEAD` | Head to use when a parameter's dtype is not observed from call sites (`F64`, `F32`, `I64`, `Floating`, ...). |
 | `--in-place` | Splice inferred annotations back into the source files. |
-| `--stubs DIR` | Write inferred `.pyi` stub files mirroring the source tree under `DIR` without modifying `.py` files. |
+| `--stubs DIR` | Write inferred `.pyi` stub files mirroring the source tree under `DIR` without modifying `.py` files. Check the callers with `MYPYPATH=DIR:src mypy app.py`. |
 | `--refine` | Upgrade bare unshaped annotations (`np.ndarray`, `NDArray[...]`, `LooseArray`, `jax.Array`, `torch.Tensor`) to shaped heads. |
 | `--max-rounds N` | Maximum fixed-point inference rounds for multi-file repos (default: `3`). |
 | `--no-harvest` | Skip cross-file `mypy` call-site harvesting (fast AST-only pass). |

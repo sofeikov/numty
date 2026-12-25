@@ -278,6 +278,114 @@ def test_render_stub_and_mypy_checks_caller_against_stubs(tmp_path: Path) -> Non
     assert "numty-callsite" in proc.stdout
 
 
+_LIBRARY = {
+    "layers.py": (
+        "from __future__ import annotations\nimport numpy as np\nfrom dataclasses import dataclass\n\n"
+        "SCALE = 3\n\n"
+        "@dataclass\nclass Config:\n    width: int\n\n"
+        "class Tall(Exception):\n    pass\n\n"
+        "def linear(x, w):\n    n, m = x.shape\n    m, k = w.shape\n    return x @ w\n\n"
+        "def configured(x, c: Config | None = None, w=None):\n    n, m = x.shape\n    return x.T\n\n"
+        "class Block:\n    def __init__(self, gain):\n        self.gain = gain\n"
+        "    def turn(self, x):\n        n, m = x.shape\n        return x.T\n"
+        "    def name(self):\n        return 'block'\n\n"
+        "@np.vectorize\ndef each(x):\n    n, m = x.shape\n    return x.T\n"
+    ),
+    "pkg/__init__.py": "from .inner import turned\nfrom pkg import util\nVERSION = '1'\n",
+    "pkg/util.py": "def tool():\n    return 3\n",
+    "pkg/inner.py": "import numpy as np\n\ndef turned(x):\n    n, m = x.shape\n    return np.transpose(x)\n",
+}
+_CALLER = """import numpy as np
+from layers import SCALE, Block, Config, Tall, configured, each, linear
+from pkg import VERSION, turned, util
+from pkg.util import tool
+
+def use(c: Config) -> int:
+    reveal_type(configured(np.zeros((3, 4)), c))
+    return c.width + SCALE + tool() + util.tool() + len(VERSION)
+
+use(Config(width=3))
+block = Block(2.0)
+block.gain = 3.0
+print(block.gain, block.name())
+reveal_type(block.turn(np.zeros((3, 4))))
+reveal_type(turned(np.zeros((3, 4))))
+print(each.pyfunc(np.zeros((3, 4, 5))[0]))
+try:
+    pass
+except Tall:
+    pass
+"""
+
+
+def test_documented_stub_command(tmp_path: Path) -> None:
+    """The stubs give the callers the shapes, and every other name of the modules."""
+    _write_tree(tmp_path / "src", _LIBRARY)
+    run = [sys.executable, "-m"]
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    infer = [*run, "numty_infer", "src/", "--stubs", "stubs/", "--default-dtype", "F64", "--no-harvest"]
+    subprocess.run(infer, cwd=tmp_path, env=env, check=True)
+    (tmp_path / "mypy.ini").write_text("[mypy]\nplugins = numty_plugin\n")
+
+    def check(caller: str, *flags: str) -> str:
+        (tmp_path / "app.py").write_text(caller)
+        path = os.pathsep.join(["stubs", "src"])
+        return subprocess.run(
+            [*run, "mypy", *flags, "app.py"],
+            cwd=tmp_path, env={**env, "MYPYPATH": path}, capture_output=True, text=True,
+        ).stdout
+
+    out = check(_CALLER)
+    assert "Success" in out, out
+    assert out.count("ndarray[tuple[Literal[4], Literal[3]]") == 3, out
+    assert "cannot subclass" not in check(_CALLER, "--strict")
+
+    wrong = "import numpy as np\nfrom layers import linear\nlinear(np.zeros((3, 4)), np.zeros((5, 6)))\n"
+    out = check(wrong)
+    assert "call-site shape conflict for 'm': 4 (argument 'x', axis 1) vs 5 (argument 'w', axis 0)" in out, out
+    for program, ok in ((_CALLER.replace("reveal_type", "print"), True), (wrong, False)):
+        (tmp_path / "app.py").write_text(program)
+        ran = subprocess.run(
+            [sys.executable, "app.py"], cwd=tmp_path, capture_output=True, text=True,
+            env={**env, "PYTHONPATH": str(tmp_path / "src")},
+        )
+        assert (ran.returncode == 0) == ok, ran.stderr
+    assert 'Module "layers" has no attribute "SCALES"' in check("from layers import SCALES\n")
+    guide = (ROOT / "docs/guide/infer.md").read_text(encoding="utf-8")
+    assert "python -m numty_infer src/ --stubs stubs/\nMYPYPATH=stubs:src mypy app.py\n" in guide
+
+
+def test_stub_of_a_module_with_unseen_names() -> None:
+    src = "import numpy as np\nfrom shapes import *\n\ndef f(x):\n    n, m = x.shape\n    return x.T\n"
+    stub = render_stub(src, infer_source(src, default_dtype="F64").functions)
+    assert stub.endswith("def __getattr__(name: str) -> Any: ...\n")
+    assert "__getattr__" not in render_stub(src.replace("from shapes import *\n", ""), infer_source(
+        src.replace("from shapes import *\n", ""), default_dtype="F64").functions)
+
+
+def test_stub_calls_a_module_through_its_forward(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    src = (
+        "import torch.nn as nn\n\nclass Net(nn.Module):\n    depth = 3\n    def __init__(self, k):\n"
+        "        super().__init__()\n        self.fc = nn.Linear(4, 8)\n"
+        "    def forward(self, x):\n        n, m = x.shape\n        return self.fc(x)\n"
+    )
+    _write_tree(tmp_path / "stubs", {"nets.pyi": render_stub(src, infer_source(src).functions)})
+    _write_tree(tmp_path, {
+        "mypy.ini": "[mypy]\nplugins = numty_plugin\n",
+        "app.py": (
+            "import torch\nfrom nets import Net\nnet = Net(3)\nprint(net.fc.weight, net.depth, net.train())\n"
+            "reveal_type(net(torch.zeros(3, 4)))\nnet(torch.zeros(3, 5))\n"
+        ),
+    })
+    out = subprocess.run(
+        [sys.executable, "-m", "mypy", "app.py"], cwd=tmp_path, capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": str(ROOT), "MYPYPATH": "stubs"},
+    ).stdout
+    assert "Tensor[tuple[Literal[3], Literal[8]]" in out, out
+    assert "Found 1 error" in out and "app.py:6: error" in out, out
+
+
 def test_render_stub_for_class_method() -> None:
     src = (
         "import numpy as np\n\n"
