@@ -612,7 +612,10 @@ def _repair(text: str, name: str, lowered: _Lowered) -> FunctionRepair | None:
     if len(found) > 1:
         return FunctionRepair(name, lineno, found=words, skipped=f"{len(found)} edits would do")
     edits = _source_edits(lowered, found[0], source)
-    if edits is None or not _fits_after(text, name, lineno, edits):
+    fits = edits is not None and _fits_after(text, name, lineno, edits)
+    if fits is None:
+        return None
+    if edits is None or not fits:
         return FunctionRepair(name, lineno, found=words, skipped="make this edit by hand")
     return FunctionRepair(name, lineno, tuple(edits), words)
 
@@ -1075,17 +1078,26 @@ def _output_repair(text: str, name: str, lowered: _Lowered, source: Source) -> F
     code, runs = _adapted(lowered, returned.value, _dims(result), steps, source)
     words = (f"line {returned.lineno}: {code} in place of {_short(source.segment(returned.value))}",)
     edits = [(*source.span(returned.value), code)]
-    if not runs or not _fits_after(text, name, lowered.fn.lineno, edits):
+    fits = runs and _fits_after(text, name, lowered.fn.lineno, edits)
+    if fits is None:
+        return None
+    if not fits:
         return FunctionRepair(name, lowered.fn.lineno, found=words, skipped="make this edit by hand")
     return FunctionRepair(name, lowered.fn.lineno, tuple(edits), words)
 
 
-def _fits_after(text: str, name: str, lineno: int, edits: Sequence[Edit]) -> bool:
-    """Whether the function, read again from the changed source, returns the shape it declares."""
+def _fits_after(text: str, name: str, lineno: int, edits: Sequence[Edit]) -> bool | None:
+    """Whether the function, read again from the changed source, returns the shape it declares.
+
+    None when a PyTorch ``view`` then reads a tensor that is not
+    contiguous, as after a ``transpose``: it would raise.
+    """
     try:
         changed = splice(text, list(edits))
         for found, lowered in _lowered_functions(changed):
             if (found, lowered.fn.lineno) == (name, lineno):  # a name can be defined twice
+                if lowered.trace.loose_views:
+                    return None
                 return _candidates(lowered) is None
     except (SyntaxError, ValueError):
         return False
