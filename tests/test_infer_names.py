@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import itertools
 import re
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -16,6 +17,7 @@ import pytest
 from numty_infer import infer_source
 from numty_infer._bindings import bound_names, nonlocal_names, value_bindings
 from numty_infer._guards import guard_for_source
+from tests.test_static import run_mypy
 
 _HEADER = "import numpy as np\nfrom contextlib import nullcontext\nfrom numty import F64\n\n"
 _CALLEES = """
@@ -194,6 +196,58 @@ def test_call_sites_use_what_the_name_holds_at_the_call() -> None:
     assert rank("a = np.zeros((3, 4))\na, *rest = load()\ng(a)") is None
     assert rank("a = np.zeros((3, 4))\nfor a in load():\n    g(a)") is None
     assert rank("a = np.zeros((3, 4))\ndef h(a):\n    g(a)") is None
+
+
+_G = "def g(b):\n    (hid,) = b.shape\n    return b\n"
+_METHOD = "    def g(self, b):\n        (hid,) = b.shape\n        return b\n"
+
+
+@pytest.mark.parametrize("before, annotation", [
+    # The ready-made dim, where the module has no other `hid`.
+    ("", "F64[hid]"),
+    ("from numty import hid\n", "F64[hid]"),
+    ("from numty.jax import hid\n", "F64[hid]"),
+    ("from typing import TypeVar\nhid = TypeVar('hid', bound=int)\n", "F64[hid]"),
+    # A name that the module uses for something else.
+    ("hid = 64\nimport os\n", "F64[n]"),
+    ("from math import pi as hid\n", "F64[n]"),
+    ("for hid in range(3):\n    pass\n", "F64[n]"),
+    ("def setup():\n    global hid\n    hid = 64\n\nsetup()\n", "F64[n]"),
+    ("hid = 64\nn = 3\n", "F64[m]"),
+    ("F64 = np.float64\n", "_numty.F64[hid]"),
+    ("if True:\n    F64 = 3\n", "_numty.F64[hid]"),
+    ("from numty.jax import F64\n", "_numty.F64[hid]"),
+])
+def test_names_that_the_module_has(before: str, annotation: str, tmp_path: Path) -> None:
+    """The annotated module runs, checks, and has its own names."""
+    src = f"import numpy as np\n{before}{_G}"
+    out = infer_source(src, default_dtype="F64").source_out
+    assert f"def g(b: {annotation}) -> {annotation}:" in out
+    old: dict[str, Any] = {}
+    new: dict[str, Any] = {}
+    exec(src, old)
+    exec(out, new)
+    assert {name: type(old[name]) for name in ("hid", "F64") if name in old} == {
+        name: type(new[name]) for name in ("hid", "F64") if name in old
+    }
+    assert new["g"](np.ones(4)).shape == (4,)
+    path = tmp_path / "names_out.py"
+    path.write_text(out)
+    checked = run_mypy(path)
+    assert checked.returncode == 0, checked.stdout
+
+
+@pytest.mark.parametrize("body, annotation", [
+    ("    hid = 64\n", "F64[n]"),
+    ("    def hid(self): ...\n", "F64[n]"),
+    ("    F64 = np.float64\n", "_numty.F64[hid]"),
+    ("    size = 3\n", "F64[hid]"),
+])
+def test_names_that_the_class_has(body: str, annotation: str) -> None:
+    """The annotations of a method are read in the body of the class."""
+    out = infer_source(f"import numpy as np\nclass A:\n{body}{_METHOD}", default_dtype="F64").source_out
+    assert f"def g(self, b: {annotation}) -> {annotation}:" in out
+    exec(out, {})
 
 
 def test_bound_names() -> None:

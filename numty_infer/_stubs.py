@@ -133,7 +133,7 @@ def render_stub(
     needed_by_module: dict[str, set[str]] = {}
     needed_tvars: set[str] = set()
     need_any = False
-    primary, qualified = qualified_libraries({inf.library for inf in by_qual.values()})
+    primary, qualified = qualified_libraries(by_qual.values(), tree)
 
     def collect_specs(inf: InferredFunction, fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         nonlocal need_any

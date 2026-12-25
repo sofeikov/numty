@@ -27,7 +27,7 @@ from ._chains import (
 )
 from ._cli import main as main, verify_source as verify_source
 from ._dialects import LibAliases, aliases_of_module
-from ._emit import module_non_typevar_names, splice_inferred, unified_diff
+from ._emit import class_names, module_non_typevar_names, splice_inferred, unified_diff
 from ._ir import (
     PRELUDE_DIMS as PRELUDE_DIMS,
     VALID_DTYPES as VALID_DTYPES,
@@ -122,7 +122,8 @@ def infer_source(
     tree = ast.parse(src)
     aliases = aliases_of_module(tree)
     local_callsites = collect_same_file_callsites(tree, aliases)
-    forbidden = module_non_typevar_names(tree) - PRELUDE_DIMS
+    forbidden = module_non_typevar_names(tree)
+    in_classes = class_names(tree)
     skipped = skip_functions or set()
 
     # Build same-file + imported callee table for straight-line body inlining.
@@ -196,7 +197,7 @@ def infer_source(
             default_dtype=default_dtype,
             existing_annotated_params=existing_params,
             has_existing_return=has_existing_return,
-            forbidden_names=forbidden,
+            forbidden_names=forbidden | in_classes.get(qualname.rpartition(".")[0], set()),
         )
         functions.append(inferred)
         if inferred.has_edits:
