@@ -613,3 +613,57 @@ def test_formula_sizes_of_another_module_are_one_size_in_every_run(tmp_path: Pat
     )
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.split() == ["1"] * 9
+
+
+POSITIONAL_LIB = '''\
+from typing import Callable, Generic, TypeVar, overload
+
+from numty import F64
+
+N = TypeVar("N", bound=int)
+D = TypeVar("D", bound=int)
+
+
+def solve(Z: F64[N, D], delta: F64[N], /) -> F64[D]:
+    return Z.T @ delta
+
+
+class Model(Generic[N]):
+    def fit(self, a: F64[N, D], b: F64[D], /) -> F64[N]:
+        return a @ b
+
+    @staticmethod
+    def apply(p: F64[N, D], q: F64[D], /) -> F64[N]:
+        return p @ q
+
+
+named: Callable[[F64[N, D], F64[N]], F64[D]] = solve
+'''
+
+POSITIONAL_USE = '''\
+import numpy as np
+
+from lib import Model, named, solve
+
+solve(np.ones((3, 2)), np.ones(4))
+Model().fit(np.ones((3, 2)), np.ones(4))
+Model.apply(np.ones((3, 2)), np.ones(4))
+named(np.ones((3, 2)), np.ones(4))
+'''
+
+
+def test_positional_only_names_cold_warm_parity(tmp_path: Path) -> None:
+    """mypy's cache keeps no name of a positional-only parameter: a warm run reads it from the source."""
+    (tmp_path / "lib.py").write_text(POSITIONAL_LIB)
+    (tmp_path / "use.py").write_text(POSITIONAL_USE)
+    cold = _run_mypy_files(tmp_path, tmp_path / "cache", "use.py")
+    with open(tmp_path / "use.py", "a") as fh:
+        fh.write("# edit\n")
+    warm = _run_mypy_files(tmp_path, tmp_path / "cache", "use.py")
+    assert cold.stdout == warm.stdout, f"--- cold ---\n{cold.stdout}\n--- warm ---\n{warm.stdout}"
+    places = {line.split(":")[1]: line for line in cold.stdout.splitlines() if "[numty-callsite]" in line}
+    assert sorted(places) == ["5", "6", "7", "8"], cold.stdout
+    assert "(argument 'Z', axis 0) vs 4 (argument 'delta', axis 0)" in places["5"]
+    assert "(argument 'a', axis 1) vs 4 (argument 'b', axis 0)" in places["6"]
+    assert "(argument 'p', axis 1) vs 4 (argument 'q', axis 0)" in places["7"]
+    assert "(argument 1, axis 0) vs 4 (argument 2, axis 0)" in places["8"]

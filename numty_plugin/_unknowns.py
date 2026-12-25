@@ -12,8 +12,10 @@ import hashlib
 import os
 import re
 import sys
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from mypy.checker_state import checker_state
 from mypy.types import AnyType, TypeOfAny, TypeVarId, TypeVarType
 
 from ._errors import _swallowed
@@ -153,6 +155,52 @@ def _module_ast(path: str) -> ast.Module | None:
         return None
     _MODULE_AST_CACHE[path] = (mtime, mod)
     return mod
+
+
+@lru_cache(maxsize=64)
+def _parameters_in(mod: ast.Module) -> dict[str, list[list[str]]]:
+    """By the name of a function in its module (`Model.fit`), the parameters of each definition of it, in order."""
+    found: dict[str, list[list[str]]] = {}
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = child.args
+                every = (*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg)
+                found.setdefault(prefix + child.name, []).append([arg.arg for arg in every if arg is not None])
+            elif isinstance(child, ast.stmt):
+                visit(child, f"{prefix}{child.name}." if isinstance(child, ast.ClassDef) else prefix)
+
+    visit(mod, "")
+    return found
+
+
+def parameter_names(definition: object) -> list[str]:
+    """The names of the parameters of a function, positional-only ones too, [] where they are not known.
+
+    mypy's cache keeps no name of a positional-only parameter and no
+    parameters in the definition, so in a warm run they are read from
+    the source. Definitions of one name (overloads) are told apart by
+    the names the cache has.
+    """
+    func = getattr(definition, "func", definition)
+    arguments = getattr(func, "arguments", None)
+    if arguments:
+        return [argument.variable.name for argument in arguments]
+    kept: list[str | None] = getattr(func, "arg_names", None) or []
+    module, _, name = (getattr(func, "fullname", None) or "").rpartition(".")
+    modules = getattr(checker_state.type_checker, "modules", None) or {}
+    while module and module not in modules:
+        module, _, owner = module.rpartition(".")
+        name = f"{owner}.{name}"
+    mod = _module_ast(modules[module].path) if module else None
+    written = _parameters_in(mod).get(name, []) if mod is not None else []
+    fits = [
+        names
+        for names in written
+        if len(names) == len(kept) and all(had is None or had == now for had, now in zip(kept, names))
+    ]
+    return fits[0] if len(fits) == 1 else []
 
 
 # Code that runs any number of times per call of the function around it.
