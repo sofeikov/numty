@@ -13559,7 +13559,7 @@ def test_the_source_is_read_as_mypy_reads_it(how: str, tmp_path: Path) -> None:
     else:
         args = ["-c", SOURCE_READERS]
     done = subprocess.run(
-        [sys.executable, "-m", "mypy", "--config-file", str(ROOT / "mypy.ini"), "--cache-dir", str(tmp_path / "c"), *args],
+        [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), *args],
         cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
     )
     errors = [line for line in done.stdout.splitlines() if ": error:" in line]

@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import math
 from collections.abc import Callable, Sequence
+from functools import lru_cache
 from typing import NamedTuple
 from mypy.errorcodes import ErrorCode
 
@@ -94,8 +95,9 @@ class _Statements(NamedTuple):
     """The `return` and `=` statements of a file, found by line, each with the functions around it."""
 
     module: ast.Module
-    # By line: the returns of the innermost function there.
-    returns: dict[int, list]
+    # By line: the innermost function there, and the returns of each function.
+    functions: dict[int, ast.AST]
+    returns: dict[ast.AST, list]
     # By line: the assignments that reach over it.
     assigns: dict[int, list]
 
@@ -103,26 +105,19 @@ class _Statements(NamedTuple):
 _RETURN_SITES_CACHE: dict[str, _Statements] = {}
 
 
-def _return_sites_of(path: str, line: int) -> tuple[list, list] | None:
-    """`(returns, assigns)` a value at `line` of the file at `path` can reach, each with a func stack.
+def _statements_of(path: str) -> _Statements | None:
+    """The statements of the file at `path`, read once for each parse, None for a file that cannot be read.
 
-    The returns of the innermost function around the line, and the
-    assignments that reach over it: a value is asked about where it
-    stands, so no other statement of a long file is looked at. Parsed
-    with stdlib `ast` (mypy's own visitor classes are compiled and
-    cannot be subclassed from interpreted plugin code). Entries are
-    `(node, stack)` where `stack` is the tuple of enclosing
-    `FunctionDef`/`AsyncFunctionDef` nodes, innermost last, so an
-    assigned-then-returned name is scoped to its own function. Cached
-    with the tree; a file that cannot be read yields None (no rewrite).
+    Parsed with stdlib `ast` (mypy's own visitor classes are compiled and
+    cannot be subclassed from interpreted plugin code).
     """
     mod = _module_ast(path)
     if mod is None:
         return None
     hit = _RETURN_SITES_CACHE.get(path)
     if hit is not None and hit.module is mod:
-        return hit.returns.get(line, []), hit.assigns.get(line, [])
-    found = _Statements(mod, {}, {})
+        return hit
+    found = _Statements(mod, {}, {}, {})
     stack: list = []
 
     def lines(node: ast.stmt) -> range:
@@ -131,9 +126,9 @@ def _return_sites_of(path: str, line: int) -> tuple[list, list] | None:
     def visit(node: ast.AST, returns: list) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             stack.append(node)
-            own: list = []
             # An inner function comes after this one and takes its lines.
-            found.returns.update(dict.fromkeys(lines(node), own))
+            found.functions.update(dict.fromkeys(lines(node), node))
+            own = found.returns[node] = []
             for child in ast.iter_child_nodes(node):
                 visit(child, own)
             stack.pop()
@@ -149,10 +144,45 @@ def _return_sites_of(path: str, line: int) -> tuple[list, list] | None:
     try:
         visit(mod, [])
     except Exception:
-        _swallowed(None, "_return_sites_of")
+        _swallowed(None, "_statements_of")
         return None
     _RETURN_SITES_CACHE[path] = found
-    return found.returns.get(line, []), found.assigns.get(line, [])
+    return found
+
+
+def _return_sites_of(path: str, line: int) -> tuple[list, list] | None:
+    """`(returns, assigns)` a value at `line` of the file at `path` can reach, each with a func stack.
+
+    The returns of the innermost function around the line, and the
+    assignments that reach over it: a value is asked about where it
+    stands, so no other statement of a long file is looked at. Entries
+    are `(node, stack)` where `stack` is the tuple of enclosing
+    `FunctionDef`/`AsyncFunctionDef` nodes, innermost last, so an
+    assigned-then-returned name is scoped to its own function. A file
+    that cannot be read yields None (no rewrite).
+    """
+    found = _statements_of(path)
+    if found is None:
+        return None
+    function = found.functions.get(line)
+    return found.returns[function] if function is not None else [], found.assigns.get(line, [])
+
+
+@lru_cache(maxsize=256)
+def _stores_in(func: ast.AST) -> dict[str, list[tuple[int, bool]]]:
+    """The bindings of each name in the own scope of `func`: the line, and whether it is in a loop or comprehension."""
+    stores: dict[str, list[tuple[int, bool]]] = {}
+
+    def walk(node: ast.AST, in_loop: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                continue
+            if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
+                stores.setdefault(child.id, []).append((child.lineno, in_loop))
+            walk(child, in_loop or isinstance(child, _AST_REPEATED))
+
+    walk(func, False)
+    return stores
 
 
 def _holder_key(path: str | None, use_line: int, name: str) -> str | None:
@@ -166,33 +196,11 @@ def _holder_key(path: str | None, use_line: int, name: str) -> str | None:
     in a loop or a comprehension holds an object per run: the key then
     ends with `::loop` (issue 328).
     """
-    mod = _module_ast(path) if path else None
-    if mod is None or use_line <= 0:
+    found = _statements_of(path) if path else None
+    if found is None or use_line <= 0:
         return None
-    func: ast.AST = mod
-    found = True
-    while found:
-        found = False
-        todo = list(ast.iter_child_nodes(func))
-        while todo:
-            node = todo.pop()
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if node.lineno <= use_line <= (node.end_lineno or node.lineno):
-                    func, found = node, True
-                    break
-                continue
-            todo.extend(ast.iter_child_nodes(node))
-    stores: list[tuple[int, bool]] = []
-
-    def walk(node: ast.AST, in_loop: bool) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-                continue
-            if isinstance(child, ast.Name) and child.id == name and isinstance(child.ctx, (ast.Store, ast.Del)):
-                stores.append((child.lineno, in_loop))
-            walk(child, in_loop or isinstance(child, _AST_REPEATED))
-
-    walk(func, False)
+    func = found.functions.get(use_line, found.module)
+    stores = _stores_in(func).get(name, [])
     args = getattr(func, "args", None)
     is_param = args is not None and any(
         a is not None and a.arg == name
@@ -643,6 +651,7 @@ def _return_positions(node: ast.AST, match: Callable[[ast.AST], bool]) -> list[i
     return []
 
 
+@lru_cache(maxsize=256)
 def _annotated_names(func: ast.AST) -> set[str]:
     """Names given an annotation (`clock: F64[E] = ...`, `clock: F64[E]`) in the body of `func`, its own scope."""
     out: set[str] = set()

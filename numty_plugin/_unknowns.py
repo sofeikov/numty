@@ -159,7 +159,8 @@ def _module_ast(path: str) -> ast.Module | None:
 _AST_REPEATED = (
     ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda,
 )
-_REPEATED_SPANS: dict[str, tuple[ast.Module, list[tuple[int, int, int, int]]]] = {}
+# Per file: its tree, and by line the spans of the repeated code there.
+_REPEATED_SPANS: dict[str, tuple[ast.Module, dict[int, list[tuple[int, int, int, int]]]]] = {}
 
 
 def _in_repeated_code(
@@ -178,15 +179,18 @@ def _in_repeated_code(
             return True
         hit = _REPEATED_SPANS.get(path)
         if hit is None or hit[0] is not mod:
-            spans = [
-                (node.lineno, node.col_offset, node.end_lineno or node.lineno, node.end_col_offset or 1 << 30)
-                for node in ast.walk(mod)
-                if isinstance(node, _AST_REPEATED)
-            ]
+            spans: dict[int, list[tuple[int, int, int, int]]] = {}
+            for node in ast.walk(mod):
+                if isinstance(node, _AST_REPEATED):
+                    end = node.end_lineno or node.lineno
+                    for line in range(node.lineno, end + 1):
+                        spans.setdefault(line, []).append(
+                            (node.lineno, node.col_offset, end, node.end_col_offset or 1 << 30)
+                        )
             hit = (mod, spans)
             _REPEATED_SPANS[path] = hit
         at = (ctx.context.line, ctx.context.column)
-        return any((l0, c0) <= at < (l1, c1) for l0, c0, l1, c1 in hit[1])
+        return any((l0, c0) <= at < (l1, c1) for l0, c0, l1, c1 in hit[1].get(at[0], []))
     except Exception:
         _swallowed(ctx, "_in_repeated_code")
         return True

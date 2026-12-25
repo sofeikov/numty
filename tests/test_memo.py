@@ -11,8 +11,10 @@ from typing import Any
 import pytest
 from mypy import api
 
+import numty_plugin._bindings as bindings
 import numty_plugin._hooks as hooks
 import numty_plugin._memo as memo
+import numty_plugin._returns as returns
 import numty_plugin._unions as unions
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,6 +77,43 @@ def test_a_chain_costs_a_few_calls_for_each_level(
         assert "Revealed type is" in out and "error" not in out, out
         found.append(calls)
     assert 0 < found[1] < 12 * found[0], found
+
+
+LONG = {
+    "module": "mask{i} = x > {i}\nkept{i} = y[mask{i}]\n",
+    "function": "    mask{i} = x > {i}\n    kept{i} = y[mask{i}]\n",
+    "functions": "def sums{i}(x: F64[50], y: F64[50, 3]) -> F64[3]:\n    kept = y[x > {i}]\n    return kept.sum(0)\n\n",
+}
+
+
+@pytest.mark.parametrize("kind", list(LONG))
+def test_a_statement_is_not_read_again_for_each_array(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file five times as long has about five times the work, not twenty-five times."""
+    calls = 0
+
+    def counted(real: Any) -> Any:
+        def call(*args: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            return real(*args)
+
+        return call
+
+    monkeypatch.setattr(bindings, "_nested_bodies", counted(bindings._nested_bodies))
+    monkeypatch.setattr(returns, "_bound_names", counted(returns._bound_names))
+    monkeypatch.setattr(returns, "_return_positions_with_len", counted(returns._return_positions_with_len))
+    head = "import numpy as np\n\nfrom numty import F64\n\nx: F64[50] = np.zeros(50)\ny = np.zeros((50, 3))\n"
+    head += "\n\ndef long(x: F64[50], y: F64[50, 3]) -> None:\n" if kind == "function" else ""
+    found = []
+    for size in (1, 20, 100):  # the first one also reads numpy
+        calls = 0
+        path = tmp_path / f"long{size}.py"
+        path.write_text(head + "".join(LONG[kind].format(i=i) for i in range(size)))
+        assert "Success" in _mypy(path, tmp_path / "cache")
+        found.append(calls)
+    assert 0 < found[2] < 8 * found[1], found
 
 
 NARROWED = '''\

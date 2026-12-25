@@ -8,6 +8,7 @@ imports go to earlier layers only (order in tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -18,6 +19,53 @@ from ._forms import _ANY_TIME, _WRITTEN_MARK
 
 if TYPE_CHECKING:
     from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
+
+
+# Per module tree: its statements, and by line the innermost function there.
+_FUNCTIONS: dict[int, tuple[object, dict[int, tuple[str, object]]]] = {}
+
+
+def _functions_by_line(tree: object) -> dict[int, tuple[str, object]]:
+    """By line, the full name and the node of the innermost function of a module that holds it."""
+    from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
+    from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
+
+    # The daemon puts the new statements of an edited module in the old tree object.
+    statements = getattr(tree, "defs", None)
+    cached = _FUNCTIONS.get(id(tree))
+    if cached is not None and cached[0] is statements:
+        return cached[1]
+    module = getattr(tree, "fullname", "") or ""
+    found: dict[int, tuple[str, object]] = {}
+    spans: dict[int, int] = {}
+
+    def _visit(stmt: object) -> None:
+        if isinstance(stmt, _FuncDef):
+            line = stmt.line or 0
+            end = stmt.end_line or line
+            here = (stmt.fullname or f"{module}::{stmt.name or '?'}", stmt)
+            for at in range(line, end + 1):
+                if at not in spans or end - line < spans[at]:
+                    found[at], spans[at] = here, end - line
+            for inner in stmt.body.body:
+                _visit(inner)
+        elif isinstance(stmt, _Decorator):
+            _visit(stmt.func)
+        elif isinstance(stmt, _OverloadedFuncDef):
+            for item in (*stmt.items, stmt.impl):
+                _visit(item)
+        elif isinstance(stmt, _ClassDef):
+            for member in stmt.defs.body:
+                _visit(member)
+
+    for top in statements if isinstance(statements, list) else []:
+        _visit(top)
+    if len(_FUNCTIONS) > 64:
+        _FUNCTIONS.clear()
+    _FUNCTIONS[id(tree)] = (statements, found)
+    return found
 
 
 def _enclosing_func(
@@ -32,58 +80,16 @@ def _enclosing_func(
     (documented limit: a global mask reused in two functions mints one
     count per function).
     """
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import FuncDef as _FuncDef
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-
+    tree = getattr(ctx.api, "tree", None)
+    module = getattr(tree, "fullname", "") or ""
     try:
-        tree = getattr(ctx.api, "tree", None)
-        module = getattr(tree, "fullname", "") or ""
-        if tree is None or use_line <= 0:
-            return f"{module}::<module>", None
-        best: tuple[str, object | None] = (f"{module}::<module>", None)
-        best_span = -1
-
-        def _visit_func(node: object, prefix: str) -> None:
-            nonlocal best, best_span
-            line = getattr(node, "line", 0) or 0
-            end = getattr(node, "end_line", 0) or line
-            if not (line <= use_line <= end):
-                return
-            span = end - line
-            fullname = getattr(node, "fullname", "") or f"{module}::{prefix}"
-            if best[1] is None or span < best_span or best_span < 0:
-                best = (fullname, node)
-                best_span = span
-            body = getattr(getattr(node, "body", None), "body", []) or []
-            for stmt in body:
-                _visit_stmt(stmt)
-
-        def _visit_stmt(stmt: object) -> None:
-            if isinstance(stmt, _FuncDef):
-                _visit_func(stmt, getattr(stmt, "name", "?") or "?")
-            elif isinstance(stmt, _Decorator):
-                _visit_func(stmt.func, getattr(stmt.func, "name", "?") or "?")
-            elif isinstance(stmt, _OverloadedFuncDef):
-                for item in stmt.items:
-                    _visit_stmt(item)
-                if stmt.impl is not None:
-                    _visit_stmt(stmt.impl)
-            elif isinstance(stmt, _ClassDef):
-                members = getattr(getattr(stmt, "defs", None), "body", []) or []
-                for member in members:
-                    _visit_stmt(member)
-
-        defs = getattr(tree, "defs", []) or []
-        for top in defs:
-            _visit_stmt(top)
-        return best
+        if tree is not None and use_line > 0:
+            found = _functions_by_line(tree).get(use_line)
+            if found is not None:
+                return found
     except Exception:
         _swallowed(ctx, "_enclosing_func")
-        tree = getattr(ctx.api, "tree", None)
-        module = getattr(tree, "fullname", "") or "" if tree is not None else ""
-        return f"{module}::<module>", None
+    return f"{module}::<module>", None
 
 
 def _scope_statements(scope: object) -> list:
@@ -131,13 +137,39 @@ def _shallow_bodies(stmt: object) -> list[list]:
     return out
 
 
-def _count_var_assignments(func_node: object | None, varname: str, deep: bool = False) -> tuple[int, bool]:
-    """(assignments to `varname`, is_param) in one function body, or at the top level of a module.
+def _target_names(lvalue: object) -> list[str]:
+    """The names a target binds: `a`, and each of `a, (b, *c)`."""
+    if isinstance(lvalue, NameExpr):
+        return [lvalue.name]
+    if isinstance(lvalue, (TupleExpr, ListExpr)):
+        return [name for item in lvalue.items for name in _target_names(item)]
+    if isinstance(lvalue, StarExpr):
+        return _target_names(lvalue.expr)
+    return []
 
-    Flow-insensitive: any `Name = ...`, `for Name in ...`, `with ... as
-    Name` or `+=` counts. Nested functions/classes are different scopes
-    and are skipped (documented limit). `is_param` is whether the name is
-    a parameter of the function.
+
+class _Names(NamedTuple):
+    """How the statements of one scope bind its names."""
+
+    # Bindings of each name at any depth, and those `_shallow_bodies` reaches.
+    deep: Counter[str]
+    shallow: Counter[str]
+    # The names bound in a `for` or a `while`.
+    looped: set[str]
+    # The values of `name = <value>`, and by the value's id the names it is given.
+    values: dict[str, list[Expression]]
+    given: dict[int, list[str]]
+
+
+# Per scope: its statements, and what `_names_of` found in them.
+_NAMES: dict[int, tuple[object, _Names]] = {}
+
+
+def _names_of(scope: object) -> _Names:
+    """The names a function body, or the top level of a module, binds: read once for each parse.
+
+    Any `Name = ...`, `for Name in ...` or `+=` counts. Nested functions
+    and classes are different scopes and are skipped (documented limit).
     """
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ClassDef as _ClassDef
@@ -146,52 +178,60 @@ def _count_var_assignments(func_node: object | None, varname: str, deep: bool = 
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import OperatorAssignmentStmt as _OpAssign
     from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-    from mypy.nodes import WithStmt as _WithStmt
+    from mypy.nodes import WhileStmt as _WhileStmt
 
-    if func_node is None:
-        return 0, False
-    arg_names = getattr(func_node, "arg_names", []) or []
-    is_param = varname in (arg_names or [])
-    count = 0
+    statements = _scope_statements(scope)
+    cached = _NAMES.get(id(scope))
+    if cached is not None and cached[0] is statements:
+        return cached[1]
+    found = _Names(Counter(), Counter(), set(), {}, {})
 
-    def _targets(lvalue: object) -> list[str]:
-        if isinstance(lvalue, NameExpr):
-            return [lvalue.name]
-        if isinstance(lvalue, (TupleExpr, ListExpr)):
-            out: list[str] = []
-            for item in getattr(lvalue, "items", []) or []:
-                out.extend(_targets(item))
-            return out
-        if isinstance(lvalue, StarExpr):
-            return _targets(getattr(lvalue, "expr", None))
-        return []
-
-    def _walk(stmts: object) -> None:
-        nonlocal count
-        items = list(stmts) if isinstance(stmts, list) else []
-        for stmt in items:
+    def _walk(stmts: list, shallow: bool, in_loop: bool) -> None:
+        for stmt in stmts:
             if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
+            loop = in_loop or isinstance(stmt, (_ForStmt, _WhileStmt))
+            targets: list = []
             if isinstance(stmt, _AssignmentStmt):
-                for lv in getattr(stmt, "lvalues", []) or []:
-                    if varname in _targets(lv):
-                        count += 1
+                targets = stmt.lvalues
+                plain = [target.name for target in targets if isinstance(target, NameExpr)]
+                if plain:
+                    found.given.setdefault(id(stmt.rvalue), []).extend(plain)
+                if plain and len(targets) == 1:
+                    found.values.setdefault(plain[0], []).append(stmt.rvalue)
             elif isinstance(stmt, _OpAssign):
-                if varname in _targets(getattr(stmt, "lvalue", None)):
-                    count += 1
+                targets = [stmt.lvalue]
             elif isinstance(stmt, _ForStmt):
-                if varname in _targets(getattr(stmt, "index", None)):
-                    count += 1
-            elif isinstance(stmt, _WithStmt):
-                for item in getattr(stmt, "items", []) or []:
-                    target = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else None
-                    if target is not None and varname in _targets(target):
-                        count += 1
-            for inner in _nested_bodies(stmt) if deep else _shallow_bodies(stmt):
-                _walk(inner)
+                targets = [stmt.index]
+            for target in targets:
+                names = set(_target_names(target))
+                found.deep.update(names)
+                if shallow:
+                    found.shallow.update(names)
+                if loop and not isinstance(stmt, _OpAssign):
+                    found.looped.update(names)
+            near = {id(body) for body in _shallow_bodies(stmt)} if shallow else set()
+            for inner in _nested_bodies(stmt):
+                _walk(inner, id(inner) in near, loop)
 
-    _walk(_scope_statements(func_node))
-    return count, is_param
+    _walk(statements, True, False)
+    if len(_NAMES) > 256:
+        _NAMES.clear()
+    _NAMES[id(scope)] = (statements, found)
+    return found
+
+
+def _count_var_assignments(func_node: object | None, varname: str, deep: bool = False) -> tuple[int, bool]:
+    """(assignments to `varname`, is_param) in one function body, or at the top level of a module.
+
+    Flow-insensitive (`_names_of`). `is_param` is whether the name is a
+    parameter of the function.
+    """
+    if func_node is None:
+        return 0, False
+    names = _names_of(func_node)
+    is_param = varname in (getattr(func_node, "arg_names", None) or [])
+    return (names.deep if deep else names.shallow)[varname], is_param
 
 
 def _bound_in_loop(func_node: object | None, varname: str) -> bool:
@@ -201,43 +241,8 @@ def _bound_in_loop(func_node: object | None, varname: str) -> bool:
     so does a name with no binding of its own in the function that is
     not a parameter (a comprehension variable, a walrus, a global).
     """
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import ForStmt as _ForStmt
-    from mypy.nodes import FuncDef as _FuncDef
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-    from mypy.nodes import WhileStmt as _WhileStmt
-
     count, is_param = _count_var_assignments(func_node, varname, deep=True)
-    if count == 0:
-        return not is_param
-
-    def _names(lvalue: object) -> list[str]:
-        if isinstance(lvalue, NameExpr):
-            return [lvalue.name]
-        if isinstance(lvalue, (TupleExpr, ListExpr)):
-            return [n for item in getattr(lvalue, "items", []) or [] for n in _names(item)]
-        if isinstance(lvalue, StarExpr):
-            return _names(getattr(lvalue, "expr", None))
-        return []
-
-    def _walk(stmts: object, in_loop: bool) -> bool:
-        for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
-                continue
-            loop = in_loop or isinstance(stmt, (_ForStmt, _WhileStmt))
-            if loop:
-                if isinstance(stmt, _ForStmt) and varname in _names(stmt.index):
-                    return True
-                if isinstance(stmt, _AssignmentStmt) and any(varname in _names(lv) for lv in stmt.lvalues):
-                    return True
-            for inner in _nested_bodies(stmt):
-                if _walk(inner, loop):
-                    return True
-        return False
-
-    return _walk(getattr(getattr(func_node, "body", None), "body", None), False)
+    return varname in _names_of(func_node).looped if count else not is_param
 
 
 def _same_operand(a: object, b: object) -> bool:
@@ -312,29 +317,10 @@ def _node_attrs(item: object) -> tuple[str, ...]:
 
 def _single_rvalue(func_node: object | None, varname: str) -> Expression | None:
     """The value of `varname = <expr>` when that is the only binding of the name in the function."""
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import FuncDef as _FuncDef
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-
     count, is_param = _count_var_assignments(func_node, varname, deep=True)
-    if is_param or count != 1:
+    if is_param or count != 1 or getattr(func_node, "body", None) is None:
         return None
-    found: list[Expression] = []
-
-    def _walk(stmts: object) -> None:
-        for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
-                continue
-            if isinstance(stmt, _AssignmentStmt) and len(stmt.lvalues) == 1:
-                lv = stmt.lvalues[0]
-                if isinstance(lv, NameExpr) and lv.name == varname:
-                    found.append(stmt.rvalue)
-            for inner in _nested_bodies(stmt):
-                _walk(inner)
-
-    _walk(getattr(getattr(func_node, "body", None), "body", None))
+    found = _names_of(func_node).values.get(varname, [])
     return found[0] if len(found) == 1 else None
 
 
@@ -739,28 +725,10 @@ def _names_bound_to(
     ctx: MethodContext | FunctionContext | AttributeContext, expr: object
 ) -> tuple[list[str], object] | None:
     """The local names of `name = expr` statements whose whole value is `expr`, and the function, else None."""
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import FuncDef as _FuncDef
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-
     _, func_node = _enclosing_func(ctx, getattr(expr, "line", 0) or 0)
     if func_node is None:
         return None
-    names: list[str] = []
-
-    def _walk(stmts: object) -> None:
-        for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
-                continue
-            if isinstance(stmt, _AssignmentStmt) and stmt.rvalue is expr:
-                names.extend(lv.name for lv in stmt.lvalues if isinstance(lv, NameExpr))
-            for inner in _nested_bodies(stmt):
-                _walk(inner)
-
-    _walk(getattr(getattr(func_node, "body", None), "body", None))
-    return names, func_node
+    return _names_of(func_node).given.get(id(expr), []), func_node
 
 
 def _value_of_rebound_name(
