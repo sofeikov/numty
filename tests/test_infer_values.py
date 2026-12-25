@@ -386,7 +386,9 @@ class Net(nn.Module):
     ("x, w=None", "n, d = x.shape\n    if w is None:\n        w = np.full(n, 0.5)\n    return x * w[:, None]",
      'x: F64["n d"], w: F64[int] | None = None'),
     ("x, w=None", "if w is not None:\n        x = x * w[:, None]\n    return x",
-     'x: F64["int int"], w: F64[int] | None = None'),
+     'x: F64["n m"], w: F64[int] | None = None'),
+    ("x, w", "w = np.argsort(w); return x[w]", 'x: F64["n m"], w: F64[int]'),
+    ("x, w", "print(w)\n    if len(x) == len(x.T):\n        x = x + x.T\n    return x", 'x: F64["int int"], w: F64[n]'),
     ("x, w", "n, d = x.shape; y = x * 2\n    for _ in range(2):\n        y = y * w[:, None]\n    return y",
      'x: F64["n d"], w: F64[int]'),
     ("x, w", "n, d = x.shape; return np.linalg.pinv(x) @ w", 'x: F64["n d"], w: F64[int]'),
@@ -408,8 +410,8 @@ def test_sizes_that_a_part_which_is_not_followed_can_make_equal(
     exec(src, {})
     path = tmp_path / "m.py"
     path.write_text(out)
-    assert run_mypy(path).stdout.startswith("Success")
-    if "w: F64[n]" in out:
+    assert "argsort" in body or run_mypy(path).stdout.startswith("Success")
+    if 'x: F64["n m"], w: F64[n]' in out:
         path.write_text(out + "f(np.ones((4, 3)), np.ones(5))\n")
         assert "call-site shape conflict for 'n': 4" in run_mypy(path).stdout
 

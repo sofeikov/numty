@@ -1725,12 +1725,13 @@ def lower_function(
         """Note the parameters in ``nodes``, which are not followed, when another array or a size is there too.
 
         ``x * w[:, None]`` in a branch says that a size of ``w`` can be one of ``x``.
+        Of parameters alone, the first one can keep its names.
         """
         nodes = list(nodes)
         aside = {id(sub.func) for sub in nodes if isinstance(sub, ast.Call)}
         aside |= {id(owner) for sub in nodes if (owner := _only_shape(sub)) is not None}
         names = {sub.id for sub in nodes if isinstance(sub, ast.Name) and id(sub) not in aside} - {"self", "cls"}
-        params = names & set(array_params)
+        params = [name for name in array_params if name in names]
         others = {
             name for name in names
             if name in held or name in env or name in dim_env
@@ -1739,8 +1740,7 @@ def lower_function(
         turned = any(
             (isinstance(sub, ast.Attribute) and sub.attr == "T") or isinstance(sub, ast.MatMult) for sub in nodes
         )
-        if len(params | others) > 1 or turned:
-            loose.update(params)
+        loose.update(params if turned or others - set(params) else params[1:])
 
     def loosen_blocks(stmt: ast.stmt, held: Container[str]) -> None:
         blocks = child_blocks(stmt)
@@ -1842,7 +1842,8 @@ def lower_function(
 
     def lower_expr(expr: ast.AST) -> Ref | tuple[Any, ...] | None:
         ref = follow(expr)
-        if ref is None and isinstance(expr, (ast.BinOp, ast.Compare, ast.Call)) and len(inline_stack) == 1:
+        joins = isinstance(expr, (ast.BinOp, ast.Compare, ast.Call, ast.Subscript))
+        if ref is None and joins and len(inline_stack) == 1:
             loosen(in_scope(expr))
         return ref
 
