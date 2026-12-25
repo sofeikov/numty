@@ -22,7 +22,7 @@ from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
 from shaperules.forms import PolyForm
 
-from ._callbind import _is_plain_int, _parts_with_int, _strip_optional
+from ._callbind import _is_int_bound, _is_plain_int, _parts_with_int, _strip_optional
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
     _EXPR_PREFIX, _LATE_PREFIXES, _form_names, _form_of, _iter_tvarlikes, _materialize_dim, _normalize_ns, _ns_of_ctx,
@@ -614,6 +614,12 @@ def _receiver_holder(ctx: AttributeContext) -> tuple[str, str] | None:
     return None
 
 
+def _is_size_or_dtype(tv: TypeVarType) -> bool:
+    """Whether a type variable may stand in an array type: bound to `int` or to a numpy scalar type."""
+    bounds = [get_proper_type(tp) for tp in tv.values or [tv.upper_bound]]
+    return _is_int_bound(tv) or all(isinstance(tp, Instance) and tp.type.has_base("numpy.generic") for tp in bounds)
+
+
 def _own_sizes_unknown(ctx: AttributeContext, default: Type, name: str) -> Type:
     """A property's type with the sizes only its getter names made unknown (issue 276)."""
     try:
@@ -637,7 +643,7 @@ def _own_sizes_unknown(ctx: AttributeContext, default: Type, name: str) -> Type:
                 continue
             classes.add(inst.type.fullname)
             for index, v in enumerate(getter.variables):
-                if isinstance(v, TypeVarType):
+                if isinstance(v, TypeVarType) and _is_size_or_dtype(v):
                     own.setdefault(v.fullname, index)
         if not own:
             return default
@@ -687,7 +693,7 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type, attr_name: str) -> Type
         env: dict[TypeVarId, Type] = {}
         idx = 0
         for tv in _iter_tvarlikes(tp):
-            if not isinstance(tv, TypeVarType) or tv.id in env:
+            if not isinstance(tv, TypeVarType) or tv.id in env or not _is_size_or_dtype(tv):
                 continue
             if tv.fullname.startswith(_EXPR_PREFIX):
                 continue

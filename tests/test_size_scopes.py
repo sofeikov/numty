@@ -126,3 +126,10 @@ def test_a_wrong_field_of_a_named_tuple_is_reported() -> None:
 
 def test_a_product_is_not_one_of_the_sizes() -> None:
     _check_marked("bad_folded_sizes.py")
+
+
+def test_a_type_variable_that_is_no_size() -> None:
+    # `Stack(1)` was a `Stack[Literal[1]]`, and a list of a method's own
+    # `T` in an attribute was a "method-scoped dim".
+    _check_marked("plain_type_vars.py")
+    assert _run_fixture("plain_type_vars.py") == ["[0, 2] 3 [3, 4, 5] 1 [1]", "(3,) (3,)", "a (3,) 3 2 b"]

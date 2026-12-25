@@ -956,6 +956,8 @@ def _callsite_expr_bindings(
             or not isinstance(tvar, TypeVarType)
             or tvar.id not in own_ids
             or tvar.fullname in bindings
+            # `Stack[T]` given 1 is a `Stack[int]`: `T` is no size.
+            or not _is_int_bound(tvar)
         ):
             continue
         try:
