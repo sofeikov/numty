@@ -25,6 +25,7 @@ from mypy.plugin import FunctionContext, MethodContext
 from mypy.types import Instance, Type, UnionType, UnpackType, get_proper_type
 
 from ._bindings import _walk_nodes
+from ._guards import _site_facts
 from ._library import LIB, NAMESPACE_FULLNAME
 from ._rules import Dim, Run, _sr
 from ._types import _dims_str, _named_size, _parts_or_unpack, _rule_size
@@ -215,7 +216,7 @@ def _repair_note(
     operands = [tuple(_rule_size(d, held) for d in shape) for shape in dims]
     expect = tuple(_expected_size(d, held) for d in declared[0])
     try:
-        found = _sr.repairs(rule, operands, expect, axis=axis)
+        found = _sr.repairs(rule, operands, expect, axis=axis, facts=_site_facts())
     except ValueError:
         return
     if not found or not found[0].edits:

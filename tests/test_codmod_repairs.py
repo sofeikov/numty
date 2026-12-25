@@ -4,6 +4,7 @@ Each repaired module is checked three ways: the text of the edits, mypy
 with the plugin (an error in every function before, none after), and
 numpy, which gives the declared shapes and the values meant.
 """
+import ast
 import importlib.util
 import os
 import subprocess
@@ -298,6 +299,99 @@ def test_the_first_of_several_edits(signature: str, body: list[str], change: tup
     src = _function(signature, *body)
     out, notes = _repaired(src)
     assert (out, len(notes)) == (src.replace(*change), 1), notes
+
+
+@pytest.mark.parametrize(
+    ("signature", "body", "after"),
+    [
+        (
+            'x: F64["B T D"], w: F64["K D"]) -> F64["B 1 K"]',
+            ["return x.sum(axis=1) @ w"],
+            ["return x.sum(axis=1, keepdims=True) @ w.swapaxes(0, 1)"],
+        ),
+        (
+            'x: F64["B D"], w: F64["K D"]) -> F64["B K"]',
+            ["y = x / x.std(axis=1)", "return y @ w"],
+            ["y = x / x.std(axis=1, keepdims=True)", "return y @ w.swapaxes(0, 1)"],
+        ),
+    ],
+)
+def test_two_edits_with_an_added_call(signature: str, body: list[str], after: list[str]) -> None:
+    out, notes = _repaired(_function(signature, *body))
+    assert (out, len(notes)) == (_function(signature, *after), 1), notes
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("np.matmul(w, x)", "np.matmul(x, w)"),
+        ("np.dot(w, x + 1)", "np.dot(x + 1, w)"),
+        ("w.dot(x)", "x.dot(w)"),
+        ("w.dot(x + 1)", "(x + 1).dot(w)"),
+        ("w @ (x + 1)", "(x + 1) @ (w)"),
+    ],
+)
+def test_the_operands_of_a_product_exchanged(before: str, after: str) -> None:
+    signature = 'x: F64["N D"], w: F64["D K"]) -> F64["N K"]'
+    out, notes = _repaired(_function(signature, f"return {before}"))
+    assert out == _function(signature, f"return {after}"), notes
+    assert "Ref(" not in notes[0]
+
+
+def test_two_edits_of_one_call() -> None:
+    from _numty_source import Source, splice
+    from numty_infer._repair import _lowered_functions, _source_edits, _words
+
+    src = _function('x: F64["H T D"]) -> F64["T H"]', "return x.sum(axis=2, keepdims=True)")
+    ((_, lowered),) = _lowered_functions(src)
+    found = lowered.rules.repair_graph(lowered.chain, expect=lowered.expect, facts=lowered.facts, max_edits=2)
+    texts = {_words(lowered, repair): _source_edits(lowered, repair, Source(src)) for repair in found}
+    call = "line 6, x.sum(axis=2, keepdims=True): keepdims True -> False"
+    edits = texts[f"{call} and line 6: x.swapaxes(0, 1) in place of x"]
+    assert edits is not None
+    assert splice(src, edits) == _function(
+        'x: F64["H T D"]) -> F64["T H"]', "return x.swapaxes(0, 1).sum(axis=2, keepdims=False)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("signature", "value"),
+    [
+        ('x: F64["N K"], s: F64["N"]) -> F64["N K"]', "x.T * s"),
+        ('x: F64["N K"], s: F64["N"]) -> F64["N K"]', "x.transpose(1, 0) * s"),
+        ('x: F64["N K"], s: F64["N"]) -> F64["K N"]', "x * s[:, None]"),
+        ('x: F64["N"], y: F64["K"]) -> F64["K N"]', "x[:, None] - y"),
+        ('x: F64["N D"], m: F64["N"]) -> F64["D N"]', "np.where(m[:, None] > 0, x, 0)"),
+        ('x: F64["N K"]) -> F64["K N"]', "x / x.sum(axis=1, keepdims=True)"),
+    ],
+)
+def test_one_call_at_the_return_comes_before_two_edits(signature: str, value: str) -> None:
+    out, notes = _repaired(_function(signature, f"return {value}"))
+    turned = value if value.startswith("np.") else f"({value})"
+    assert out == _function(signature, f"return {turned}.swapaxes(0, 1)"), notes
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ["z = (x - x.mean(axis=1)) / x.std(axis=1)", "return z / z.max(axis=1)"],
+        ["lo = x.min(axis=1)", "hi = x.max(axis=1)", "z = (x - lo) / (hi - lo)", "return z / z.sum(axis=1)"],
+    ],
+)
+def test_no_two_calls_that_turn_a_reduction(body: list[str]) -> None:
+    # Three `keepdims` are missing. `x.swapaxes(0, 1)`, and `z.swapaxes(0, 1)` at the end, fit: z.max is then over B.
+    src = _function('x: F64["B N"]) -> F64["B N"]', *body)
+    assert _repaired(src) == (src, [])
+
+
+@pytest.mark.parametrize("call", ["x.sum(axis=0)", "np.sum(x, axis=0)", "x.argmax(axis=0)", "np.argmax(x, axis=0)"])
+def test_the_operand_of_a_reduction(call: str) -> None:
+    from numty_infer._repair import EdgeEdit, _lowered_functions, _operand_node
+
+    ((_, lowered),) = _lowered_functions(_function('x: F64["H D B"]) -> F64["B H"]', f"return {call}"))
+    found = lowered.rules.repair_graph(lowered.chain, expect=lowered.expect, facts=lowered.facts)
+    operands = [_operand_node(lowered, edit) for repair in found for edit in repair.edits if isinstance(edit, EdgeEdit)]
+    assert operands and all(isinstance(node, ast.Name) and node.id == "x" for node in operands)
 
 
 @pytest.mark.parametrize(

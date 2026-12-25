@@ -113,6 +113,8 @@ scale.py:10: error: broadcast at trailing axis 0 (shapes (N, K) vs (N,)): K and 
 scale.py:10: note: s[..., None] in place of s gives (N, K), the declared shape
 ```
 
+The size tests around the call count: under `assert s.shape[0] == x.shape[0]` the note is also given when `s` is `F64[M]`.
+
 The note is added only when each operand is written as a name or an attribute (`s`, `self.w`), so the edit can be shown as code, and only when one of the edits gives the declared shape. It carries the report's code, so `# type: ignore[numty-names]` silences both.
 
 ## The view that gives the declared shape: the note under a mypy error
@@ -154,7 +156,7 @@ The shapes prove which size each axis has, not what you meant by it. So there is
 - only a `reshape` that mixes two axes gives the shape, as from `(3, 4)` to `(2, 6)`;
 - a product such as `H*D` would have to be split and the array is not a parameter, or arithmetic on parameters. `x.reshape(b, h * t, d)` has an axis of H rows of T, and its type `(B, H*T, D)` equals `(B, T*H, D)`;
 - a size is `Any`, a plain `int` or a `*Batch` pack;
-- the sizes of one shape have more than eight factors, where the search would take too long. A product that both shapes have counts as one.
+- the numbers in one shape are a product of more than 24 primes, or one of them is above 2**32, where the search would take too long. `(4096, 4096)` has 24 primes. When both shapes have the same numbers, those do not count.
 
 A product in the annotation of a parameter is split in the order in which it is written: `H*D` is H rows of D. A literal size is split in the order in which the declared shape lists the factors, and neighbours are merged in the order in which they stand. Check this when your data is laid out the other way. On a line with letters outside ASCII the expression is shown as `(...)`, because the columns of mypy's parser are not exact there.
 

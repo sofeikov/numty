@@ -933,11 +933,11 @@ def _one_there(d: object, facts: Facts) -> bool:
 def _asked(rule: Callable[..., Outcome[Any]], *args: object) -> Outcome[Any]:
     """What a rule that compares sizes answers, asked again with facts where it is in doubt (issues 595, 596).
 
-    Without `facts` a rule compares two formulas by their terms alone:
-    `N*N` against `2*N+1` is in doubt. Given `Facts()`, which says
-    nothing of the names, it asks whether any whole `N` makes them
-    equal, and refuses. Given the tests that hold at the call, it
-    also settles `N` against `M` under `if n == m:`. The first answer
+    Without `facts` a rule asks whether any whole `N` makes two formulas
+    equal, and refuses `N*N` against `2*N+1`. Given `Facts()`, which says
+    nothing of the names, `reshape` and `broadcast_to` settle a few more
+    calls with a size like `N-1`. Given the tests that hold at the call,
+    a rule also settles `N` against `M` under `if n == m:`. The first answer
     settles nearly every call, so the source is read for tests, and the
     second question put, only where the first is `Unknown`.
 

@@ -44,8 +44,9 @@ from shaperules.dims import AnyDim, Dim, Run, equal, normalize, prod
 from shaperules.forms import PolyForm
 
 _MAX_FACTORS = 8
-_MAX_PRIMES = 14
+_MAX_PRIMES = 24
 _MAX_LITERAL = 2**32
+_MOST_PIPELINES = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,9 +210,13 @@ def _pipelines(library: str, source: Sizes, target: Sizes) -> list[tuple[Adapter
         return []
     try:
         # The standard has the view calls as functions, with the shapes they have as methods elsewhere.
-        found = search_rules("jax" if library == "array-api-strict" else library).synthesize_adapter(start, expect=end)
+        found = search_rules("jax" if library == "array-api-strict" else library).synthesize_adapter(
+            start, expect=end, max_candidates=_MOST_PIPELINES
+        )
     except ValueError:
         return []
+    if len(found) >= _MOST_PIPELINES:
+        return []  # one that is not listed could give another answer
     pipelines = [
         tuple(
             AdapterStep(step.op, (tuple(whole.get(size, size) for size in step.args[0]),))
@@ -227,16 +232,11 @@ def _in_reach(source: Sizes, target: Sizes) -> bool:
     """Whether there are few enough factors to try them all.
 
     A number is cut into primes, and the ways to share those out grow
-    fast. Several numbers made into several others, with names around
-    them, are not searched.
+    fast. ``(4096, 4096)`` has 24. One prime above 2**32 can take minutes
+    to find.
     """
-    if not (has_few_factors(source) and has_few_factors(target)):
-        return False
-    before, after = (Counter(_numbers_in(shape)) for shape in (source, target))
-    if any(sum(map(_prime_count, own.elements())) > _MAX_PRIMES for own in (before, after)):
-        return False
-    recut = min((before - after).total(), (after - before).total()) > 1
-    return not (recut and any(isinstance(size, PolyForm) for size in source))
+    numbers = _numbers_in(source), _numbers_in(target)
+    return all(max(own, default=1) <= _MAX_LITERAL and sum(map(_prime_count, own)) <= _MAX_PRIMES for own in numbers)
 
 
 def has_few_factors(shape: Sizes) -> bool:
