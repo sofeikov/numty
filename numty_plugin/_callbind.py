@@ -647,13 +647,17 @@ def _sizes_of_chained_lambdas(
     types the lambdas while `A` and `B` are not solved, so `B` was `A-1`
     and `C` was `B-1`: sizes of their own, in which nothing puts the
     caller's. The lambdas are read here one after the other, each with
-    the sizes that are known by then. A size this cannot read is `Any`.
+    the sizes that are known by then. A size this cannot read is `Any`,
+    or left to mypy where another argument (`xs: list[F64[A]]`) gives it.
     """
     lambdas: list[tuple[CallableType, LambdaExpr]] = []
+    given_there: set[TypeVarId] = set()
     for formal, actuals in zip(sig.arg_types, ctx.args):
         proper = get_proper_type(formal)
         if isinstance(proper, CallableType) and len(actuals) == 1 and isinstance(actuals[0], LambdaExpr):
             lambdas.append((proper, actuals[0]))
+        elif actuals:
+            given_there.update(tv.id for tv in get_all_type_vars(formal))
     taken = {tv.id for formal, _ in lambdas for tp in formal.arg_types for tv in get_all_type_vars(tp)}
     linked = taken & {tv.id for formal, _ in lambdas for tv in get_all_type_vars(formal.ret_type)}
     own = {v.id: v for v in sig.variables if isinstance(v, TypeVarType) and _is_int_bound(v)}
@@ -671,7 +675,7 @@ def _sizes_of_chained_lambdas(
             known = [expand_type(tp, env) for tp in formal.arg_types]
             if wanted and not any(tv.id in own for tp in known for tv in get_all_type_vars(tp)):
                 env.update(_returned_sizes(formal, given, known, wanted, ctx))
-    env.update({ident: AnyType(TypeOfAny.special_form) for ident in linked & own.keys() - env.keys()})
+    env.update({ident: AnyType(TypeOfAny.special_form) for ident in linked & own.keys() - env.keys() - given_there})
     return sig.copy_modified(
         arg_types=[expand_type(tp, env) for tp in sig.arg_types],
         ret_type=expand_type(sig.ret_type, env),
