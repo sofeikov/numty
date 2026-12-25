@@ -17,7 +17,7 @@ from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
     _ufunc_dtype, _ufunc_family_refused, _ufunc_family_result, _ufunc_fixed_result, _ufunc_promotes,
 )
-from ._rules import Known, Refused, _sr
+from ._rules import Known, Refused, Unknown, _sr
 from ._types import _dim_str, _rule_dim, _rule_size, _shape_dims_unpack
 from ._types import (
     DTYPE_FULLNAME, INT_FULLNAME, _dim_eq, _dim_value, _distribute_solve,
@@ -66,6 +66,7 @@ from ._linalg import (
 )
 from ._values import _value_refused
 from ._guards import _asked
+from ._joint import _broadcast_conflict
 from ._broadcast_core import (
     _datetime_scalar_dtype, _fallback_dtype, _inplace_never_fits, _inplace_shown_dim, _loose_dtype_name,
     _broadcast_operand, _rank_in_doubt_dims, _report_run_doubts,
@@ -107,6 +108,11 @@ def _broadcast_result(
         return [_rule_dim(size, held) for size in answer.value], None
     if isinstance(answer, Refused):
         refusal = answer.refusal
+        if refusal.axis is None and not refusal.sizes:
+            return None, (
+                f"broadcast shapes disagree: {_broadcast_conflict(_sr.broadcast, (a, b), (left, right))} "
+                f"(shapes {_dims_str(a)} vs {_dims_str(b)})"
+            )
         if refusal.axis is None:
             # Two shapes over one `*Ts` that disagree before it.
             x, y = (_rule_dim(size, held) for size in refusal.sizes)
@@ -232,6 +238,8 @@ def _bool_power(ctx: MethodContext, exponent: tuple[Type, Expression | None]) ->
     which answers int8 like bool ** bool, where `np.power(b, 2)` and any
     other exponent lift to int64. torch gives int64 and JAX its default
     integer. shaperules answers for the operator by the exponent's value.
+    NumPy 2.3.0 and 2.3.1 alone give int64 for `** 2`, so its answer
+    there is a likely one, and taken.
     """
     tp, expr = exponent
     value = _int_value(tp)
@@ -245,6 +253,8 @@ def _bool_power(ctx: MethodContext, exponent: tuple[Type, Expression | None]) ->
     ):
         return None
     answer = _sr.ufunc_dtype("power", "bool", value, operator=True)
+    if isinstance(answer, Unknown):
+        answer = answer.likely
     if not isinstance(answer, Known):
         return None
     dims = _broadcast_dims(ctx, ctx.type, tp)
@@ -909,6 +919,11 @@ def _broadcast_to_compatible(
             s, t = (_rule_dim(size, held) for size in refusal.sizes)
             axis = None if refusal.axis is None else -refusal.axis - 1
             message = _broadcast_to_clash(arr_dims, dims, s, t, axis)
+        elif refusal.kind == "broadcast-to":
+            message = (
+                f"broadcast_to of shape {_dims_str(arr_dims)} is incompatible with target shape {_dims_str(dims)}: "
+                f"{_broadcast_conflict(_sr.broadcast_to, (arr_dims, dims), (source, target))}"
+            )
         else:
             return False
         ctx.api.fail(message, ctx.context, code=NUMTY_SHAPE)

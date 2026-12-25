@@ -5,7 +5,7 @@ A type checker reports a shape error where two shapes meet. The mistake is often
 ```python
 import numpy as np
 
-from numty import F64
+from numty import F64, I64
 
 
 def layer_norm(x: F64["B N"]) -> F64["B N"]:
@@ -18,8 +18,9 @@ def scores(q: F64["N D"], k: F64["K D"]) -> F64["N K"]:
     return q @ k / np.sqrt(k.shape[1])
 
 
-def drop_middle(x: F64["N 1 D"]) -> F64["N D"]:
-    return np.squeeze(x, axis=0)
+def busiest(x: F64["T H B"]) -> I64["H"]:
+    peak = x.max(axis=2)
+    return peak.argmax(axis=1)
 ```
 
 ```text
@@ -38,7 +39,7 @@ The edits go to stderr:
 ```text
 model.py: line 6: repaired layer_norm: line 7, x.mean(axis=-1): keepdims False -> True and line 8, x.std(axis=-1): keepdims False -> True
 model.py: line 12: repaired scores: line 13: k.swapaxes(0, 1) in place of k
-model.py: line 16: repair skipped for drop_middle: 2 edits would do: line 17, np.squeeze(x, axis=0): axis 0 -> 1; or line 17: x.reshape((1, x.shape[0], x.shape[2])) in place of x
+model.py: line 16: repair skipped for busiest: 2 edits would do: line 17, x.max(axis=2): axis 2 -> 0; or line 18, peak.argmax(axis=1): axis 1 -> 0
 ```
 
 Only the changed arguments and operands differ in the result:
@@ -66,7 +67,8 @@ The tool reads the changed function again. It keeps an edit only when the functi
 ## When the source is left alone
 
 - **The function fits already.**
-- **More than one edit would do.** The tool prints them all. One exception: `keepdims=True` is taken before another axis, because another axis sums other numbers.
+- **More than one edit would do.** The tool prints them all, unless one comes first in this order: a changed argument, an added call, another axis for a reduction. So `keepdims=True` is taken before `[..., None]` on the sum, and both before another axis, because another axis sums other numbers.
+- **An added call would change what a reduction runs over.** `x.swapaxes(0, 1)` at the top of a function changes what `mean(axis=0)` averages two lines down, and the shape does not show it.
 - **The edit would mix the values of two axes.** The tool follows each axis from the parameters to the edit. `x.ravel()` of an `(N, M)` is N rows of M, so it is not reshaped to `(M, N)`. An annotation counts as well: `H*D` is H rows of D. An axis that `concatenate`, indexing or another step not followed made is moved whole and never split.
 - **The edit has no exact place in the source**, or needs a size that no parameter gives. The tool prints the edit.
 - **Something in the function is not known**: a parameter without an annotation, a call to another function of yours, an axis held in a variable, a `mlx.core` function (methods and operators of MLX arrays are read).

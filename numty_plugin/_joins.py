@@ -7,7 +7,7 @@ _LAYERS).
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from mypy.nodes import (
     ARG_POS, CallExpr, ComplexExpr, Expression, FloatExpr, IndexExpr, IntExpr, ListExpr, NameExpr, SliceExpr,
@@ -24,7 +24,7 @@ from ._errors import NUMTY_BAIL, NUMTY_SHAPE, _quiet_type, _swallowed
 from shaperules.forms import PolyForm
 
 from ._guards import _asked, _equal_there, _site_facts
-from ._rules import Known, Refused, Unknown, _sr
+from ._rules import Known, Refused, Run, Unknown, _sr
 from ._repairs import _item_exprs, _message_count, _repair_note
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._types import (
@@ -605,8 +605,16 @@ def _join_run(
     answer = _asked(_sr.stack if op == "stack" else _sr.concatenate, shapes, axis)
     if isinstance(answer, Refused):
         refusal = answer.refusal
-        if refusal.axis is None and refusal.kind in ("join-rank", "stack-mismatch"):
+        if refusal.axis is None and (refusal.kind == "join-rank" or _other_ranks(shapes)):
             return _ranks_differ(ctx, op, [dims for dims, _ in items])
+        if refusal.axis is None and refusal.kind in ("join-mismatch", "stack-mismatch"):
+            ctx.api.fail(
+                f"{op} dimensions differ: no sizes fit every axis at once "
+                f"(shapes {', '.join(_dims_str(dims) for dims, _ in items)})",
+                ctx.context,
+                code=NUMTY_SHAPE,
+            )
+            return ctx.default_return_type
         if refusal.axis is not None and len(refusal.sizes) == 2:
             x, y = (_rule_dim(size, held) for size in refusal.sizes)
             ctx.api.fail(
@@ -638,6 +646,11 @@ def _join_run(
         else:
             return ctx.default_return_type
     return _ndarray_type(ctx, out, dtype)
+
+
+def _other_ranks(shapes: Sequence[Sequence[object]]) -> bool:
+    """Whether two items over `*Ts` have other numbers of axes beside it."""
+    return len({(len(shape), sum(isinstance(size, Run) for size in shape)) for shape in shapes}) > 1
 
 
 def _concatenate_items(
@@ -787,7 +800,7 @@ def _stack_new_axis(
     shapes = [tuple(_rule_size(d, held) for d in dims) for dims, _ in items]
     answer = _asked(_sr.stack, shapes)
     if isinstance(answer, Refused):
-        clash = _join_clash("stack", answer.refusal, shapes, [dims for dims, _ in items])
+        clash = _join_clash("stack", answer.refusal, shapes, [dims for dims, _ in items], None)
         if clash is not None:
             ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
             return ctx.default_return_type

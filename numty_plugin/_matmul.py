@@ -49,6 +49,7 @@ from ._broadcast_core import (
 )
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._guards import _any_below_zero, _asked, _site_facts
+from ._joint import _broadcast_conflict, _summed_conflict
 from ._rules import AnyDim, Dim, Doubt, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _sr
 from ._types import _rule_dim, _rule_size, _same_own_size
 from ._reshape import (
@@ -222,6 +223,9 @@ def _matmul_result(
         if refusal.kind == "matmul-batch" and refusal.axis is not None:
             cause = _broadcast_clash(batch_a, batch_b, -refusal.axis - 1)
             return None, _matmul_batch_clash(batch_a, batch_b, cause)
+        if refusal.kind == "matmul-batch" and not refusal.sizes:
+            lead = left[: len(batch_a)], right[: len(batch_b)]
+            return None, _matmul_batch_clash(batch_a, batch_b, _batch_conflict(batch_a, batch_b, lead))
         if refusal.kind == "matmul-batch":
             # Two stacks over one `*Ts` that disagree before it.
             sx, sy = (_rule_dim(size, held) for size in refusal.sizes)
@@ -238,7 +242,8 @@ def _matmul_result(
     if any(doubt.kind == "matmul-core" for doubt in answer.doubts):
         never = _batch_never_fits(_sr.matmul, left, right, left[-1], right[inner], answer)
         if never is not None:
-            return None, _matmul_batch_clash(batch_a, batch_b, _given_inner(batch_a, batch_b, never, x, y))
+            lead = left[: len(batch_a)], right[: len(batch_b)]
+            return None, _matmul_batch_clash(batch_a, batch_b, _given_inner(batch_a, batch_b, never, lead, x, y))
         _report_contracted(
             ctx, x, y, f"matmul inner dimensions (shapes {_dims_str(a)} vs {_dims_str(b)})"
         )
@@ -290,10 +295,24 @@ def _batch_never_fits(
     return stated.refusal if isinstance(stated, Refused) and stated.refusal.kind.endswith("-batch") else None
 
 
-def _given_inner(
-    batch_a: list[int | Type], batch_b: list[int | Type], refusal: Refusal, x: int | Type, y: int | Type
+def _batch_conflict(
+    batch_a: list[int | Type], batch_b: list[int | Type], asked: tuple[Sequence[Any], Sequence[Any]]
 ) -> str:
-    """The cause of a stack mismatch that the inner sizes `x` and `y` settle."""
+    """The cause of a stack mismatch that no single axis has."""
+    return f"broadcast shapes disagree: {_broadcast_conflict(_sr.broadcast, (batch_a, batch_b), asked)}"
+
+
+def _given_inner(
+    batch_a: list[int | Type], batch_b: list[int | Type], refusal: Refusal,
+    asked: tuple[Sequence[Any], Sequence[Any]], x: int | Type, y: int | Type,
+) -> str:
+    """The cause of a stack mismatch that the inner sizes `x` and `y` settle.
+
+    `asked` is the two stacks as the rule takes them. Where they never
+    broadcast whatever `x` is, the inner sizes are not the cause.
+    """
+    if refusal.axis is None and isinstance(_asked(_sr.broadcast, *map(tuple, asked)), Refused):
+        return _batch_conflict(batch_a, batch_b, asked)
     place = "" if refusal.axis is None else (
         f"broadcast shapes disagree at trailing axis {-refusal.axis - 1}: "
         f"{_dim_str(batch_a[refusal.axis])} vs {_dim_str(batch_b[refusal.axis])} "
@@ -595,7 +614,10 @@ def _product_result(
             _fail_product_axes(ctx, refusal, a, b, *settings)
         if refusal.kind not in _SUMMED:
             return None, None
-        x, y = (_rule_dim(size, held) for size in refusal.sizes)
+        if op == "tensordot" and not refusal.sizes:
+            cause = _summed_conflict(_sr.tensordot, (a, b), (left, right), *settings)
+            return None, f"tensordot contracted dimensions disagree: {cause} (shapes {_dims_str(a)} vs {_dims_str(b)})"
+        x, y = (_rule_dim(size, held) for size in refusal.sizes or (left[-1], right[-1]))
         # vecdot's words are matmul's, as `_solve_vec_gufunc` gives them.
         summed = "inner" if op == "vecdot" else "contracted"
         message = f"{op} {summed} dimensions disagree: {_dim_str(x)} vs {_dim_str(y)}"
@@ -615,7 +637,7 @@ def _product_result(
         never = _batch_never_fits(getattr(_sr, op), left, right, core[0], core[1], answer)
         if never is not None:
             x, y = (_rule_dim(size, held) for size in core)
-            cause = _given_inner(a[:-1], b[:-1], never, x, y)
+            cause = _given_inner(a[:-1], b[:-1], never, (left[:-1], right[:-1]), x, y)
             return None, _matmul_batch_clash(a[:-1], b[:-1], cause).replace("matmul", op, 1)
     undecided = False
     for doubt in answer.doubts:
