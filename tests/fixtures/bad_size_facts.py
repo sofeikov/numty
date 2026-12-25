@@ -114,3 +114,27 @@ def ended(x: F64[N], y: F64[M]) -> None:
 def plain(x: F64[N], y: F64[M], n: int) -> None:
     if n == y.shape[0]:
         x + y  # E: names (n is any int)
+
+
+def skipped_elif(x: F64[N], y: F64[M], flag: bool) -> F64[N]:
+    if flag:
+        print(x)
+    elif len(x) != len(y):
+        return x
+    return x + y  # E: names (the first branch goes on)
+
+
+def open_elif(x: F64[N], y: F64[M], flag: bool) -> F64[N]:
+    if flag:
+        return x
+    elif len(x) != len(y):
+        print(x)
+    return x + y  # E: names (the elif goes on)
+
+
+def rebound_in_else(x: F64[N], y: F64[M], z: F64[K], flag: bool) -> None:
+    if flag or len(x) != len(y):
+        return
+    else:
+        y = z  # type: ignore[assignment]
+    x + y  # E: names (y is another array)
