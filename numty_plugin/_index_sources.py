@@ -16,7 +16,7 @@ from shaperules import forms as _sf
 from ._forms import _names as _size_names
 from shaperules.forms import PolyForm
 
-from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_coeffs
+from ._forms import _form_has_unknown, _is_extreme_fullname, _is_unknown_fullname, _linear_coeffs
 from ._rules import AnyDim, Known, Run, Unknown, _names, _sr
 from ._types import _int_expr_dim, _rule_size
 
@@ -57,6 +57,21 @@ def _fits_long_axis(form: PolyForm) -> bool:
     return _sf.constant(form) >= 0 or any(mono for mono, _ in form.terms)
 
 
+def _is_plain_axis(form: PolyForm) -> bool:
+    """A size of names alone, with nothing taken from them: `N`, `M+1`, `N*C`, and not `N-K+1`, `N//2` or `?U`."""
+    plain = all(
+        isinstance(atom, str) and not _is_unknown_fullname(atom) and not _is_extreme_fullname(atom)
+        for mono, _ in form.terms
+        for atom in mono
+    )
+    return plain and any(mono for mono, _ in form.terms) and _never_negative(form)
+
+
+def _is_one_name_back(form: PolyForm) -> bool:
+    """`-K` or `1-K`: one name taken away, once."""
+    return [(len(mono), coeff) for mono, coeff in form.terms if mono] == [(1, -1)]
+
+
 def _placed(whole: PolyForm, bound: PolyForm, negated: bool) -> tuple[PolyForm, bool] | None:
     """Where a slice bound stands on the axis, and whether it counts from the front; None when that is not known.
 
@@ -64,16 +79,28 @@ def _placed(whole: PolyForm, bound: PolyForm, negated: bool) -> tuple[PolyForm, 
     `b`: shaperules' `slice_length` gives it where one form holds for
     every size, as it does for a bound past an end (`N+1` on `N` stands
     at `N`). Any other bound is assumed inside the axis, and one that is
-    0 or less, or is written with a minus (`-k`, `-(n - m)`), counts from
-    the end: `1-K` stands at `N-K+1`. An `int` variable may be negative,
-    so a bound with one proves no clip.
+    0 or less, or is written with a minus (`-k`), counts from the end:
+    `1-K` stands at `N-K+1`. One that is before the start for
+    every size stands at 0 (`-N` on `N-K+1`). One that may be before it
+    is assumed inside an axis of plain names alone, and unknown on any
+    other: `-N` on the count of a mask, or on 6, can be clipped. An
+    `int` variable may be negative, so a bound with one proves no clip.
     """
     if not _form_has_unknown(bound):
         answer = _sr.slice_length(whole, slice(None, bound))
         if isinstance(answer, Known) and not isinstance(answer.value, AnyDim):
             return _sf.const(answer.value) if isinstance(answer.value, int) else answer.value, True
     if negated or _counts_from_end(bound):
-        return _sf.add(whole, bound), False
+        place = _sf.add(whole, bound)
+        if _form_has_unknown(bound) or _sf.as_constant(bound) is not None:
+            return place, False
+        if not _counts_from_end(bound):
+            return None  # `-(n - m)` counts from the front for the larger `m`
+        if _never_negative(place):
+            return place, False
+        if _never_positive(place) or _counts_from_end(place):
+            return _sf.ZERO, True
+        return (place, False) if _is_plain_axis(whole) and _is_one_name_back(bound) else None
     if _sf.lower_bound(bound) is None and _sf.upper_bound(bound) is not None:
         return None
     return bound, True
@@ -224,7 +251,9 @@ def _symbolic_slice(
         if _sf.as_constant(form) not in (None, 1) or _never_positive(form):
             return None
     elif not _form_has_unknown(form):
-        if (lo_from_front and not _fits_long_axis(lo)) or _never_positive(form):
+        # From the end to a place that can be before the start (`x[-k:k]`
+        # is empty on a long axis): the width must hold for long sizes too.
+        if not _fits_long_axis(lo if lo_from_front else form) or _never_positive(form):
             return None
     return _materialize_dim(ctx, "slice", dim, form)
 

@@ -25,6 +25,31 @@ def without_tail(x: F64[N], w: F64[K]) -> tuple[F64["N-K"], F64[K]]:
     return x[:-k], x[-k:]
 
 
+def whole(x: F64[N], w: F64[K]) -> None:
+    n = len(x)
+    c = np.convolve(x, w, "valid")
+    c - c[-n:]  # clipped to all of it
+    s = x[x > 0]
+    s - s[-n:]
+    x[3:] - x[3:][-n:]
+
+
+def from_the_end(x: F64[N], w: F64[K], d: F64["N-K+1"], j: int) -> None:
+    n, k = len(x), len(w)
+    if TYPE_CHECKING:
+        reveal_type(x[-n:])
+        reveal_type(d[-n:])  # before the start for every k
+        reveal_type(x[3:][-n:])
+        reveal_type(np.concatenate([x, w])[-k:])
+        reveal_type(d[-k:])  # before the start for a large k
+        reveal_type(x[x > 0][-n:])
+        reveal_type(x[:j][:-k])
+        reveal_type(np.ones(6)[-k:])
+        reveal_type(x[-2 * k :])
+        reveal_type(x[-k:k])  # empty for a small k
+        reveal_type(x[-(n - k) :])  # from the front for k above n
+
+
 def sizes(x: F64[N], y: F64[N, M], w: F64[K], v: F64[5], j: int) -> None:
     n, m, k = len(x), y.shape[1], len(w)
     if TYPE_CHECKING:
@@ -46,6 +71,7 @@ if __name__ == "__main__":
     print(valid(np.ones(8), np.ones(3)).shape, valid(np.ones(9), np.ones(4)).shape)
     a, b = without_tail(np.ones(8), np.ones(3))
     print(a.shape, b.shape)
+    whole(np.arange(9.0) - 1, np.ones(3))
     for n, k in ((8, 3), (9, 4)):
         x = np.ones(n)
         print(x[: n + 1].shape, x[n - 3 : n + 3].shape, x[1:-1][:n].shape, x[: 1 - k].shape, x[-2:-1].shape)

@@ -13333,8 +13333,10 @@ def test_slice_bounds_past_an_end_or_from_the_end() -> None:
     assert reveals_by_line(result) == {
         line: f'"{_ND}[tuple[{size}], {_F64}]"'
         for line, size in {
-            31: "N", 32: "N, M", 33: "Literal[3]", 34: "N-2", 35: "?j", 36: "-K+N+1", 37: "?U@37", 38: "?U@38",
-            39: "?j+N", 40: "-K+N+1", 41: "M",
+            40: "N", 41: "-K+N+1", 42: "N-3", 43: "K",
+            **{one: f"?U@{one}" for one in (44, 46, 47, 48, 49, 50)}, 45: "?U@45b",
+            56: "N", 57: "N, M", 58: "Literal[3]", 59: "N-2", 60: "?j", 61: "-K+N+1", 62: "?U@62", 63: "?U@63",
+            64: "?j+N", 65: "-K+N+1", 66: "M",
         }.items()
     }, result.stdout
     assert _run_fixture("slice_bounds_ok.py") == [
@@ -13356,8 +13358,15 @@ def test_slice_bounds_bad() -> None:
             'Incompatible return value type (got "ndarray[tuple[?U@24, Literal[3]], dtype[float64]]", expected '
             '"ndarray[tuple[N, Literal[3]], dtype[float64]]")  [return-value]'
         ],
+        28: [
+            'Incompatible return value type (got "ndarray[tuple[K], dtype[float64]]", expected '
+            '"ndarray[tuple[K+1], dtype[float64]]")  [return-value]'
+        ],
+        34: [
+            "broadcast shapes disagree at trailing axis 0: N vs N-1 (shapes (N,) vs (N-1,))  [numty-broadcast]"
+        ],
     }, errors
-    assert _run_fixture("bad_slice_bounds.py") == ["ValueError", "(6,) (0, 3)"]
+    assert _run_fixture("bad_slice_bounds.py") == ["ValueError", "ValueError", "(6,) (0, 3) (3,)"]
 
 
 def test_changed_index_positions_keep_no_record() -> None:
