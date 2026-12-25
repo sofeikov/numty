@@ -421,6 +421,14 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         ("z = x @ y if x.sum() < 0 else x\n    return z", "True", "line 5: `x @ y` does not run at every call"),
         ("return [row.max() for row in x]", "True", "line 5: comprehension"),
         ("return [x[i] for i in range(2)]", "True", "line 5: comprehension"),
+        # One of two arrays, and a tuple of arrays.
+        ("z = x if x.sum() < 0 else x * 2\n    return z @ y", "m == k", ""),
+        ("return (x if x.sum() < 0 else y)[0]", "True", "line 5: the shape of `x if x.sum() < 0 else y` is not known"),
+        ("z = x if x.sum() < 0 else y\n    return z, z.shape", "True", ""),
+        ("z = x if x.sum() < 0 else y\n    return z.reshape(2, -1)", "True", "line 6: the shape of `z` is not known"),
+        ("z = (x, y)\n    return z[0]", "True", ""),
+        ("z = (x, y)\n    return z[0][0]", "True", "line 6: the shape of `z[0]` is not known"),
+        ("z, w = x, y\n    return z[0]", "n >= 1", ""),
         ("return np.r_[x[0], y[0]]", "n >= 1 and k >= 1", "line 5: `np.r_[x[0], y[0]]`"),
         # Writes.
         ("x[:] = y", "(k == n or k == 1) and (p == m or p == 1)", ""),
@@ -502,6 +510,13 @@ def test_a_second_run_with_names_that_are_equal(value: str) -> None:
     once, _ = codemod_source(src, guards=True)
     assert once != src
     assert codemod_source(once, guards=True) == (once, [])
+
+
+def test_a_second_run_with_a_choice_of_sizes() -> None:
+    src = (Path(__file__).parent / "fixtures" / "chained_block.py").read_text()
+    once, _ = codemod_source(src, guards=True, no_copy=True)
+    assert "(batch == 0 or seq == 0) and seq >= 1" in once
+    assert codemod_source(once, guards=True, no_copy=True)[0] == once
 
 
 def test_codemod_guard_runs_under_python_O(tmp_path: Path) -> None:

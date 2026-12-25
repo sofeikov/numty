@@ -728,6 +728,9 @@ def _simplify_guard_under_conds(guard: Condition, assumed: list[Condition]) -> C
             assumed_set.add(c)
         facts = _facts_from_condition(c, facts)
 
+    for c in list(assumed_set):
+        if isinstance(c, sr.cases.AnyOf):  # with `m >= 1`, `m == 0 or n == 0` is `n == 0`
+            assumed_set.add(any_of(*(part for part in c.parts if part.under(facts) is not False)))
     written = _one_name_each(assumed_set)
     assumed_set |= {written(c) for c in assumed_set}
     if guard in assumed_set or written(guard) in assumed_set:
@@ -995,6 +998,7 @@ def _eval_block(
     inline_stack: list[str],
     shared: frozenset[str] = frozenset(),
     unclear: frozenset[str] = frozenset(),
+    unread: Mapping[str, int] | None = None,
     trace: LoweringTrace | None = None,
     numbers: Numbers,
     splits: int = 0,
@@ -1003,7 +1007,9 @@ def _eval_block(
 
     ``shared`` are the names a nested function can give another value at any
     call. ``unclear`` are the names that held an array or a size, and now
-    hold something the lowering did not follow. ``numbers`` are the names
+    hold something the lowering did not follow. ``unread`` are the names that
+    hold one of some arrays, with 0, or a tuple or another container of
+    arrays, with the number of times to index it. ``numbers`` are the names
     that hold a number. ``splits`` counts the branches with a ``return`` in
     them above this block.
     """
@@ -1023,6 +1029,8 @@ def _eval_block(
     cur_facts = facts
     shared_here = set(shared)
     lost = set(unclear)
+    holders = dict(unread or {})
+    made: set[int] = set()  # the expressions that gave an array
     on_arrays: set[int] = set()  # the method calls whose object is a tracked array
     packed: set[int] = set()  # the steps of ``x.contiguous()``
     layouts: dict[int, tuple[Ref, tuple[Step, ...]] | None] = {}
@@ -1050,6 +1058,8 @@ def _eval_block(
             return add_step(Step("broadcast", left, right))
         array, other = (left, right_node) if left is not None else (right, left_node)
         if array is None:
+            if not number(left_node) and not number(right_node):
+                _ = one_of_some(left_node) or one_of_some(right_node)
             return None
         if number(other):
             return computed(array)
@@ -1442,7 +1452,7 @@ def _eval_block(
         return add_step(Step(rule, operand, kth, axis=ax))
 
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | None:
-        nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers
+        nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers, holders
         callee_fn, callee_aliases = known_callees[callee_name]
         if not returns_to_caller(callee_fn):
             return None
@@ -1462,8 +1472,11 @@ def _eval_block(
             if kw.arg is None:
                 return None
             given.append((kw.arg, kw.value))
+        held: dict[str, int] = {}
         for name, arg in given:
             val = lower_expr(arg)
+            if val is None and (deep := depth(arg)) is not None:
+                held[name] = deep
             if val is not None:
                 bound_env[name] = val
             elif (dv := resolve_dim_expr(arg)) is not None:
@@ -1472,8 +1485,10 @@ def _eval_block(
         if not bound_env:
             return None
 
-        saved_env, saved_dims, saved_aliases, saved_names = env, dim_env, cur_aliases, (lost, shared_here, numbers)
-        lost, shared_here, numbers = set(), set(), callee_numbers
+        saved_env, saved_dims, saved_aliases, saved_names = env, dim_env, cur_aliases, (
+            lost, shared_here, numbers, holders
+        )
+        lost, shared_here, numbers, holders = set(), set(), callee_numbers, held
         env = bound_env
         dim_env = bound_dims
         cur_aliases = inside
@@ -1502,7 +1517,8 @@ def _eval_block(
                     break
         finally:
             inline_stack.pop()
-            env, dim_env, cur_aliases, (lost, shared_here, numbers) = saved_env, saved_dims, saved_aliases, saved_names
+            env, dim_env, cur_aliases = saved_env, saved_dims, saved_aliases
+            lost, shared_here, numbers, holders = saved_names
         if ok and len(inlined_returns) == 1:
             return inlined_returns[0]
         return None
@@ -1520,7 +1536,54 @@ def _eval_block(
         ref = lower_node(expr)
         if trace is not None:
             trace.record(expr, ref, steps)
+        elif ref is not None:
+            made.add(id(expr))
         return ref
+
+    def arrays() -> set[str]:
+        """The names that hold an array, or a container of arrays."""
+        return {*env, *holders}
+
+    def depth(expr: ast.AST) -> int | None:
+        """How many times to index ``expr`` to get an array: 0 for an array, 1 for a tuple of arrays.
+
+        None when ``expr`` holds none.
+        """
+        if trace is not None or number(expr):
+            return None
+        if id(expr) in made:
+            return 0
+        if isinstance(expr, ast.Name):
+            return 0 if expr.id in env else holders.get(expr.id)
+        inside: list[ast.expr] = []
+        level = 0
+        if isinstance(expr, (ast.NamedExpr, ast.Starred)):
+            inside, level = [expr.value], -isinstance(expr, ast.Starred)
+        elif isinstance(expr, ast.IfExp):
+            inside = [expr.body, expr.orelse]
+        elif isinstance(expr, ast.BoolOp):
+            inside = expr.values
+        elif isinstance(expr, ast.BinOp):
+            inside = [expr.left, expr.right]
+        elif isinstance(expr, ast.UnaryOp) and not isinstance(expr.op, ast.Not):
+            inside = [expr.operand]
+        elif isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
+            inside, level = expr.elts, 1
+        elif isinstance(expr, ast.Dict):
+            inside, level = expr.values, 1
+        elif isinstance(expr, ast.Attribute) and expr.attr in ("T", "mT"):
+            inside = [expr.value]
+        elif isinstance(expr, ast.Subscript):
+            inside, level = [expr.value], -(not isinstance(expr.slice, ast.Slice))
+        found = [deep for part in inside if (deep := depth(part)) is not None]
+        return max(min(found) + level, 0) if found else None
+
+    def one_of_some(expr: ast.expr) -> bool:
+        """Whether ``expr``, for which there is no step, is an array. This adds the reason."""
+        if depth(expr) != 0:
+            return False
+        incomplete_reasons.append(f"line {expr.lineno}: the shape of `{ast.unparse(expr)}` is not known")
+        return True
 
     def lower_test(test: ast.expr) -> None:
         """Read the calls in a condition. Their result is a truth value, whose shape does not matter."""
@@ -1543,18 +1606,20 @@ def _eval_block(
 
     def read_test(test: ast.expr) -> None:
         """Read the test of an ``if`` or an ``assert`` when it computes something from an array."""
-        if trace is None and _works_on(test, set(env)) and not (lost and uses_lost(test)):
+        if trace is None and _works_on(test, arrays()) and not (lost and uses_lost(test)):
             lower_test(test)
 
-    def lower_sometimes(lower: Any, expr: ast.expr, cond: Condition | None) -> None:
-        """Read an expression that runs only where ``cond`` holds, or None: at some calls.
+    def lower_sometimes(lower: Any, expr: ast.expr, cond: Condition | None) -> tuple[Dim, ...] | None:
+        """Read an expression that runs only where ``cond`` holds, or None: at some calls. This gives its shape.
 
         A check at the top of the function cannot ask what it needs.
         """
-        if not _works_on(expr, set(env)):
-            return
+        if isinstance(expr, ast.Name):
+            return known_sizes(lower(expr))
+        if not _works_on(expr, arrays()):
+            return None
         before, known = len(steps), len(incomplete_reasons)
-        lower(expr)
+        sizes = known_sizes(lower(expr))
         if len(steps) > before and len(incomplete_reasons) == known:
             facts, conds = _facts_from_condition(cond, cur_facts), assumed if cond is None else [*assumed, cond]
             alone, both = (
@@ -1567,12 +1632,13 @@ def _eval_block(
             layouts.pop(at, None)
             packed.discard(at)
         del steps[before:]
+        return sizes
 
     def lower_comprehension(expr: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp) -> None:
         """Read the first iterable. What runs for each item is not followed, as in a loop."""
         first = expr.generators[0].iter
         lower_expr(first)
-        names, parts = set(env), [expr.key, expr.value] if isinstance(expr, ast.DictComp) else [expr.elt]
+        names, parts = arrays(), [expr.key, expr.value] if isinstance(expr, ast.DictComp) else [expr.elt]
         works = False
         for part in expr.generators:
             works = works or (part.iter is not first and _works_on(part.iter, names))
@@ -1588,8 +1654,12 @@ def _eval_block(
             return lower_expr(expr.value)
         if isinstance(expr, ast.IfExp):
             read_test(expr.test)
-            for part, holds in ((expr.body, True), (expr.orelse, False)):
+            sizes, others = (
                 lower_sometimes(lower_expr, part, _parse_condition(expr.test, resolve_dim_expr, holds=holds))
+                for part, holds in ((expr.body, True), (expr.orelse, False))
+            )
+            if sizes and sizes == others and not no_copy and not is_torch:  # there, the order in the memory counts
+                return add_step(Step("like", sizes))
         elif isinstance(expr, (ast.BoolOp, ast.UnaryOp)):
             lower_test(expr)
         elif isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
@@ -1625,7 +1695,7 @@ def _eval_block(
             if isinstance(expr.op, ast.MatMult):
                 if left is not None and right is not None:
                     return add_step(Step("matmul", left, right))
-                if left is not None or right is not None:
+                if left is not None or right is not None or 0 in (depth(expr.left), depth(expr.right)):
                     incomplete_reasons.append(f"line {expr.lineno}: matmul with untracked operand")
                 return None
             if isinstance(
@@ -1651,6 +1721,8 @@ def _eval_block(
                     if trace is None:
                         lower_expr(sl)
                     incomplete_reasons.append(f"line {expr.lineno}: `{ast.unparse(expr)}`")
+                else:
+                    one_of_some(expr.value)
                 return None
             if isinstance(sl, ast.Tuple):
                 items = [resolve_index_item(elt) for elt in sl.elts]
@@ -1682,7 +1754,7 @@ def _eval_block(
     def takes_by_name(call: ast.Call) -> bool:
         """Whether a keyword argument holds a tracked array, and not only a size or the dtype of one."""
         given = [keyword.value for keyword in call.keywords if keyword.arg not in ("dtype", "like", "out")]
-        return any(not _reads_only_sizes(value, set(env)) for value in given)
+        return any(not _reads_only_sizes(value, arrays()) for value in given)
 
     def lower_call(call: ast.Call) -> Ref | None:
         # Builtin `len(x)` / `print(...)` / `x.size(...)` don't raise shape errors on arrays.
@@ -1698,13 +1770,13 @@ def _eval_block(
                 return None
         if is_namespace_call(call):
             return None  # `xp = x.__array_namespace__()`
-        if _reads_only_sizes(call, set(env)) and numbers.kind(call, env, dim_env) is not None:
+        if _reads_only_sizes(call, arrays()) and numbers.kind(call, env, dim_env) is not None:
             return None  # `round(x.shape[0] / 2)`
 
         # `np.sum(x, **options)` can have `keepdims=True` or `out=buf`: only the operands are read.
         if isinstance(call.func, ast.Attribute) and hides_arguments(call) and call.func.attr not in ("reshape", "view"):
             held = [lower_expr(arg) for arg in ([] if _is_module_call(call.func) else [call.func.value]) + call.args]
-            if any(ref is not None for ref in held) or _expr_references_tracked(call, set(env)):
+            if any(ref is not None for ref in held) or _expr_references_tracked(call, arrays()):
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
             return None
 
@@ -1716,8 +1788,10 @@ def _eval_block(
             recv = lower_expr(receiver)
             if recv is None:
                 # Check if an argument is a tracked array passed to an unknown method
-                if any(_expr_references_tracked(a, set(env)) for a in call.args) or takes_by_name(call):
+                if any(_expr_references_tracked(a, arrays()) for a in call.args) or takes_by_name(call):
                     incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
+                else:
+                    one_of_some(receiver)
                 return None
             m = call.func.attr
             on_arrays.add(id(call))
@@ -1927,7 +2001,7 @@ def _eval_block(
             )
             if res is not _UNRESOLVED:
                 return res  # type: ignore[return-value]
-            if any(_expr_references_tracked(a, set(env)) for a in call.args) or takes_by_name(call):
+            if any(_expr_references_tracked(a, arrays()) for a in call.args) or takes_by_name(call):
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
             return None
 
@@ -1960,7 +2034,7 @@ def _eval_block(
             )
             if res is not _UNRESOLVED:
                 return res  # type: ignore[return-value]
-            if any(_expr_references_tracked(a, set(env)) for a in call.args) or takes_by_name(call):
+            if any(_expr_references_tracked(a, arrays()) for a in call.args) or takes_by_name(call):
                 incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
             return None
 
@@ -1977,8 +2051,8 @@ def _eval_block(
                 return inlined
 
         # Any other call touching tracked arrays leaves the guard incomplete.
-        if any(_expr_references_tracked(a, set(env)) for a in call.args) or any(
-            _expr_references_tracked(kw.value, set(env)) for kw in call.keywords
+        if any(_expr_references_tracked(a, arrays()) for a in call.args) or any(
+            _expr_references_tracked(kw.value, arrays()) for kw in call.keywords
         ):
             incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
         return None
@@ -1990,6 +2064,7 @@ def _eval_block(
                 lost.add(name)
             env.pop(name, None)
             dim_env.pop(name, None)
+            holders.pop(name, None)
             numbers.bind(name, None)
 
     def write(target: ast.Subscript, value: ast.expr | None, ref: Ref | None, is_number: bool) -> None:
@@ -1998,7 +2073,7 @@ def _eval_block(
         nodes = target.slice.elts if isinstance(target.slice, ast.Tuple) else [target.slice]
         items = [resolve_index_item(node) for node in nodes]
         if array is None:
-            if ref is not None and any(isinstance(node, ast.Slice) for node in nodes):
+            if not one_of_some(target.value) and ref is not None and any(isinstance(node, ast.Slice) for node in nodes):
                 incomplete_reasons.append(f"{line}: the shape of `{ast.unparse(target.value)}` is not known")
             return
         if is_number:
@@ -2049,6 +2124,7 @@ def _eval_block(
             return values[id(expr)]
 
         copied: set[str] = set()  # names that get the value of one of `lost`
+        held: dict[str, int] = {}  # and names that get one of some arrays, or a container of arrays
         found: list[tuple[str, tuple[Dim | None, Ref | None, str | None]]] = []
         if owner is not None:
             shape = shape_of(owner)
@@ -2070,6 +2146,8 @@ def _eval_block(
                         copied |= {name} if part is not None else set()
                     else:
                         found.append((name, evaluate(part)))
+                    if (deep := depth(value if part is None else part)) is not None:
+                        held[name] = deep if part is not None else max(deep - 1, 0)
         for target in targets if trace is None else ():
             for place, item in places(target, value):
                 dim, ref, kind = (None, None, None) if item is None or owner is not None else evaluate(item)
@@ -2077,6 +2155,7 @@ def _eval_block(
         for target in targets:
             lose(bound_names(target))
         lost |= copied
+        holders.update((name, deep) for name, deep in held.items() if name not in shared_here)
         for name, (dim, ref, kind) in found:
             env.pop(name, None)
             dim_env.pop(name, None)
@@ -2088,6 +2167,8 @@ def _eval_block(
                 dim_env[name] = dim
             elif ref is not None:
                 env[name] = ref
+            if name in env or name in dim_env:
+                holders.pop(name, None)
 
     # Walk statements sequentially; handle `if` branches by splitting facts.
     for at, stmt in enumerate(stmts):
@@ -2240,6 +2321,7 @@ def _eval_block(
                     inline_stack=inline_stack,
                     shared=frozenset(shared_here),
                     unclear=frozenset(lost),
+                    unread=holders,
                     numbers=numbers,
                     splits=splits + 1,
                 )
