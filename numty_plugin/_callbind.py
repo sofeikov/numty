@@ -33,8 +33,8 @@ from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_unknown_fullname, _linear_in, _scaled_name
 from ._exprs import (
-    _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_of, _iter_tvarlikes,
-    _lookup_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
+    _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_names, _form_of, _iter_tvarlikes,
+    _lookup_ns, _normalize_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
 )
 from ._types import (
     INT_FULLNAME, NDARRAY_FULLNAME, TUPLE_FULLNAME, _dim_value, _free_unpack, _has_unknown_shape, _is_int_tuple,
@@ -471,6 +471,30 @@ def _emit_call_site_conflicts(
                 break
 
 
+def _with_fresh_ids(sig: CallableType) -> CallableType:
+    """`sig` with a new id for each of its variables.
+
+    A formula has one id for each form (`_expr_var`), and a function that
+    calls itself has the ids of its own names. A size of the caller put
+    in the return would then be a variable of the call, which mypy solves
+    again from the arguments: `P(x[1:], x[2:])` with `y: F64["N-1"]` was
+    a `P["N-2"]`.
+    """
+    env: dict[TypeVarId, Type] = {}
+    variables: list[TypeVarLikeType] = []
+    for v in sig.variables:
+        if isinstance(v, TypeVarType):
+            fresh = v.copy_modified(id=TypeVarId.new(0))
+            env[v.id] = fresh
+            variables.append(fresh)
+        else:
+            variables.append(v)
+    if not env:
+        return sig
+    made = expand_type(sig, env)
+    return made.copy_modified(variables=variables)
+
+
 def _callsite_formula_return(
     sig: CallableType, ctx: FunctionSigContext | MethodSigContext
 ) -> CallableType:
@@ -482,13 +506,16 @@ def _callsite_formula_return(
     form-keyed global id. Functions and methods share this.
     """
     try:
+        fresh = _with_fresh_ids(sig)
+        ctx = ctx._replace(default_signature=fresh) if fresh is not sig else ctx
+        sig = fresh
         formals = _shape_tvar_formals(sig)
         bindings = _callsite_expr_bindings(sig, formals, ctx)
         sig = _union_formula_formals(sig, bindings, ctx)
         new_ret = _substitute_return_exprs(sig, bindings, ctx)
         if new_ret is not None:
             # Formula variables only the old return mentioned are no longer
-            # the callee's to bind (see the note in `_substitute_return_exprs`).
+            # the callee's to bind.
             # Also a name in a `Callable[..., F64[K]]` formal (issue 357).
             formal_ids = {tv.id for formal in sig.arg_types for tv in get_all_type_vars(formal)}
             ret_ids = {tv.id for tv in _iter_tvarlikes(new_ret)}
@@ -640,37 +667,6 @@ def _loose_bindings(
     return out
 
 
-def _receiver_bindings(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> dict[str, int | Type]:
-    """The sizes the receiver of a method call gives its class's names, by fullname (issue 358).
-
-    `MN(w4).resid()` with `MN[N, Literal[4]]` gives `J` 4. The class is
-    the one that defines the method, so a subclass receiver is mapped to
-    it first. Only literals and names are given; `int` and `Any` are not
-    sizes to put in a formula.
-    """
-    if not isinstance(ctx, MethodSigContext):
-        return {}
-    receiver = get_proper_type(ctx.type)
-    info = getattr(sig.definition, "info", None)
-    if not isinstance(receiver, Instance) or info is None or info not in receiver.type.mro:
-        return {}
-    try:
-        mapped = map_instance_to_supertype(receiver, info)
-    except Exception:
-        _swallowed(ctx, "_receiver_bindings")
-        return {}
-    out: dict[str, int | Type] = {}
-    for tv, arg in zip(info.defn.type_vars, mapped.args):
-        proper = get_proper_type(arg)
-        if not isinstance(tv, TypeVarType):
-            continue
-        if isinstance(proper, LiteralType) and isinstance(proper.value, int) and not isinstance(proper.value, bool):
-            out[tv.fullname] = proper.value
-        elif isinstance(proper, TypeVarType):
-            out[tv.fullname] = proper
-    return out
-
-
 def _is_int_bound(tv: TypeVarType) -> bool:
     upper = get_proper_type(tv.upper_bound)
     return isinstance(upper, Instance) and upper.type.fullname == INT_FULLNAME
@@ -699,6 +695,35 @@ def _substitute_size(
     return items.items[0]
 
 
+def _receiver_names(ctx: FunctionSigContext | MethodSigContext) -> set[str]:
+    """Names in the class arguments of a method call's receiver.
+
+    `_subst_method_sig` has put the arguments in, so in the signature
+    these names are the caller's. It leaves a class with a `*Ts` alone.
+    """
+    if not isinstance(ctx, MethodSigContext):
+        return set()
+    receiver = get_proper_type(ctx.type)
+    if isinstance(receiver, TupleType):
+        receiver = receiver.partial_fallback
+    if not isinstance(receiver, Instance) or receiver.type.has_type_var_tuple_type:
+        return set()
+    return {name for tv in _iter_tvarlikes(receiver) for name in _form_names(tv)}
+
+
+def _is_local(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> bool:
+    """Whether the callee is defined in a function.
+
+    Its fullname then has no module. One in a method is named after the
+    class, and a method of a local class has `@line` in its name.
+    """
+    fullname = getattr(sig.definition, "fullname", None) or ""
+    if not fullname or "." not in fullname or "@" in fullname:
+        return bool(fullname)
+    modules = getattr(ctx.api, "modules", None)
+    return not getattr(sig.definition, "info", None) and bool(modules) and fullname.rpartition(".")[0] not in modules
+
+
 def _enclosing_names(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
     """Names the scope of the callee binds: its class's, or for a local function the caller's.
 
@@ -709,13 +734,48 @@ def _enclosing_names(sig: CallableType, ctx: FunctionSigContext | MethodSigConte
     around it, which hold the call too.
     """
     definition = sig.definition
-    fullname = getattr(definition, "fullname", None) or ""
-    if definition is not None and "." in fullname and "@" not in fullname:
+    if definition is not None and not _is_local(sig, ctx):
         info = getattr(definition, "info", None)
         return {tv.fullname for tv in getattr(getattr(info, "defn", None), "type_vars", None) or []}
     scope = getattr(ctx.api, "scope", None)
     func = scope.current_function() if scope is not None else None
     return _signature_names(scope, func) if func is not None else set()
+
+
+def outer_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
+    """The sizes that only the return of a local function names and a function around it binds, by fullname.
+
+    `def resid(b: F64[D]) -> F64[N]` inside `fit(x: F64[N, D])`: its `N`
+    is the `N` of `fit`, one size for every call. A name that a
+    parameter mentions takes its size from the argument.
+    """
+    owner = getattr(sig.definition, "fullname", None)
+    stack = getattr(getattr(ctx.api, "scope", None), "stack", None) or []
+    around = {getattr(item, "fullname", None) for item in stack[1:]} - {owner}
+    if not around or not _is_local(sig, ctx):
+        return set()
+    solved = {name for tp in sig.arg_types for tv in _iter_tvarlikes(tp) for name in (tv.fullname, *_form_names(tv))}
+    outer: set[str] = set()
+    formulas: list[TypeVarType] = []
+    for tv in _iter_tvarlikes(sig.ret_type):
+        if not isinstance(tv, TypeVarType) or tv.fullname in solved or not _is_int_bound(tv):
+            continue
+        if tv.fullname.startswith(_EXPR_PREFIX):
+            formulas.append(tv)
+        elif _normalize_ns(tv.id.namespace) in around:
+            outer.add(tv.fullname)
+    bound = outer | (_enclosing_names(sig, ctx) - solved - {v.fullname for v in sig.variables})
+    return outer | {tv.fullname for tv in formulas if _form_names(tv) <= bound}
+
+
+def _callers_names(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
+    """Names in the signature that are the caller's, so not for the call to solve.
+
+    Those in the receiver's arguments, and for a local callee those of
+    the functions around it, which hold the call too.
+    """
+    names = _receiver_names(ctx) | (_enclosing_names(sig, ctx) if _is_local(sig, ctx) else set())
+    return names - {v.fullname for v in sig.variables}
 
 
 def _settle_any_bound(sig: CallableType, bindings: dict[str, int | Type | PolyForm]) -> CallableType:
@@ -765,6 +825,7 @@ def _callsite_expr_bindings(
     from numty_plugin import _resolve_dim
     bindings: dict[str, int | Type | PolyForm] = {}
     own_ids = {v.id for v in sig.variables}
+    outside = _callers_names(sig, ctx)
     later: list[tuple[PolyForm, int | Type, int, int]] = []
 
     def solve(form_f: PolyForm, adim: int | Type, i: int, dim: int, m_full: str, shown: PolyForm) -> None:
@@ -857,11 +918,12 @@ def _callsite_expr_bindings(
                 continue
             try:
                 form_f = _form_of(tvar)
-                if form_f is None and tvar.id not in own_ids:
+                if tvar.id not in own_ids:
                     # Not the call's to bind (issue 356): a size the receiver
                     # (`c: C[N]`) or the enclosing scope already fixed. It
                     # stays itself; a different argument is mypy's error.
-                    bindings.setdefault(tvar.fullname, tvar)
+                    if form_f is None:
+                        bindings.setdefault(tvar.fullname, tvar)
                     continue
                 if form_f is None:
                     # Plain formal: direct bind (first wins).
@@ -873,6 +935,8 @@ def _callsite_expr_bindings(
                 # (M+1 vs K+1, M+1 vs 6, M+1 vs N+3, 2*M vs 2*N+4).
                 # A product, a division or a max (`C*D`, issue 582) waits
                 # for the other arguments to bind all of its names but one.
+                if all(name in outside for name in _names(form_f)):
+                    continue
                 named = _scaled_name(form_f)
                 if named is None:
                     later.append((form_f, adim, i, dim))
@@ -909,7 +973,7 @@ def _callsite_expr_bindings(
         try:
             values: dict[str, int | PolyForm] = {}
             for name in _names(form_f):
-                b = bindings.get(name)
+                b = bindings.get(name, _sf.atom(name) if name in outside else None)
                 fb = b if isinstance(b, (int, PolyForm)) else _resolve_dim(b) if b is not None else None
                 if fb is not None and not _form_has_unknown(fb):
                     values[name] = fb
@@ -1524,7 +1588,8 @@ def _substitute_return_exprs(
     new_dims: list[int | Type] = []
     changed = False
     own_ids = {v.id for v in sig.variables}
-    receiver = _receiver_bindings(sig, ctx)
+    enclosing = _enclosing_names(sig, ctx)
+    outside = _callers_names(sig, ctx)
     # For building new expr vars we need constituent objects by fullname.
     # Caller-ns first (Phase 4 Phase 1 namespaced B keys), then any-ns.
     obj_by_fullname: dict[str, TypeVarType] = {}
@@ -1595,20 +1660,14 @@ def _substitute_return_exprs(
             else:
                 form_r = form_early
             for cfull in _names(form_r):
-                if cfull not in bindings and cfull in receiver:
-                    # A name of the receiver's class (`-> F64[N, "J-1"]`
-                    # on `MN[N, Literal[4]]`): mypy puts the class's
-                    # arguments in for plain names only (issue 358).
-                    bindings = {**bindings, cfull: receiver[cfull]}
-                if (
-                    cfull not in bindings
-                    and d.id in own_ids
-                    and sig.definition is not None
-                    and cfull not in inferred
-                    and cfull not in in_formula
-                    and not cfull.startswith(_EXPR_PREFIX)
-                    and cfull not in _enclosing_names(sig, ctx)
-                ):
+                if cfull in bindings:
+                    continue
+                if cfull in outside:
+                    bindings = {**bindings, cfull: _sf.atom(cfull)}
+                    continue
+                if cfull in inferred or cfull in in_formula or cfull.startswith(_EXPR_PREFIX):
+                    continue
+                if sig.definition is not None and cfull not in enclosing:
                     # A name of the return alone inside a formula
                     # (`-> F64["K+1"]`): the size the call chose for
                     # `K`, shared with the positions declared `K`
@@ -1691,26 +1750,6 @@ def _substitute_return_exprs(
             return None
     if not changed:
         return None
-    # A formula's variable is keyed by its form, so the caller's `N+1`
-    # and a `"N+1"` in this signature are one TypeVar when both are
-    # written over the same module-level `N`. mypy binds the callee's
-    # variables after this hook, and would read a caller's dim put into
-    # the return as the callee's own: rebound to whatever that formal
-    # received, or `Never`. `_callsite_check` drops the ones no formal
-    # mentions; one a formal does mention cannot be told apart, so the
-    # dim is unknown. One that is not a variable of the call (a union
-    # formal already in the caller's terms, issue 415) is not rebound.
-    formal_ids = {tv.id for formal in sig.arg_types for tv in _iter_tvarlikes(formal)}
-    var_ids = {v.id for v in sig.variables}
-    for index, (old_d, new_d) in enumerate(zip(rdims, new_dims)):
-        if (
-            new_d is not old_d
-            and isinstance(new_d, TypeVarType)
-            and new_d.fullname.startswith(_EXPR_PREFIX)
-            and new_d.id in formal_ids
-            and new_d.id in var_ids
-        ):
-            new_dims[index] = _fresh_unknown(ctx, "callsite-return", index)
     # Rebuild the ndarray return with the new dims.
     try:
         proper = get_proper_type(sig.ret_type)

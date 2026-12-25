@@ -110,7 +110,7 @@ class Linear(Generic[I, O]):
         return x @ self.w + self.b
 ```
 
-- **Derived arithmetic dims work across attributes and methods:** a `Generic[I, O]` layer that stores `self.p = np.pad(w, 1)` (`I+2, O+2`) substitutes class arguments into both attribute reads (`layer.p`) and method signatures (`def forward(self, x: F64[batch, "I+2"]) -> F64[batch, "O+2"]`).
+- **Derived arithmetic dims work across attributes and methods:** a `Generic[I, O]` layer that stores `self.p = np.pad(w, 1)` (`I+2, O+2`) substitutes class arguments into both attribute reads (`layer.p`) and method signatures (`def forward(self, x: F64[batch, "I+2"]) -> F64[batch, "O+2"]`). The class argument can be a formula of the caller: with `x: F64[N]` and `class Data(Generic[N])`, `Data(x[1:]).x` is `(N-1,)`. A size name of the class or of a method is not the caller's name of the same spelling (`tests/fixtures/class_size_names_ok.py`).
 - **Scope-leak protection:** storing a method-scoped dim on `self.w` in a non-generic class does not silently unify `inp@__call__` with `inp@__init__` — numty flags the scope leak with `[numty-annotation]` and suggests `Generic[...]`.
 - **Per-instance unknown isolation:** data-dependent `?U` dims stored on `self` stay isolated per instance (`a.sel + a.sel` passes; `a.sel + b.sel` is flagged as `[numty-names]`). Two attributes of one object may have one size, so `a.x + a.y` with `self.x = x[self.keep]` and `self.y = y[self.keep]` is silent (`tests/fixtures/attribute_selections.py`).
 

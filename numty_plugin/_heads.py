@@ -6,13 +6,13 @@ from __future__ import annotations
 
 import ast
 import keyword
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, cast
 
 from ._library import LIB
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
-    _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_of, _implicit_scope_vars,
+    _expr_constituents, _expr_forms, _expr_ids, _expr_str, _form_names, _form_of, _implicit_scope_vars,
     _iter_tvarlikes, _normalize_ns, _seen_vars,
 )
 from shaperules import forms as _sf
@@ -902,6 +902,38 @@ def _scope_reuse(scope: TypeVarLikeScope, cached: TypeVarLikeType | None, fullna
     return True
 
 
+def _outer_size(
+    analyzer: TypeAnalyser, scope: TypeVarLikeScope, fullname: Callable[[str], str]
+) -> TypeVarType | None:
+    """The size a function around the one being analyzed names in its signature, else None.
+
+    A nested function sees the sizes of the function around it: mypy
+    binds a bare `N` of both to one variable. The words of a string spec
+    are bound late, and only in the scope of the signature, so the
+    signatures of the functions around are read. `fullname` gives the
+    name of the size there from the function's namespace.
+    """
+    here = _normalize_ns(scope.namespace)
+    for func in reversed(getattr(analyzer.api, "function_stack", None) or []):
+        tp = get_proper_type(getattr(func, "type", None))
+        namespace = getattr(func, "fullname", None) or ""
+        if namespace == here or not isinstance(tp, CallableType):
+            continue
+        wanted = fullname(namespace)
+        for formal in [*tp.arg_types, tp.ret_type]:
+            for tv in _iter_tvarlikes(formal):
+                if tv.fullname == wanted and isinstance(tv, TypeVarType):
+                    return tv
+                if wanted in _form_names(tv):
+                    # Named inside a formula only (`F64["n-1"]`).
+                    kept = _implicit_scope_vars.get((namespace, wanted)) or _implicit_scope_vars.get(
+                        (namespace, wanted.rsplit(".", 1)[-1])
+                    )
+                    if isinstance(kept, TypeVarType) and kept.fullname == wanted:
+                        return kept
+    return None
+
+
 def _fam_bind_declared(
     ctx: AnalyzeTypeContext,
     analyzer: TypeAnalyser,
@@ -920,8 +952,13 @@ def _fam_bind_declared(
     in each made two sizes that print alike (issue 324): `d: F64[T]` in
     the body was not the `T` of the parameter. Keep the object per
     (function, fullname), like an implicit dim (issue #145), and reuse
-    it wherever the function names the word again.
+    it wherever the function names the word again. In a nested function a
+    size of the function around it is that function's.
     """
+    outer = _outer_size(analyzer, scope, lambda _: fullname)
+    if outer is not None:
+        scope.bind_existing(outer)
+        return outer
     key = (_normalize_ns(scope.namespace), fullname)
     cached = _implicit_scope_vars.get(key)
     if _scope_reuse(scope, cached, fullname):
@@ -1057,6 +1094,9 @@ def _fam_ensure_implicit(
     existing = scope.get_binding(fullname)
     if existing is not None:
         return existing
+    outer = _outer_size(analyzer, scope, lambda around: f"__numty_implicit__.{around}.{word}")
+    if outer is not None:
+        return outer
     # Same function, different scope tree (signature vs body): reuse
     # the signature's object instead of minting a lookalike.
     cached = _implicit_scope_vars.get(key)

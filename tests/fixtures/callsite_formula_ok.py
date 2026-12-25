@@ -36,7 +36,7 @@ def f(a: F64["2*M+2", "N+M"], b: F64["2*N+4"], c: F64["N+1"], d: F64["N+2"], e: 
     reveal_type(edges(a))    # R: (2*M+1, N+3*M+2)
     reveal_type(halves(b))   # R: (N+2, N+3)
     reveal_type(widen(c))    # R: (N+1, N+2)
-    reveal_type(both(c, d))  # R: (?, 2): N+1 is also the callee's own dim
+    reveal_type(both(c, d))  # R: (N+1, 2): not the callee's own N+1
     reveal_type(halves(e))   # R: (?, ?): M need not be even
     reveal_type(edges(np.zeros((4, 3))))  # R: (3, 7)
 

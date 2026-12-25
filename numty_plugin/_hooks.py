@@ -46,7 +46,7 @@ from ._types import (
 from ._adapter_notes import is_watching, stop_watching, watch_analyzer, watch_checker
 from ._callbind import (
     TS_SHAPE_FUNCTIONS, _conflict_pairs, _emit_call_site_conflicts, _callsite_formula_return, _relax_free_unpack,
-    _union_actual_variants, ts_shape_signature_hook,
+    _union_actual_variants, outer_sizes, ts_shape_signature_hook,
 )
 from ._builders import _display_list_dtype, _guard_mixed, _named_dtype
 from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
@@ -517,9 +517,9 @@ class NumtyPlugin(Plugin):
             if isinstance(sig, CallableType):
                 # Substitute receiver class type args into expr dims (e.g. "I+2" -> 5)
                 # before collecting late-bound variables (#560).
-                sig = _subst_method_sig(ctx, sig)
-                class_fullname, _, _ = fullname.rpartition(".")
-                have = {v.fullname for v in sig.variables}
+                class_fullname, _, method = fullname.rpartition(".")
+                sig, fixed = _subst_method_sig(ctx, sig, method)
+                have = {v.fullname for v in sig.variables} | fixed
                 # Issue #220: a method of a generic class takes an ndarray
                 # with a method dim K and returns G[P, K]. When the receiver
                 # uses a TypeVar from another scope (G[Q, H]), member access
@@ -536,9 +536,10 @@ class NumtyPlugin(Plugin):
                     receiver_names = set()
                 have |= receiver_names
                 missing: list[TypeVarLikeType] = []
+                outer = outer_sizes(sig, ctx)
                 for formal in list(sig.arg_types) + [sig.ret_type]:
                     for tvar in _iter_tvarlikes(formal):
-                        if tvar.fullname in have:
+                        if tvar.fullname in have or tvar.fullname in outer:
                             continue
                         if tvar.fullname in self._fam_late_bound or tvar.fullname.startswith(
                             _LATE_PREFIXES
@@ -661,9 +662,10 @@ class NumtyPlugin(Plugin):
         is_func = isinstance(callee_node, (FuncDef, Decorator))
         have = {v.fullname for v in sig.variables}
         missing: list[TypeVarLikeType] = []
+        outer = outer_sizes(sig, ctx)
         for formal in list(sig.arg_types) + [sig.ret_type]:
             for tvar in _iter_tvarlikes(formal):
-                if tvar.fullname in have:
+                if tvar.fullname in have or tvar.fullname in outer:
                     continue
                 if tvar.fullname in self._fam_late_bound or tvar.fullname.startswith(
                     _LATE_PREFIXES

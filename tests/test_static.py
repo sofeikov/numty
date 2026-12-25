@@ -1453,7 +1453,7 @@ def test_callsite_formula_returns() -> None:
     # `2*M+2` solves N = 2*M+1; before, N stayed unbound and the
     # callee's `N` leaked into the result as the caller's own `N`
     # (`N+M+1` came back as `M+2*N+1`), or as `Never`. What cannot be
-    # solved, or cannot be told from the callee's own dim, is unknown.
+    # solved is unknown.
     result = run_mypy(FIXTURES / "callsite_formula_ok.py")
     assert result.returncode == 0, result.stdout
     f64 = "numpy.ndarray[tuple[{}], numpy.dtype[numpy.float64]]"
@@ -1461,7 +1461,7 @@ def test_callsite_formula_returns() -> None:
         36: f'"{f64.format("2*M+1, 3*M+N+2")}"',
         37: f'"{f64.format("N+2, N+3")}"',
         38: f'"{f64.format("N+1, N+2")}"',
-        39: f'"{f64.format("?U@39, Literal[2]")}"',
+        39: f'"{f64.format("N+1, Literal[2]")}"',
         40: f'"{f64.format("?U@40, ?U@40b")}"',
         41: f'"{f64.format("Literal[3], Literal[7]")}"',
     }, result.stdout

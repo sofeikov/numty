@@ -29,6 +29,46 @@ def _shapes(name: str, flags: tuple[str, ...] = ()) -> list[str]:
     ]
 
 
+def test_a_class_argument_over_the_name_of_the_class() -> None:
+    # The argument of `Pair[N]` is put in one time, also where it is a
+    # formula over the caller's own N, and a name of the method is not a
+    # name of the caller.
+    assert _shapes("class_size_names_ok.py") == [
+        "tests.fixtures.class_size_names_ok.Pair[N-1]", "(N-1)", "(N-2)", "(N-1)", "(N-2)", "(N-1)", "(N-2)",
+        "(N-1, N-2)", "(2*N)", "(N-1)", "(N-2)",
+        "(K, J)", "(J+K)", "(K-1, J-1)",
+        "(K-1, J)", "(J+K-1)", "(K-2, J-1)",
+        "(N)", "(N-1)", "(N+1, N)",
+        "(K, N)", "(N, K)",
+        "(N)", "(2*N+1)",
+    ]
+    assert _run_fixture("class_size_names_ok.py") == [
+        "(5,)", "(4,)", "(5,)", "(4,)", "(5,)", "(4,)", "(5, 4)", "(12,)", "(5,)", "(4,)",
+        "(6, 3)", "(9,)", "(5, 2)",
+        "(6, 3)", "(9,)", "(5, 2)",
+        "(6,)", "(5,)", "(6, 5)",
+        "(5, 2)", "(2, 5)",
+        "(5,)", "(11,)",
+    ]
+
+
+def test_a_wrong_class_or_method_size_is_reported() -> None:
+    _check_marked("bad_class_size_names.py")
+
+
+def test_a_local_function_has_the_sizes_around_it() -> None:
+    assert _shapes("local_function_sizes_ok.py") == [
+        "(N)", "(N-1, D+N)", "(?K@33)", "(n, k)", "(n-1, d)", "(n, k)", "(N, N)", "(N)", "(N-1)",
+    ]
+    assert _run_fixture("local_function_sizes_ok.py") == [
+        "(5,)", "(4, 7)", "(4, 3)", "(3, 2)", "(4, 3)", "(2, 2)", "(4,)", "(3,)",
+    ]
+
+
+def test_a_mismatch_in_a_local_function_is_reported() -> None:
+    _check_marked("bad_local_function_sizes.py")
+
+
 def test_unions_of_one_branch_pair_in_an_operator() -> None:
     assert _shapes("union_branch_pairs.py", ("--allow-redefinition",)) == [
         "(N, D) | (?U@22, D)", "(N, D) | (?U@22, D)", "(N) | (?U@22)", "(D, N) | (D, (N+1)//2)",
