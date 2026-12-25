@@ -92,6 +92,7 @@ ARRAY_API_BUILTINS: dict[str, Callable[[Callable[..., Type]], Callable[..., Type
 # the class of the receiver.
 JAX_METHOD = JAX_BASE_FULLNAME + "."
 JAX_CARRIER_METHOD = JAX_ARRAY_FULLNAME + "."
+JAX_AT_DIVIDE = "numty.jax._AtRef.divide"
 
 # The heads of numty.jax, by the numpy scalar that names their dtype.
 JAX_HEAD_DTYPES = {
@@ -1008,6 +1009,32 @@ def _unpromoted(hook: Callable[..., Type]) -> Callable[..., Type]:
     return solved
 
 
+def _listed(hook: Callable[..., Type]) -> Callable[..., Type]:
+    """`jnp.gradient` along two axes or more: a list of arrays of one type, where NumPy returns a tuple."""
+
+    def solved(ctx: FunctionContext | MethodContext) -> Type:
+        result = hook(ctx)
+        proper = get_proper_type(result)
+        if not isinstance(proper, TupleType) or not proper.items:
+            return result
+        return ctx.api.named_generic_type("builtins.list", [proper.items[0]])
+
+    return solved
+
+
+def at_divide_hook(ctx: MethodContext) -> Type:
+    """`x.at[i].divide(y)`: a true division, so an integer or bool `x` comes back float."""
+    result = get_proper_type(ctx.default_return_type)
+    if not isinstance(result, Instance) or len(result.args) != 2:
+        return ctx.default_return_type
+    kind = _dtype_kind_size(result.args[1])
+    if kind is None or kind[0] in "fc":
+        return ctx.default_return_type
+    with jax_mode():
+        made = _construct_dtype(cast("FunctionContext", ctx), _integers_as_float(_dtype_fullname(result.args[1])))
+        return _redone(ctx, result, None if made is None else _jax_dtype(ctx, made))
+
+
 def _interpolated(hook: Callable[..., Type]) -> Callable[..., Type]:
     """`jnp.interp(x, xp, fp)`: the float type of its arguments together, where NumPy always answers float64.
 
@@ -1057,6 +1084,7 @@ _JAX_DTYPES: dict[str, Callable[[Callable[..., Type]], Callable[..., Type]]] = {
     "sum": _unpromoted,
     "prod": _unpromoted,
     "interp": _interpolated,
+    "gradient": _listed,
 }
 
 # The ufunc each unary operator of an array is.
@@ -1411,6 +1439,8 @@ class JaxRouter:
             return jit_call_hook
         if fullname in JAX_UFUNC_CALLS:
             return self._ufunc_call
+        if fullname == JAX_AT_DIVIDE:
+            return at_divide_hook
         if not fullname.startswith(JAX_CARRIER_METHOD):
             return widen_hook
         short = fullname[len(JAX_CARRIER_METHOD):]

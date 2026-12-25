@@ -300,6 +300,7 @@ def library_cases() -> list[tuple[str, str]]:
             f"jnp.cumsum(jnp.ones((), dtype=jnp.{dtype}), axis=0)", f"jnp.zeros((), dtype=jnp.{dtype}).argsort()",
             f"jnp.fft.fft({vector})", f"jnp.fft.rfft({wide})", f"jnp.fft.irfft({wide})", f"jnp.fft.ifft2({wide})",
             f"{wide}[[0, 1]]", f"{wide}[jnp.array([0, 1])]", f"{wide}[0, :, 5]", f"{wide}.at[0].set(1)",
+            f"{wide}.at[0].divide(2)", f"jnp.gradient({wide}, axis=(0, 1))[1]",
             f"{wide}.T", f"{wide}.mT", f"{wide}.real", f"{wide}.imag", f"{wide}.conj()", f"{wide}.copy()",
             f"{wide} @ {vector}", f"{vector} @ {wide}", f"{wide} + np.ones((4, 3))", f"{wide} * 2.5", f"{wide} + 1j",
             f"jnp.where({wide} > 0, {wide}, 0)", f"jnp.einsum('bij,j->bi', {wide}, {vector})",

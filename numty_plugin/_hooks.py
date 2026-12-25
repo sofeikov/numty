@@ -118,8 +118,8 @@ from ._require import reveal_guard_hook
 from ._guards import at_site
 from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
-    CONTAINER_READS, JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN, JaxRouter,
-    array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook, imports_jax as
+    CONTAINER_READS, JAX_ARRAY_NAMES, JAX_AT_DIVIDE, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN,
+    JaxRouter, array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook, imports_jax as
     _imports_jax, invariant_formals, let_plain_arrays_fit, library_value_hook, numpy_hook,
     scan_signature_hook, user_hook,
 )
@@ -1176,7 +1176,7 @@ class NumtyPlugin(Plugin):
     @at_site
     @open_attributes
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
-        if fullname.startswith(("jax.", JAX_CARRIER_METHOD)):
+        if fullname.startswith(("jax.", JAX_CARRIER_METHOD)) or fullname == JAX_AT_DIVIDE:
             return self._jax.method(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.method(fullname)
