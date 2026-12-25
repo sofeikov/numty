@@ -2252,6 +2252,19 @@ def test_inplace_grow_does_not_fit() -> None:
     ), result.stdout
 
 
+def test_inplace_matmul_does_not_fit() -> None:
+    # `a @= b` raises unless the product has the shape of `a`.
+    result = run_mypy(FIXTURES / "bad_inplace_matmul.py")
+    errors = [line.partition(".py:")[2] for line in result.stdout.splitlines() if ": error:" in line]
+    assert errors == [
+        "10: error: in-place result (3, 2) does not fit target (3, 4)  [numty-shape]",
+        "14: error: in-place result (k, n, m) does not fit target (n, m)  [numty-shape]",
+        "18: error: in-place result (5, 3, 4) does not fit target (1, 3, 4)  [numty-shape]",
+        "22: error: matmul inner dimensions disagree: 4 vs 5  [numty-shape]",
+    ], result.stdout
+    assert _run_fixture("bad_inplace_matmul.py") == ["raises"] * 4 + ["ok"]
+
+
 def test_setitem_ok_stays_clean() -> None:
     # Issue #51: legal indexed assignments keep their shape and stay clean.
     result = run_mypy(FIXTURES / "setitem_ok.py")

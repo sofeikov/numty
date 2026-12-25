@@ -576,6 +576,36 @@ def always_bad(x: F64[3, 4], y: F64[5, 6]):
 # Design Q4: JAX and PyTorch library dialects
 # ---------------------------------------------------------------------------
 
+def test_matmul_in_place() -> None:
+    """NumPy writes `a @ b` into `a` for `a @= b`, where torch gives the name a new tensor."""
+    source = """\
+from numty import F64
+
+
+def matrix(a: F64["n m"], b: F64["k p"]):
+    a @= b
+    return a
+
+
+def stack(a: F64["b n m"], b: F64["c k m"]):
+    a @= b
+    return a
+
+
+def vector(a: F64["n m"], b: F64["m"]):
+    a @= b
+    return a
+"""
+    guards = {name: guard_for_source(source, name) for name in ("matrix", "stack", "vector")}
+    found = {name: fg.guard_str for name, fg in guards.items() if fg is not None and fg.complete}
+    assert found == {
+        "matrix": "m == k and m == p",
+        "stack": "(m == k and b != 1 and (c == 1 or c == b)) or (m == k and b == 1 and c == 1)",
+    }
+    fg_torch = guard_for_source("import torch\n" + source.replace("numty import", "numty.torch import"), "matrix")
+    assert fg_torch is not None and fg_torch.guard_str == "m == k"
+
+
 def test_jax_and_torch_dialect_differences() -> None:
     jax_src = """\
 import jax.numpy as jnp

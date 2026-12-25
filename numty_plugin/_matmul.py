@@ -946,8 +946,9 @@ def imatmul_method_hook(ctx: MethodContext) -> Type:
     """ndarray.__imatmul__: check like matmul, keep the stubs' return.
 
     A legal `a @= b` computes into `a`, so the result shape equals the
-    target's; like the other in-place hooks this keeps the default
-    return and only adds the [numty-shape] error (issue #140).
+    target's, and one that provably differs is reported; like the other
+    in-place hooks this keeps the default return and only adds the
+    [numty-shape] error (issue #140).
     """
     pairs = _all_positionals(ctx)
     if not pairs:
@@ -955,7 +956,15 @@ def imatmul_method_hook(ctx: MethodContext) -> Type:
     left, right = ctx.type, pairs[0][0]
     if not _matmul_has_dims(ctx, [left, right]):
         return ctx.default_return_type
-    _solve_matmul(ctx, left, right)
+    result, target = _ndarray_parts(_solve_matmul(ctx, left, right)), _ndarray_parts(left)
+    if result is not None and target is not None and not any(isinstance(d, UnpackType) for d in result[0] + target[0]):
+        if len(result[0]) != len(target[0]) or any(
+            isinstance(d, int) and isinstance(t, int) and d != t for d, t in zip(result[0], target[0])
+        ):
+            ctx.api.fail(
+                f"in-place result {_dims_str(result[0])} does not fit target {_dims_str(target[0])}",
+                ctx.context, code=NUMTY_SHAPE,
+            )
     return ctx.default_return_type
 
 
