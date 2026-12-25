@@ -44,6 +44,7 @@ _DTypeT_co = TypeVar("_DTypeT_co", default=np.dtype[Any], covariant=True)
 _InT_co = TypeVar("_InT_co", bound=int, default=Any, covariant=True)
 _OutT_co = TypeVar("_OutT_co", bound=int, default=Any, covariant=True)
 _BiasT_co = TypeVar("_BiasT_co", bound=bool, default=Any, covariant=True)
+_WeightT_co = TypeVar("_WeightT_co", bound=bool, default=Any, covariant=True)
 _StartT_co = TypeVar("_StartT_co", bound=int, default=Any, covariant=True)
 _EndT_co = TypeVar("_EndT_co", bound=int, default=Any, covariant=True)
 _DimT_co = TypeVar("_DimT_co", bound=int, default=Any, covariant=True)
@@ -91,20 +92,20 @@ if TYPE_CHECKING:
     class Embedding(torch.nn.Embedding, Generic[_InT_co, _OutT_co, _DTypeT_co]):
         """A `torch.nn.Embedding` whose type holds `(num_embeddings, embedding_dim, dtype)`."""
 
-    class LayerNorm(torch.nn.LayerNorm, Generic[_ShapeT_co, _DTypeT_co]):
-        """A `torch.nn.LayerNorm` whose type holds `(normalized_shape, dtype)`."""
+    class LayerNorm(torch.nn.LayerNorm, Generic[_ShapeT_co, _DTypeT_co, _WeightT_co, _BiasT_co]):
+        """A `torch.nn.LayerNorm` whose type holds `(normalized_shape, dtype, has a weight, has a bias)`."""
 
-    class BatchNorm1d(torch.nn.BatchNorm1d, Generic[_InT_co, _DTypeT_co]):
-        """A `torch.nn.BatchNorm1d` whose type holds `(num_features, dtype)`."""
+    class BatchNorm1d(torch.nn.BatchNorm1d, Generic[_InT_co, _DTypeT_co, _WeightT_co]):
+        """A `torch.nn.BatchNorm1d` whose type holds `(num_features, dtype, affine)`."""
 
-    class BatchNorm2d(torch.nn.BatchNorm2d, Generic[_InT_co, _DTypeT_co]):
-        """A `torch.nn.BatchNorm2d` whose type holds `(num_features, dtype)`."""
+    class BatchNorm2d(torch.nn.BatchNorm2d, Generic[_InT_co, _DTypeT_co, _WeightT_co]):
+        """A `torch.nn.BatchNorm2d` whose type holds `(num_features, dtype, affine)`."""
 
-    class BatchNorm3d(torch.nn.BatchNorm3d, Generic[_InT_co, _DTypeT_co]):
-        """A `torch.nn.BatchNorm3d` whose type holds `(num_features, dtype)`."""
+    class BatchNorm3d(torch.nn.BatchNorm3d, Generic[_InT_co, _DTypeT_co, _WeightT_co]):
+        """A `torch.nn.BatchNorm3d` whose type holds `(num_features, dtype, affine)`."""
 
-    class GroupNorm(torch.nn.GroupNorm, Generic[_GroupsT_co, _InT_co, _DTypeT_co]):
-        """A `torch.nn.GroupNorm` whose type holds `(num_groups, num_channels, dtype)`."""
+    class GroupNorm(torch.nn.GroupNorm, Generic[_GroupsT_co, _InT_co, _DTypeT_co, _WeightT_co]):
+        """A `torch.nn.GroupNorm` whose type holds `(num_groups, num_channels, dtype, affine)`."""
 
     class Flatten(torch.nn.Flatten, Generic[_StartT_co, _EndT_co]):
         """A `torch.nn.Flatten` whose type holds `(start_dim, end_dim)`."""

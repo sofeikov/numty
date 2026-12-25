@@ -325,6 +325,20 @@ def _linear_call(ctx: MethodContext) -> Type | None:
     return _apply_unary_tensor(ctx, apply)
 
 
+def _is_false(flag_tp: Type) -> bool:
+    flag = get_proper_type(flag_tp)
+    return isinstance(flag, LiteralType) and flag.value is False
+
+
+def _if_made(flag_tp: Type, tensor: Type | None) -> Type | None:
+    """The `.weight` or `.bias` of a norm layer: `None` when the constructor's flag is False.
+
+    With a flag of unknown value it is `tensor`, as the stubs say: code
+    that reads it knows the flag.
+    """
+    return NoneType() if _is_false(flag_tp) else tensor
+
+
 def _linear_weight(ctx: AttributeContext) -> Type | None:
     args = _carrier_args(ctx.type, TORCH_LINEAR_FULLNAME, 4)
     if args is None:
@@ -338,9 +352,9 @@ def _linear_bias(ctx: AttributeContext) -> Type | None:
     if args is None:
         return None
     _, out_tp, layer_dt, bias_tp = args
-    proper_bias = get_proper_type(bias_tp)
-    if isinstance(proper_bias, LiteralType) and proper_bias.value is False:
+    if _is_false(bias_tp):
         return NoneType()
+    proper_bias = get_proper_type(bias_tp)
     tensor = _make_torch_tensor(ctx, [_axis_of(out_tp)], layer_dt)
     if tensor is None:
         return None
@@ -474,14 +488,18 @@ def _layernorm_init(ctx: FunctionContext) -> Type | None:
         return None
     if shape_tp is None:
         shape_tp = AnyType(TypeOfAny.special_form)
-    return _torch_carrier(ctx.api, "LayerNorm", [shape_tp, dtype_tp])
+    affine_tp = _bool_type_arg(ctx, _named_arg(ctx, "elementwise_affine", 2), default=True)
+    bias_tp = _bool_type_arg(ctx, _named_arg(ctx, "bias", 3), default=True)
+    if _is_false(affine_tp):
+        bias_tp = affine_tp
+    return _torch_carrier(ctx.api, "LayerNorm", [shape_tp, dtype_tp, affine_tp, bias_tp])
 
 
 def _layernorm_call(ctx: MethodContext) -> Type | None:
-    args = _carrier_args(ctx.type, TORCH_LAYERNORM_FULLNAME, 2)
+    args = _carrier_args(ctx.type, TORCH_LAYERNORM_FULLNAME, 4)
     if args is None:
         return None
-    norm_shape_tp, layer_dt = args
+    norm_shape_tp, layer_dt, _, _ = args
     proper_norm = get_proper_type(norm_shape_tp)
     norm_items = list(proper_norm.items) if isinstance(proper_norm, TupleType) else None
 
@@ -517,15 +535,17 @@ def _layernorm_call(ctx: MethodContext) -> Type | None:
     return _apply_unary_tensor(ctx, apply)
 
 
-def _layernorm_param(ctx: AttributeContext) -> Type | None:
-    args = _carrier_args(ctx.type, TORCH_LAYERNORM_FULLNAME, 2)
-    if args is None:
-        return None
-    norm_shape_tp, layer_dt = args
-    proper_norm = get_proper_type(norm_shape_tp)
-    if not isinstance(proper_norm, TupleType):
-        return None
-    return _carrier(ctx.api, proper_norm, layer_dt, TORCH)
+def _layernorm_param(name: str) -> Callable[[AttributeContext], Type | None]:
+    def attr(ctx: AttributeContext) -> Type | None:
+        args = _carrier_args(ctx.type, TORCH_LAYERNORM_FULLNAME, 4)
+        if args is None:
+            return None
+        norm_shape_tp, layer_dt, affine_tp, bias_tp = args
+        proper_norm = get_proper_type(norm_shape_tp)
+        made = _carrier(ctx.api, proper_norm, layer_dt, TORCH) if isinstance(proper_norm, TupleType) else None
+        return _if_made(affine_tp if name == "weight" else bias_tp, made)
+
+    return attr
 
 
 # ---------------------------------------------------------------------------
@@ -543,17 +563,18 @@ def _batchnorm_init(carrier_name: str) -> Callable[[FunctionContext], Type | Non
         dtype_tp = _layer_dtype(ctx, _named_arg(ctx, "dtype"), allow_complex=False)
         if dtype_tp is None:
             return None
-        return _torch_carrier(ctx.api, carrier_name, [c_tp, dtype_tp])
+        affine_tp = _bool_type_arg(ctx, _named_arg(ctx, "affine", 3), default=True)
+        return _torch_carrier(ctx.api, carrier_name, [c_tp, dtype_tp, affine_tp])
 
     return init
 
 
 def _batchnorm_call(carrier_name: str, fullname: str, ranks: tuple[int, ...]) -> Callable[[MethodContext], Type | None]:
     def call(ctx: MethodContext) -> Type | None:
-        args = _carrier_args(ctx.type, fullname, 2)
+        args = _carrier_args(ctx.type, fullname, 3)
         if args is None:
             return None
-        c_tp, layer_dt = args
+        c_tp, layer_dt, _ = args
 
         def apply(x_tp: Type) -> Type | None:
             if not _is_tensor(x_tp):
@@ -588,11 +609,11 @@ def _batchnorm_call(carrier_name: str, fullname: str, ranks: tuple[int, ...]) ->
 
 def _batchnorm_param(fullname: str) -> Callable[[AttributeContext], Type | None]:
     def attr(ctx: AttributeContext) -> Type | None:
-        args = _carrier_args(ctx.type, fullname, 2)
+        args = _carrier_args(ctx.type, fullname, 3)
         if args is None:
             return None
-        c_tp, layer_dt = args
-        return _make_torch_tensor(ctx, [_axis_of(c_tp)], layer_dt)
+        c_tp, layer_dt, affine_tp = args
+        return _if_made(affine_tp, _make_torch_tensor(ctx, [_axis_of(c_tp)], layer_dt))
 
     return attr
 
@@ -600,9 +621,9 @@ def _batchnorm_param(fullname: str) -> Callable[[AttributeContext], Type | None]
 def _normbase_param(ctx: AttributeContext) -> Type | None:
     """`.weight` / `.bias` declared on `torch.nn.modules.batchnorm._NormBase`."""
     for full in (TORCH_BN1D_FULLNAME, TORCH_BN2D_FULLNAME, TORCH_BN3D_FULLNAME):
-        args = _carrier_args(ctx.type, full, 2)
+        args = _carrier_args(ctx.type, full, 3)
         if args is not None:
-            return _make_torch_tensor(ctx, [_axis_of(args[0])], args[1])
+            return _if_made(args[2], _make_torch_tensor(ctx, [_axis_of(args[0])], args[1]))
     return None
 
 
@@ -627,14 +648,15 @@ def _groupnorm_init(ctx: FunctionContext) -> Type | None:
     dtype_tp = _layer_dtype(ctx, _named_arg(ctx, "dtype"), allow_complex=False)
     if dtype_tp is None:
         return None
-    return _torch_carrier(ctx.api, "GroupNorm", [g_tp, c_tp, dtype_tp])
+    affine_tp = _bool_type_arg(ctx, _named_arg(ctx, "affine", 3), default=True)
+    return _torch_carrier(ctx.api, "GroupNorm", [g_tp, c_tp, dtype_tp, affine_tp])
 
 
 def _groupnorm_call(ctx: MethodContext) -> Type | None:
-    args = _carrier_args(ctx.type, TORCH_GROUPNORM_FULLNAME, 3)
+    args = _carrier_args(ctx.type, TORCH_GROUPNORM_FULLNAME, 4)
     if args is None:
         return None
-    _, c_tp, layer_dt = args
+    _, c_tp, layer_dt, _ = args
 
     def apply(x_tp: Type) -> Type | None:
         if not _is_tensor(x_tp):
@@ -665,11 +687,11 @@ def _groupnorm_call(ctx: MethodContext) -> Type | None:
 
 
 def _groupnorm_param(ctx: AttributeContext) -> Type | None:
-    args = _carrier_args(ctx.type, TORCH_GROUPNORM_FULLNAME, 3)
+    args = _carrier_args(ctx.type, TORCH_GROUPNORM_FULLNAME, 4)
     if args is None:
         return None
-    _, c_tp, layer_dt = args
-    return _make_torch_tensor(ctx, [_axis_of(c_tp)], layer_dt)
+    _, c_tp, layer_dt, affine_tp = args
+    return _if_made(affine_tp, _make_torch_tensor(ctx, [_axis_of(c_tp)], layer_dt))
 
 
 # ---------------------------------------------------------------------------
@@ -1318,6 +1340,44 @@ def _sequential_call(ctx: MethodContext) -> Type | None:
 
 
 # ---------------------------------------------------------------------------
+# A cast of the parameters
+# ---------------------------------------------------------------------------
+
+_CASTS = {"half": "numpy.float16", "float": "numpy.float32", "double": "numpy.float64"}
+
+
+def _recast(tp: Type, dtype: Type) -> Type:
+    """The type of a layer with its dtype replaced, and those of the layers a `Sequential` holds."""
+    layer = get_proper_type(tp)
+    if not isinstance(layer, Instance) or not layer.type.fullname.startswith(TORCH_CARRIER_PREFIX):
+        return tp
+    if layer.type.fullname == TORCH_SEQUENTIAL_FULLNAME:
+        return layer.copy_modified(args=[_recast(arg, dtype) for arg in layer.args])
+    names = layer.type.type_vars
+    return layer.copy_modified(args=[
+        dtype if name == "_DTypeT_co" else arg for name, arg in zip(names, layer.args)
+    ]) if len(names) == len(layer.args) else tp
+
+
+def _layer_cast(name: str) -> Callable[[MethodContext], Type | None]:
+    """`layer.half()`, `double`, `float`, and `to`, `type`, `bfloat16`, whose dtype is unknown."""
+
+    def cast(ctx: MethodContext) -> Type | None:
+        given = [get_proper_type(tp) for group in ctx.arg_types for tp in group]
+        if name == "to" and all(
+            isinstance(tp, NoneType)
+            or isinstance(fallback := tp.fallback if isinstance(tp, LiteralType) else tp, Instance)
+            and fallback.type.fullname in ("builtins.str", "builtins.bool", "builtins.int", "torch._C.device")
+            for tp in given
+        ):
+            return None  # moved to a device
+        dtype = _construct_dtype(ctx, _CASTS[name]) if name in _CASTS else None
+        return _recast(ctx.type, AnyType(TypeOfAny.special_form) if dtype is None else dtype)
+
+    return cast
+
+
+# ---------------------------------------------------------------------------
 # A layer that is one of several, or that changes
 # ---------------------------------------------------------------------------
 
@@ -1431,8 +1491,8 @@ _WEIGHT_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
     TORCH_LINEAR_FULLNAME: _linear_weight,
     _TORCH_NN_EMBEDDING: _embedding_weight,
     TORCH_EMBEDDING_FULLNAME: _embedding_weight,
-    _TORCH_NN_LAYERNORM: _layernorm_param,
-    TORCH_LAYERNORM_FULLNAME: _layernorm_param,
+    _TORCH_NN_LAYERNORM: _layernorm_param("weight"),
+    TORCH_LAYERNORM_FULLNAME: _layernorm_param("weight"),
     _TORCH_NN_BN1D: _batchnorm_param(TORCH_BN1D_FULLNAME),
     TORCH_BN1D_FULLNAME: _batchnorm_param(TORCH_BN1D_FULLNAME),
     _TORCH_NN_BN2D: _batchnorm_param(TORCH_BN2D_FULLNAME),
@@ -1454,8 +1514,8 @@ _WEIGHT_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
 _BIAS_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
     _TORCH_NN_LINEAR: _linear_bias,
     TORCH_LINEAR_FULLNAME: _linear_bias,
-    _TORCH_NN_LAYERNORM: _layernorm_param,
-    TORCH_LAYERNORM_FULLNAME: _layernorm_param,
+    _TORCH_NN_LAYERNORM: _layernorm_param("bias"),
+    TORCH_LAYERNORM_FULLNAME: _layernorm_param("bias"),
     _TORCH_NN_BN1D: _batchnorm_param(TORCH_BN1D_FULLNAME),
     TORCH_BN1D_FULLNAME: _batchnorm_param(TORCH_BN1D_FULLNAME),
     _TORCH_NN_BN2D: _batchnorm_param(TORCH_BN2D_FULLNAME),
@@ -1496,6 +1556,8 @@ class TorchLayerRouter(TorchRouter):
             caller = _call_hook(owner)
             if caller is not None:
                 return one_of_layers_hook(caller, _call_hook)
+        if owner in _CALLERS and (attr in _CASTS or attr in ("to", "type", "bfloat16")):
+            return solved(_layer_cast(attr), bail=_default)
         if owner == TORCH_SEQUENTIAL_FULLNAME and attr in _RETURNS_CHANGED:
             return solved(_changed_sequential, bail=_default)
         return super().method(fullname)

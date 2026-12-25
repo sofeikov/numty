@@ -1000,3 +1000,28 @@ def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
         "torch.Size([3, 2]) torch.Size([2, 3])", "torch.Size([3, 2])", "torch.Size([3, 5])", "torch.Size([1, 3])",
         "torch.Size([1, 6])", "torch.Size([1, 7])", "torch.Size([2, 5])",
     ]
+
+
+def test_layer_parameters_after_a_cast_and_without_affine(tmp_path: Path) -> None:
+    """`half`, `double`, `float` and `to` give the parameters a dtype, and `affine=False` gives none."""
+    path = FIXTURES / "layer_parameters.py"
+    result = _mypy(tmp_path, path)
+    assert _reveals(result) == {
+        16: _t(F64, 3, 3),
+        17: _t(F64, 4, 3, 1, 1),
+        18: _t(F32, 4, 8),
+        19: _t("Any", 4, 8),
+        20: '"None"',
+        21: '"None"',
+        22: _t(F32, 8),
+        23: '"None"',
+        24: _t(F32, 8),
+        25: '"None"',
+        26: _t(F32, 6),
+        27: '"None"',
+    }, result.stdout
+    assert _errors(result) == {
+        31: ["LayerNorm expects last dimension 8, got 7 (shape (2, 7))  [numty-shape]"],
+        32: ["Linear expects last dimension 8, got 5 (shape (3, 5))  [numty-shape]"],
+    }, result.stdout
+    assert _script(path) == ["torch.float16 torch.float64 torch.float64", "None None", "None None"]
