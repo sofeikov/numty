@@ -321,10 +321,7 @@ def fields_with_args(tp: Type, inside: frozenset[TypeInfo] = frozenset()) -> Typ
         return tp
     whole = held.type.tuple_type if isinstance(proper, TupleType) else held.type.typeddict_type
     sizes = _args_by_name(held.type.defn.type_vars, held.args) or {}
-    put = {
-        name for name, arg in sizes.items()
-        if not (isinstance(size := get_proper_type(arg), TypeVarType) and size.fullname == name)
-    }
+    put = _renamed(sizes)
     if whole is None or not put:
         return tp
     fields = _parts(whole)
@@ -335,6 +332,26 @@ def fields_with_args(tp: Type, inside: frozenset[TypeInfo] = frozenset()) -> Typ
         new is not old for new, old in zip(items, _parts(proper))
     )
     return _with_parts(proper, items) if changed else tp
+
+
+def alias_with_args(tp: Type) -> Type:
+    """An `Edges[K]` with unknown sizes for the formulas over `A` in `type Edges[A] = tuple[F64[A], F64["A+1"]]`.
+
+    mypy puts an argument in for a plain name only: see `fields_with_args`.
+    """
+    if not isinstance(tp, TypeAliasType) or tp.alias is None:
+        return tp
+    sizes = _args_by_name(tp.alias.alias_tvars, tp.args) or {}
+    put = _renamed(sizes)
+    return _with_unknown(get_proper_type(tp), put) if put else tp
+
+
+def _renamed(sizes: dict[str, Type]) -> set[str]:
+    """The names whose argument is not the name itself."""
+    return {
+        name for name, arg in sizes.items()
+        if not (isinstance(size := get_proper_type(arg), TypeVarType) and size.fullname == name)
+    }
 
 
 def _fields_class(proper: ProperType) -> Instance | None:

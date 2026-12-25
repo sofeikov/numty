@@ -87,6 +87,8 @@ def forward(x: F64[N, H], layers: Layers[H]) -> Pair[N, H]:
 
 A list holds one item type, so its items share their sizes: `list[F64[N, int]]` says every item has `N` rows. Per-layer sizes (layer `i` maps `H_i` to `H_{i+1}`) have no spelling; a fixed depth can be a tuple of heads instead (`tuple[F64[I, H], F64[H, O]]`), and a variable depth stays `list[F64[int, int]]` ([#28](https://github.com/sofeikov/numty/issues/28)).
 
+A formula is allowed in an alias too, with a `# type: ignore[valid-type]`: `type Edges[A: int] = tuple[F64[A], F64["A+1"]]`. An argument is put in for a plain name only, so the second array of an `Edges[K]` has an unknown size.
+
 ## String specs, jaxtyping style
 
 Prefer jaxtyping's string look? Write that instead — one spec per parameter, shared names tie the signature together, same solver underneath:

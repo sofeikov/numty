@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import ast
 import keyword
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 
 from ._library import LIB
@@ -282,6 +283,23 @@ def _arr_dtype_msg(head: str) -> str:
     )
 
 
+@contextmanager
+def _module_names_free(ctx: AnalyzeTypeContext) -> Generator[None]:
+    """Unbind the names of a string at the top of a module after it is read.
+
+    `Csr = tuple[F64["N+1"], F64[N]]` binds `N` to read the formula. It
+    is not the `N` of the next alias, which mypy refuses to make
+    generic in a bound name.
+    """
+    scope = cast("TypeAnalyser", ctx.api).tvar_scope
+    kept = dict(scope.scope) if scope.parent is None else None
+    try:
+        yield
+    finally:
+        if kept is not None:
+            scope.scope = kept
+
+
 def _fam_parse_dims(
     ctx: AnalyzeTypeContext, head: str, raw_args: list[Type],
     late_bound: set[str]) -> list[int | Type]:
@@ -292,12 +310,13 @@ def _fam_parse_dims(
     fails loudly.
     """
     dims: list[int | Type] = []
-    for a in raw_args:
-        parsed = _fam_arg(ctx, head, a, late_bound)
-        if isinstance(parsed, list):
-            dims.extend(parsed)
-        else:
-            dims.append(parsed)
+    with _module_names_free(ctx):
+        for a in raw_args:
+            parsed = _fam_arg(ctx, head, a, late_bound)
+            if isinstance(parsed, list):
+                dims.extend(parsed)
+            else:
+                dims.append(parsed)
     # A size is never below 0. A bare `-1` is refused where it
     # is parsed; this covers every other spelling: `"2-3"`,
     # `"-1"`, `Literal[-1]`, `"-N-1"`.
@@ -530,7 +549,8 @@ def _class_type_arg(ctx: AnalyzeTypeContext, fullname: str, arg: Type, late_boun
         return arg
     short = fullname.rsplit(".", 1)[-1]
     try:
-        dims = _fam_string(ctx, short, arg.literal_value, arg, late_bound)
+        with _module_names_free(ctx):
+            dims = _fam_string(ctx, short, arg.literal_value, arg, late_bound)
         if len(dims) != 1:
             raise _FamFail(f'{short} takes one size per type argument; "{arg.literal_value}" spells {len(dims)}')
     except _FamFail as bad:

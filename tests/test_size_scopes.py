@@ -161,3 +161,10 @@ def test_a_formula_over_the_size_of_a_container() -> None:
     assert _run_fixture("container_sizes.py") == [
         "(2,) (2,)", "(1,)", "(2,)", "(2,)", "(4, 9)", "(2, 8)", "(6,)", "(2,)", "(3,)", "(4,)", "(3,)", "(3,)",
     ]
+
+
+def test_a_formula_in_an_alias() -> None:
+    # `N` stayed bound in the module after `F64["N+1"]`, and `Edges[K]`
+    # kept the `A+1` of the alias.
+    _check_marked("formula_aliases.py")
+    assert _run_fixture("formula_aliases.py") == ["[(3,), (3,)]", "[(3,), (4,)]", "[(3,), (4,)]", "(3,)", "(3,) 2"]

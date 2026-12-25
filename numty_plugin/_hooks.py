@@ -104,8 +104,8 @@ from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with
 from ._callsite import FOLDS, folded_sizes_hook
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
-    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, base_has_formula, fields_with_args,
-    replace_signature_hook, substituted_attribute_hook, with_open_fields,
+    _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, alias_with_args, base_has_formula,
+    fields_with_args, replace_signature_hook, substituted_attribute_hook, with_open_fields,
 )
 from ._returns import _return_sig_for_dynamic
 from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
@@ -828,9 +828,12 @@ class NumtyPlugin(Plugin):
         except Exception:
             _swallowed(None, "get_type_analyze_hook")
             return None
-        if sym is None or not isinstance(sym.node, TypeInfo):
+        node = sym.node if sym is not None else None
+        if isinstance(node, TypeAlias) and node.alias_tvars and _has_expr_var(node.target):
+            return None if fullname in self._alias_guard else self._formula_alias_hook(fullname)
+        if not isinstance(node, TypeInfo):
             return None
-        info = sym.node
+        info = node
         if not info.type_vars:
             return None
         if fullname in self._bare_tuple_guard:
@@ -902,6 +905,16 @@ class NumtyPlugin(Plugin):
             return AnyType(TypeOfAny.from_error)
 
         return bare_hook
+
+    def _formula_alias_hook(self, fullname: str) -> Callable[[AnalyzeTypeContext], Type]:
+        def hook(ctx: AnalyzeTypeContext) -> Type:
+            self._alias_guard.add(fullname)
+            try:
+                return alias_with_args(ctx.api.analyze_type(ctx.type))
+            finally:
+                self._alias_guard.discard(fullname)
+
+        return hook
 
     def _analyzed_class(self, ctx: AnalyzeTypeContext, fullname: str) -> Type:
         """`Model[N, "N-1"]` as mypy analyzes it, with the sizes of its formula strings put in.
