@@ -731,6 +731,23 @@ def test_torch_parameter_carrier(tmp_path: Path) -> None:
     assert any("[arg-type]" in msg for msg in errors[27]), result.stdout
 
 
+def test_a_copy_of_a_parameter_is_a_tensor(tmp_path: Path) -> None:
+    """`p.clone()` is a tensor, so another tensor can take its place, and `p.requires_grad_()` is `p`."""
+    path = FIXTURES / "parameter_copies.py"
+    result = _mypy(tmp_path, path)
+    assert _reveals(result) == {
+        38: _t(F32, 3, 4),
+        39: _t(F32, 3, 4),
+        40: _t(F32, 3, 4).replace(T, "numty.torch.Parameter"),
+        41: _t(F32, 3, 4),
+    }, result.stdout
+    errors = _errors(result)
+    assert set(errors) == {42} and "[assignment]" in errors[42][0], result.stdout
+    assert _script(path) == [
+        "Tensor Tensor Tensor Parameter", "{'weight': (2, 4), 'bias': (2,)} 2 2 torch.Size([3, 4])",
+    ]
+
+
 def test_torch_nn_layer_carriers(tmp_path: Path) -> None:
     """Embedding, LayerNorm, BatchNorm*, GroupNorm, Flatten, Softmax carriers (#561)."""
     result = _mypy(tmp_path, FIXTURES / "nn_layers.py")
