@@ -760,6 +760,19 @@ def test_bad_index_callsite() -> None:
     assert errors[31][0].endswith("[numty-names]"), on.stdout
 
 
+def test_index_positions_fit_a_longer_axis() -> None:
+    # A position below N is inside an axis of 2*N, N+M or max(N, M), and
+    # `Index[P, N]` at a call means the size the other arguments give P:
+    # each was reported as a different size.
+    result = run_mypy(FIXTURES / "index_longer_axis.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [47, 48, 49, 50, 51, 52, 59, 67, 72], result.stdout
+    assert all(len(found) == 1 and "[numty-names]" in found[0] for found in errors.values()), result.stdout
+    assert "index positions on argument 'rows': B and A are different names" in errors[67][0], result.stdout
+    assert "index positions on argument 'rows': P and N are different names" in errors[72][0], result.stdout
+    assert _run_fixture("index_longer_axis.py") == ["ok", "IndexError"]
+
+
 def test_bad_index_pos() -> None:
     # Issues #285/#286/#287: recorded positions on one size used on
     # another. A certain overrun (`arange(5)` on a size-3 axis) errors by
@@ -5065,13 +5078,13 @@ def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     # the axis; a literal size gives a tuple of that many, so unpacking
     # it into the wrong count is mypy's own error. An axis out of range
     # keeps the stubs' answer and is an error, as numpy raises for it.
+    # An entry of a vector is a scalar, as `w[0]` is: it was a 0-d array.
     result = run_mypy(FIXTURES / "unstack_shape.py")
-    f32_0d = f"{_ND}[tuple[()], numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]]"
     row3 = f"{_ND}[tuple[Literal[3]], {_F64}]"
     assert reveals_by_line(result) == {
         14: f'"tuple[{_ND}[tuple[K], {_F64}], ...]"',
         15: f'"tuple[{_ND}[tuple[N], {_F64}], ...]"',
-        16: f'"tuple[{f32_0d}, ...]"',
+        16: '"tuple[numpy.floating[numpy._typing._nbit_base._32Bit], ...]"',
         17: f'"tuple[{row3}, {row3}]"',
         19: f'"{row3}"',
         21: f'"{_ND}[tuple[K], {_F64}]"',
@@ -5081,7 +5094,7 @@ def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     assert sorted(errors) == [22, 23] and len(errors[22]) == len(errors[23]) == 1, result.stdout
     assert errors[22][0].endswith("Too many values to unpack (2 expected, 3 provided)  [misc]"), result.stdout
     assert "unstack axis 2 is out of range for 2 dimensions (shape (N, K))" in errors[23][0], result.stdout
-    assert _run_fixture("unstack_shape.py") == ["3 (2,)"]
+    assert _run_fixture("unstack_shape.py") == ["3 (2,)", "float32 2.0"]
 
 
 def test_unstack_reports_input_numpy_refuses() -> None:

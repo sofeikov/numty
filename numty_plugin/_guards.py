@@ -1074,6 +1074,38 @@ def _unequal_there(a: object, b: object, facts: Facts) -> bool:
     return not _any_below_zero(there, facts) and _sd.unequal(*there, facts=facts)
 
 
+def _never_above(small: object, large: object, facts: Facts) -> bool:
+    """Whether one size is at most the other for every size of the names: `N` and `2*N`, `N` and `max(N, M)`.
+
+    With facts, for the sizes a test lets through: `N` and `M` under `if n <= m:`.
+    """
+    from numty_plugin import _resolve_dim
+    if not isinstance(small, (int, TypeVarType)) or not isinstance(large, (int, TypeVarType)):
+        return False
+    low, high = _resolve_dim(small), _resolve_dim(large)
+    if low is None or high is None or _form_has_unknown(low) or _form_has_unknown(high):
+        return False
+    return _least_is_zero(_sf.sub(high, low), facts)
+
+
+def _least_is_zero(form: PolyForm, facts: Facts) -> bool:
+    """`_never_negative`, with a `max` or `min` added or taken away read through its arguments."""
+    if _never_negative(form, facts):
+        return True
+    for mono, coeff in form.terms:
+        name = mono[0] if len(mono) == 1 else None
+        inner = _extreme_of(name) if isinstance(name, str) else None
+        if inner is None or not isinstance(name, str):
+            continue
+        rest = _sf.sub(form, _sf.scale(_sf.atom(name), coeff))
+        if name in _sf.names(rest):
+            continue
+        # One argument is enough where the largest of them counts.
+        enough = any if (inner[0] == "max") == (coeff > 0) else all
+        return enough(_least_is_zero(_sf.add(rest, _sf.scale(arg, coeff)), facts) for arg in inner[1])
+    return False
+
+
 def _one_there(d: object, facts: Facts) -> bool:
     """Whether a size with a name in it is 1 given the facts of a test."""
     return isinstance(d, TypeVarType) and _equal_there(d, 1, facts)

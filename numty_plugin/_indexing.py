@@ -25,6 +25,7 @@ from ._heads import (
 import ast
 
 from ._returns import _module_ast
+from ._guards import _never_above, _site_facts
 from ._casts import _report_cast
 from ._index_sources import (
     _FromEnd, _is_size_bound, _product_slice, _sliced_size, _strided_count, _symbolic_slice,
@@ -1177,6 +1178,9 @@ def _check_index_positions(
             code=NUMTY_AXIS if certain else NUMTY_NAMES,
         )
         return True
+    if _never_above(recorded, size, _site_facts()):
+        # Every position below N is inside an axis of 2*N or N+M.
+        return False
     _report_names(
         ctx,
         recorded,

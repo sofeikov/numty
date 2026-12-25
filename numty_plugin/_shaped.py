@@ -682,7 +682,7 @@ _UNSTACK_ITEMS = 32
 
 
 def unstack_function_hook(ctx: FunctionContext) -> Type:
-    """np.unstack(x, /, *, axis=0): one array per entry of `axis`, each without that axis.
+    """np.unstack(x, /, *, axis=0): one array per entry of `axis`, each without that axis (a scalar for a vector).
 
     A literal size up to 32 gives a tuple of that many items, so
     unpacking it is checked; any other size gives `tuple[A, ...]`. A 0-d
@@ -707,7 +707,11 @@ def unstack_function_hook(ctx: FunctionContext) -> Type:
             ax = _check_axis(ctx, "unstack axis", axis, dims)
         if ax is None:
             return ctx.default_return_type
-        item = _ndarray_type(ctx, dims[:ax] + dims[ax + 1 :], dtype)
+        item: Type = _ndarray_type(ctx, dims[:ax] + dims[ax + 1 :], dtype)
+        of = get_proper_type(dtype)
+        if len(dims) == 1 and not LIB.other and isinstance(of, Instance) and of.args:
+            # numpy takes each entry of a vector as `x[i]`: a scalar, not a 0-d array.
+            item = of.args[0]
         fallback = ctx.api.named_generic_type("builtins.tuple", [item])
         size = dims[ax]
         if isinstance(size, int) and size <= _UNSTACK_ITEMS:
