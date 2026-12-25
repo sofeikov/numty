@@ -503,3 +503,113 @@ def test_unknown_sizes_read_from_the_cache(tmp_path: Path) -> None:
     )
     assert run.returncode == 0, run.stderr
     assert run.stdout.split() == ["ValueError"] * 5 + ["runs"] * 2
+
+
+FORMULA_LIB = '''\
+from typing import Generic, NamedTuple, Protocol, TypeVar
+
+import numpy as np
+
+from numty import F64
+
+N = TypeVar("N", bound=int)
+
+
+class Base(Generic[N]):
+    def grow(self, x: F64[N]) -> F64["N+1"]:
+        return np.append(x, 0.0)
+
+
+class Grow(Protocol):
+    def __call__(self, x: F64[N], /) -> F64["N+1"]: ...
+
+
+class Res(NamedTuple, Generic[N]):
+    a: F64["N+1"]
+    b: F64[N]
+
+
+def run(f: Grow, x: F64[N]) -> F64["N+1"]:
+    return f(x)
+'''
+
+FORMULA_USE = '''\
+from typing import Any
+
+import numpy as np
+
+from lib import Base, N, Res, run
+from numty import F64
+
+
+class Child(Base[N]):
+    def grow(self, x: F64[N]) -> F64["N+1"]:
+        return np.append(x, 1.0)
+
+
+def grow(x: F64[N]) -> F64["N+1"]:
+    return np.append(x, 1.0)
+
+
+def make(x: F64[N]) -> Res[N]:
+    return Res(np.append(x, 1.0), x)
+
+
+def show(n: int) -> None:
+    x = np.zeros(n)
+    child: Child[Any] = Child()
+    print(child.grow(x).size - n, run(grow, x).size - n, make(x).a.size - n)
+
+
+for n in (0, 1, 4):
+    show(n)
+'''
+
+FORMULA_BAD = '''\
+import numpy as np
+
+from lib import Base, N, run
+from numty import F64
+
+
+class Bad(Base[N]):
+    def grow(self, x: F64[N]) -> F64["2*N"]:
+        return np.append(x, x)
+
+
+def twice(x: F64[N]) -> F64["2*N"]:
+    return np.append(x, x)
+
+
+run(twice, np.zeros(3))
+'''
+
+
+def test_formula_sizes_of_another_module_are_one_size_in_every_run(tmp_path: Path) -> None:
+    """`N+1` read from the cache is the `N+1` of the module checked now, and never its `2*N`."""
+    (tmp_path / "first.py").write_text("import numpy as np\n\nfrom numty import F64\n")
+    (tmp_path / "lib.py").write_text(FORMULA_LIB)
+    (tmp_path / "use.py").write_text(FORMULA_USE)
+    (tmp_path / "bad.py").write_text(FORMULA_BAD)
+    cold = _run_mypy_files(tmp_path, tmp_path / "cache", "use.py", "bad.py")
+    with open(tmp_path / "use.py", "a") as fh:
+        fh.write("# edit\n")
+    with open(tmp_path / "bad.py", "a") as fh:
+        fh.write("# edit\n")
+    warm = _run_mypy_files(tmp_path, tmp_path / "cache", "use.py", "bad.py")
+    # One module in each process: each counts its own type variables from the same number.
+    for name in ("first.py", "lib.py"):
+        _run_mypy_files(tmp_path, tmp_path / "steps", name)
+    steps = _run_mypy_files(tmp_path, tmp_path / "steps", "use.py", "bad.py")
+    assert "use.py" not in cold.stdout, cold.stdout
+    assert "bad.py:8: error: Return type" in cold.stdout and "[override]" in cold.stdout, cold.stdout
+    assert 'bad.py:16: error: Argument 1 to "run"' in cold.stdout and "[arg-type]" in cold.stdout, cold.stdout
+    assert cold.stdout == warm.stdout, f"--- cold ---\n{cold.stdout}\n--- warm ---\n{warm.stdout}"
+    assert cold.stdout == steps.stdout, f"--- cold ---\n{cold.stdout}\n--- steps ---\n{steps.stdout}"
+
+    ran = subprocess.run(
+        [sys.executable, "use.py"], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True, text=True, timeout=120,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split() == ["1"] * 9

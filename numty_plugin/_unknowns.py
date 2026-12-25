@@ -8,6 +8,7 @@ global; _unknowns must never be called directly from _fft etc.
 from __future__ import annotations
 
 import ast
+import hashlib
 import os
 import re
 from typing import TYPE_CHECKING
@@ -37,6 +38,21 @@ _unknown_ids = STATE.unknown_ids
 # each (module, line) has minted. Names only: identity stays the id.
 _unknown_names = STATE.unknown_names
 _unknown_per_line = STATE.unknown_per_line
+
+
+def _id_of_key(ids: dict[str, TypeVarId], key: str) -> TypeVarId:
+    """The id of the variable for `key`: the same in every process.
+
+    mypy writes the id to its cache with the type, and compares sizes by
+    it. A number from mypy's counter is another one in the next run, and
+    can be the number of another size there. This one depends on the key
+    only, and is far above every number the counter gives.
+    """
+    vid = ids.get(key)
+    if vid is None:
+        number = int.from_bytes(hashlib.blake2b(key.encode(), digest_size=7).digest(), "big")
+        vid = ids[key] = TypeVarId(number | 1 << 56)
+    return vid
 
 
 def _is_same_unknown(a: int | Type, b: int | Type) -> bool:
@@ -171,10 +187,7 @@ def _fresh_unknown(
     column = ctx.context.column
     mark = "" if _in_repeated_code(ctx) else _ONCE_MARK
     key = f"{module}_{line}_{column}_{role}_{index}{mark}"
-    vid = _unknown_ids.get(key)
-    if vid is None:
-        vid = TypeVarId.new(0)
-        _unknown_ids[key] = vid
+    vid = _id_of_key(_unknown_ids, key)
     fullname = f"__numty_unknown__.{key}"
     upper = ctx.api.named_generic_type("builtins.int", [])
     return TypeVarType(
@@ -221,10 +234,7 @@ def _fresh_mask_count(
     column = ctx.context.column
     mark = _REPEATS_MARK if repeats else ""
     key = _one_mask(f"{module}.maskcount_{var_key}{mark}")
-    vid = _unknown_ids.get(key)
-    if vid is None:
-        vid = TypeVarId.new(0)
-        _unknown_ids[key] = vid
+    vid = _id_of_key(_unknown_ids, key)
     fullname = f"__numty_unknown__.maskcount_{var_key}{mark}"
     upper = ctx.api.named_generic_type("builtins.int", [])
     return TypeVarType(
@@ -288,10 +298,7 @@ def _fresh_own_size(
         key = f"{module}_ownsize_{line}_{column}_{name_key}{mark}"
     else:
         key = f"{module}_ownsize_{holder[1]}_{name_key}{mark}"
-    vid = _unknown_ids.get(key)
-    if vid is None:
-        vid = TypeVarId.new(0)
-        _unknown_ids[key] = vid
+    vid = _id_of_key(_unknown_ids, key)
     fullname = f"__numty_unknown__{_OWN_SIZE_MARK}{key}"
     display = _unknown_names.get(fullname)
     if display is None:
@@ -330,10 +337,7 @@ def _fresh_int_symbol(
     tree = getattr(ctx.api, "tree", None)
     module = getattr(tree, "fullname", "") or ""
     key = f"{module}_intvar_{var_key}"
-    vid = _unknown_ids.get(key)
-    if vid is None:
-        vid = TypeVarId.new(0)
-        _unknown_ids[key] = vid
+    vid = _id_of_key(_unknown_ids, key)
     fullname = f"__numty_unknown__.intvar_{var_key}"
     _unknown_names.setdefault(fullname, f"?{name}")
     upper = ctx.api.named_generic_type("builtins.int", [])

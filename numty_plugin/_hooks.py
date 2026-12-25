@@ -1005,9 +1005,10 @@ class NumtyPlugin(Plugin):
 
         NUMTY_STRICT=1 adds [numty-unsolved] reports, so a module checked
         without it must be checked again with it (issue 334); a cached
-        run would otherwise report success.
+        run would otherwise report success. `ids_by_key` drops a cache
+        with sizes numbered by mypy's counter (`_unknowns._id_of_key`).
         """
-        return {"numty_strict": _numty_strict(), "jax_x64": jax_x64()}
+        return {"numty_strict": _numty_strict(), "jax_x64": jax_x64(), "ids_by_key": True}
 
     def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
         """`numty.jax` for a file that imports JAX, `numty.torch` for one that imports torch, and so on.

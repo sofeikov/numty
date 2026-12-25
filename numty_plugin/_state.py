@@ -5,10 +5,10 @@ self.state = STATE (never NumtyState()). No clearing in hooks.
 Region B is keyed (ns, fullname) since #209.
 
 Region C is not pruned (Phase 2 of #198), on purpose:
-- An unknown's TypeVarId is minted once per source site. A type that
-  another module already holds can contain that id. If the entry is
-  dropped and minted again, the two ids differ, and overload
-  resolution reads that as a disagreement and falls back to Any.
+- An unknown is named once per source site. A type that another module
+  already holds can contain that name. If the entry is dropped and made
+  again, the letter after the line can differ, and one size prints with
+  two names. (The ids depend on the site only: `_unknowns._id_of_key`.)
 - The mypy plugin API has no hook for "a re-check of module M starts",
   so there is no point in a daemon run where a module's entries are
   known to be unused.
