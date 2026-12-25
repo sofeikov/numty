@@ -1023,6 +1023,18 @@ def test_calls_torch_reads_in_its_own_way(tmp_path: Path) -> None:
     assert _script(path)[-1] == "torch.Size([3, 2])"
 
 
+def test_a_tensor_put_in_a_container_of_several_dtypes_or_ranks(tmp_path: Path) -> None:
+    """The joined type of the first items, a tensor of dtype `object`, is not asked of a new one."""
+    path = FIXTURES / "mixed_containers.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert list(errors) == [20, 21, 23], result.stdout
+    assert 'target has type "Tensor[Any, Any]"' in errors[20][0], result.stdout
+    assert 'incompatible type "str"' in errors[21][0], result.stdout
+    assert "[arg-type]" in errors[23][0], result.stdout
+    assert _script(path) == ["['k', 'mask', 'v', 'w', 'x', 'y'] 5 3"]
+
+
 def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
     """A layer that is bound twice, a `Sequential` that is changed, and a layer that is one of two."""
     path = FIXTURES / "replaced_layers.py"

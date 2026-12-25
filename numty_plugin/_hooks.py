@@ -118,10 +118,10 @@ from ._require import reveal_guard_hook
 from ._guards import at_site
 from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
-    CONTAINER_READS, JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN, JaxRouter,
-    array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook, imports_jax as
-    _imports_jax, invariant_formals, let_plain_arrays_fit, library_value_hook, numpy_hook,
-    scan_signature_hook, user_hook,
+    CONTAINER_READS, CONTAINER_WRITES, JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN,
+    JaxRouter, array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook,
+    container_write_hook, imports_jax as _imports_jax, invariant_formals, let_plain_arrays_fit,
+    library_value_hook, numpy_hook, scan_signature_hook, user_hook,
 )
 from ._torch import (
     TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_PARAMETER_NAMES, TORCH_TENSOR_NAMES, imports_torch,
@@ -437,6 +437,8 @@ class NumtyPlugin(Plugin):
         # the class that declares `__call__` (numba._dispatcher.Dispatcher).
         if fullname in ("numba.core.dispatcher.Dispatcher.__call__", "numba._dispatcher.Dispatcher.__call__"):
             return partial(self.dispatcher_signature_hook, fullname)
+        if fullname in CONTAINER_WRITES:
+            return container_write_hook
         if self._mypys.get_method_signature_hook(fullname) is not None:
             return None
         # A hook here would make every method call in the program (list,

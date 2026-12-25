@@ -322,6 +322,12 @@ CONTAINER_READS = frozenset({
     "builtins.dict.__getitem__", "builtins.dict.get", "builtins.dict.pop", "builtins.dict.values",
     "builtins.dict.items", "builtins.list.__getitem__", "builtins.list.__iter__", "builtins.list.pop",
 })
+# How an item goes into one.
+CONTAINER_WRITES = frozenset({
+    "builtins.dict.__setitem__", "builtins.dict.setdefault", "builtins.dict.update", "builtins.dict.__ior__",
+    "builtins.list.__setitem__", "builtins.list.append", "builtins.list.insert", "builtins.list.extend",
+    "builtins.list.__iadd__",
+})
 _JOINED_SCALARS = frozenset({"numpy.number", "numpy.generic", "numpy.inexact"})
 
 
@@ -335,22 +341,37 @@ def container_read_hook(ctx: FunctionContext | MethodContext) -> Type:
     return _unjoined(ctx.default_return_type) if carriers_in_build(ctx.api) else ctx.default_return_type
 
 
-def _unjoined(tp: Type) -> Type:
+def container_write_hook(ctx: MethodSigContext) -> FunctionLike:
+    """An array put in a list or dict of arrays of several dtypes or ranks.
+
+    The joined item type is the type of no item, so what the items do
+    not share is not asked of another one. A dict of several dtypes
+    takes an array of any shape: `batch["mask"] = torch.ones(2)`.
+    """
+    sig = ctx.default_signature
+    if not carriers_in_build(ctx.api):
+        return sig
+    items = [item.copy_modified(arg_types=[_unjoined(tp, put=True) for tp in item.arg_types]) for item in sig.items]
+    return Overloaded(items) if isinstance(sig, Overloaded) else items[0]
+
+
+def _unjoined(tp: Type, *, put: bool = False) -> Type:
+    """`tp` with the shapes and dtypes that joined arrays do not share unknown, `put` for the type of a new item."""
     if isinstance(tp, TypeAliasType) and tp.is_recursive:
         return tp
     proper = get_proper_type(tp)
     if isinstance(proper, UnionType):
-        items = [_unjoined(item) for item in proper.items]
+        items = [_unjoined(item, put=put) for item in proper.items]
         return tp if all(map(operator.is_, items, proper.items)) else UnionType.make_union(items)
     if isinstance(proper, TupleType):
-        items = [_unjoined(item) for item in proper.items]
+        items = [_unjoined(item, put=put) for item in proper.items]
         return tp if all(map(operator.is_, items, proper.items)) else proper.copy_modified(items=items)
     if not isinstance(proper, Instance) or not proper.args:
         return tp
     if proper.type.fullname not in _CARRIERS:
         if proper.type.fullname in ("builtins.list", "builtins.dict"):
             return tp  # invariant, and its own read comes here
-        args = [_unjoined(arg) for arg in proper.args]
+        args = [_unjoined(arg, put=put) for arg in proper.args]
         return tp if all(map(operator.is_, args, proper.args)) else proper.copy_modified(args=args)
     shape, dtype = proper.args
     sizes, kind = get_proper_type(shape), get_proper_type(dtype)
@@ -358,9 +379,10 @@ def _unjoined(tp: Type) -> Type:
     unknown = AnyType(TypeOfAny.special_form)
     if isinstance(sizes, Instance) and sizes.type.fullname == TUPLE_FULLNAME:
         shape = unknown
-    if (isinstance(kind, Instance) and kind.type.fullname == "builtins.object") or (
-        isinstance(scalar, Instance) and scalar.type.fullname in _JOINED_SCALARS
-    ):
+    if isinstance(kind, Instance) and kind.type.fullname == "builtins.object":
+        dtype = unknown
+        shape = unknown if put else shape
+    elif isinstance(scalar, Instance) and scalar.type.fullname in _JOINED_SCALARS:
         dtype = unknown
     return tp if shape is proper.args[0] and dtype is proper.args[1] else proper.copy_modified(args=[shape, dtype])
 
