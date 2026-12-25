@@ -10591,8 +10591,9 @@ def test_index_overrun_certain_or_possible() -> None:
     # index holds every position below it (`arange`, `argsort`). For
     # `searchsorted`, `argmax` and `flatnonzero` the size is an upper
     # bound on the values: the usual ways to use such positions safely
-    # (fix in place, `out=`, a guard, values known to be in range) are
-    # clean, and the possible overrun is a numty-names report (on by default).
+    # (a guard, values known to be in range) are clean, and the possible
+    # overrun is a numty-names report (on by default). Positions fixed in
+    # place (an item assignment, `out=`) keep no record.
     fixture = FIXTURES / "bad_index_overrun.py"
     off = _errors_by_line(run_mypy(fixture, flags=NAMES_OFF))
     assert sorted(off) == [13, 14, 16], off
@@ -10601,7 +10602,7 @@ def test_index_overrun_certain_or_possible() -> None:
     assert "index positions on 5 used on axis 0 of size 3 (shape (3,))" in off[13][0], off
     assert "index positions on N+1 used on axis 0 of size N (shape (N,))" in off[14][0], off
     on = _errors_by_line(run_mypy(fixture, flags=("--enable-error-code", "numty-names")))
-    possible = [22, 23, 25, 31, 37, 43, 48, 56]
+    possible = [22, 23, 25, 43, 48, 56]
     assert sorted(on) == sorted([13, 14, 16, *possible]), on
     for line in possible:
         assert len(on[line]) == 1, on
@@ -13357,3 +13358,68 @@ def test_slice_bounds_bad() -> None:
         ],
     }, errors
     assert _run_fixture("bad_slice_bounds.py") == ["ValueError", "(6,) (0, 3)"]
+
+
+def test_changed_index_positions_keep_no_record() -> None:
+    # `np.arange(n + 1) % n` starts at the column of `np.arange(n + 1)`,
+    # whose record it was given; the parts of `np.unravel_index` and
+    # `divmod` got the record of the call inside.
+    result = run_mypy(FIXTURES / "index_changed_ok.py")
+    assert result.returncode == 0, result.stdout
+    assert _run_fixture("index_changed_ok.py") == [
+        "(6,) (9,)", "(7,) (4,)", "(6,) (4,) (2,)", "(5,)", "(12,) (10,)",
+    ]
+
+
+def test_index_positions_followed_to_their_use() -> None:
+    errors = _messages_by_line(run_mypy(FIXTURES / "bad_index_producers.py"))
+    literal = "index positions on 5 used on axis 0 of size 3 (shape (3,))  [numty-axis]"
+    named = "index positions on N+1 used on axis 0 of size N (shape (N,))"
+    possible = f"{named}: they may run past the axis  [numty-names]"
+    assert errors == {
+        **{line: [literal] for line in (13, 15, 16, 17, 18, 20, 22, 25, 39, 45, 51)},
+        23: [f"{named}  [numty-axis]"],
+        **{line: [possible] for line in (31, 33, 34)},
+    }, errors
+    assert _run_fixture("bad_index_producers.py") == ["IndexError"] * 3
+
+
+def test_dmypy_drops_the_index_positions_of_an_edited_line(tmp_path: Path) -> None:
+    # The daemon keeps the plugin's state: the record of `np.arange(5)`
+    # must not outlive the line that made it.
+    dmypy = Path(sys.executable).parent / "dmypy"
+    if not dmypy.exists():
+        pytest.skip("dmypy is not installed")
+    src = tmp_path / "edited.py"
+    made = "np.arange(5)"
+    text = (
+        "import numpy as np\n"
+        "from numty import F64, Index, N, hid\n"
+        "\n"
+        "def f(b: F64[3], x: F64[N], i: Index['N+1', hid]) -> None:\n"
+        f"    idx = {made}\n"
+        "    b[idx]\n"
+        "    x[i]\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "MYPYPATH": str(ROOT)}
+    base = [str(dmypy), "--status-file", str(tmp_path / "dmypy.json")]
+    flags = ["--config-file", str(ROOT / "mypy.ini"), "--cache-dir", str(tmp_path / "cache")]
+
+    def check(source: str) -> str:
+        src.write_text(source)
+        return subprocess.run(
+            [*base, "run", "--", *flags, "edited.py"],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300,
+        ).stdout
+
+    overrun = "index positions on 5 used on axis 0 of size 3"
+    declared = "edited.py:7: error: index positions on N+1 used on axis 0 of size N"
+    try:
+        first = check(text)
+        assert f"edited.py:6: error: {overrun}" in first and declared in first, first
+        edited = check(text.replace(made, "np.array([0, 1, 2, 0, 1])"))
+        assert overrun not in edited and declared in edited, edited
+        again = check(text)
+        assert f"edited.py:6: error: {overrun}" in again and declared in again, again
+    finally:
+        subprocess.run([*base, "stop"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)

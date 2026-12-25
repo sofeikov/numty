@@ -7,6 +7,7 @@ imports go to earlier layers only (order in tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
@@ -84,6 +85,14 @@ def _enclosing_func(
         return f"{module}::<module>", None
 
 
+def _scope_statements(scope: object) -> list:
+    """The statements of a scope: a function's body, or a module's own statements."""
+    found = getattr(getattr(scope, "body", None), "body", None)
+    if found is None:
+        found = getattr(scope, "defs", None)
+    return found if isinstance(found, list) else []
+
+
 def _nested_bodies(stmt: object) -> list[list]:
     """The statement lists inside a compound statement.
 
@@ -122,7 +131,7 @@ def _shallow_bodies(stmt: object) -> list[list]:
 
 
 def _count_var_assignments(func_node: object | None, varname: str, deep: bool = False) -> tuple[int, bool]:
-    """(assignments to `varname`, is_param) in one function body.
+    """(assignments to `varname`, is_param) in one function body, or at the top level of a module.
 
     Flow-insensitive: any `Name = ...`, `for Name in ...`, `with ... as
     Name` or `+=` counts. Nested functions/classes are different scopes
@@ -180,9 +189,7 @@ def _count_var_assignments(func_node: object | None, varname: str, deep: bool = 
             for inner in _nested_bodies(stmt) if deep else _shallow_bodies(stmt):
                 _walk(inner)
 
-    top_body = getattr(getattr(func_node, "body", None), "body", []) or []
-    if isinstance(top_body, list):
-        _walk(top_body)
+    _walk(_scope_statements(func_node))
     return count, is_param
 
 
@@ -330,29 +337,196 @@ def _single_rvalue(func_node: object | None, varname: str) -> Expression | None:
     return found[0] if len(found) == 1 else None
 
 
-def _assignment_lines(func_node: object | None, varname: str) -> list[int]:
-    """The lines of the plain assignments `varname = ...` in the function, at any depth."""
+def _variable_key(var: object) -> tuple[str, int, int]:
+    """A variable by its name and the place of its definition, the same in mypy's copies of a function."""
+    return getattr(var, "name", "") or "", getattr(var, "line", 0) or 0, getattr(var, "column", 0) or 0
+
+
+def _bound_values(scope: object, var: object) -> list[tuple[Expression, bool]]:
+    """What the assignments of a scope give a variable, at any depth: (value, whether it is unpacked).
+
+    A tuple target over a display of as many items gives the name its
+    own item (`r, c = a, np.arange(5)`); over any other value the name
+    is one of the parts of that value (`i, j = np.nonzero(m)`), and the
+    flag is set. A `:=` counts when no statement binds the name.
+    """
+    from mypy.nodes import AssignmentExpr as _AssignmentExpr
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ClassDef as _ClassDef
     from mypy.nodes import Decorator as _Decorator
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
 
-    lines: list[int] = []
+    found: list[tuple[Expression, bool]] = []
+    key = _variable_key(var)
 
-    def _walk(stmts: object) -> None:
-        for stmt in stmts if isinstance(stmts, list) else []:
+    def _pair(target: object, value: Expression, unpacked: bool) -> None:
+        if isinstance(target, NameExpr):
+            if _variable_key(target.node) == key:
+                found.append((value, unpacked))
+        elif isinstance(target, StarExpr):
+            _pair(target.expr, value, True)
+        elif isinstance(target, (TupleExpr, ListExpr)):
+            items = value.items if isinstance(value, (TupleExpr, ListExpr)) and not unpacked else []
+            paired = len(items) == len(target.items) and not any(
+                isinstance(i, StarExpr) for i in (*target.items, *items)
+            )
+            for i, part in enumerate(target.items):
+                _pair(part, items[i] if paired else value, not paired)
+
+    def _walk(stmts: list) -> None:
+        for stmt in stmts:
             if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
-            if isinstance(stmt, _AssignmentStmt) and any(
-                isinstance(lv, NameExpr) and lv.name == varname for lv in stmt.lvalues
-            ):
-                lines.append(stmt.line)
+            if isinstance(stmt, _AssignmentStmt):
+                for lvalue in stmt.lvalues:
+                    _pair(lvalue, stmt.rvalue, False)
             for inner in _nested_bodies(stmt):
                 _walk(inner)
 
-    _walk(getattr(getattr(func_node, "body", None), "body", None))
-    return lines
+    statements = _scope_statements(scope)
+    _walk(statements)
+    if not found:
+        for node in _walk_nodes(statements):
+            if isinstance(node, _AssignmentExpr) and _variable_key(node.target.node) == key:
+                found.append((node.value, False))
+    return found
+
+
+# Calls that write into an array: methods of it, and functions (or
+# methods of another object) that take it first.
+_WRITING_METHODS = frozenset({"fill", "itemset", "partition", "put", "resize", "sort"})
+_WRITING_FUNCTIONS = frozenset({
+    "at", "copyto", "fill_diagonal", "place", "put", "put_along_axis", "putmask", "shuffle",
+})
+# The stubs' type of a ufunc names how many inputs it takes; an argument past them is its `out`.
+_UFUNC_INPUTS = re.compile(r"_UFunc_Nin(\d+)_")
+
+
+def _written_names(node: object) -> list[NameExpr]:
+    """The names of the arrays a statement or a call writes into without binding them again.
+
+    `x[i] = v` and `x[i] += v`, an `out=` (by keyword, or past the inputs
+    of a ufunc), `x.fill(v)` and torch's `x.fill_(v)`, `np.copyto(x, v)`.
+    A write through a view in one expression (`x[1:][0] = v`,
+    `x.flat[0] = v`) is one into `x`. A write behind another name of the
+    array, or inside a function it is passed to, is not seen.
+    """
+    from mypy.nodes import ARG_NAMED as _ARG_NAMED
+    from mypy.nodes import AssignmentStmt as _AssignmentStmt
+    from mypy.nodes import CallExpr as _CallExpr
+    from mypy.nodes import IndexExpr as _IndexExpr
+    from mypy.nodes import MemberExpr as _MemberExpr
+    from mypy.nodes import OperatorAssignmentStmt as _OpAssign
+    from mypy.nodes import RefExpr as _RefExpr
+
+    def _root(expr: object) -> list[NameExpr]:
+        if isinstance(expr, (TupleExpr, ListExpr)):
+            return [name for item in expr.items for name in _root(item)]
+        while isinstance(expr, (_IndexExpr, _MemberExpr)):
+            expr = expr.base if isinstance(expr, _IndexExpr) else expr.expr
+        return [expr] if isinstance(expr, NameExpr) else []
+
+    def _targets(lvalue: object) -> list[NameExpr]:
+        if isinstance(lvalue, (TupleExpr, ListExpr)):
+            return [name for item in lvalue.items for name in _targets(item)]
+        return [] if isinstance(lvalue, (NameExpr, StarExpr)) else _root(lvalue)
+
+    if isinstance(node, _AssignmentStmt):
+        return [name for lvalue in node.lvalues for name in _targets(lvalue)]
+    if isinstance(node, _OpAssign):
+        return _targets(node.lvalue)
+    if not isinstance(node, _CallExpr):
+        return []
+    callee = node.callee
+    written = [
+        name
+        for arg, kind, keyword in zip(node.args, node.arg_kinds, node.arg_names)
+        if kind == _ARG_NAMED and keyword == "out"
+        for name in _root(arg)
+    ]
+    if not isinstance(callee, _RefExpr):
+        return written
+    called = getattr(callee, "name", "")
+    if isinstance(callee, _MemberExpr) and (
+        called in _WRITING_METHODS or (called.endswith("_") and not called.endswith("__"))
+    ):
+        written += _root(callee.expr)
+    if called in _WRITING_FUNCTIONS and node.args:
+        written += _root(node.args[0])
+    tp = getattr(callee.node, "type", None)
+    inputs = _UFUNC_INPUTS.search(str(getattr(getattr(tp, "type", None), "name", "")))
+    first_out = int(inputs.group(1)) if inputs is not None else 3 if called == "clip" else None
+    if first_out is not None and node.arg_names[: first_out + 1] == [None] * (first_out + 1):
+        written += _root(node.args[first_out])
+    return written
+
+
+# Per scope: its statements, the writes into each variable, and the
+# loops and nested functions.
+_Writes = tuple[dict[tuple[str, int, int], list[object]], list[object], list[object]]
+_WRITES: dict[int, tuple[object, _Writes]] = {}
+
+
+def _writes_of(scope: object) -> _Writes:
+    """The in-place writes of a scope by variable, its loops and its nested functions."""
+    from mypy.nodes import ForStmt as _ForStmt
+    from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import LambdaExpr as _LambdaExpr
+    from mypy.nodes import WhileStmt as _WhileStmt
+
+    statements = _scope_statements(scope)
+    cached = _WRITES.get(id(scope))
+    if cached is not None and cached[0] is statements:
+        return cached[1]
+    writes: dict[tuple[str, int, int], list[object]] = {}
+    loops: list[object] = []
+    functions: list[object] = []
+    for node in _walk_nodes(statements):
+        if isinstance(node, (_ForStmt, _WhileStmt)):
+            loops.append(node)
+        elif isinstance(node, (_FuncDef, _LambdaExpr)):
+            functions.append(node)
+        for name in _written_names(node):
+            if name.node is not None:
+                writes.setdefault(_variable_key(name.node), []).append(node)
+    if len(_WRITES) > 256:
+        _WRITES.clear()
+    _WRITES[id(scope)] = (statements, (writes, loops, functions))
+    return writes, loops, functions
+
+
+def _writes_before(scope: object, use: NameExpr) -> int | None:
+    """How many in-place writes into the variable stand before this use of it.
+
+    Two uses with the same count read the same values, since no write
+    stands between them. None when the order of the text is not the order
+    of the run: a loop around both the use and a write does not bind the
+    variable anew, or a nested function holds the write or the use.
+    """
+    writes, loops, functions = _writes_of(scope)
+    found = writes.get(_variable_key(use.node), [])
+    if not found:
+        return 0
+
+    def _start(node: object) -> tuple[int, int]:
+        return getattr(node, "line", 0) or 0, getattr(node, "column", 0) or 0
+
+    def _end(node: object) -> tuple[int, int]:
+        return getattr(node, "end_line", None) or 0, getattr(node, "end_column", None) or 0
+
+    def _holds(outer: object, inner: object) -> bool:
+        return _start(outer) <= _start(inner) < _end(outer)
+
+    for write in found:
+        if any(
+            (_holds(function, write) or _holds(function, use)) and not _holds(function, use.node)
+            for function in functions
+        ):
+            return None
+        if any(_holds(loop, write) and _holds(loop, use) and not _holds(loop, use.node) for loop in loops):
+            return None
+    return sum(1 for write in found if _end(write) <= _start(use))
 
 
 def _mask_var_key(ctx: MethodContext | FunctionContext, mask_expr: Expression | None) -> str | None:
@@ -371,7 +545,9 @@ def _mask_var_key(ctx: MethodContext | FunctionContext, mask_expr: Expression | 
     try:
         use_line = getattr(mask_expr, "line", 0) or getattr(ctx.context, "line", 0) or 0
         func_fullname, func_node = _enclosing_func(ctx, use_line)
-        count, is_param = _count_var_assignments(func_node, varname)
+        tree = getattr(ctx.api, "tree", None)
+        scope = func_node if func_node is not None else tree
+        count, is_param = _count_var_assignments(scope, varname)
         if is_param:
             if count >= 1:
                 return None
@@ -504,9 +680,9 @@ def _is_conditional_branch(ctx: MethodContext | FunctionContext, expr: object) -
         return False
 
 
-# Per module tree: (tree, binding counts of attributes, of module names,
-# names declared `global`, targets per assignment value id). Rebuilt when
-# the tree is a new object (a daemon re-parse).
+# Per module tree: (its statements, binding counts of attributes, of module
+# names, names declared `global`, targets per assignment value id). Rebuilt
+# when the statements are a new list (a daemon re-parse).
 _TargetIndex = tuple[
     dict[tuple[str, str], int], dict[str, int], set[str], dict[int, list[tuple[str, str, str]]]
 ]
@@ -532,8 +708,10 @@ def _target_index(tree: object) -> _TargetIndex:
     from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
     from mypy.nodes import WithStmt as _WithStmt
 
+    # The daemon puts the new statements of an edited module in the old tree object.
+    statements = getattr(tree, "defs", None)
     cached = _TARGET_INDEX.get(id(tree))
-    if cached is not None and cached[0] is tree:
+    if cached is not None and cached[0] is statements:
         return cached[1]
     attrs: dict[tuple[str, str], int] = {}
     names: dict[str, int] = {}
@@ -596,11 +774,11 @@ def _target_index(tree: object) -> _TargetIndex:
             for inner in _nested_bodies(stmt):
                 _walk(inner, level, owner)
 
-    _walk(getattr(tree, "defs", None), "module")
+    _walk(statements, "module")
     if len(_TARGET_INDEX) > 64:
         _TARGET_INDEX.clear()
     index = (attrs, names, declared, values)
-    _TARGET_INDEX[id(tree)] = (tree, index)
+    _TARGET_INDEX[id(tree)] = (statements, index)
     return index
 
 

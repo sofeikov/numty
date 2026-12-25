@@ -18,13 +18,26 @@ Region C is not pruned (Phase 2 of #198), on purpose:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from mypy.nodes import FuncDef
     from mypy.types import Type, TypeVarId, TypeVarLikeType, TypeVarType
 
     from shaperules.forms import PolyForm
+
+
+class IndexRecord(NamedTuple):
+    """One int array whose values are positions on `size`.
+
+    `dims` is the shape of the array, None when it is not known. `exact`
+    says that the array holds every position below `size` (`arange(n)`,
+    `argsort`): only then is an overrun certain.
+    """
+
+    dims: list[int | Type] | None
+    size: int | Type
+    exact: bool
 
 
 @dataclass
@@ -56,18 +69,17 @@ class NumtyState:
     startup_canary_checked: set[str] = field(default_factory=set)
     # Region D - index positions (issues #285-287): producer calls and
     # Index[...] annotations record the size an int array's values index
-    # into ("positions on P"). Keys are "module@line@column" for exact
-    # producer-call sites and "module@line" for line entries; values are
-    # (shape dims or None, recorded size) lists. Entries dedupe by content
-    # so rechecks and overload candidates stay stable; lookups with zero
-    # or several matches stay silent.
-    index_on: dict[str, list[tuple[list[int | Type] | None, int | Type]]] = field(
+    # into ("positions on P"). Calls are kept per module: the statements
+    # of the tree the records were made from, and the records of each call
+    # by its place in the text, start and end. A module that is parsed
+    # again has a new list of statements, and starts with no records.
+    index_on: dict[str, tuple[object, dict[tuple[int, int, int, int], list[IndexRecord]]]] = field(
         default_factory=dict
     )
-    # (key of index_on, recorded size) of the records whose array holds
-    # every position below the recorded size (`arange(n)`, `argsort`).
-    # Only those make an overrun certain; the rest only make it possible.
-    index_exact: set[tuple[str, str]] = field(default_factory=set)
+    # Annotations are analyzed before the daemon puts the new statements in
+    # the tree. Each is kept by (module, line, column): every parse makes
+    # the records of its annotations again, and the last one is right.
+    index_declared: dict[tuple[str, int, int], IndexRecord] = field(default_factory=dict)
 
 
 STATE: NumtyState = NumtyState()

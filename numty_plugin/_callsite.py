@@ -592,16 +592,10 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
             parts = _ndarray_parts(actual_tp)
             if parts is None or len(parts[0]) != 1:
                 continue
-            actual_rec = _recorded_for_operand(
-                ctx,
-                module,
-                None,
-                actual_expr,
-                list(parts[0]),
-            )
-
-            if actual_rec is None or isinstance(actual_rec, bool):
+            found = _recorded_for_operand(ctx, None, actual_expr, list(parts[0]))
+            if found is None:
                 continue
+            actual_rec = found[0]
             if isinstance(actual_rec, int):
                 continue
             if isinstance(actual_rec, str):

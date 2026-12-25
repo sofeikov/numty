@@ -1,6 +1,5 @@
-"""_index_sources.py — sizes and records an index reads from its source code
-(issue 333): the size of a slice whose bounds or step are sizes, and the
-value a name was given by a tuple target (`r, c = a, b`). Kept out of
+"""_index_sources.py — sizes an index reads from its source code (issue
+333): the size of a slice whose bounds or step are sizes. Kept out of
 _indexing.py, which is near the 2000-line limit. Top-level imports go to
 earlier layers only (tests/test_layout.py, _LAYERS); a function-local
 facade import is used only for a monkeypatch seam (_LAZY_SEAMS).
@@ -9,10 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from mypy.nodes import (
-    AssignmentStmt, Block, Expression, ListExpr, NameExpr, OperatorAssignmentStmt, OpExpr, SliceExpr, StarExpr,
-    TupleExpr, UnaryExpr,
-)
+from mypy.nodes import Block, Expression, NameExpr, OperatorAssignmentStmt, OpExpr, SliceExpr, UnaryExpr
 from mypy.types import Type, TypeVarType
 
 from ._bindings import _single_rvalue_of
@@ -278,7 +274,7 @@ def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceEx
     lo, hi = _bound_form(ctx, expr.begin_index), _bound_form(ctx, expr.end_index)
     if lo is None or hi is None:
         return None
-    if any((_sf.as_constant(bound) or 0) < 0 for bound in (lo, hi)):
+    if _counts_from_end(lo) or _counts_from_end(hi):
         return None
     if not any(_is_unknown_fullname(name) for name in (*_size_names(lo), *_size_names(hi))):
         return None
@@ -324,10 +320,8 @@ def _strided_count(ctx: MethodContext | FunctionContext, dim: int, size: int | T
     return None
 
 
-def _tuple_targets(
-    stmts: object, out: dict[int, list[AssignmentStmt]], aug: dict[int, list[OperatorAssignmentStmt]]
-) -> None:
-    """Collect the assignments with a tuple target, and the `x <op>= y` statements, by line, at any depth.
+def _augmented_statements(stmts: object, out: dict[int, list[OperatorAssignmentStmt]]) -> None:
+    """Collect the `x <op>= y` statements by line, at any depth.
 
     A plain walk: mypy's compiled `TraverserVisitor` cannot be subclassed
     from a plugin. Statement bodies are reached through the attributes
@@ -339,40 +333,19 @@ def _tuple_targets(
     if not isinstance(stmts, list):
         return
     for stmt in stmts:
-        if isinstance(stmt, AssignmentStmt) and any(isinstance(lv, (TupleExpr, ListExpr)) for lv in stmt.lvalues):
-            out.setdefault(stmt.line, []).append(stmt)
         if isinstance(stmt, OperatorAssignmentStmt):
-            aug.setdefault(stmt.line, []).append(stmt)
+            out.setdefault(stmt.line, []).append(stmt)
         for attr in ("body", "else_body", "finally_body", "defs", "handlers", "bodies"):
             inner = getattr(stmt, attr, None)
             for block in inner if isinstance(inner, list) else [inner]:
                 if isinstance(block, Block):
-                    _tuple_targets(block, out, aug)
+                    _augmented_statements(block, out)
         func = getattr(stmt, "func", None)
         if func is not None and isinstance(getattr(func, "body", None), Block):
-            _tuple_targets(func.body, out, aug)
+            _augmented_statements(func.body, out)
 
 
-_TARGETS: dict[
-    int, tuple[object, dict[int, list[AssignmentStmt]], dict[int, list[OperatorAssignmentStmt]]]
-] = {}
-
-
-def _statements(
-    ctx: object,
-) -> tuple[dict[int, list[AssignmentStmt]], dict[int, list[OperatorAssignmentStmt]]] | None:
-    """The tuple-target assignments and the `x <op>= y` statements of the checked file, by line."""
-    tree = getattr(getattr(ctx, "api", None), "tree", None)
-    if tree is None:
-        return None
-    cached = _TARGETS.get(id(tree))
-    if cached is None or cached[0] is not tree:
-        by_line: dict[int, list[AssignmentStmt]] = {}
-        aug: dict[int, list[OperatorAssignmentStmt]] = {}
-        _tuple_targets(getattr(tree, "defs", None), by_line, aug)
-        cached = (tree, by_line, aug)
-        _TARGETS[id(tree)] = cached
-    return cached[1], cached[2]
+_AUGMENTED: dict[int, tuple[object, dict[int, list[OperatorAssignmentStmt]]]] = {}
 
 
 def _augmented_target(ctx: object, expr: object) -> bool:
@@ -384,34 +357,14 @@ def _augmented_target(ctx: object, expr: object) -> bool:
     """
     if not isinstance(expr, OpExpr):
         return False
-    found = _statements(ctx)
-    if found is None:
+    tree = getattr(getattr(ctx, "api", None), "tree", None)
+    if tree is None:
         return False
-    return any(stmt.lvalue is expr.left and stmt.rvalue is expr.right for stmt in found[1].get(expr.line, []))
-
-
-def _tuple_target_value(ctx: object, node: object) -> Expression | None:
-    """The value a tuple target gave a variable, from a display on the right (issue 333).
-
-    `r, c = np.array([...]), np.arange(5)` gives `r` the first item, so
-    `r` holds none of the positions `np.arange(5)` does. None when the
-    variable was not bound by a tuple target, or the value is no display
-    of as many items.
-    """
-    line = getattr(node, "line", 0) or 0
-    found = _statements(ctx) if line > 0 else None
-    if found is None:
-        return None
-    for stmt in found[0].get(line, []):
-        rvalue = stmt.rvalue
-        if not isinstance(rvalue, (TupleExpr, ListExpr)):
-            continue
-        for lv in stmt.lvalues:
-            if not isinstance(lv, (TupleExpr, ListExpr)) or len(lv.items) != len(rvalue.items):
-                continue
-            if any(isinstance(i, StarExpr) for i in (*lv.items, *rvalue.items)):
-                continue
-            for target, value in zip(lv.items, rvalue.items):
-                if isinstance(target, NameExpr) and target.node is node:
-                    return value
-    return None
+    # The daemon puts the new statements of an edited module in the old tree object.
+    cached = _AUGMENTED.get(id(tree))
+    if cached is None or cached[0] is not tree.defs:
+        by_line: dict[int, list[OperatorAssignmentStmt]] = {}
+        _augmented_statements(tree.defs, by_line)
+        cached = (tree.defs, by_line)
+        _AUGMENTED[id(tree)] = cached
+    return any(stmt.lvalue is expr.left and stmt.rvalue is expr.right for stmt in cached[1].get(expr.line, []))
