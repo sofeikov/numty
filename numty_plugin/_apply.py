@@ -10,10 +10,15 @@ from mypy.erasetype import erase_typevars
 from mypy.expandtype import expand_type
 from mypy.nodes import ARG_NAMED, ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Expression, RefExpr, TempNode
 from mypy.plugin import FunctionContext, FunctionSigContext
-from mypy.types import AnyType, CallableType, FunctionLike, Instance, Type, TypeOfAny, TypeVarType, get_proper_type
+from mypy.types import (
+    AnyType, CallableType, FunctionLike, Instance, ProperType, Type, TypeOfAny, TypeVarLikeType, TypeVarType,
+    get_proper_type,
+)
 
+from ._callbind import _callsite_formula_return
 from ._errors import _quiet_type, _swallowed
 from ._dtypes import _WEAK_DEFAULT
+from ._exprs import _EXPR_PREFIX, _iter_tvarlikes
 from ._types import NDARRAY_FULLNAME, _ndarray_parts, _ndarray_type
 from ._reshape import _construct_dtype, _fail_axis, _formal_pair, _normalize_axis, _parse_axis_arg, _weak_name
 from ._reshape import _is_numpy_scalar
@@ -78,6 +83,24 @@ def apply_along_axis_signature_hook(ctx: FunctionSigContext) -> FunctionLike:
         return sig
 
 
+def _in_callers_sizes(func: ProperType, row: Expression, ctx: FunctionContext) -> ProperType:
+    """`func1d` with the formulas of its result (`-> F64["N-1"]`) in the sizes of the row.
+
+    `check_call` runs no signature hook, which does that for a call by name.
+    """
+    if not isinstance(func, CallableType) or not func.arg_types:
+        return func
+    have = {v.fullname for v in func.variables}
+    formulas: dict[str, TypeVarLikeType] = {
+        tv.fullname: tv
+        for tp in func.arg_types for tv in _iter_tvarlikes(tp)
+        if tv.fullname.startswith(_EXPR_PREFIX) and tv.fullname not in have
+    }
+    func = func.copy_modified(variables=[*func.variables, *formulas.values()])
+    args: list[list[Expression]] = [[row], *([] for _ in func.arg_types[1:])]
+    return _callsite_formula_return(func, FunctionSigContext(args, func, ctx.context, ctx.api))
+
+
 def apply_along_axis_function_hook(ctx: FunctionContext) -> Type:
     """np.apply_along_axis(func1d, axis, arr): the axis replaced by what func1d returns.
 
@@ -110,8 +133,9 @@ def apply_along_axis_function_hook(ctx: FunctionContext) -> Type:
     name = func[1].fullname if isinstance(func[1], RefExpr) else None
     row = TempNode(_ndarray_type(ctx, [dims[ax]], dtype), context=ctx.context)
     try:
+        callee = _in_callers_sizes(get_proper_type(func[0]), row, ctx)
         with ctx.api.msg.filter_errors() as watcher:
-            ret = checker.check_call(func[0], [row], [ARG_POS], ctx.context, callable_name=name)[0]
+            ret = checker.check_call(callee, [row], [ARG_POS], ctx.context, callable_name=name)[0]
     except Exception:
         _swallowed(ctx, "apply_along_axis_function_hook")
         return ctx.default_return_type

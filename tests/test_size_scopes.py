@@ -152,3 +152,15 @@ def test_a_lambda_that_names_the_variable_of_its_call() -> None:
 
 def test_a_wrong_size_next_to_such_a_lambda_is_reported() -> None:
     _check_marked("bad_lambda_names_own_target.py")
+
+
+def test_the_formula_a_function_returns_along_an_axis() -> None:
+    # numty calls `func1d` itself, for one slice, with no call-site hook.
+    assert _shapes("apply_along_axis_formulas_ok.py") == [
+        "(A-1, B)", "(A, B-1, 2*B-2)", "(Literal[3], Literal[4])", "(Literal[3], Literal[4], Literal[8])",
+    ]
+    assert _run_fixture("apply_along_axis_formulas_ok.py") == ["(3, 4) (2, 5) (3, 4, 8)"]
+
+
+def test_a_wrong_formula_along_an_axis_is_reported() -> None:
+    _check_marked("bad_apply_along_axis_formulas.py")
