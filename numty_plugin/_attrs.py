@@ -15,8 +15,8 @@ from mypy.nodes import Decorator, FuncDef, NameExpr, OverloadedFuncDef, TypeInfo
 from mypy.plugin import AttributeContext, FunctionSigContext, MethodSigContext
 from mypy.typeops import make_simplified_union
 from mypy.types import (
-    AnyType, CallableType, Instance, LiteralType, ProperType, TupleType, Type, TypeAliasType, TypeOfAny, TypeVarId,
-    TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, ProperType, TupleType, Type, TypeAliasType, TypeOfAny,
+    TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType, get_proper_type,
 )
 from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
@@ -746,7 +746,7 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type, attr_name: str) -> Type
         return tp
 
 
-def _put_in(ctx: AttributeContext, receiver: Type, declarer: str, name: str, default: Type) -> Type:
+def _put_in(ctx: _MemberContext, receiver: Type, declarer: str, name: str, default: Type) -> Type:
     """The type of the member `name`, with the class arguments of `receiver` or `Any` in its formulas.
 
     `declarer` is the class whose member it is. `super().d`, and mypy's
@@ -777,6 +777,25 @@ def _put_in(ctx: AttributeContext, receiver: Type, declarer: str, name: str, def
         if tv.fullname.startswith(_EXPR_PREFIX) and _form_names(tv) & own
     }
     return expand_type(default, env) if env else default
+
+
+def replace_signature_hook(ctx: FunctionSigContext, hook: Callable[[FunctionSigContext], FunctionLike]) -> FunctionLike:
+    """`dataclasses.replace(p, d=d)` as mypy checks it, with the class arguments of `p` in the formulas."""
+    sig = hook(ctx)
+    try:
+        if not isinstance(sig, CallableType) or not any(_has_expr_var(tp) for tp in sig.arg_types[1:]):
+            return sig
+        receiver = get_proper_type(sig.arg_types[0])
+        fields = [
+            _put_in(ctx, receiver, receiver.type.fullname, name, tp)
+            if name is not None and isinstance(receiver, Instance) and receiver.type.get(name) is not None
+            else _with_unknown(tp)
+            for name, tp in zip(sig.arg_names[1:], sig.arg_types[1:])
+        ]
+        return sig.copy_modified(arg_types=[sig.arg_types[0], *fields])
+    except Exception:
+        _swallowed(ctx, "replace_signature_hook")
+        return sig
 
 
 def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:

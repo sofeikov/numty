@@ -133,3 +133,12 @@ def test_a_type_variable_that_is_no_size() -> None:
     # `T` in an attribute was a "method-scoped dim".
     _check_marked("plain_type_vars.py")
     assert _run_fixture("plain_type_vars.py") == ["[0, 2] 3 [3, 4, 5] 1 [1]", "(3,) (3,)", "a (3,) 3 2 b"]
+
+
+def test_the_checks_of_mypy_itself_stay() -> None:
+    # A hook of the plugin takes the place of mypy's own: the fields of
+    # `replace` were not checked and `Size.H.value` was `Any`.
+    _check_marked("mypy_own_checks.py")
+    shapes = reveals_by_line(run_mypy(FIXTURES / "mypy_own_checks.py")).values()
+    assert [re.findall(r"Literal\[(\d)\]", text) for text in shapes] == [["2"], ["3"], ["4", "2"]]
+    assert _run_fixture("mypy_own_checks.py") == ["(2,)", "(3,)", "TypeError", "(4, 2)", "3 1 {'n': 1}"]

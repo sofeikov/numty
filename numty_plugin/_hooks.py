@@ -19,6 +19,7 @@ from mypy.plugin import (
     AnalyzeTypeContext, AttributeContext, FunctionContext, FunctionSigContext, MethodContext,
     MethodSigContext, Plugin, ReportConfigContext,
 )
+from mypy.plugins.default import DefaultPlugin
 from mypy.types import (
     AnyType, CallableType, FunctionLike, Instance, Overloaded, RawExpressionType,
     Type,
@@ -104,7 +105,7 @@ from ._callsite import FOLDS, folded_sizes_hook
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
     _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, base_has_formula, fields_with_args,
-    substituted_attribute_hook, with_open_fields,
+    replace_signature_hook, substituted_attribute_hook, with_open_fields,
 )
 from ._returns import _return_sig_for_dynamic
 from ._sequences import len_function_hook, ndim_attribute_hook, rows_function_hook, size_attribute_hook
@@ -253,6 +254,8 @@ class NumtyPlugin(Plugin):
         self._fam_late_bound: set[str] = set()
         self._bare_tuple_guard: set[str] = set()
         self._alias_guard: set[str] = set()
+        # mypy takes the first plugin with a hook, and its own comes last.
+        self._mypys = DefaultPlugin(options)
         stop_watching()
         # Issue #164 step 2: stub canary state, once per module per run.
         self._startup_canary_checked: set[str] = set()
@@ -341,6 +344,9 @@ class NumtyPlugin(Plugin):
             return None
         if fullname.startswith("array_api_strict."):
             return strict_module_signature
+        own = self._mypys.get_function_signature_hook(fullname)
+        if own is not None:
+            return user_hook(partial(replace_signature_hook, hook=own))
         return user_hook(self.callsite_signature_hook)
 
     def callsite_signature_hook(self, ctx: FunctionSigContext) -> FunctionLike:
@@ -419,6 +425,8 @@ class NumtyPlugin(Plugin):
         # the class that declares `__call__` (numba._dispatcher.Dispatcher).
         if fullname in ("numba.core.dispatcher.Dispatcher.__call__", "numba._dispatcher.Dispatcher.__call__"):
             return partial(self.dispatcher_signature_hook, fullname)
+        if self._mypys.get_method_signature_hook(fullname) is not None:
+            return None
         # A hook here would make every method call in the program (list,
         # dict and str ones included) walk the plugin chain and scan its
         # arguments. A method none of whose parameters is declared with an
@@ -999,6 +1007,8 @@ class NumtyPlugin(Plugin):
             return strict_module_hook(fullname, self._array_api)
         if fullname == "functools.partial":
             return partial_hook
+        if not fullname.startswith("builtins.") and self._mypys.get_function_hook(fullname) is not None:
+            return None
         hook = self._solved_function_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
@@ -1078,6 +1088,8 @@ class NumtyPlugin(Plugin):
             return self._mlx.attribute(fullname)
         if fullname.startswith(ARRAY_API_PREFIXES):
             return self._array_api.attribute(fullname)
+        if self._mypys.get_attribute_hook(fullname) is not None:
+            return None  # the `name` and `value` of an enum's member
         hook = self._solved_attribute_hook(fullname)
         return numpy_hook(hook) if fullname.startswith("numpy.") else field_hook(user_hook(hook))
 
