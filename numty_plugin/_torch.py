@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
 
+from mypy.checkmember import analyze_member_access
 from mypy.nodes import (
     ARG_NAMED, ARG_POS, CallExpr, Expression, Import, ImportAll, ImportBase, ImportFrom, IndexExpr, IntExpr,
     ListExpr, MemberExpr, OpExpr, RefExpr, TupleExpr, TypeInfo,
@@ -291,6 +292,21 @@ def _guard_products(*wanted: int) -> Callable[[FunctionContext], bool]:
     return lambda ctx: _guard_one_dtype(ctx) or (bool(wanted) and ranks(ctx))
 
 
+def _guard_bmm(ctx: FunctionContext) -> bool:
+    """`bmm`: one matrix per batch entry, so the batch sizes are equal, where `matmul` broadcasts them."""
+    if _guard_products(3, 3)(ctx):
+        return True
+    x, y = (parts[0] for group in ctx.arg_types for tp in group if (parts := _parts_or_unpack(tp)))
+    if x[0] == y[0] or 1 not in (x[0], y[0]):
+        return False
+    if isinstance(x[0], int) and isinstance(y[0], int):
+        ctx.api.fail(
+            f"bmm batch sizes disagree: {x[0]} vs {y[0]} (shapes {_dims_str(x)} vs {_dims_str(y)})",
+            ctx.context, code=NUMTY_SHAPE,
+        )
+    return True
+
+
 # torch's categories of element type: an operand of a lower one never widens the result.
 _KIND = {
     "bool": "b0", "uint8": "i1", "int8": "i1", "int16": "i1", "int32": "i1", "int64": "i1", "float16": "f2",
@@ -372,7 +388,7 @@ TWINS: dict[str, Twin] = {
     # Products.
     "matmul": Twin("ufunc:matmul", rename=(("other", "x2"),), guard=_guard_products()),
     "mm": Twin("ufunc:matmul", rename=(("mat2", "x2"),), guard=_guard_products(2, 2)),
-    "bmm": Twin("ufunc:matmul", rename=(("mat2", "x2"),), guard=_guard_products(3, 3)),
+    "bmm": Twin("ufunc:matmul", rename=(("mat2", "x2"),), guard=_guard_bmm),
     "mv": Twin("ufunc:matmul", rename=(("vec", "x2"),), guard=_guard_products(2, 1)),
     "dot": Twin("dot", rename=(("tensor", "b"), ("other", "b")), guard=_guard_products(1, 1)),
     "inner": Twin("inner", rename=(("other", "b"),), guard=_guard_products()),
@@ -584,9 +600,15 @@ def _actuals(ctx: FunctionContext | MethodContext) -> dict[str, list[_Actual]] |
     """The arguments by torch's formal, None for a call with `*args` or `**kwargs`.
 
     The receiver of a method is the formal `input`, as the function of
-    the same name calls it.
+    the same name calls it. mypy leaves out a keyword the stubs do not
+    name (`axis=1`, which torch reads as `dim=1`): None for that call
+    too, or the solver would take the default.
     """
     bound: dict[str, list[_Actual]] = {}
+    written = ctx.context.arg_names if isinstance(ctx.context, CallExpr) else []
+    given = {name for names in ctx.arg_names for name in names}
+    if any(name is not None and name not in given for name in written):
+        return None
     if isinstance(ctx, MethodContext):
         call = ctx.context
         callee = call.callee if isinstance(call, CallExpr) else None
@@ -1666,9 +1688,20 @@ class TorchRouter:
             checker = getattr(ctx.api, "expr_checker", None)
             if not isinstance(call, CallExpr) or checker is None:
                 return None
-            # `layer(x)` runs `layer.forward(x)`: checked as that call, hooks included.
-            result = checker.check_method_call_by_name(
-                "forward", get_proper_type(ctx.type), call.args, call.arg_kinds, call
+            # `layer(x)` runs `layer.forward(x)`: checked as that call, hooks included. mypy's
+            # `check_method_call_by_name` does this too, but takes no names of keyword arguments.
+            layer = get_proper_type(ctx.type)
+            bound = analyze_member_access(
+                "forward", layer, call, is_lvalue=False, is_super=False, is_operator=True,
+                original_type=layer, chk=checker.chk,
+            )
+            name = checker.method_fullname(layer, "forward")
+            method = checker.transform_callee_type(
+                name, bound, call.args, call.arg_kinds, call, call.arg_names,
+                object_type=None if name is None else layer,
+            )
+            result = checker.check_call(
+                method, call.args, call.arg_kinds, call, call.arg_names, callable_name=name, object_type=layer
             )[0]
             return widened(ctx.api, result, flavor=TORCH)
 

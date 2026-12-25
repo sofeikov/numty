@@ -941,3 +941,41 @@ def test_tensors_and_layers_in_containers(tmp_path: Path) -> None:
         "broadcast shapes disagree at trailing axis 0: 4 vs 3 (shapes (4,) vs (3,))  [numty-broadcast]"
     ], result.stdout
     assert _script(path)[-1] == "2 1"
+
+
+def test_calls_torch_reads_in_its_own_way(tmp_path: Path) -> None:
+    """`bmm`, uint8 and 0-d masks, `ceil_mode`, `axis=`, and keyword arguments of a module."""
+    path = FIXTURES / "rules_of_torch.py"
+    result = _mypy(tmp_path, path)
+    assert _reveals(result) == {
+        48: _t(F32, 2, 3, 5),
+        49: UNKNOWN,
+        50: _t(F32, "?U@50"),
+        51: _t(F32, "?U@16", 5),
+        52: _t(F32, 2, 5),
+        53: _t(F32, 1, 3, 1, 3),
+        54: UNKNOWN,
+        55: _t(F32, 3, 5),
+        56: _t(F32, 3, 2),
+    }, result.stdout
+    assert _errors(result) == {
+        60: ["bmm batch sizes disagree: 2 vs 1 (shapes (2, 3, 4) vs (1, 4, 5))  [numty-shape]"],
+        61: ["matmul inner dimensions disagree: 4 vs 5  [numty-shape]"],
+        62: [
+            "boolean index did not match indexed array along axis 0; size of axis is 4 but size of "
+            "corresponding boolean axis is 3 (shape (4, 5))  [numty-axis]"
+        ],
+        63: ["MaxPool2d spatial axis 0: output size would be 0 (< 1) (shape (1, 3, 2, 2))  [numty-shape]"],
+        64: [
+            "MaxPool2d spatial axis 0: padded input size 1 is smaller than effective kernel size 2 "
+            "(shape (1, 3, 1, 5))  [numty-shape]"
+        ],
+        65: ["cat dimension 1 differs: 3 vs 4 (shapes (2, 3) vs (2, 4))  [numty-shape]"],
+        66: [
+            "call-site shape conflict for 'd': 4 (argument 'x', axis 1) vs 3 (argument 'keys', axis 1)  "
+            "[numty-callsite]"
+        ],
+        67: ['Unexpected keyword argument "scael" for "forward" of "Scores"; did you mean "scale"?  [call-arg]'],
+        68: ["Linear expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"],
+    }, result.stdout
+    assert _script(path)[-1] == "torch.Size([3, 2])"

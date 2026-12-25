@@ -44,7 +44,7 @@ def spatial_out_int(
         return None, None
     eff_k = dilation * (kernel - 1) + 1
     padded = size + 2 * pad
-    if padded < eff_k:
+    if padded < eff_k and not ceil_mode:  # ceil_mode keeps a window that starts inside the input
         return None, f"padded input size {padded} is smaller than effective kernel size {eff_k}"
     num = padded - eff_k
     if ceil_mode:

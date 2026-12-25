@@ -101,6 +101,9 @@ def _named_arg(
         if formal == name and i < len(ctx.arg_types) and ctx.arg_types[i]:
             expr = ctx.args[i][0] if i < len(ctx.args) and ctx.args[i] else None
             return ctx.arg_types[i][0], expr
+    for names, types, exprs in zip(ctx.arg_names, ctx.arg_types, ctx.args):
+        if name in names:  # `layer(input=x)`: `__call__` of the stubs takes `**kwargs`
+            return types[names.index(name)], exprs[names.index(name)]
     if pos is not None and pos < len(ctx.arg_types) and ctx.arg_types[pos]:
         expr = ctx.args[pos][0] if pos < len(ctx.args) and ctx.args[pos] else None
         return ctx.arg_types[pos][0], expr
