@@ -66,6 +66,40 @@ def given_wrong(f: Callable[[F64["D"]], F64["N"]], x: F64["N D"]) -> F64["N"]:
     return f(x[:, 0])  # E: arg-type
 
 
+def solved(rhs: Callable[[F64["D"]], F64["N"]], x: F64["N D"], n: int) -> F64["N"]:
+    # A size that is not a name of the caller may be the one the callable takes.
+    start = np.concatenate([x[0][:n], np.ones(x.shape[1] - n)])
+    return rhs(start) + rhs(np.zeros(4)) - rhs(x.mean(axis=0))
+
+
+def product(f: Callable[[F64["N D"]], F64["N M"]], x: F64["N D"], w: F64["M"]) -> F64["N"]:
+    return f(x) @ w
+
+
+def product_wrong(f: Callable[[F64["N D"]], F64["N M"]], x: F64["N D"]) -> F64["N"]:
+    return f(x) @ x[0] if len(x) == 99 else x[:, 0]  # E: numty-names
+
+
+def quadrature(f: Callable[[F64[N]], F64[N]], n: int) -> float:
+    ends = f(np.array([0.0, 0.5, 1.0]))
+    return float(f(np.linspace(0, 1, n)).mean() + f(np.linspace(0, 1, 101)).mean() + ends[0])
+
+
+def table(f: Callable[[F64[N]], F64[N]], *grids: F64[int]) -> list[float]:
+    return [float(f(g).sum()) for g in grids]
+
+
+def both_ways(f: Callable[[F64[N]], F64[N]], norm: Callable[[F64["N"]], np.float64], x: F64["N D"]) -> F64["N"]:
+    norm(x[:, 0]) + norm(x[0]) + f(x[1:, 0]).sum()
+    f(x[0]) + x[:, 0] if len(x) == 99 else None  # E: numty-names
+    return f(x[:, 0])
+
+
+def folds(fit: Callable[[F64["N D"], F64["N"]], F64["D"]], x: F64["N D"], y: F64["N"]) -> F64["D"]:
+    half = len(x) // 2
+    return fit(x[:half], y[:half])
+
+
 def own_size(x: F64["N D"]) -> None:
     def zeros(n: N) -> F64[N]:
         return np.zeros(n)
@@ -92,5 +126,12 @@ def wrong(x: F64["N D"]) -> None:
 
 outer(np.ones((5, 4)))
 given(np.ones((5, 4)).dot, np.ones((5, 4)))
+solved(np.ones((5, 4)).dot, np.ones((5, 4)), 2)
+product(np.negative, np.ones((5, 4)), np.ones(4))
+product_wrong(np.negative, np.ones((5, 4)))
+quadrature(np.sin, 200)
+table(np.cos, np.ones(3), np.ones(4))
+both_ways(np.sin, np.linalg.norm, np.ones((5, 4)))
+folds(lambda x, y: y @ x, np.ones((5, 4)), np.ones(5))
 own_size(np.ones((5, 4)))
 wrong(np.ones((5, 4)))

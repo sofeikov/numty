@@ -39,7 +39,7 @@ from ._exprs import (
     _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_id, _expr_str, _form_names, _form_of, _iter_tvarlikes,
     _lookup_ns, _normalize_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
 )
-from ._container_sizes import sizes_in_containers
+from ._container_sizes import handed_sizes, sizes_in_containers
 from ._types import (
     INT_FULLNAME, NDARRAY_FULLNAME, TUPLE_FULLNAME, _dim_value, _free_unpack, _has_unknown_shape, _is_int_tuple,
     _optional_members, _parts_or_unpack, _union_members,
@@ -820,25 +820,26 @@ def outer_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext, v
     `def resid(b: F64[D]) -> F64[N]` inside `fit(x: F64[N, D])`: its `N`
     is the `N` of `fit`, one size for every call. A name that a
     parameter mentions takes its size from the argument. With `value`
-    (a parameter `f: Callable[[F64[D]], F64[N]]`) all sizes are the caller's.
+    (a parameter `f: Callable[[F64[D]], F64[N]]`) the `D` is the caller's
+    too, where the call gives it a named size.
     """
     owner = getattr(sig.definition, "fullname", None)
     stack = getattr(getattr(ctx.api, "scope", None), "stack", None) or []
     around = {getattr(item, "fullname", None) for item in stack[1:]} - {owner}
     if not around or not value and not _is_local(sig, ctx):
         return set()
-    solved = set() if value else {
-        name for tp in sig.arg_types for tv in _iter_tvarlikes(tp) for name in (tv.fullname, *_form_names(tv))
-    }
+    solved = {name for tp in sig.arg_types for tv in _iter_tvarlikes(tp) for name in (tv.fullname, *_form_names(tv))}
     outer: set[str] = set()
     formulas: list[TypeVarType] = []
-    for tv in (tv for tp in [*(sig.arg_types if value else ()), sig.ret_type] for tv in _iter_tvarlikes(tp)):
+    for tv in _iter_tvarlikes(sig.ret_type):
         if not isinstance(tv, TypeVarType) or tv.fullname in solved or not _is_int_bound(tv):
             continue
         if tv.fullname.startswith(_EXPR_PREFIX):
             formulas.append(tv)
         elif _normalize_ns(tv.id.namespace) in around:
             outer.add(tv.fullname)
+    if value and outer:
+        outer |= handed_sizes(sig, ctx)
     bound = outer | (_enclosing_names(sig, ctx) - solved - {v.fullname for v in sig.variables})
     return outer | {tv.fullname for tv in formulas if _form_names(tv) <= bound}
 

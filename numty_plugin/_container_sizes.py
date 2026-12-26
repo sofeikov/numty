@@ -1,4 +1,4 @@
-"""_container_sizes.py — the sizes that an argument other than an array gives to a call.
+"""_container_sizes.py — the sizes that an argument other than an array gives to a call, and those a callable value gets.
 
 Top-level imports go to earlier layers only (order in
 tests/test_layout.py, _LAYERS).
@@ -10,14 +10,15 @@ from mypy.nodes import ARG_STAR, ARG_STAR2, CallExpr, DictExpr, Expression, Lamb
 from mypy.plugin import FunctionSigContext, MethodSigContext
 from mypy.typeops import get_all_type_vars
 from mypy.types import (
-    AnyType, CallableType, Overloaded, Type, TypedDictType, TypeOfAny, TypeVarType, UnionType, get_proper_type,
+    AnyType, CallableType, Overloaded, Type, TypedDictType, TypeOfAny, TypeVarId, TypeVarType, UnionType, get_proper_type,
 )
 
 from shaperules.forms import PolyForm
 
 from ._errors import _quiet_type
 from ._exprs import _EXPR_PREFIX, _form_names, _iter_tvarlikes
-from ._types import _dim_value
+from ._memo import expression_type
+from ._types import _dim_value, _parts_or_unpack
 
 
 def _values(formal: Type, expr: Expression) -> list[tuple[Type, Expression]]:
@@ -81,3 +82,29 @@ def sizes_in_containers(
                     size = None  # `int`, or a size of a base class written with a formula
                 found[name] = size if found.setdefault(name, size) == size else None
     return {name: size for name, size in found.items() if size is not None}
+
+
+def handed_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
+    """The sizes in the parameters of a callable value that this call gives only sizes an array of the caller names.
+
+    Another size (`f(np.zeros(3))`, `f(x[:half])`) is no evidence
+    against the call: the callable may take any length.
+    """
+    named: set[TypeVarId] = set()
+    for item in getattr(getattr(ctx.api, "scope", None), "stack", None) or []:
+        tp = get_proper_type(getattr(item, "type", None))
+        for arg in tp.arg_types if isinstance(tp, CallableType) else ():
+            if not isinstance(get_proper_type(arg), CallableType):
+                named |= {tv.id for tv in _iter_tvarlikes(arg)}
+    handed: set[str] = set()
+    other: set[str] = set()
+    for formal, actuals in zip(sig.arg_types, ctx.args):
+        want = (_parts_or_unpack(formal) or [[]])[0]
+        for actual in actuals if want else ():
+            have = (_parts_or_unpack(expression_type(ctx.api, actual)) or [[]])[0]
+            for i, dim in enumerate(want):
+                size = have[i] if len(have) == len(want) else None
+                if isinstance(dim, TypeVarType):
+                    fits = isinstance(size, TypeVarType) and {dim.id, size.id} <= named
+                    (handed if fits else other).add(dim.fullname)
+    return handed - other
