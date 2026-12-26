@@ -293,6 +293,49 @@ _NUMPY = {
         ("f(np.ones((3, 3)), True)", "f(np.ones((3, 3)), False)"),
         'x: F64["int int"], shift)',
     ),
+    # The part that an assignment writes to needs sizes too.
+    "assignment_to_a_mask": Case(
+        "def f(x, mask):\n    out = x.copy()\n    out[mask] = 0.0\n    return out",
+        ("x = np.ones((3, 4))\nf(x, x > 0.5)",),
+        'x: F64["n m"], mask: Bool["int int"]) -> F64["n m"]',
+    ),
+    "assignment_in_place_to_a_mask": Case(
+        "def f(x, y, z):\n    out = x * 2\n    out[y == z] -= 1.0\n    return out",
+        (_ones((3, 4), (3,), (3,)),),
+        'x: F64["n m"], y: F64[int], z: F64[int]) -> F64["n m"]',
+    ),
+    # `y[i - 1]` is a row of `y`, and not a part of another size.
+    "the_row_before": Case(
+        "def f(y0, t):\n    y = np.zeros((len(t), len(y0)))\n    y[0] = y0\n    for i in range(1, len(t)):\n"
+        "        y[i] = y[i - 1] + (t[i] - t[i - 1]) * np.sin(y[i - 1])\n    return y",
+        (_ones((2,), (11,)),),
+        'y0: F64[n], t: F64[m]) -> F64["m n"]',
+        _ones((2, 3), (11,)),
+    ),
+    # Both arrays have size 1 there in the same call, and none of them is repeated.
+    "size_one_in_each_array": Case(
+        "def f(p, y):\n    e = p - y\n    return e, p[1:] - p[:-1]",
+        (_ones((1, 3), (1, 3)), _ones((4, 3), (4, 3))),
+        'p: F64["n m"], y: F64["n m"])',
+        _ones((4, 3), (3, 3)),
+    ),
+    "size_one_in_one_array": Case(
+        "def f(p, y):\n    e = p - y\n    return e, p[1:] - p[:-1]",
+        (_ones((1, 3), (1, 3)), _ones((1, 3), (4, 3))),
+        'p: F64["int n"], y: F64["m n"])',
+        _ones((4, 3), (5, 2, 3)),
+    ),
+    # `f` gets another type or more axes than `g` gets.
+    "scaled_before_it_is_passed_on": Case(
+        "def f(x):\n    return x - x.min()\n\n\ndef g(x):\n    x = x / 255\n    return f(x)",
+        ("g(np.zeros((4, 5), dtype=np.uint8))",),
+        'x: F64["n m"]) -> F64["n m"]',
+    ),
+    "passed_on_with_more_axes": Case(
+        "def f(d):\n    return np.exp(-0.5 * d ** 2)\n\n\ndef g(x):\n    return f(x[:, None] - x)",
+        ("g(np.linspace(0, 1, 5))",),
+        'd: F64["n m"]) -> F64["n m"]',
+    ),
     # `f` gets what `g` gets, and `g` gets arrays of one and of two axes.
     "called_through_another_function": Case(
         "def f(x):\n    return x / x.sum()\n\n\ndef g(x):\n    return f(x) * 100",

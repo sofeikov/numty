@@ -443,8 +443,23 @@ def _axes_of_size_one(
     ones &= fc.repeated
     for call in fc.seen_calls:
         needed = [axes for path in paths if (axes := _small_axes(path.when, call, seen)) is not None]
-        ones.update(axis for axis in min(needed, key=len, default=()) if call.get(axis) == 1)
+        ones.update(
+            axis for axis in min(needed, key=len, default=())
+            if call.get(axis) == 1 and not _keeps_size(axis, parts, call)
+        )
     return ones
+
+
+def _keeps_size(axis: str, parts: GuardParts, call: Mapping[str, int]) -> bool:
+    """Whether ``axis``, of size 1 in ``call``, has the size there that ``parts`` say: 1 in ``x`` and in ``y``.
+
+    ``x[1:]`` has one path for a size of 1 and one for more, but it repeats nothing.
+    """
+    groups = [group for group in parts.same if axis in group]
+    solved = [(name, size) for name, size in parts.solved.items() if axis == name or axis in sr.forms.names(size)]
+    return axis not in parts.other.names() and all(call.get(other) == 1 for group in groups for other in group) and all(
+        name in call and _with_sizes(size, {**call}) == call[name] for name, size in solved
+    )
 
 
 # Steps that give an array with no axes for an array, and a number for a NumPy number.
