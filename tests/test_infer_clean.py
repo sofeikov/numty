@@ -38,6 +38,18 @@ _NUMPY = {
         ("f(np.ones((4, 3)), 0.1)",),
         'x: F64["n d"], k)',
     ),
+    # The body says that the axes differ, unless the calls say the opposite.
+    "axes_named_apart": Case(
+        "def f(x, h):\n    b, t, d = x.shape\n    q = np.stack(np.split(x, h, axis=2))\n"
+        "    a = np.exp(q @ np.swapaxes(q, -1, -2))\n    return (a @ q).sum()",
+        ("f(np.ones((2, 5, 8)), 2)",),
+        'x: F64["b t d"], h)',
+    ),
+    "axes_named_apart_and_equal_in_each_call": Case(
+        "def f(a):\n    n, m = a.shape\n    for _ in range(2):\n        a = (a + a.T) / 2\n    return a.sum()",
+        (_ones((3, 3)),),
+        'a: F64["int int"])',
+    ),
     "normal_equations": Case(
         "def f(x, y, k):\n    n, d = x.shape\n"
         "    return np.linalg.solve(x.T @ x + k * np.eye(d), x.T @ y)",

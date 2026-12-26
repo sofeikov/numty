@@ -387,7 +387,9 @@ def not_told_apart(
         """Whether a call shows it. An axis of size 1 can be repeated, so it shows nothing."""
         known = [(call[one], call[other]) for call in calls if one in call and other in call]
         shown = any(a != b and 1 not in (a, b) for a, b in known)
-        if pair.seem_apart or other in later_met or len(earlier_met) == len(axes[pair.first]):
+        # With `b, t, d = x.shape` the body itself says that the axes of `x` differ.
+        named_apart = pair.first == pair.second and claim(one)[1] and claim(other)[1]
+        if pair.seem_apart or named_apart or other in later_met or len(earlier_met) == len(axes[pair.first]):
             return shown or not known
         return shown and pair.in_each_call
 
