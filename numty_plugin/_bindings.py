@@ -772,10 +772,11 @@ def _is_conditional_branch(ctx: MethodContext | FunctionContext, expr: object) -
 
 # Per module tree: (its statements, binding counts of attributes, of module
 # names, names declared `global`, targets per assignment value id, targets of
-# the `+=` statements). Rebuilt when the statements are a new list (a daemon
-# re-parse).
+# the `+=` statements, targets per id of a part of a value). Rebuilt when the
+# statements are a new list (a daemon re-parse).
 _TargetIndex = tuple[
-    dict[tuple[str, str], int], dict[str, int], set[str], dict[int, list[tuple[str, str, str]]], list[tuple[str, str]]
+    dict[tuple[str, str], int], dict[str, int], set[str], dict[int, list[tuple[str, str, str]]],
+    list[tuple[str, str]], dict[int, list[tuple[str, str, str]]],
 ]
 _TARGET_INDEX: dict[int, tuple[object, _TargetIndex]] = {}
 # The count an annotated binding adds: it marks the target declared.
@@ -794,6 +795,7 @@ def _target_index(tree: object) -> _TargetIndex:
     from mypy.nodes import ForStmt as _ForStmt
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import GlobalDecl as _GlobalDecl
+    from mypy.nodes import IndexExpr as _IndexExpr
     from mypy.nodes import MemberExpr as _MemberExpr
     from mypy.nodes import OperatorAssignmentStmt as _OpAssign
     from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
@@ -809,6 +811,19 @@ def _target_index(tree: object) -> _TargetIndex:
     declared: set[str] = set()
     values: dict[int, list[tuple[str, str, str]]] = {}
     changed: list[tuple[str, str]] = []
+    parts: dict[int, list[tuple[str, str, str]]] = {}
+
+    def _part(lvalue: object, value: object, places: dict[int, tuple[str, str, str]]) -> None:
+        """Each value of `self.a, self.b = x[m], y[m]`, and the call of `self.a = np.where(m)[0]`."""
+        if isinstance(lvalue, (TupleExpr, ListExpr)):
+            if isinstance(value, (TupleExpr, ListExpr)) and len(value.items) == len(lvalue.items) and not any(
+                isinstance(item, StarExpr) for item in (*lvalue.items, *value.items)
+            ):
+                for item, part in zip(lvalue.items, value.items):
+                    _part(item, part, places)
+        elif id(lvalue) in places:
+            whole = value.base if isinstance(value, _IndexExpr) and isinstance(value.index, IntExpr) else value
+            parts.setdefault(id(whole), []).append(places[id(lvalue)])
 
     def _flat(lvalue: object) -> list[object]:
         if isinstance(lvalue, (TupleExpr, ListExpr)):
@@ -847,7 +862,7 @@ def _target_index(tree: object) -> _TargetIndex:
                 lvalues = [stmt.index]
             elif isinstance(stmt, _WithStmt):
                 lvalues = [target for target in stmt.target if target is not None]
-            found: list[tuple[str, str, str]] = []
+            places: dict[int, tuple[str, str, str]] = {}
             # An annotated binding declares the type, which every binding
             # is checked against: such a target is never "bound again".
             annotated = isinstance(stmt, _AssignmentStmt) and stmt.unanalyzed_type is not None
@@ -856,22 +871,24 @@ def _target_index(tree: object) -> _TargetIndex:
                     if isinstance(leaf, _MemberExpr) or (isinstance(leaf, NameExpr) and level == "class"):
                         key = (owner, leaf.name)
                         attrs[key] = attrs.get(key, 0) + (_DECLARED if annotated else 1)
-                        found.append(("attr", owner, leaf.name))
+                        places[id(leaf)] = ("attr", owner, leaf.name)
                     elif isinstance(leaf, NameExpr):
                         if level == "module" or leaf.name in declared:
                             names[leaf.name] = names.get(leaf.name, 0) + (_DECLARED if annotated else 1)
-                        found.append((level, owner, leaf.name))
+                        places[id(leaf)] = (level, owner, leaf.name)
             if isinstance(stmt, _AssignmentStmt):
-                values[id(stmt.rvalue)] = found
+                values[id(stmt.rvalue)] = list(places.values())
+                for lvalue in lvalues:
+                    _part(lvalue, stmt.rvalue, places)
             elif isinstance(stmt, _OpAssign):
-                changed.extend((owner, name) for _, owner, name in found)
+                changed.extend((owner, name) for _, owner, name in places.values())
             for inner in _nested_bodies(stmt):
                 _walk(inner, level, owner)
 
     _walk(statements, "module")
     if len(_TARGET_INDEX) > 64:
         _TARGET_INDEX.clear()
-    index = (attrs, names, declared, values, changed)
+    index = (attrs, names, declared, values, changed, parts)
     _TARGET_INDEX[id(tree)] = (statements, index)
     return index
 
@@ -892,7 +909,7 @@ def _value_of_rebound_target(ctx: MethodContext | FunctionContext, expr: object)
         tree = getattr(ctx.api, "tree", None)
         if tree is None:
             return False
-        attrs, names, declared, values, _ = _target_index(tree)
+        attrs, names, declared, values, *_ = _target_index(tree)
         for kind, owner, name in values.get(id(expr), []):
             if kind == "attr":
                 count = attrs.get((owner, name), 0) + (attrs.get(("", name), 0) if owner else 0)
@@ -1255,14 +1272,17 @@ def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type:
 def value_of_attribute_set_again(ctx: MethodContext | FunctionContext | AttributeContext, expr: object) -> bool:
     """Whether `expr` is the whole value of an attribute, or of a name under `global`, that gets another value too.
 
+    An item of the value counts, `np.where(m)[0]`, and so does one of
+    several values in a row.
+
     `allow_redefinition` gives a name a type for each value, but not an
     attribute. `x += 1` writes into the array it has.
     """
     tree = getattr(ctx.api, "tree", None)
     if tree is None:
         return False
-    attrs, names, declared, values, changed = _target_index(tree)
-    for kind, owner, name in values.get(id(expr), []):
+    attrs, names, declared, values, changed, parts = _target_index(tree)
+    for kind, owner, name in values.get(id(expr)) or parts.get(id(expr), []):
         if kind == "attr":
             keys = {(owner, name), ("", name)}
             count = sum(attrs.get(key, 0) - changed.count(key) for key in keys)

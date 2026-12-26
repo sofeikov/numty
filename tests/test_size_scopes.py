@@ -257,6 +257,16 @@ def test_a_formula_over_the_size_of_a_container() -> None:
     ]
 
 
+def test_a_dict_display_given_for_a_typed_dict() -> None:
+    # `{"a": x}` is a plain dict without the parameter, and the size of the result was unknown.
+    _check_marked("typed_dict_displays.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "typed_dict_displays.py"))
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown.values()] == [
+        "Literal[5]", "Literal[6]",
+    ]
+    assert _run_fixture("typed_dict_displays.py") == ["(5,)", "(6,)", "(4,)"]
+
+
 def test_a_formula_in_an_alias() -> None:
     # `N` stayed bound in the module after `F64["N+1"]`, and `Edges[K]`
     # kept the `A+1` of the alias.
@@ -278,6 +288,13 @@ def test_an_attribute_set_again_has_no_size_of_its_first_value() -> None:
     shown = reveals_by_line(run_mypy(FIXTURES / "attributes_set_again.py")).values()
     assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["int"], ["int, Literal[3]"]]
     assert _run_fixture("attributes_set_again.py") == ["(2,) (1,) (1, 3) (3, 1) (8,) (1, 3)", "(2,)", "(1, 3)"]
+
+
+def test_an_attribute_set_again_to_a_part_of_a_value() -> None:
+    # `self.hits = np.where(m)[0]` in two methods kept the unknown size of the first one.
+    for flags in ((), ("--allow-redefinition", "--local-partial-types")):
+        _check_marked("attributes_set_again_parts.py", flags)
+    assert _run_fixture("attributes_set_again_parts.py") == ["(4,) (2,) (4,) (0,)"]
 
 
 def test_an_item_of_a_container_keeps_its_known_sizes() -> None:
