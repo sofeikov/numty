@@ -42,7 +42,7 @@ from ._types import (
     INT_FULLNAME, DTYPE_FULLNAME, STR_FULLNAME, TUPLE_FULLNAME,
 )
 from ._types import (
-    _has_unpack, _parts_or_unpack, _rule_size, _unpack_shape,
+    _axes_moved, _has_unpack, _parts_or_unpack, _rule_size, _unpack_shape,
     _distribute_solve, _union_members,
     _is_extreme_call, _fold_dim_expr, _has_unknown_shape,
     _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _reshape_to_unpack, _union_dim_int,
@@ -976,7 +976,7 @@ def _solve_transpose(
     rest: list[tuple[Type, Expression | None]],
 ) -> Type:
     ndim = len(dims)
-    axes: list[int] | None = None
+    axes: list[int]
     if not rest:
         axes = list(reversed(range(ndim)))
     elif len(rest) == 1:
@@ -986,7 +986,7 @@ def _solve_transpose(
             if _is_none_type(first_tp):
                 axes = list(reversed(range(ndim)))
             else:
-                return ctx.default_return_type
+                return _axes_moved(ctx, dims, dtype)
         else:
             axes = single
     else:
@@ -996,11 +996,9 @@ def _solve_transpose(
             if value is None:
                 value = _int_value(tp)
             if value is None:
-                return ctx.default_return_type
+                return _axes_moved(ctx, dims, dtype)
             folded.append(value)
         axes = folded
-    if axes is None:
-        return ctx.default_return_type
     return _apply_permutation(ctx, dims, dtype, axes)
 
 
@@ -1022,9 +1020,7 @@ def _apply_permutation(
             code=NUMTY_AXIS,
         )
         return ctx.default_return_type
-    if out is None:
-        return ctx.default_return_type
-    return _ndarray_type(ctx, out, dtype)
+    return _axes_moved(ctx, dims, dtype) if out is None else _ndarray_type(ctx, out, dtype)
 
 
 def _solve_transpose_unpack(
@@ -1263,17 +1259,16 @@ def reshape_function_hook(ctx: FunctionContext) -> Type:
 
 def transpose_method_hook(ctx: MethodContext) -> Type:
     pairs = _all_positionals_expanded(ctx)
-    if pairs is None:
-        return ctx.default_return_type
     parts = _movable_parts(ctx.type)
     if parts is not None:
         dims, dtype = parts
-        return _solve_transpose(ctx, dims, dtype, pairs)
+        # `x.transpose(*axes)` of a list of axes is an order numty cannot read.
+        return _axes_moved(ctx, dims, dtype) if pairs is None else _solve_transpose(ctx, dims, dtype, pairs)
     split = _unpack_shape(ctx.type)
     if split is None:
         return ctx.default_return_type
     (prefix, unpack, suffix), dtype = split
-    return _solve_transpose_unpack(ctx, prefix, unpack, suffix, dtype, pairs)
+    return _solve_transpose_unpack(ctx, prefix, unpack, suffix, dtype, pairs or [])
 
 
 def _list_of_arrays_parts(
@@ -1362,46 +1357,22 @@ def _swapaxes_solve(
         first = _normalized_axis(axis1, len(dims)) is None
         _fail_axis_refusal(ctx, "swapaxes", out, [axis1, axis2], dims, "swapaxes axis1" if first else "swapaxes axis2")
         return ctx.default_return_type
-    if out is None:
-        return ctx.default_return_type
-    return _ndarray_type(ctx, out, dtype)
+    return _axes_moved(ctx, dims, dtype) if out is None else _ndarray_type(ctx, out, dtype)
 
 
 def swapaxes_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
-    if len(pairs) < 3:
-        # Try formals: a, axis1, axis2
-        if not _picture_complete(ctx, "a"):
-            return ctx.default_return_type
-        arr_pair = _formal_pair(ctx, "a") or (pairs[0] if pairs else None)
-        a1_pair = _formal_pair(ctx, "axis1")
-        a2_pair = _formal_pair(ctx, "axis2")
-        if a1_pair is None and len(pairs) > 1:
-            a1_pair = pairs[1]
-        if a2_pair is None and len(pairs) > 2:
-            a2_pair = pairs[2]
-        if arr_pair is None:
-            return ctx.default_return_type
-        parts = _parts_or_unpack(arr_pair[0]) or _unknown_axis_parts(arr_pair[0])
-        if parts is None:
-            return ctx.default_return_type
-        dims, dtype = parts
-        ax1 = _int_or_none(a1_pair)
-        ax2 = _int_or_none(a2_pair)
-        if ax1 in (None, "bail") or ax2 in (None, "bail"):
-            return ctx.default_return_type
-        assert isinstance(ax1, int) and isinstance(ax2, int)
-        return _swapaxes_solve(ctx, dims, dtype, ax1, ax2)
-    parts = _parts_or_unpack(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
-    if parts is None:
+    if len(pairs) < 3 and not _picture_complete(ctx, "a"):
         return ctx.default_return_type
-    dims, dtype = parts
-    ax1 = _int_or_none(pairs[1])
-    ax2 = _int_or_none(pairs[2])
-    if ax1 in (None, "bail") or ax2 in (None, "bail"):
+    found = [
+        pairs[i] if len(pairs) > 2 else _formal_pair(ctx, name) or (pairs[i] if len(pairs) > i else None)
+        for i, name in enumerate(("a", "axis1", "axis2"))
+    ]
+    parts = None if found[0] is None else _parts_or_unpack(found[0][0]) or _unknown_axis_parts(found[0][0])
+    ax1, ax2 = _int_or_none(found[1]), _int_or_none(found[2])
+    if parts is None or not isinstance(ax1, int) or not isinstance(ax2, int):
         return ctx.default_return_type
-    assert isinstance(ax1, int) and isinstance(ax2, int)
-    return _swapaxes_solve(ctx, dims, dtype, ax1, ax2)
+    return _swapaxes_solve(ctx, *parts, ax1, ax2)
 
 
 def swapaxes_method_hook(ctx: MethodContext) -> Type:
@@ -1409,15 +1380,10 @@ def swapaxes_method_hook(ctx: MethodContext) -> Type:
     if parts is None:
         return ctx.default_return_type
     dims, dtype = parts
-    pairs = _all_positionals(ctx)
-    if len(pairs) < 2:
-        return ctx.default_return_type
-    ax1 = _int_or_none(pairs[0])
-    ax2 = _int_or_none(pairs[1])
-    if ax1 in (None, "bail") or ax2 in (None, "bail"):
-        return ctx.default_return_type
-    assert isinstance(ax1, int) and isinstance(ax2, int)
-    return _swapaxes_solve(ctx, dims, dtype, ax1, ax2)
+    axes = [_int_or_none(pair) for pair in _all_positionals(ctx)]
+    if len(axes) != 2 or not isinstance(axes[0], int) or not isinstance(axes[1], int):
+        return _axes_moved(ctx, dims, dtype)
+    return _swapaxes_solve(ctx, dims, dtype, axes[0], axes[1])
 
 
 def _parse_shape_like(pair: tuple[Type, Expression | None] | None) -> list[int] | None:
@@ -1440,10 +1406,6 @@ def moveaxis_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _parts_or_unpack(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
-    if parts is None:
-        return ctx.default_return_type
-    dims, dtype = parts
     # source and destination: formal names source, destination
     src_pair = _formal_pair(ctx, "source")
     dst_pair = _formal_pair(ctx, "destination")
@@ -1453,12 +1415,43 @@ def moveaxis_function_hook(ctx: FunctionContext) -> Type:
         dst_pair = pairs[2]
     src_list = _parse_shape_like(src_pair)
     dst_list = _parse_shape_like(dst_pair)
-    if src_list is None or dst_list is None:
-        return ctx.default_return_type
-    shape, held = _carry(dims)
     # One axis written as an int goes to the rule as one: MLX takes no sequence.
-    src: int | tuple[int, ...] = src_list[0] if _one_axis(src_pair, src_list) else tuple(src_list)
-    dst: int | tuple[int, ...] = dst_list[0] if _one_axis(dst_pair, dst_list) else tuple(dst_list)
+    one = (_one_axis(src_pair, src_list or []), _one_axis(dst_pair, dst_list or []))
+
+    def solve(tp: Type) -> Type:
+        return _moveaxis_one(ctx, tp, src_list, dst_list, one)
+
+    tp = _members_with_axes(pairs[0][0], [*(src_list or []), *(dst_list or [])])
+    return _distribute_solve([tp], solve) or solve(tp)
+
+
+def _members_with_axes(tp: Type, axes: list[int]) -> Type:
+    """A union without the members too short for `axes`, unless all are: the call raises for those alone.
+
+    `np.moveaxis(v, 2, 0)` of an `(N, M, K) | (N, M)` array stands under a
+    test of its rank, which may be one mypy does not narrow by (`v.ndim > 2`).
+    """
+    fitting: list[Type] = []
+    for member in _union_members(tp) or []:
+        parts = _parts_or_unpack(member) or _unknown_axis_parts(member)
+        rank = None if parts is None or _has_unpack(parts[0]) else len(parts[0])
+        if rank is None or all(-rank <= ax < rank for ax in axes):
+            fitting.append(member)
+    return UnionType.make_union(fitting) if fitting else tp
+
+
+def _moveaxis_one(
+    ctx: FunctionContext, tp: Type, src_list: list[int] | None, dst_list: list[int] | None, one: tuple[bool, bool]
+) -> Type:
+    parts = _parts_or_unpack(tp) or _unknown_axis_parts(tp)
+    if parts is None:
+        return ctx.default_return_type
+    dims, dtype = parts
+    if src_list is None or dst_list is None:
+        return _axes_moved(ctx, dims, dtype)
+    shape, held = _carry(dims)
+    src: int | tuple[int, ...] = src_list[0] if one[0] else tuple(src_list)
+    dst: int | tuple[int, ...] = dst_list[0] if one[1] else tuple(dst_list)
     out = _rule_dims(_sr.moveaxis(shape, src, dst), held)
     if isinstance(out, Refusal):
         if out.kind == "moveaxis-one-axis":
@@ -1478,21 +1471,13 @@ def moveaxis_function_hook(ctx: FunctionContext) -> Type:
                 code=NUMTY_AXIS,
             )
         return ctx.default_return_type
-    if out is None:
-        return ctx.default_return_type
-    return _ndarray_type(ctx, out, dtype)
+    return _axes_moved(ctx, dims, dtype) if out is None else _ndarray_type(ctx, out, dtype)
 
 
 def rollaxis_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if not pairs:
         return ctx.default_return_type
-    parts = _ndarray_parts(pairs[0][0]) or _unknown_axis_parts(pairs[0][0])
-    if parts is None:
-        return ctx.default_return_type
-    dims, dtype = parts
-    ndim = len(dims)
-    # axis formal
     axis_pair = _formal_pair(ctx, "axis")
     if axis_pair is None and len(pairs) > 1:
         axis_pair = pairs[1]
@@ -1500,9 +1485,24 @@ def rollaxis_function_hook(ctx: FunctionContext) -> Type:
     if start_pair is None and len(pairs) > 2:
         start_pair = pairs[2]
     ax_val = _int_or_none(axis_pair)
-    if ax_val in (None, "bail"):
+
+    def solve(tp: Type) -> Type:
+        return _rollaxis_one(ctx, tp, ax_val, start_pair)
+
+    tp = _members_with_axes(pairs[0][0], [ax_val] if isinstance(ax_val, int) else [])
+    return _distribute_solve([tp], solve) or solve(tp)
+
+
+def _rollaxis_one(
+    ctx: FunctionContext, tp: Type, ax_val: int | str | None, start_pair: tuple[Type, Expression | None] | None
+) -> Type:
+    parts = _parts_or_unpack(tp) or _unknown_axis_parts(tp)
+    if parts is None:
         return ctx.default_return_type
-    assert isinstance(ax_val, int)
+    dims, dtype = parts
+    if not isinstance(ax_val, int) or _has_unpack(dims):
+        return _axes_moved(ctx, dims, dtype)
+    ndim = len(dims)
     norm_ax = _check_axis(ctx, "rollaxis axis", ax_val, dims, ndim)
     if norm_ax is None:
         return ctx.default_return_type
@@ -1510,9 +1510,8 @@ def rollaxis_function_hook(ctx: FunctionContext) -> Type:
         start = 0
     else:
         s_val = _int_or_none(start_pair)
-        if s_val in (None, "bail"):
-            return ctx.default_return_type
-        assert isinstance(s_val, int)
+        if not isinstance(s_val, int):
+            return _axes_moved(ctx, dims, dtype)
         start = s_val
     # start can be 0..ndim inclusive, normalized with ndim
     if start < 0:
@@ -1522,15 +1521,9 @@ def rollaxis_function_hook(ctx: FunctionContext) -> Type:
     if not 0 <= norm_start <= ndim:
         _fail_axis(ctx, "rollaxis start", start, dims, ndim)
         return ctx.default_return_type
-    # Rollaxis algorithm per numpy docs
-    # If start <= axis, move axis to start, else to start-1 after removal
-    # Equivalent to: remove axis, then insert at start position
+    # As numpy: remove the axis, then insert it at `start`, one place back past its own.
     remaining = [d for i, d in enumerate(dims) if i != norm_ax]
-    # Adjust start for removal
-    if norm_start > norm_ax:
-        ins = norm_start - 1
-    else:
-        ins = norm_start
+    ins = norm_start - 1 if norm_start > norm_ax else norm_start
     out = remaining[:ins] + [dims[norm_ax]] + remaining[ins:]
     return _ndarray_type(ctx, out, dtype)
 

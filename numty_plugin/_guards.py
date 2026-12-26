@@ -10,7 +10,9 @@ it), and the tests that certainly hold at the site are collected:
 - an `assert` before the site in its block or in a block around it;
 - an `if` before the site whose branch ends in `raise`, `return`,
   `continue` or `break`: the rest of the block runs only when the
-  test took the other branch.
+  test took the other branch;
+- the test of a conditional expression whose arm holds the site, and
+  the operands before it in an `and` or an `or`.
 
 Each test is read from mypy's own node for it as comparisons `E < F`,
 with any of the six operators (`and`, `or`, `not` and `a < b < c` are
@@ -43,7 +45,7 @@ from __future__ import annotations
 
 import ast
 from bisect import bisect_right
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from functools import lru_cache, wraps
 from itertools import accumulate
@@ -52,9 +54,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from mypy.expandtype import expand_type_by_instance
 from mypy.maptype import map_instance_to_supertype
 from mypy.nodes import (
-    ARG_POS, AssertStmt, AssignmentStmt, Block, CallExpr, ClassDef, ComparisonExpr, Decorator, Expression,
-    ExpressionStmt, FuncDef, IfStmt, IndexExpr, IntExpr, MemberExpr, NameExpr, OpExpr, OverloadedFuncDef,
-    ReturnStmt, StrExpr, TupleExpr, UnaryExpr, Var,
+    ARG_POS, AssertStmt, AssignmentStmt, Block, CallExpr, ClassDef, ComparisonExpr, ConditionalExpr, Decorator,
+    Expression, ExpressionStmt, FuncDef, IfStmt, IndexExpr, IntExpr, MemberExpr, NameExpr, OpExpr, OverloadedFuncDef,
+    ReturnStmt, Statement, StrExpr, TupleExpr, UnaryExpr, Var,
 )
 from mypy.typevars import fill_typevars
 from mypy.types import Instance, LiteralType, TupleType, TypeVarType, UnpackType, get_proper_type
@@ -66,12 +68,11 @@ from shaperules.forms import PolyForm
 from ._forms import _as_name, _names, _substitute
 
 from ._errors import _swallowed
-from ._forms import _extreme_positive, _form_has_unknown
+from ._forms import _extreme_of, _extreme_positive, _form_has_unknown
 from ._library import is_array_class as _is_array_class
 from ._unknowns import _module_ast
 
 if TYPE_CHECKING:
-    from mypy.nodes import Statement
     from mypy.plugin import (
         AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext,
     )
@@ -94,10 +95,21 @@ _NO_FACTS = Facts()
 
 
 class _Test(NamedTuple):
-    """A test that holds at the site: `stmt`'s condition, or its negation when `holds` is False."""
+    """A test that holds at the site: the condition of `node`, or its negation when `holds` is False.
 
-    stmt: ast.If | ast.Assert
+    `operand` is the condition where `node` is an `and` or an `or`.
+    """
+
+    node: ast.If | ast.Assert | ast.IfExp | ast.BoolOp
     holds: bool
+    operand: ast.expr | None = None
+
+    @property
+    def condition(self) -> ast.expr:
+        if self.operand is not None or isinstance(self.node, ast.BoolOp):
+            assert self.operand is not None
+            return self.operand
+        return self.node.test
 
 
 class _Scope(NamedTuple):
@@ -227,11 +239,33 @@ def _tests_at(func: ast.FunctionDef | ast.AsyncFunctionDef, at: _Pos) -> list[_T
                 tests.append(_Test(stmt, False))
                 block = stmt.orelse
                 continue
-            return tests
+            return tests + _tests_within(stmt, at)
         inner = next((sub for sub in _child_blocks(stmt) if _in_block(sub, at)), None)
         if inner is None:
-            return tests
+            return tests + _tests_within(stmt, at)
         block = inner
+
+
+def _tests_within(node: ast.AST, at: _Pos) -> list[_Test]:
+    """The tests of the conditional expressions, `and` and `or` around `at` in one statement, outermost first.
+
+    `x @ x if n == d else None`, and `len(a) == len(b) and f(a + b)`: an
+    operand runs only once every operand before it held (`and`) or
+    failed (`or`). An arm stands before its test, so a test that binds a
+    name (`:=`) is left out.
+    """
+    tests: list[_Test] = []
+    while True:
+        child = next((part for part in ast.iter_child_nodes(node) if _holds(part, at)), None)
+        if child is None:
+            return tests
+        if isinstance(node, ast.IfExp) and child is not node.test:
+            if not any(isinstance(part, ast.NamedExpr) for part in ast.walk(node.test)):
+                tests.append(_Test(node, child is node.body))
+        elif isinstance(node, ast.BoolOp):
+            before = node.values[: next(i for i, value in enumerate(node.values) if value is child)]
+            tests.extend(_Test(node, isinstance(node.op, ast.And), value) for value in before)
+        node = child
 
 
 def _target_chain(node: ast.AST) -> _Chain | None:
@@ -421,19 +455,26 @@ def _blocks_of(stmt: Statement) -> list[Block]:
 
 
 class _Conditions:
-    """The conditions of the function body asked about last, by kind of statement and place."""
+    """The conditions of the function body asked about last, by kind of node and place."""
 
     body: Block | None = None
     found: dict[tuple[type, int, int], Expression] = {}
+    # Those of conditional expressions, `and` and `or`, by where they start and end; read when one is asked for.
+    inner: dict[tuple[_Pos, _Pos], Expression] | None = None
 
 
-def _mypy_test(body: Block, stmt: ast.If | ast.Assert) -> Expression | None:
-    """mypy's node for the condition of `stmt`, found in the function body `body`."""
+def _mypy_test(body: Block, test: _Test) -> Expression | None:
+    """mypy's node for the condition of `test`, found in the function body `body`."""
     if _Conditions.body is not body:
-        _Conditions.body, _Conditions.found = body, _conditions(body)
+        _Conditions.body, _Conditions.found, _Conditions.inner = body, _conditions(body), None
+    node, start = test.node, _start(test.condition)
+    if isinstance(node, (ast.IfExp, ast.BoolOp)):
+        if _Conditions.inner is None:
+            _Conditions.inner = _inner_conditions(body)
+        return _Conditions.inner.get((start, _end(test.condition)))
     # An `elif` starts at the keyword in one tree and not in the other:
     # the condition's own place is compared.
-    return _Conditions.found.get((IfStmt if isinstance(stmt, ast.If) else AssertStmt, *_start(stmt.test)))
+    return _Conditions.found.get((IfStmt if isinstance(node, ast.If) else AssertStmt, *start))
 
 
 def _conditions(body: Block) -> dict[tuple[type, int, int], Expression]:
@@ -448,6 +489,80 @@ def _conditions(body: Block) -> dict[tuple[type, int, int], Expression]:
             if not isinstance(node, _MYPY_SCOPES):
                 todo.extend(_blocks_of(node))
     return found
+
+
+def _inner_conditions(body: Block) -> dict[tuple[_Pos, _Pos], Expression]:
+    found: dict[tuple[_Pos, _Pos], Expression] = {}
+    for node in _walk_nodes(body):
+        if isinstance(node, ConditionalExpr):
+            parts = [node.cond]
+        elif isinstance(node, OpExpr) and node.op in ("and", "or"):
+            parts = [node.left, node.right]
+        else:
+            continue
+        for part in parts:
+            # mypy gives `b and c` of `a and b and c` the place of the whole.
+            if _span(part) != _span(node):
+                found[_span(part)] = part
+    return found
+
+
+def _span(node: Expression) -> tuple[_Pos, _Pos]:
+    line, column = node.end_line, node.end_column
+    return (node.line, node.column), (line or node.line, -1 if column is None else column)
+
+
+_SKIPPED_ATTRS = frozenset({"node", "analyzed", "info", "expanded", "__match_args__"})
+
+
+def _walk_nodes(root: object, line: int | None = None) -> Iterator[object]:
+    """Every expression, statement and block under `root`, `root` included.
+
+    With a `line`, statements that do not reach over it are left out, so
+    a long module is not read again for each of its errors.
+
+    mypy's compiled `TraverserVisitor` cannot be subclassed from a
+    plugin, so the children are read from the attributes mypyc lists
+    for each node class. A name's `node` (its symbol), a special form's
+    `analyzed` copy and a class's `info` are not children, and a
+    function's `expanded` list holds the function itself once mypy has
+    checked it.
+    """
+    def is_elsewhere(item: object) -> bool:
+        if line is None or not isinstance(item, Statement) or item.end_line is None:
+            return False
+        # The lines of these need not include their decorators.
+        if isinstance(item, (Block, ClassDef, Decorator, OverloadedFuncDef)):
+            return False
+        return not item.line <= line <= item.end_line
+
+    stack: list[object] = [root]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (list, tuple)):
+            stack.extend(item)
+            continue
+        if not isinstance(item, (Expression, Statement, Block)) or is_elsewhere(item):
+            continue
+        yield item
+        for attr in _node_attrs(item):
+            if attr not in _SKIPPED_ATTRS:
+                value = getattr(item, attr, None)
+                if isinstance(value, (list, tuple, Expression, Statement, Block)):
+                    stack.append(value)
+
+
+def _node_attrs(item: object) -> tuple[str, ...]:
+    """A node's attribute names: mypyc lists them; an interpreted mypy has `__slots__` and `__dict__`."""
+    listed = getattr(type(item), "__mypyc_attrs__", None)
+    if listed:
+        return tuple(listed)
+    names: list[str] = []
+    for klass in type(item).__mro__:
+        slots = klass.__dict__.get("__slots__", ())
+        names.extend((slots,) if isinstance(slots, str) else slots)
+    names.extend(getattr(item, "__dict__", {}))
+    return tuple(dict.fromkeys(names))
 
 
 class _Size(NamedTuple):
@@ -599,10 +714,10 @@ def _read_facts(ctx: _Ctx) -> Facts:
     at = (ctx.context.line, ctx.context.column)
     pairs: list[_Pair] = []
     for test in site.tests:
-        cond = _mypy_test(body, test.stmt)
+        cond = _mypy_test(body, test)
         if cond is None:
             continue
-        reader = _Reader(lookup, body, site.scope, _start(test.stmt), at)
+        reader = _Reader(lookup, body, site.scope, _start(test.node if test.operand is None else test.operand), at)
         for left, op, right in _comparisons(cond, test.holds):
             pairs.extend(_pairs(reader, left, op, right))
     facts = _NO_FACTS
@@ -895,18 +1010,36 @@ def _typed_size(tp: Type | None) -> _Size | None:
 def _there(form: PolyForm, facts: Facts) -> PolyForm:
     """`form` with the names the facts fix written as their values, in a `max(M, N)` too (issue 582).
 
-    `N-1` where a test makes `N` 0 is the size of an empty slice: 0.
+    `N-1` where a test makes `N` 0 is the size of an empty slice: 0. A
+    `max` or `min` is the argument the facts prove the largest or the
+    smallest: `min(M, N)` is `M` after `if n < m: raise ValueError`.
     """
     fixed: dict[str, int | PolyForm] = {}
     for name in _names(form):
         value = facts.simplify(_sf.atom(name))
         if isinstance(value, (int, PolyForm)) and value != _sf.atom(name):
             fixed[name] = value
-    if not fixed:
+    there = _extremes_there(_substitute(form, fixed) if fixed else form, facts)
+    if there == form:
         return form
-    there = _substitute(form, fixed)
     value = _sf.as_constant(there)
     return _sf.const(0) if value is not None and value < 0 else there
+
+
+def _extremes_there(form: PolyForm, facts: Facts) -> PolyForm:
+    """`form` with each `max` and `min` that the facts settle written as the argument it is."""
+    settled: dict[str, int | PolyForm] = {}
+    for name in _sf.names(form):
+        inner = _extreme_of(name)
+        if inner is None:
+            continue
+        sign = 1 if inner[0] == "max" else -1
+        args = [_extremes_there(arg, facts) for arg in inner[1]]
+        for arg in args:
+            if all(_never_negative(_sf.scale(_sf.sub(arg, other), sign), facts) for other in args):
+                settled[name] = arg
+                break
+    return _sf.substitute(form, settled) if settled else form
 
 
 def _forms_equal_there(a: PolyForm, b: PolyForm, facts: Facts) -> bool:
@@ -936,7 +1069,41 @@ def _unequal_there(a: object, b: object, facts: Facts) -> bool:
     forms = _forms_of(a, b, facts)
     if forms is None or _any_below_zero(forms, facts):
         return False
-    return _sd.unequal(_there(forms[0], facts), _there(forms[1], facts), facts=facts)
+    there = (_there(forms[0], facts), _there(forms[1], facts))
+    # A `max` or `min` may be a formula there that stops at 0.
+    return not _any_below_zero(there, facts) and _sd.unequal(*there, facts=facts)
+
+
+def _never_above(small: object, large: object, facts: Facts) -> bool:
+    """Whether one size is at most the other for every size of the names: `N` and `2*N`, `N` and `max(N, M)`.
+
+    With facts, for the sizes a test lets through: `N` and `M` under `if n <= m:`.
+    """
+    from numty_plugin import _resolve_dim
+    if not isinstance(small, (int, TypeVarType)) or not isinstance(large, (int, TypeVarType)):
+        return False
+    low, high = _resolve_dim(small), _resolve_dim(large)
+    if low is None or high is None or _form_has_unknown(low) or _form_has_unknown(high):
+        return False
+    return _least_is_zero(_sf.sub(high, low), facts)
+
+
+def _least_is_zero(form: PolyForm, facts: Facts) -> bool:
+    """`_never_negative`, with a `max` or `min` added or taken away read through its arguments."""
+    if _never_negative(form, facts):
+        return True
+    for mono, coeff in form.terms:
+        name = mono[0] if len(mono) == 1 else None
+        inner = _extreme_of(name) if isinstance(name, str) else None
+        if inner is None or not isinstance(name, str):
+            continue
+        rest = _sf.sub(form, _sf.scale(_sf.atom(name), coeff))
+        if name in _sf.names(rest):
+            continue
+        # One argument is enough where the largest of them counts.
+        enough = any if (inner[0] == "max") == (coeff > 0) else all
+        return enough(_least_is_zero(_sf.add(rest, _sf.scale(arg, coeff)), facts) for arg in inner[1])
+    return False
 
 
 def _one_there(d: object, facts: Facts) -> bool:

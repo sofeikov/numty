@@ -26,3 +26,5 @@ def pieces(x: F64[N, K], w: F32[N]) -> None:
 if __name__ == "__main__":
     parts = np.unstack(np.ones((2, 3)), axis=-1)
     print(len(parts), parts[0].shape)
+    entries = np.unstack(np.arange(1, 4, dtype=np.float32))
+    print(type(entries[1]).__name__, entries[1])

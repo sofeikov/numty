@@ -32,11 +32,12 @@ from ._forms import _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
+from ._guards import _never_above, _site_facts
 from ._indexing import _recorded_for_operand
 from ._memo import expression_type
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _dims_str, _fixed_shape, _has_unpack,
-    _info_mentions_array, _mentions_ndarray, _names_enabled, _ndarray_parts, _parts_or_unpack,
+    _info_mentions_array, _mentions_ndarray, _named_sizes_differ, _names_enabled, _ndarray_parts, _parts_or_unpack,
     _report_mask_names, _report_names, _shape_note_str,
 )
 from ._callbind import (
@@ -526,6 +527,24 @@ def _index_formal_recorded(ann: object | None) -> int | str | None:
         return None
 
 
+def _sizes_given(sig: CallableType, ctx: FunctionSigContext, name: str) -> list[int | Type]:
+    """The sizes that the arrays of a call give the callee's size `name`."""
+    given: list[int | Type] = []
+    for i, formal in enumerate(sig.arg_types):
+        if i >= len(ctx.args) or len(ctx.args[i]) != 1:
+            continue
+        sizes = _sized_positions(formal, expression_type(ctx.api, ctx.args[i][0]))
+        given += [size for _, tvar, size in sizes if tvar.name == name]
+    return given
+
+
+def _positions_fit(recorded: Type | str, axis: int | Type) -> bool:
+    """Whether positions on `recorded` are not known to be of another size than `axis`."""
+    if isinstance(recorded, str):
+        return not isinstance(axis, TypeVarType) or axis.name == recorded
+    return not _named_sizes_differ(recorded, axis) or _never_above(recorded, axis, _site_facts())
+
+
 def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
     """Opt-in positions check at a call (issues #285/#286).
 
@@ -605,13 +624,20 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
                 aname = actual_rec.name
             else:
                 continue
-            if not aname or aname == formal_rec:
+            if not aname:
                 continue
+            # The formal's `P` is a size of the caller where another argument has it.
+            axes = _sizes_given(sig, ctx, formal_rec)
+            if not axes and aname == formal_rec:
+                continue
+            if any(_positions_fit(actual_rec, axis) for axis in axes):
+                continue
+            wanted = _dim_str(axes[0]) if axes else formal_rec
             argname = getattr(getattr(formal, "variable", None), "name", None) or "?"
             try:
                 ctx.api.fail(
                     f"index positions on argument '{argname}': "
-                    f"{aname} and {formal_rec} are {_differ_as(aname, formal_rec)}",
+                    f"{aname} and {wanted} are {_differ_as(aname, wanted)}",
                     ctx.context,
                     code=NUMTY_NAMES,
                 )

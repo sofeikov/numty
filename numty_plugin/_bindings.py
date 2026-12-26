@@ -8,13 +8,13 @@ imports go to earlier layers only (order in tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 from mypy.nodes import Expression, ListExpr, NameExpr, StarExpr, TupleExpr, TypeInfo
 
 from ._errors import _swallowed
 from ._forms import _ANY_TIME, _WRITTEN_MARK
+from ._guards import _walk_nodes
 
 if TYPE_CHECKING:
     from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
@@ -249,65 +249,6 @@ def _same_operand(a: object, b: object) -> bool:
     if isinstance(a, _MemberExpr) and isinstance(b, _MemberExpr):
         return a.name == b.name and _same_operand(a.expr, b.expr)
     return False
-
-
-_SKIPPED_ATTRS = frozenset({"node", "analyzed", "info", "expanded", "__match_args__"})
-
-
-def _walk_nodes(root: object, line: int | None = None) -> Iterator[object]:
-    """Every expression, statement and block under `root`, `root` included.
-
-    With a `line`, statements that do not reach over it are left out, so
-    a long module is not read again for each of its errors.
-
-    mypy's compiled `TraverserVisitor` cannot be subclassed from a
-    plugin, so the children are read from the attributes mypyc lists
-    for each node class. A name's `node` (its symbol), a special form's
-    `analyzed` copy and a class's `info` are not children, and a
-    function's `expanded` list holds the function itself once mypy has
-    checked it.
-    """
-    from mypy.nodes import Block as _Block
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-    from mypy.nodes import Statement as _Statement
-
-    def is_elsewhere(item: object) -> bool:
-        if line is None or not isinstance(item, _Statement) or item.end_line is None:
-            return False
-        # The lines of these need not include their decorators.
-        if isinstance(item, (_Block, _ClassDef, _Decorator, _OverloadedFuncDef)):
-            return False
-        return not item.line <= line <= item.end_line
-
-    stack: list[object] = [root]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, (list, tuple)):
-            stack.extend(item)
-            continue
-        if not isinstance(item, (Expression, _Statement, _Block)) or is_elsewhere(item):
-            continue
-        yield item
-        for attr in _node_attrs(item):
-            if attr not in _SKIPPED_ATTRS:
-                value = getattr(item, attr, None)
-                if isinstance(value, (list, tuple, Expression, _Statement, _Block)):
-                    stack.append(value)
-
-
-def _node_attrs(item: object) -> tuple[str, ...]:
-    """A node's attribute names: mypyc lists them; an interpreted mypy has `__slots__` and `__dict__`."""
-    listed = getattr(type(item), "__mypyc_attrs__", None)
-    if listed:
-        return tuple(listed)
-    names: list[str] = []
-    for klass in type(item).__mro__:
-        slots = klass.__dict__.get("__slots__", ())
-        names.extend((slots,) if isinstance(slots, str) else slots)
-    names.extend(getattr(item, "__dict__", {}))
-    return tuple(dict.fromkeys(names))
 
 
 def _single_rvalue(func_node: object | None, varname: str) -> Expression | None:

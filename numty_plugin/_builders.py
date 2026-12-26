@@ -41,7 +41,8 @@ from ._types import _rule_size, _tuple_unpack_dims
 from ._types import (
     _int_value, _dim_value, _dim_eq, _dim_str, _dim_add2, _mul_dims, _fold_int, _dim_mul_const,
     _ndarray_parts, _parts_or_unpack, _distribute_solve, _ndarray_type, _single_shape_arg,
-    _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _is_extreme_call, _report_names,
+    _single_shape_expr, _shape_from_arg, _int_shape_from_arg, _builder_fold_dim_expr, _extremes_fold, _is_extreme_call,
+    _report_names,
     _dtype_of_array,
     _count_of_one_mask, _dims_provably_ne, _distribute_pairings, _in_loop_body, _kept_name,
     _union_members, _union_results, _dims_fit_intp,
@@ -119,7 +120,7 @@ def _builder_shape(
     later slices/diffs need (`x[1:]` on `F64[N+1]` must give the current
     function's `N`, not the builder site's).
     """
-    dims = _shape_from_arg(tp, expr)
+    dims = None if _extremes_fold(ctx, expr) else _shape_from_arg(tp, expr)
     if dims is not None:
         return list(dims)
     listed = _list_of_shape(ctx, expr)
@@ -512,13 +513,17 @@ def zeros_like_hook(ctx: FunctionContext) -> Type:
             shape_arg, shape_expr = named
     if shape_arg is None:
         return ctx.default_return_type
-    variants = _size_union_variants(shape_arg)
+    default = ctx.default_return_type
+    dims = _builder_shape(ctx, shape_arg, shape_expr, default) if _extremes_fold(ctx, shape_expr) else None
+    variants = _size_union_variants(shape_arg) if dims is None else None
     if variants is not None:
         # A union of sizes (`U.shape[0]` of `F64[N, N] | F64[0, 0]`, issue
         # 354), alone or in a tuple, builds one array per size, not one
         # of a plain `int` size.
         return _union_results([_zeros_of(ctx, shape, None, dims) for shape, dims in variants])
-    return _zeros_of(ctx, shape_arg, shape_expr, _builder_shape(ctx, shape_arg, shape_expr, ctx.default_return_type))
+    if dims is None:
+        dims = _builder_shape(ctx, shape_arg, shape_expr, default)
+    return _zeros_of(ctx, shape_arg, shape_expr, dims)
 
 
 _MAX_SIZE_VARIANTS = 8
