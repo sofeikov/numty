@@ -703,6 +703,8 @@ def layer_param_hook(declaring: str, param: str) -> Callable[[AttributeContext],
                     ctx.context, code=NUMTY_VALUE,
                 )
                 return AnyType(TypeOfAny.from_error)
+            if isinstance(proper_flag, AnyType):
+                return widen_hook(ctx)  # one of two layers, with and without it
             if not (isinstance(proper_flag, LiteralType) and proper_flag.value is True):
                 unknown_flag = True
         dtype = _construct_dtype(cast("FunctionContext", ctx), "numpy.float32")

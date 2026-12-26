@@ -21,7 +21,7 @@ The full list is in the [PyTorch guide](../guide/torch.md#what-stays-unknown). I
 - `torch.linalg`, `torch.fft`, the convolution and loss functions of `torch.nn.functional`, `split` and `chunk` keep the type of torch's stubs: no shape, no report.
 - An in-place reshape (`x.unsqueeze_(0)`, `x.t_()`) is not followed: the variable keeps the type it had.
 - `torch.set_default_dtype` is not read; a float made with no dtype is float32. Devices and `requires_grad` are not modelled.
-- The annotation `torch.Tensor` is read as `numty.torch.Tensor[Any, Any]` in a file that imports torch, so that code annotated either way can call the other. A reveal or an error message names that type.
+- The annotation `torch.Tensor` is read as `numty.torch.Tensor[Any, Any]` in a file that imports torch, so that code annotated either way can call the other. A reveal or an error message names that type. `nn.Parameter` is read as `numty.torch.Parameter[Any, Any]`, and a tensor that `isinstance(w, nn.Parameter)` finds to be one fits it. One found by `match w: case nn.Parameter():` does not, so test it with `isinstance`.
 - `model(x)` of an `nn.Module` is checked against the `forward` of its class, so an argument the annotation refuses is an `[arg-type]` error that mypy alone does not report (it types the call as `Any`).
 - A dtype is named in a type as NumPy names it (`numpy.dtype[numpy.float32]`). torch has no type for an element type that mypy could hold.
 - numty's answers were held against torch 2.15.0, and the fixtures pass back to torch 2.6. An older release is typed as 2.15 answers: `nansum` of a complex tensor has a type, though torch 2.6 refuses it. A torch whose stubs name a function differently leaves that function unsolved, not wrong.

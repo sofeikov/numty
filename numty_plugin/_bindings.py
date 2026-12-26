@@ -12,10 +12,13 @@ from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
 
 from mypy.nodes import (
-    ARG_NAMED, ARG_POS, ARG_STAR, BytesExpr, CallExpr, Expression, FloatExpr, FuncDef, IntExpr, ListExpr, MemberExpr,
-    NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
+    ARG_NAMED, ARG_POS, ARG_STAR, BytesExpr, CallExpr, Decorator, Expression, FloatExpr, FuncDef, IntExpr, ListExpr,
+    MemberExpr, NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
 )
-from mypy.types import Instance, LiteralType, NoneType, TupleType, Type, TypeVarType, UnionType, get_proper_type
+from mypy.types import (
+    AnyType, CallableType, Instance, LiteralType, NoneType, TupleType, Type, TypeOfAny, TypeVarType, UnionType,
+    get_proper_type,
+)
 
 from ._errors import _swallowed
 from ._forms import _ANY_TIME, _WRITTEN_MARK
@@ -1024,8 +1027,8 @@ _CASTS_LAYER = frozenset({"bfloat16", "double", "float", "half", "to", "type"})
 _FILLS = frozenset({"empty", "ones", "rand", "randn", "zeros"})
 
 # What else a name or an attribute that gets a layer holds: that layer alone, the layer in another
-# dtype (`net = net.half()`), or another layer.
-SAME_LAYER, OTHER_DTYPE, OTHER_LAYER = range(3)
+# dtype (`net = net.half()`), one with or without a bias, or another layer. The two in the middle can both hold.
+SAME_LAYER, OTHER_DTYPE, OTHER_BIAS, OTHER_LAYER = 0, 1, 2, 4
 
 
 def _same_base(one: object, other: object) -> bool:
@@ -1110,6 +1113,20 @@ def _same_value(one: object, other: object) -> bool:
     )
 
 
+def _other_settings(one: object, other: object) -> int:
+    """What differs between two constructor calls of one layer, OTHER_LAYER for more than the dtype and the bias."""
+    if not isinstance(one, CallExpr) or not isinstance(other, CallExpr) or not _same_base(one.callee, other.callee):
+        return OTHER_LAYER
+    own, others = _layer_arguments(one), _layer_arguments(other)
+    if own is None or others is None:
+        return OTHER_LAYER
+    found = SAME_LAYER
+    for name in own.keys() | others.keys():
+        if name not in own or name not in others or not _same_value(own[name], others[name]):
+            found |= {"dtype": OTHER_DTYPE, "bias": OTHER_BIAS}.get(name or "", OTHER_LAYER)
+    return found
+
+
 def _same_values(ones: list[Expression], others: list[Expression]) -> bool:
     return len(ones) == len(others) and all(map(_same_value, ones, others))
 
@@ -1146,6 +1163,11 @@ def _layer_of(value: object) -> tuple[object, bool]:
     return value, cast
 
 
+def _of_self(target: object) -> bool:
+    base = target.expr if isinstance(target, MemberExpr) else None
+    return isinstance(base, NameExpr) and isinstance(base.node, Var) and base.node.is_self
+
+
 class _Binding(NamedTuple):
     """`target = value` in one module, or a target that gets what an iterator or a `with` gives, `value` None."""
 
@@ -1157,10 +1179,7 @@ class _Binding(NamedTuple):
 
     def of_self(self) -> bool:
         """Whether it is an attribute of the class around it."""
-        if not isinstance(self.target, MemberExpr):
-            return self.is_attr
-        base = self.target.expr
-        return isinstance(base, NameExpr) and isinstance(base.node, Var) and base.node.is_self
+        return _of_self(self.target) if isinstance(self.target, MemberExpr) else self.is_attr
 
 
 class _Change(NamedTuple):
@@ -1170,14 +1189,17 @@ class _Change(NamedTuple):
     owner: str  # the class around the place, "" outside every class
     items: tuple[object, ...] = ()
 
-    def reaches(self, target: NameExpr | MemberExpr, owner: str, is_attr: bool) -> bool:
+    def reaches(self, target: NameExpr | MemberExpr, owner: str, is_attr: bool, changes: _Changes) -> bool:
         """Whether both can be the same variable."""
         if isinstance(self.target, NameExpr) and isinstance(target, NameExpr):
             return _same_base(self.target, target)
-        return (
-            isinstance(self.target, MemberExpr) and is_attr
-            and self.target.name == target.name and (self.owner == owner or "" in (self.owner, owner))
-        )
+        if not isinstance(self.target, MemberExpr) or not is_attr or self.target.name != target.name:
+            return False
+        if not _of_self(self.target) or isinstance(target, MemberExpr) and not _of_self(target):
+            mine, others = _holders(self.target, self.owner, changes), _holders(target, owner, changes)
+            if mine is not None and others is not None:
+                return _is_related(mine, others)
+        return self.owner == owner or "" in (self.owner, owner)
 
 
 class _Changes(NamedTuple):
@@ -1290,15 +1312,122 @@ def _changes_in(tree: object) -> _Changes:
     return found
 
 
-def _is_one_variable(one: _Binding, other: _Binding, classes: dict[str, TypeInfo]) -> bool:
+def _classes_of(expr: object, owner: str, changes: _Changes, depth: int = 0) -> list[TypeInfo] | None:
+    """The classes an object can be of, as the file shows them, None where it does not show them.
+
+    What a function without annotations returns (`torch.hub.load(...)`)
+    has no class: mypy types it as `Any`, and compares nothing with it.
+    `owner` is the class around the expression.
+    """
+    expr = _layer_of(expr)[0]
+    if depth > 5:
+        return None
+    if isinstance(expr, CallExpr):
+        made = expr.callee.node if isinstance(expr.callee, RefExpr) else None
+        if isinstance(made, TypeInfo):
+            return [made]
+        function = made.func if isinstance(made, Decorator) else made
+        if isinstance(function, FuncDef):
+            sig = function.type
+            if not isinstance(sig, CallableType):
+                return []
+            if isinstance(get_proper_type(sig.ret_type), TypeVarType):  # copy.deepcopy(net)
+                same = expr.args and sig.arg_types and sig.arg_types[0] == sig.ret_type
+                return _classes_of(expr.args[0], owner, changes, depth + 1) if same else None
+            return _classes_in(sig.ret_type, [])
+        root: object = expr.callee
+        while isinstance(root, MemberExpr):
+            root = root.expr
+        # A module that mypy does not find.
+        kind = get_proper_type(root.node.type) if isinstance(root, NameExpr) and isinstance(root.node, Var) else None
+        return [] if isinstance(kind, AnyType) and kind.type_of_any == TypeOfAny.from_unimported_type else None
+    if isinstance(expr, NameExpr) and isinstance(expr.node, Var):
+        if expr.node.is_self:
+            return _own_class(owner, changes)
+        found = [one for one in changes.bindings.get(expr.name, []) if not one.is_attr and _same_base(one.target, expr)]
+        return _classes_bound(expr, expr.node, found, changes, depth)
+    if isinstance(expr, MemberExpr):
+        holders = _classes_of(expr.expr, owner, changes, depth + 1)
+        known: list[TypeInfo] = []
+        for info in holders or []:
+            sym = info.get(expr.name)
+            found = [
+                one for one in changes.bindings.get(expr.name, [])
+                if one.is_attr and one.of_self() and _is_related([info], _own_class(one.owner, changes) or [])
+            ]
+            var = sym.node if sym is not None else None
+            classes = _classes_bound(expr, var, found, changes, depth) if isinstance(var, Var) else None
+            if classes is None:
+                return None
+            known += classes
+        return None if holders is None else known
+    return None
+
+
+def _classes_bound(
+    name: object, var: Var, found: list[_Binding], changes: _Changes, depth: int
+) -> list[TypeInfo] | None:
+    """The classes of the values a variable gets, and those of its declaration for a parameter or one with no value."""
+    known: list[TypeInfo] | None = []
+    values = [one for one in found if not _same_base(_layer_of(one.value)[0], name)]
+    for one in values:
+        if isinstance(one.value, NameExpr) and one.value.name == "None":
+            continue
+        classes = _classes_of(one.value, one.owner, changes, depth + 1)
+        known = None if known is None or classes is None else known + classes
+    if known is not None and values and (var.is_inferred or any(one.declared for one in found)):
+        return known
+    declared = None if var.is_inferred or var.type is None else _classes_in(var.type, None)
+    return None if known is None or declared is None else known + declared
+
+
+def _classes_in(tp: Type, unknown: list[TypeInfo] | None) -> list[TypeInfo] | None:
+    """The classes that an annotation names, `unknown` for `Any`."""
+    proper = get_proper_type(tp)
+    if isinstance(proper, TypeVarType):
+        proper = get_proper_type(proper.upper_bound)
+    known: list[TypeInfo] = []
+    for item in proper.items if isinstance(proper, UnionType) else [proper]:
+        part = get_proper_type(item)
+        if isinstance(part, AnyType):
+            return unknown
+        if isinstance(part, Instance) and not part.type.is_protocol:
+            known.append(part.type)
+        elif not isinstance(part, NoneType):
+            return None
+    return known
+
+
+def _own_class(owner: str, changes: _Changes) -> list[TypeInfo] | None:
+    return [changes.classes[owner]] if owner in changes.classes else None
+
+
+def _is_related(ones: list[TypeInfo], others: list[TypeInfo]) -> bool:
+    """Whether an object of a class in one list can be of a class in the other: one is the base of the other."""
+    return any(one.has_base(other.fullname) or other.has_base(one.fullname) for one in ones for other in others)
+
+
+def _holders(target: NameExpr | MemberExpr, owner: str, changes: _Changes) -> list[TypeInfo] | None:
+    """The classes that can have the attribute `target`, where the file shows them (see `_classes_of`)."""
+    if isinstance(target, MemberExpr):
+        return _classes_of(target.expr, owner, changes)
+    return _own_class(owner, changes)  # a name in the body of a class
+
+
+def _is_one_variable(one: _Binding, other: _Binding, changes: _Changes) -> bool:
     """Whether the type of `one` is that of `other` too: one name, or one attribute of a class or an object."""
     if not one.is_attr or not other.is_attr:
         return not one.is_attr and not other.is_attr and _same_base(one.target, other.target)
     if not one.of_self():
         # `out.fc = l`: the class of `out` is not known here.
         return not other.of_self() and _same_base(one.target, other.target)
-    if not other.of_self() and isinstance(getattr(other.target, "expr", None), MemberExpr) and other.owner == one.owner:
-        return False  # `self.block.fc`, which is no attribute of `self`
+    classes = changes.classes
+    if not other.of_self():
+        holders, own = _holders(other.target, other.owner, changes), _own_class(one.owner, changes)
+        if holders is not None and own is not None:
+            return _is_related(holders, own)
+        if isinstance(getattr(other.target, "expr", None), MemberExpr) and other.owner == one.owner:
+            return False  # `self.block.fc`, which is no attribute of `self`
     here, there = classes.get(one.owner), classes.get(other.owner)
     if one.owner == other.owner or other.owner == "" or here is None or there is None:
         return one.owner == other.owner or other.owner == ""
@@ -1306,7 +1435,7 @@ def _is_one_variable(one: _Binding, other: _Binding, classes: dict[str, TypeInfo
 
 
 def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type: bool = False) -> int:
-    """What the name, attribute, list or dict that gets the layer a constructor makes gets elsewhere.
+    """What the name, attribute, list or dict that gets the layer a constructor makes gets elsewhere (OTHER_LAYER, ...).
 
     mypy types `self.fc = nn.Linear(4, 10)` and the items of `layers`
     in `layers.append(nn.Linear(4, 10))` from that place, so another
@@ -1327,7 +1456,7 @@ def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type:
         for one in targets:
             others = [
                 other for other in changes.bindings[one.target.name]
-                if other is one or _is_one_variable(one, other, changes.classes)
+                if other is one or _is_one_variable(one, other, changes)
             ]
             if (makes_type and not one.of_self() and one.is_attr) or any(other.declared for other in others) or (
                 not one.is_attr and ctx.api.options.allow_redefinition
@@ -1337,21 +1466,23 @@ def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type:
                 value, cast = _layer_of(other.value)
                 empty = isinstance(value, NameExpr) and value.name == "None"
                 if not (empty or value is expr or _same_base(value, other.target) or _same_value(value, expr)):
-                    return OTHER_LAYER
-                found = OTHER_DTYPE if cast and len(others) > 1 else found
+                    found |= _other_settings(value, expr)
+                found |= OTHER_DTYPE if cast and len(others) > 1 else SAME_LAYER
         put = changes.items.get(id(expr))
         if put is not None and any(
-            other.reaches(put.target, put.owner, isinstance(put.target, MemberExpr))
+            other.reaches(put.target, put.owner, isinstance(put.target, MemberExpr), changes)
             and not all(_same_value(item, expr) for item in other.items)
             for other in {id(place): place for place in changes.items.values()}.values() if other is not put
         ):
             return OTHER_LAYER
         if holds_layers and any(
-            change.reaches(one.target, one.owner, one.is_attr) for one in targets for change in changes.layers
+            change.reaches(one.target, one.owner, one.is_attr, changes) for one in targets for change in changes.layers
         ):
             return OTHER_LAYER
-        if any(change.reaches(one.target, one.owner, one.is_attr) for one in targets for change in changes.casts):
-            return OTHER_DTYPE
+        if any(
+            change.reaches(one.target, one.owner, one.is_attr, changes) for one in targets for change in changes.casts
+        ):
+            return found | OTHER_DTYPE
         return found
     except Exception:
         _swallowed(ctx, "other_layer")

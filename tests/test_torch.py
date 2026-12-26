@@ -279,6 +279,16 @@ def test_torch_functions_and_parameters_as_values(tmp_path: Path) -> None:
     assert "[assignment]" in errors[70][0], result.stdout
 
 
+def test_a_tensor_tested_for_a_parameter(tmp_path: Path) -> None:
+    # mypy narrows it to a class of its own, which numty's `Parameter` is no base of.
+    path = FIXTURES / "tested_parameters.py"
+    result = _mypy(tmp_path, path)
+    marked = [i for i, line in enumerate(path.read_text().splitlines(), 1) if "# E: " in line]
+    assert sorted(_errors(result)) == marked, result.stdout
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300)
+    assert run.stdout.strip() == "2 ['p'] torch.Size([4, 3])", run.stderr
+
+
 def test_numpy_and_torch_in_one_file(tmp_path: Path) -> None:
     # Each call is answered by its own library: `np.zeros` is float64 and
     # `torch.zeros` float32, `a.sum()` a scalar and `t.sum()` a tensor.
@@ -1082,6 +1092,21 @@ def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
     ]
 
 
+def test_layers_of_one_name_in_several_classes(tmp_path: Path) -> None:
+    """`t.fc = nn.Linear(...)` in a function counts for the class of `t`, and for no other class of the file."""
+    path = FIXTURES / "layers_of_other_classes.py"
+    result = _mypy(tmp_path, path)
+    lines = path.read_text().splitlines()
+    marked = {i: line.partition("# E: ")[2] for i, line in enumerate(lines, 1) if "# E: " in line}
+    errors = _errors(result)
+    assert {line: [text.partition("  [")[2].rstrip("]") for text in found] for line, found in errors.items()} == {
+        line: [code] for line, code in marked.items()
+    }, result.stdout
+    assert _script(path) == [
+        "torch.Size([3, 7])", "torch.Size([3, 3])", "torch.Size([3, 2])", "torch.Size([3, 4])",
+    ]
+
+
 def test_a_layer_that_is_set_again_and_is_the_same(tmp_path: Path) -> None:
     """`net = net.to(device)`, one constructor in two branches, a parameter of the same sizes, and two names alike."""
     path = FIXTURES / "layers_set_again.py"
@@ -1115,20 +1140,24 @@ def test_a_layer_that_is_cast_in_place(tmp_path: Path) -> None:
 
 
 def test_a_layer_that_is_set_again_with_other_settings(tmp_path: Path) -> None:
-    """The device, a dropout rate and an `eps` are not in the type of a layer. Its sizes, dtype and flags are."""
+    """The device, a dropout rate and an `eps` are not in the type of a layer. Its sizes are, and one that differs in
+    the dtype or the bias keeps them."""
     path = FIXTURES / "layers_set_again_settings.py"
     result = _mypy(tmp_path, path)
     linear = "Linear expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"
     errors = _errors(result)
     assert errors == {
+        51: [linear],
+        52: [linear],
         54: [linear],
         55: [linear],
         56: [linear],
         57: ["LayerNorm expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"],
         58: ["BatchNorm1d expects channel dimension (axis 1) 4, got 5 (shape (3, 5))  [numty-shape]"],
         63: [linear],
+        73: ["Linear expects last dimension 12, got 6 (shape (b, 6))  [numty-shape]"],
     }, result.stdout
-    assert _script(path) == ["torch.Size([3, 8]) torch.Size([3, 9]) torch.float64 True"]
+    assert _script(path) == ["torch.Size([3, 8]) torch.Size([3, 9]) torch.float64 True", "torch.Size([2, 3])"]
 
 
 def test_layer_parameters_after_a_cast_and_without_affine(tmp_path: Path) -> None:

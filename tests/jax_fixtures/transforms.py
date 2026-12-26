@@ -1,7 +1,7 @@
 """Functions that JAX maps over rows, scans over a stack, or jits under another decorator."""
-import functools
+import functools; import operator
 from collections.abc import Callable
-from typing import ParamSpec, TypeVar
+from typing import Generic, NamedTuple, ParamSpec, TypeVar
 
 import jax
 import jax.numpy as jnp
@@ -10,7 +10,7 @@ from numty.jax import F32
 from numty import N
 
 P = ParamSpec("P")
-R = TypeVar("R")
+R = TypeVar("R"); Q = TypeVar("Q")
 
 
 def timed(f: Callable[P, R]) -> Callable[P, tuple[R, float]]:
@@ -89,3 +89,30 @@ reveal_type(rows)
 reveal_type(jax.lax.scan(lambda s, r: (s + r, s), x[0], x))
 reveal_type(functools.partial(jax.lax.scan, step)(jnp.zeros(3), x))
 jax.lax.scan(lambda s, r: (jnp.zeros(4), s), jnp.zeros(3), x)
+
+
+class Pair(NamedTuple, Generic[R]):
+    a: R
+    b: R
+
+
+def first(p: Pair[R]) -> R:
+    return p.a
+
+
+def same(v: R) -> R:
+    return v
+
+
+def other_way(v: R, p: Pair[Q]) -> tuple[Q, R]:
+    return p.b, v
+
+
+nearest = jax.vmap(operator.getitem)(x, jnp.argmin(x, axis=1))
+left = jax.vmap(first)(Pair(x, x))
+reveal_type(jax.vmap(other_way)(x, Pair(x, x)))
+reveal_type(jax.vmap(same)(x))
+jax.vmap(first)(Pair(x, x), x)
+
+again = functools.partial(lin, w=jnp.ones(3))
+again = jax.vmap(again)
