@@ -29,7 +29,7 @@ from mypy.types import (
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._memo import expression_type
-from ._unknowns import _fresh_own_size
+from ._unknowns import _fresh_own_size, parameter_names, fallback_any
 from shaperules import forms as _sf
 from ._forms import _as_name, _joined, _names, _substitute
 from shaperules.forms import PolyForm
@@ -58,12 +58,10 @@ def _formal_name(sig: CallableType, i: int) -> str:
     if name:
         return name
     try:
-        arguments = list(getattr(sig.definition, "arguments", None) or [])
-        offset = len(arguments) - len(sig.arg_names)
-        if offset >= 0 and 0 <= i + offset < len(arguments):
-            found = arguments[i + offset].variable.name
-            if found:
-                return found
+        names = parameter_names(sig.definition)
+        offset = len(names) - len(sig.arg_names)
+        if offset >= 0 and 0 <= i + offset < len(names) and names[i + offset]:
+            return names[i + offset]
     except Exception:
         _swallowed(None, "_formal_name")
     # A `Callable[[...], ...]` value names none of its parameters:
@@ -1201,7 +1199,7 @@ def _subst_nt_formula_item(
             if replaced:
                 has_any = any(isinstance(get_proper_type(d), AnyType) for d in new_dims)
                 fb = (
-                    ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit) if has_any else int_tp])
+                    ctx.api.named_generic_type(TUPLE_FULLNAME, [fallback_any() if has_any else int_tp])
                 )
                 target = proper.copy_modified(args=[shape.copy_modified(items=new_dims, fallback=fb), proper.args[1]])
     try:

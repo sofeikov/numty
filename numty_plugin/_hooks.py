@@ -118,8 +118,8 @@ from ._require import reveal_guard_hook
 from ._guards import at_site
 from ._library import LIB, LIBRARY_PACKAGES, both_arrays_mode, jax_mode, jax_x64, mlx_mode, strict_mode, torch_mode
 from ._jax import (
-    CONTAINER_READS, JAX_ARRAY_NAMES, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN, JaxRouter,
-    array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook, imports_jax as
+    CONTAINER_READS, JAX_ARRAY_NAMES, JAX_AT_DIVIDE, JAX_CARRIER_METHOD, JAX_HEAD_DTYPES, JAX_MODULE, JAX_SCAN,
+    JaxRouter, array_annotation_hook, builtin_hook, container_read_hook, container_signature_hook, imports_jax as
     _imports_jax, invariant_formals, let_plain_arrays_fit, library_value_hook, numpy_hook,
     scan_signature_hook, user_hook,
 )
@@ -265,6 +265,11 @@ class NumtyPlugin(Plugin):
         # Bundle fields mirror the owning plugin's set objects (identity).
         self.state.fam_late_bound = self._fam_late_bound
         self.state.startup_canary_checked = self._startup_canary_checked
+        self.state.shadow_files = [(checked, read) for checked, read in options.shadow_file or []]
+        flags = ("disallow_any_expr", "disallow_any_explicit")
+        self.state.strict_any = any(getattr(options, flag) for flag in flags) or any(
+            section.get(flag) for section in options.per_module_options.values() for flag in flags
+        )
 
     def _ensure_startup_check(self, fullname: str) -> None:
         """Warn once about hooked names missing from the loaded stubs.
@@ -1005,9 +1010,10 @@ class NumtyPlugin(Plugin):
 
         NUMTY_STRICT=1 adds [numty-unsolved] reports, so a module checked
         without it must be checked again with it (issue 334); a cached
-        run would otherwise report success.
+        run would otherwise report success. `ids_by_key` drops a cache
+        with sizes numbered by mypy's counter (`_unknowns._id_of_key`).
         """
-        return {"numty_strict": _numty_strict(), "jax_x64": jax_x64()}
+        return {"numty_strict": _numty_strict(), "jax_x64": jax_x64(), "ids_by_key": True}
 
     def get_additional_deps(self, file: MypyFile) -> list[tuple[int, str, int]]:
         """`numty.jax` for a file that imports JAX, `numty.torch` for one that imports torch, and so on.
@@ -1174,7 +1180,7 @@ class NumtyPlugin(Plugin):
     @at_site
     @open_attributes
     def get_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
-        if fullname.startswith(("jax.", JAX_CARRIER_METHOD)):
+        if fullname.startswith(("jax.", JAX_CARRIER_METHOD)) or fullname == JAX_AT_DIVIDE:
             return self._jax.method(fullname)
         if fullname.startswith(("torch.", TORCH_CARRIER_PREFIX)):
             return self._torch.method(fullname)

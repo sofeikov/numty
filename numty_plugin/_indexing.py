@@ -24,7 +24,7 @@ from ._heads import (
 )
 import ast
 
-from ._returns import _module_ast
+from ._returns import _return_sites_of
 from ._guards import _never_above, _site_facts
 from ._casts import _report_cast
 from ._index_sources import (
@@ -1549,12 +1549,10 @@ def iter_method_hook(ctx: MethodContext) -> Type:
 def _unpack_target_count(ctx: MethodContext) -> int | None:
     """The number of names `a, b, c = <this value>` unpacks into, else None (no star, plain tuple target)."""
     tree = getattr(ctx.api, "tree", None)
-    mod = _module_ast(getattr(tree, "path", None) or "")
-    if mod is None:
-        return None
+    sites = _return_sites_of(getattr(tree, "path", None) or "", ctx.context.line)
     where = (ctx.context.line, ctx.context.column)
-    for node in ast.walk(mod):
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+    for node, _ in sites[1] if sites is not None else []:
+        if len(node.targets) != 1:
             continue
         if (node.value.lineno, node.value.col_offset) != where:
             continue

@@ -5,10 +5,10 @@ self.state = STATE (never NumtyState()). No clearing in hooks.
 Region B is keyed (ns, fullname) since #209.
 
 Region C is not pruned (Phase 2 of #198), on purpose:
-- An unknown's TypeVarId is minted once per source site. A type that
-  another module already holds can contain that id. If the entry is
-  dropped and minted again, the two ids differ, and overload
-  resolution reads that as a disagreement and falls back to Any.
+- An unknown is named once per source site. A type that another module
+  already holds can contain that name. If the entry is dropped and made
+  again, the letter after the line can differ, and one size prints with
+  two names. (The ids depend on the site only: `_unknowns._id_of_key`.)
 - The mypy plugin API has no hook for "a re-check of module M starts",
   so there is no point in a daemon run where a module's entries are
   known to be unused.
@@ -63,6 +63,10 @@ class NumtyState:
     unknown_names: dict[str, str] = field(default_factory=dict)
     unknown_per_line: dict[tuple[str, int], int] = field(default_factory=dict)
     recheck_depth: int = 0
+    # `--shadow-file`: the files checked, each with the file read in its place.
+    shadow_files: list[tuple[str, str]] = field(default_factory=list)
+    # `--disallow-any-expr` or `--disallow-any-explicit`, for some module or all (`_unknowns.fallback_any`).
+    strict_any: bool = False
     # Instance-mirrored sets (per-Plugin lifetime; STATE fields alias the
     # owning plugin's objects - see NumtyPlugin.__init__).
     fam_late_bound: set[str] = field(default_factory=set)

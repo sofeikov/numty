@@ -44,7 +44,7 @@ from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
 from ._library import LIB, is_array_class as _is_array_class
 from ._guards import _equal_there, _site_facts
-from ._unknowns import _fresh_mask_count, _held_origin, _is_single_site, _unknown_names
+from ._unknowns import _fresh_mask_count, _held_origin, _is_single_site, _unknown_names, fallback_any
 
 INT_FULLNAME = "builtins.int"
 TUPLE_FULLNAME = "builtins.tuple"
@@ -1206,7 +1206,7 @@ def _shape_type(ctx: AttributeContext, tp: Type, literal: set[int] | None = None
         else:
             items.append(v)
     fallback = ctx.api.named_generic_type(
-        TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]
+        TUPLE_FULLNAME, [fallback_any()]
     )
     return TupleType(items, fallback)
 
@@ -1462,7 +1462,7 @@ def _ndarray_type(
     plain_int = any(
         isinstance(i, Instance) and i.type.fullname == INT_FULLNAME for i in items
     )
-    element: Type = int_instance if plain_int else AnyType(TypeOfAny.explicit)
+    element: Type = int_instance if plain_int else fallback_any()
     tuple_fallback = checker.named_generic_type(TUPLE_FULLNAME, [element])
     return checker.named_generic_type(NDARRAY_FULLNAME, [TupleType(items, tuple_fallback), dtype])
 

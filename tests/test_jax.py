@@ -691,6 +691,38 @@ def test_python_numbers_by_value(tmp_path: Path) -> None:
     assert run.stdout.strip().splitlines() == ["ok OverflowError TypeError OverflowError", "int32 int32"]
 
 
+def test_results_numpy_gives_otherwise(tmp_path: Path) -> None:
+    path = FIXTURES / "results.py"
+    result = _mypy(path, tmp_path)
+    assert _reveals(result) == {
+        19: f'"list[{_arr(F32, 5, 7)[1:-1]}]"', 20: _arr(F32, 5, 7), 21: _arr(F32, 5, 7),
+        22: _arr(F32, 3), 23: _arr(I32.replace("_32Bit", "_8Bit"), 3), 24: _arr(F32.replace("_32Bit", "_16Bit"), 3),
+    }, result.stdout
+    assert list(_errors(result)) == [28, 32], result.stdout
+    env = {key: value for key, value in os.environ.items() if key != "JAX_ENABLE_X64"}
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "list 3 float32 float32"
+
+
+def test_weakly_typed_arrays(tmp_path: Path) -> None:
+    # The dtype of `jnp.where(q, 1.0, 0.0)` is float32 alone. With a
+    # float16 array the result is float16, and numty claims no dtype.
+    path = FIXTURES / "weak.py"
+    result = _mypy(path, tmp_path)
+    assert _reveals(result) == {
+        44: _arr(F32, 3), 45: _arr("Any", 3), 46: _arr(F32, 3), 47: _arr(F32, 3), 48: _arr(BOOL, 3),
+    }, result.stdout
+    errors = _errors(result)
+    assert list(errors) == [27, 31, 35, 39], result.stdout
+    assert all("[return-value]" in errors[line][0] for line in (27, 31, 35)), result.stdout
+    assert "[numty-broadcast]" in errors[39][0], result.stdout
+    env = {key: value for key, value in os.environ.items() if key != "JAX_ENABLE_X64"}
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.split() == "float16 float16 uint8 float32 float32 float32 float32".split()
+
+
 def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
     result = _mypy(FIXTURES / "union_one_source.py", tmp_path)
     assert list(_errors(result)) == [20], result.stdout

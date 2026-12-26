@@ -23,7 +23,7 @@ from ._state import STATE, IndexRecord
 from ._types import (
     INT_FULLNAME, _dim_eq, _dim_str, _dim_value,
 )
-from ._unknowns import _is_same_unknown
+from ._unknowns import _is_same_unknown, fallback_any
 
 _reserved_func_ids = STATE.reserved_func_ids
 _overload_late = STATE.overload_late
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from mypy.types import Type, TypeVarLikeType
 
 from mypy.nodes import (
-    Context, Expression, FuncDef, TypeAlias, TypeInfo, TypeVarExpr, TypeVarLikeExpr, Var,
+    Context, Expression, FuncDef, SymbolNode, TypeAlias, TypeInfo, TypeVarExpr, TypeVarLikeExpr, Var,
 )
 from mypy.semanal_shared import SemanticAnalyzerInterface
 from mypy.typeanal import TypeAnalyser
@@ -134,8 +134,7 @@ def _finish_fam(
     # use the alias target itself, so formals match what the numpy
     # stubs produce for the same scalar (e.g. signedinteger[_32Bit]).
     element: Type | None = None
-    sym = cast(TypeAnalyser, ctx.api).lookup_fully_qualified(dtype_fullname)
-    node = sym.node if sym is not None else None
+    node = _library_node(ctx, dtype_fullname)
     if isinstance(node, TypeInfo):
         # A scalar class whose parameters have defaults takes them, as
         # the class written alone does: `np.bool` is `bool[bool]`, which
@@ -151,9 +150,14 @@ def _finish_fam(
         target = get_proper_type(node.target)
         if isinstance(target, Instance):
             element = target
-    if element is None:
-        raise _FamFail(f"{head}: cannot resolve dtype {dtype_fullname}")
-    return _fam_build(ctx, head, dims, element)
+    # No such dtype: mypy did not find numpy, which it reports itself.
+    return AnyType(TypeOfAny.from_error) if element is None else _fam_build(ctx, head, dims, element)
+
+
+def _library_node(ctx: AnalyzeTypeContext, fullname: str) -> SymbolNode | None:
+    """The definition of `fullname`, None where mypy did not find its module."""
+    sym = cast(TypeAnalyser, ctx.api).api.lookup_fully_qualified_or_none(fullname)
+    return sym.node if sym is not None else None
 
 
 def _arr_head(ctx: AnalyzeTypeContext, late_bound: set[str]) -> Type:
@@ -339,6 +343,11 @@ def _fam_build(ctx: AnalyzeTypeContext, head: str, dims: list[int | Type], eleme
     (with the plain-int fallback of issue #225) and the dtype, so the
     two spellings can never diverge.
     """
+    # A head of numty.jax is analyzed in JAX mode (_hooks): its type is
+    # the class that carries a JAX array's shape.
+    array = LIB.array()
+    if _library_node(ctx, "numpy.dtype") is None or _library_node(ctx, array) is None:
+        return AnyType(TypeOfAny.from_error)
     line, column = ctx.context.line, ctx.context.column
     int_inst = cast(TypeAnalyser, ctx.api).named_type("builtins.int", [], line, column)
     int_tuple = cast(TypeAnalyser, ctx.api).named_type("builtins.tuple", [int_inst], line, column)
@@ -374,15 +383,12 @@ def _fam_build(ctx: AnalyzeTypeContext, head: str, dims: list[int | Type], eleme
         int_tuple
         if plain_int
         else cast(TypeAnalyser, ctx.api).named_type(
-            "builtins.tuple", [AnyType(TypeOfAny.explicit)], line, column
+            "builtins.tuple", [fallback_any()], line, column
         ),
         line=line,
         column=column,
     )
     dtype = cast(TypeAnalyser, ctx.api).named_type("numpy.dtype", [element], line, column)
-    # A head of numty.jax is analyzed in JAX mode (_hooks): its type is
-    # the class that carries a JAX array's shape.
-    array = LIB.array()
     return cast(TypeAnalyser, ctx.api).named_type(array, [shape, dtype], line, column)
 
 

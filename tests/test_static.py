@@ -13672,3 +13672,66 @@ def test_dmypy_drops_the_index_positions_of_an_edited_line(tmp_path: Path) -> No
         assert f"edited.py:6: error: {overrun}" in again and declared in again, again
     finally:
         subprocess.run([*base, "stop"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+
+
+SOURCE_READERS = '''\
+from typing import TypeVar
+
+import numpy as np
+
+from numty import F64
+
+N = TypeVar("N", bound=int)
+K = TypeVar("K", bound=int)
+
+
+def positive(x: F64[N]) -> F64[K]:
+    kept = x[x > 0]
+    return kept
+
+
+def wrong(n: int) -> F64[N, N]:
+    return np.zeros((n, n + 1))
+
+
+print(positive(np.array([2.0, -3.0, 4.0])).shape, wrong(2).shape)
+'''
+
+
+@pytest.mark.parametrize("how", ["bom", "latin", "shadow", "command"])
+def test_the_source_is_read_as_mypy_reads_it(how: str, tmp_path: Path) -> None:
+    """A byte order mark, an encoding cookie, `--shadow-file` and `-c`: the rules that read the source work."""
+    path = tmp_path / "case.py"
+    args, first = [str(path)], 1
+    if how == "bom":
+        path.write_bytes(b"\xef\xbb\xbf" + SOURCE_READERS.encode())
+    elif how == "latin":
+        path.write_bytes(b"# -*- coding: latin-1 -*-  caf\xe9\n" + SOURCE_READERS.encode())
+        first = 2
+    elif how == "shadow":
+        path.write_text("import numty\n")
+        (tmp_path / "edited.py").write_text(SOURCE_READERS)
+        args = ["--shadow-file", str(path), str(tmp_path / "edited.py"), str(path)]
+    else:
+        args = ["-c", SOURCE_READERS]
+    done = subprocess.run(
+        [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), *args],
+        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    errors = [line for line in done.stdout.splitlines() if ": error:" in line]
+    assert len(errors) == 1 and f":{16 + first}: error:" in errors[0], done.stdout + done.stderr
+    assert "[numty-shape]" in errors[0], done.stdout
+    if how in ("bom", "latin"):
+        ran = subprocess.run(
+            [sys.executable, str(path)], cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)},
+            capture_output=True, text=True, timeout=60,
+        )
+        assert ran.stdout == "(2,) (2, 3)\n", ran.stderr
+
+
+def test_shapes_hold_no_any() -> None:
+    """The fallback of a shape is no Any that the author wrote: the strict flags leave valid operators alone."""
+    result = run_mypy(FIXTURES / "strict_any.py", flags=("--disallow-any-expr", "--disallow-any-explicit"))
+    errors = [line.split(":", 2)[1:] for line in result.stdout.splitlines() if ": error:" in line]
+    assert [int(line) for line, _ in errors] == [23, 23], result.stdout
+    assert "matmul inner dimensions" in errors[0][1] and 'Expression has type "Any"' in errors[1][1], result.stdout
