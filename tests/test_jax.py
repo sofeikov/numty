@@ -723,6 +723,52 @@ def test_weakly_typed_arrays(tmp_path: Path) -> None:
     assert run.stdout.split() == "float16 float16 uint8 float32 float32 float32 float32".split()
 
 
+def _prints(path: Path) -> list[str]:
+    env = {key: value for key, value in os.environ.items() if key != "JAX_ENABLE_X64"}
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
+    assert run.returncode == 0, run.stderr
+    return run.stdout.strip().splitlines()
+
+
+def test_number_of_arrays_from_gradient(tmp_path: Path) -> None:
+    # The type of the list says nothing of its length, so a list that grew has an unknown one.
+    path = FIXTURES / "gradient_count.py"
+    result = _mypy(path, tmp_path)
+    stacked = _arr(F32, 2, 3, 4)
+    assert _reveals(result) == {
+        56: stacked, 57: stacked, 58: _arr(F32, 3, 4, 2), 59: _arr(F32, 3, 8), 60: stacked,
+        61: _arr(F32, "?U@61", 3, 4), 62: _arr(F32, "?U@62", 3, 4), 63: _arr(F32, "?U@63", 3, 4),
+    }, result.stdout
+    assert _errors(result) == {
+        31: ["broadcast shapes disagree at trailing axis 0: 2 vs 3 (shapes (n, m, 2) vs (n, m, 3))  "
+             "[numty-broadcast]"],
+        35: ["cannot unpack the 2 arrays of gradient into 3 names  [numty-shape]"],
+        39: ["index 2 is out of range: gradient returned 2 arrays  [numty-shape]"],
+    }, result.stdout
+    assert _prints(path) == [
+        "(4, 5) (2, 4, 5) (2, 4, 5)", "3 3 3", "(3, 4, 2) (3, 8)", "TypeError", "ValueError", "IndexError",
+    ]
+
+
+def test_shapes_after_a_weakly_typed_array(tmp_path: Path) -> None:
+    path = FIXTURES / "weak_shapes.py"
+    result = _mypy(path, tmp_path)
+    f16 = F32.replace("_32Bit", "_16Bit")
+    pair = ", ".join(_arr(dtype, 3, 3)[1:-1] for dtype in (F32, f16))
+    assert _reveals(result) == {
+        58: _arr("Any", 3), 59: _arr("Any"), 60: _arr("Any", 2, 2), 61: _arr("Any", 3), 62: _arr("Any", 2),
+        63: _arr("Any", 3, 2), 64: _arr("Any", 2, 3), 65: _arr(I32, 3), 66: _arr(F32, 3), 67: f'"tuple[{pair}]"',
+    }, result.stdout
+    errors = _errors(result)
+    assert list(errors) == [40, 44, 48, 52], result.stdout
+    assert "[numty-names]" in errors[40][0], result.stdout
+    assert all("[return-value]" in errors[line][0] for line in (44, 48, 52)), result.stdout
+    assert "Literal[1]], Any]" in errors[44][0], result.stdout
+    assert _prints(path) == [
+        "float16 float16 uint8", "float16 int32 float16", "(2, 1) int32", "float32", "ValueError",
+    ]
+
+
 def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
     result = _mypy(FIXTURES / "union_one_source.py", tmp_path)
     assert list(_errors(result)) == [20], result.stdout

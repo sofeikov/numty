@@ -16,7 +16,10 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from mypy.checker_state import checker_state
-from mypy.types import AnyType, TypeOfAny, TypeVarId, TypeVarType
+from mypy.erasetype import erase_typevars
+from mypy.nodes import Decorator, FuncDef
+from mypy.subtypes import is_same_type
+from mypy.types import AnyType, CallableType, TypeOfAny, TypeVarId, TypeVarType
 
 from ._errors import _swallowed
 from ._forms import (
@@ -26,6 +29,7 @@ from ._forms import (
 from ._state import STATE
 
 if TYPE_CHECKING:
+    from mypy.options import Options
     from mypy.plugin import (
         AttributeContext,
         FunctionContext,
@@ -60,16 +64,22 @@ def _id_of_key(ids: dict[str, TypeVarId], key: str) -> TypeVarId:
     return vid
 
 
-def fallback_any() -> AnyType:
+def fallback_any(options: Options | None = None) -> AnyType:
     """The item type of the `tuple[Any, ...]` behind a shape or a tuple of arrays.
 
-    mypy counts an Any of the author in an argument when it picks an
-    overload, and then answers `Any` where several fit. That keeps a call
-    numty does not solve (`np.atleast_2d(u)` of a union) without a claim.
-    Under the flags that refuse such an Any, each use of an array would be
-    an error, so there it is the kind mypy does not count.
+    mypy counts an Any in an argument when it picks an overload, and then
+    answers `Any` where several fit. That keeps a call numty does not
+    solve (`np.atleast_2d(u)` of a union) without a claim. The kind is
+    not the one of an Any that the author wrote, which
+    `--disallow-any-explicit` refuses. Under `--disallow-any-expr` each
+    use of an array would be an error, so in a module with that flag it
+    is the kind mypy does not count. `options` are the ones of the
+    module, read from the type checker when it runs.
     """
-    return AnyType(TypeOfAny.special_form if STATE.strict_any else TypeOfAny.explicit)
+    if options is None:
+        options = getattr(checker_state.type_checker, "options", None)
+    strict = options is not None and options.disallow_any_expr
+    return AnyType(TypeOfAny.special_form if strict else TypeOfAny.implementation_artifact)
 
 
 def _is_same_unknown(a: int | Type, b: int | Type) -> bool:
@@ -134,7 +144,17 @@ def _command_text() -> str:
     """The program of `mypy -c PROGRAM`: mypy gives a plugin no other way to it."""
     if "mypy" not in os.path.normpath(sys.argv[0]).removesuffix(".exe").split(os.sep)[-2:]:
         raise FileNotFoundError(COMMAND_PATH)
-    given = [value for flag, value in zip(sys.argv[1:], sys.argv[2:]) if flag in ("-c", "--command")]
+    given = []
+    rest = iter(sys.argv[1:])
+    for arg in rest:
+        if arg in ("-c", "--command"):
+            given.append(next(rest, ""))
+        elif arg.startswith("--command="):
+            given.append(arg.removeprefix("--command="))
+        elif arg.startswith("-c"):
+            given.append(arg[2:])
+    if not given:
+        raise FileNotFoundError(COMMAND_PATH)
     return "\n".join(given)
 
 
@@ -213,6 +233,29 @@ def parameter_names(definition: object) -> list[str]:
         if len(names) == len(kept) and all(had is None or had == now for had, now in zip(kept, names))
     ]
     return fits[0] if len(fits) == 1 else []
+
+
+def has_own_parameters(sig: CallableType) -> bool:
+    """Whether the parameters of `sig` are the ones its definition is written with, past a bound `self`.
+
+    A decorator can take one away, add one or give them another order.
+    Its result then has other names, kinds or types than the function.
+    """
+    definition = sig.definition
+    # The definition is the function itself in a type from mypy's cache.
+    func = definition.func if isinstance(definition, Decorator) else definition
+    if not isinstance(func, FuncDef) or not func.is_decorated:
+        return True
+    written = func.type
+    if not isinstance(written, CallableType):
+        return False
+    bound = 1 if func.info and len(written.arg_types) == len(sig.arg_types) + 1 else 0
+    return (
+        written.arg_names[bound:] == sig.arg_names
+        and written.arg_kinds[bound:] == sig.arg_kinds
+        and all(is_same_type(erase_typevars(a), erase_typevars(b))
+                for a, b in zip(written.arg_types[bound:], sig.arg_types))
+    )
 
 
 # Code that runs any number of times per call of the function around it.

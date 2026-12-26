@@ -81,3 +81,14 @@ def refused(numbers: list[int]) -> None:
     count(convs)
     rows[0] + torch.zeros(3)
     Report().count(convs)
+
+
+def through_all(x: F32["n 8"]) -> F32["n 5"]:
+    """The plain class on the first value: `h` has no shape after the loop, where mypy keeps a shape it found."""
+    h: torch.Tensor = x
+    for layer in layers:
+        h = torch.relu(layer(h))
+    return heads["b"](h)
+
+
+print(through_all(torch.zeros(2, 8)).shape)

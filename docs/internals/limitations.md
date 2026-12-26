@@ -51,6 +51,8 @@ The full list is in the [PyTorch guide](../guide/torch.md#what-stays-unknown). I
     [mypy-numty]
     follow_imports = normal
     ```
+- mypy keeps the shape of a variable when it is given a value of unknown shape. After a loop with `x = torch.relu(layer(x))` over layers of different sizes, `x` still has the shape of its first value, and a correct call on it can be refused. Annotate the first value with the plain class (`x: torch.Tensor = torch.zeros(2, 8)`), and `x` has no shape after the loop.
+- Each level of a nested `np.dot` call takes about five times as long to check as the level before it, because mypy tries every overload of `np.dot` again at each level: four levels took about 2 seconds and five about 8 on a desktop computer. `@`, `np.matmul` and `a.dot(b).dot(c)` have no such cost.
 - Unannotated functions are not checked: mypy skips their bodies unless `check_untyped_defs` is on (see [Get started](../get-started.md#recommended-mypy-settings)).
 - An inline call to an overloaded function nested directly inside an overloaded numpy call dissolves to `Any` (mypy keeps the overload-inferred type over the hook result): hoist it to a local first (`kernel = gaussian_kernel(...); np.where(cond, kernel, 0.0)`).
 - A formula as a type argument of a base class (`class AR(Model[N, "N-1"])`) is also read by mypy as a runtime expression, where a string that is not a type is `Invalid type comment or annotation [valid-type]`. mypy analyzes each argument of that expression on its own, so the hook that reads `Model[...]` does not see the string, and no hook runs for a lone string. numty still gives the base its formula; silence that line with `# type: ignore[valid-type]`. In an annotation the formula needs nothing (issue 358).
