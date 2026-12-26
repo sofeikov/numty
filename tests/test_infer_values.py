@@ -445,12 +445,22 @@ class Net(nn.Module):
     ("class Other(nn.Module):\n    def __init__(self):\n        self.fc = nn.Linear(6, 5)\n\nnet = Net()", 8),
     ("class Config: ...\n\nconfig = Config()\nconfig.fc = 5\nnet = Net()", 8),
     ("net = Net()\nnet.fc.weight.requires_grad = False\nnet.fc.weight.data *= 0.1", 8),
+    ("net = Net()\nnet.fc.weight.data = net.fc.weight.data * 0.1\nnet.fc.bias.data = torch.zeros(8)", 8),
+    ("import argparse, pathlib\n\nargs = argparse.Namespace(fc='runs')\nargs.fc = pathlib.Path(args.fc)\n"
+     "args.fc = args.fc or None\nnet = Net()", 8),
+    ("class Result:\n    def __init__(self):\n        self.fc = []\n\nnet, res = Net(), Result()\n"
+     "res.fc.append(1.0)\nres.fc = net(torch.ones(3, 4))\nnames = []\nnames.append('fc')", 8),
+    # But each of these can.
+    ("net = Net()\nnet.fc.weight.data = torch.zeros(5, 6)\nnet.fc.bias.data = torch.zeros(5)", 5),
+    ("class Cut(nn.Module):\n    def forward(self, x):\n        return x[:, :5]\n\nnet = Net()\nnet.fc = Cut()", 5),
+    ("make = nn.Linear\nnet = Net()\nnet.fc = make(6, 5)", 5),
+    ("net = Net()\nnet.fc = nn.Sequential(net.fc)\nnet.fc.append(nn.Linear(8, 5))", 5),
 ])
 @pytest.mark.parametrize("in_two_files", [True, False])
 def test_layers_that_other_code_replaces(code: str, last: int, in_two_files: bool, tmp_path: Path) -> None:
     if in_two_files:
         (tmp_path / "net.py").write_text(_NET)
-        (tmp_path / "app.py").write_text(f"import torch.nn as nn\nfrom net import Net\n\n{code}\n")
+        (tmp_path / "app.py").write_text(f"import torch\nimport torch.nn as nn\nfrom net import Net\n\n{code}\n")
         functions = infer_repo([tmp_path], harvest=False).files[tmp_path / "net.py"].functions
     else:
         functions = infer_source(f"{_NET}\n{code}\n").functions

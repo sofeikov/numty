@@ -791,3 +791,36 @@ def test_the_ranks_that_a_function_passes_on(tmp_path: Path) -> None:
     out = res.files[(tmp_path / "lib.py").resolve()].source_out
     assert "def unit(v):" in out and "def scale(self, v):" in out and "def run(self, v):" in out
     assert 'def double(v: F64["n m"]) -> F64["n m"]:' in out
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("return f(x)", 'x: F64["n m"]) -> F64["n m"]'),
+    ("return f((x - x.mean(axis=0)) / np.linalg.norm(x) * SCALE)", 'x: F64["n m"]) -> F64["n m"]'),
+    ("x = np.asarray(x) * s\n    return f(x)", 'x: F64["n m"]) -> F64["n m"]'),
+    # The rank that `f` gets is not known.
+    ("return f(x[:, None] - x[:, None, :])", "x)"),
+    ("return f(x * W)", "x)"),
+    ("return f(np.clip(x, W, None))", "x)"),
+    ("x = x * W\n    return f(x)", "x)"),
+    ("x -= W[0]\n    return f(x)", "x)"),
+])
+def test_what_a_function_passes_on_without_mypy(body: str, expected: str) -> None:
+    src = (
+        "import numpy as np\n\nW = np.ones((2, 4, 3))\nSCALE = 2.0\n\ndef f(x):\n    return x * 2\n\n"
+        f"def g(x, s: float):\n    {body}\n\ng(np.ones((4, 3)), 0.5)\n"
+    )
+    exec(src, {})
+    assert f"def f({expected}:" in infer_source(src, default_dtype="F64").source_out
+
+
+@pytest.mark.parametrize("body, head", [
+    ("return f(x)", "U8"), ("x = x / 255\n    return f(x)", None), ("x = x.astype(np.float32)\n    return f(x)", None),
+    ("if x.max() > 1:\n        x = x / 255\n    return f(x)", None), ("y = f(x)\n    x = x / 255\n    return y", "U8"),
+])
+def test_the_type_of_an_array_that_gets_another_value_before_it_is_passed_on(body: str, head: str | None) -> None:
+    src = (
+        f"import numpy as np\n\ndef f(x):\n    return x - x.min()\n\ndef g(x):\n    {body}\n\n"
+        "g(np.zeros((4, 5), dtype=np.uint8))\n"
+    )
+    found = next(fn for fn in infer_source(src).functions if fn.name == "f").params
+    assert (found["x"].head if found else None) == head

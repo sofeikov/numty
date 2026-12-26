@@ -228,7 +228,15 @@ def _uses(node: ast.AST, is_number: Callable[[ast.AST], bool]) -> list[_Use]:
     name = _called(node)
     if name == "range" and isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         return []
-    found = [use for part in ast.iter_child_nodes(node) for use in _uses(part, is_number)]
+    parts: list[ast.AST] = list(ast.iter_child_nodes(node))
+    if not is_number(node):
+        # `x[i + 1]` and `x / (n - 1)` have the sizes of `x` only.
+        if isinstance(node, ast.BinOp):
+            parts = [part for part in parts if not is_number(part)]
+        elif isinstance(node, ast.Subscript):
+            index = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+            parts = [node.value, *(part for part in index if not is_number(part))]
+    found = [use for part in parts for use in _uses(part, is_number)]
     if name == "len" and isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         return _shape_of(found)
     if is_number(node) or _is_total(node):  # `x.sum()` has no size of `x`, and `n - 1` is made of a size
