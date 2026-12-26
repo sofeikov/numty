@@ -71,7 +71,9 @@ def merge(x: F64["n k"], y: F64["m k"]):
     return x + y  # not reached when n == 0 or m == 0
 ```
 
-When the test is not about sizes (`if flag:`) and the two ways need different sizes, the guard is incomplete, because a check at the top of the function cannot tell which way the call goes. The same holds for `x @ y if flag else x` and for `flag and x @ y`. After `z = x if flag else y`, a guard is incomplete when the function computes something from `z` and the two shapes differ.
+A test about sizes compares two of them, or reads `x.size`, `len(x)`, `x.ndim` or `x.shape == y.shape`. So `x.max() if x.size else 0.0` asks for nothing. An `Optional` array has its declared shape where a test says that it is not `None`: `z + b if b is not None else z`.
+
+When the test is not about sizes (`if flag:`) and the two ways need different sizes, the guard is incomplete, because a check at the top of the function cannot tell which way the call goes. The same holds for `x @ y if flag else x` and for `flag and x @ y`. After `z = x if flag else y`, a guard is incomplete when the function computes something from `z` and the two shapes differ. When the shapes are equal, only a PyTorch `view` of `z`, or a `reshape` with `no_copy=True`, can leave the guard incomplete, because the order of the axes in the memory can differ.
 
 Loops (`for`, `while`), comprehensions that compute something from an array, and calls `numty` does not lower to `shaperules.chains` (such as `np.linalg.solve` or an unknown helper) leave the guard incomplete. So does a size that depends on the values: `x[mask]`, `np.flatnonzero(x)`, `np.argwhere(x)`. So does the use of a name after a branch, a loop, `:=` or a nested function gave it another value, and arithmetic with a value that is not known to be a number, such as `x * self.scale`. A write such as `x[0] = y` asks that the place is there and that `y` fits in it; a place or a value that is not known leaves the guard incomplete. The note still reports the conditions collected from solved calls and names the construct that left the guard open:
 
@@ -87,7 +89,7 @@ Each function gets its own library's guard from `sr.library(dialect).requires`. 
 - `torch.squeeze(x, 1)` on `F32["a b"]` → always `True` (no note)
 - `x.view(x.shape[0], 4, -1)` on `F32["a b"]` → `guard for view_torch: a >= 1 and b % 4 == 0`
 
-PyTorch refuses a `view` that needs a copy, as after a `transpose`. The guard is then incomplete, unless `contiguous()` or `reshape` comes between the two, or the view keeps the moved axes apart. A parameter is taken to be contiguous.
+PyTorch refuses a `view` that needs a copy, as after a `transpose`. The guard is then incomplete, unless `contiguous()`, `reshape`, `softmax` or `masked_fill` comes between the two, or the view keeps the moved axes apart. A parameter is taken to be contiguous.
 
 ## Inserting runtime guards with `numty_codmod`
 

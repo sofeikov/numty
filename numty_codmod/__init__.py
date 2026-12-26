@@ -74,6 +74,7 @@ import argparse
 import ast
 import bisect
 import io
+import re
 import sys
 import tokenize
 
@@ -759,18 +760,32 @@ def _elt_binds_item(elt: ast.expr, items: set[str]) -> bool:
     )
 
 
-def _elt_reads_text_or_later(elt: ast.expr, target: str) -> bool:
+def _consumes(func: ast.expr) -> bool:
+    """Whether a call of ``func`` reads all of a generator: ``sum(...)``, ``", ".join(...)``."""
+    if isinstance(func, ast.Attribute):
+        return func.attr == "join"
+    return isinstance(func, ast.Name) and func.id in _CONSUMERS
+
+
+def _prints_its_text(field: ast.FormattedValue, source: Source) -> bool:
+    """Whether a field of an f-string has the ``=`` of ``f"{v=}"``, after which it prints its own text."""
+    behind = source.text[source.span(field.value)[1] : source.span(field)[1]]
+    return re.match(r"(\s|\)|#.*)*=", behind) is not None
+
+
+def _elt_reads_text_or_later(elt: ast.expr, target: str, source: Source) -> bool:
     """Whether `elt` reads `target` after the comprehension went on, or has its name in a string.
 
     A lambda, and a generator that is not consumed at once, see the last
-    value of the loop variable. ``f"{v=}"`` prints the name.
+    value of the loop variable. ``f"{v=}"`` prints the name, and
+    ``t"{v}"`` keeps it.
     """
     consumed = {
         id(sub.args[0])
         for sub in ast.walk(elt)
-        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in _CONSUMERS and sub.args
+        if isinstance(sub, ast.Call) and _consumes(sub.func) and sub.args
     }
-    texts = tuple(getattr(ast, name) for name in ("JoinedStr", "TemplateStr") if hasattr(ast, name))
+    template = getattr(ast, "TemplateStr", ())
     for sub in ast.walk(elt):
         if isinstance(sub, ast.Lambda):
             if _loads(sub.body, target):
@@ -779,7 +794,9 @@ def _elt_reads_text_or_later(elt: ast.expr, target: str) -> bool:
             first, *others = sub.generators  # the iterable of the first `for` is read at once
             if any(_loads(part, target) for part in (sub.elt, *first.ifs, *others)):
                 return True
-        elif isinstance(sub, texts) and _loads(sub, target):
+        elif isinstance(sub, ast.FormattedValue) and _loads(sub.value, target) and _prints_its_text(sub, source):
+            return True
+        elif isinstance(sub, template) and _loads(sub, target):
             return True
     return False
 
@@ -847,7 +864,7 @@ def _unroll_comp(
     ]
     if not loads:
         return None
-    if _elt_binds_target(elt, target) or _elt_reads_text_or_later(elt, target):
+    if _elt_binds_target(elt, target) or _elt_reads_text_or_later(elt, target, source):
         return None
     if _elt_binds_item(elt, {item.id for item in disp.elts if isinstance(item, ast.Name)}):
         return None
@@ -905,7 +922,7 @@ def _unpack_display_edits(tree: ast.Module, source: Source) -> tuple[list[Edit],
     return edits, warnings
 
 
-def _own_line(source: Source, stmt: ast.stmt) -> int | None:
+def _own_line(source: Source, stmt: ast.stmt, comments: list[tuple[int, str]]) -> int | None:
     """The offset of the line on which ``stmt`` starts, decorators included. None when other code is on it."""
     at = source.span(stmt)[0]
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.decorator_list:
@@ -913,6 +930,8 @@ def _own_line(source: Source, stmt: ast.stmt) -> int | None:
     line = bisect.bisect_right(source.starts, at) - 1
     start = source.starts[line]
     joined = line > 0 and source.lines[line - 1].rstrip("\r\n").endswith("\\")
+    if joined and any(source.starts[line - 1] <= offset < start for offset, _ in comments):
+        joined = False  # the backslash is the end of a comment
     return None if joined or source.text[start:at].strip() else start
 
 
@@ -934,6 +953,7 @@ def _guard_edits(
     warnings: list[str] = []
     nl = source.newline()
     label = "guards (no_copy)" if no_copy else "guards"
+    comments = _comments(source)
 
     for fn, fg in guards_for_module(tree, no_copy=no_copy):
         if fg.unsupported_no_copy:
@@ -966,7 +986,7 @@ def _guard_edits(
         if not fn.body:
             continue
         first = fn.body[0]
-        insert_at = _own_line(source, first)
+        insert_at = _own_line(source, first, comments)
         if insert_at is None:
             warnings.append(
                 f"line {fg.lineno}: {label} skipped for {fg.qualname}: "
@@ -982,7 +1002,7 @@ def _guard_edits(
         if has_docstring:
             if len(fn.body) < 2:
                 continue
-            if _own_line(source, fn.body[1]) is None:
+            if _own_line(source, fn.body[1], comments) is None:
                 warnings.append(
                     f"line {fg.lineno}: {label} skipped for {fg.qualname}: "
                     "a statement on the line of the docstring"

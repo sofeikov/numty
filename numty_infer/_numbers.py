@@ -8,6 +8,8 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 
+from shaperules.cases import Condition
+
 from ._bindings import bound_names, default_values, in_scope, value_bindings
 from ._dialects import LibAliases, attr_of_dotted, dtype_from_expr
 from ._dtypes import JAX_FLOAT, PYTHON_NUMBERS
@@ -245,6 +247,7 @@ class Numbers:
         self.aliases = aliases
         args = fn.args
         self.kinds: dict[str, str] = {}
+        self.tests: dict[str, Condition] = {}  # what a name with the result of a test says about the sizes
         self.unknown = {arg.arg for arg in (args.vararg, args.kwarg) if arg is not None}
         types: dict[str, str | None] = dict(aliases.number_types)
         for param in getattr(fn, "type_params", ()):
@@ -268,12 +271,13 @@ class Numbers:
         """The same names, for a block that other statements do not follow."""
         new = object.__new__(Numbers)
         new.aliases, new.local = self.aliases, self.local
-        new.kinds, new.unknown = dict(self.kinds), set(self.unknown)
+        new.kinds, new.unknown, new.tests = dict(self.kinds), set(self.unknown), dict(self.tests)
         return new
 
     def bind(self, name: str, kind: str | None) -> None:
         """``name`` now holds a number of the given kind, or something not known."""
         self.kinds.pop(name, None)
+        self.tests.pop(name, None)
         self.unknown.discard(name)
         if kind is None:
             self.unknown.add(name)

@@ -584,6 +584,41 @@ def test_no_transpose_before_a_view(last: str, repaired: bool) -> None:
     assert len(notes) == repaired
 
 
+@pytest.mark.parametrize(
+    ("value", "repaired"),
+    [
+        ("x[:, :, 4:].transpose(1, 2) / 255.0", False),
+        ("x[:, :, 4:]", False),
+        ("x[:, :, 4:] / 255.0", True),
+    ],
+)
+def test_a_view_that_was_there_before(value: str, repaired: bool) -> None:
+    src = (
+        "import torch\nfrom numty.torch import F64\n\n\n"
+        'def f(x: F64["B N 8"], w: F64["K N*4"]) -> F64["B K"]:\n'
+        f"    h = {value}\n"
+        "    v = h.view(x.shape[0], x.shape[1] * 4)\n"
+        "    return v @ w\n"
+    )
+    out, _ = _repaired(src)
+    assert (out == src.replace("@ w", "@ w.transpose(0, 1)")) is repaired
+    assert (out == src) is not repaired
+
+
+@pytest.mark.parametrize(("function", "repaired"), [("softmax", True), ("relu", False)])
+def test_a_view_of_a_new_tensor(function: str, repaired: bool) -> None:
+    """`softmax` gives a contiguous tensor for a transposed one, and `relu` does not."""
+    src = (
+        "import torch\nfrom numty.torch import F64\n\n\n"
+        'def f(x: F64["B D N"], w: F64["K D"]) -> F64["B*N K"]:\n'
+        f"    h = torch.{function}(x.transpose(1, 2){', dim=-1' if repaired else ''})\n"
+        "    v = h.view(x.shape[0] * x.shape[2], x.shape[1])\n"
+        "    return v @ w\n"
+    )
+    out, _ = _repaired(src)
+    assert out == (src.replace("@ w", "@ w.transpose(0, 1)") if repaired else src)
+
+
 def test_an_axis_the_array_does_not_have() -> None:
     src = _function('x: F64["N D"], w: F64["K D"]) -> F64["N K"]', "return x @ w.swapaxes(2, 1)")
     out, notes = _repaired(src)

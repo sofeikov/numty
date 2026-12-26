@@ -13,9 +13,11 @@ tracking across straight-line code and branch-scoped ``if``/``assert`` facts.
 from __future__ import annotations
 
 import ast
+import copy
+import functools
 import itertools
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -535,22 +537,33 @@ def _parse_condition(
     resolve_dim: Any,
     *,
     holds: bool = True,
+    read: Callable[[ast.AST], Condition | None] | None = None,
+    partly: bool = False,
 ) -> Condition | None:
-    """Convert an AST boolean/comparison test on sizes into a ``shaperules.Condition``."""
+    """Convert an AST boolean/comparison test on sizes into a ``shaperules.Condition``.
+
+    ``read`` gives the condition of a test in more forms than a comparison
+    of two sizes. With ``partly`` the parts of an "and" that are not about
+    sizes are left out: the condition then follows from the test, and does
+    not say the same.
+    """
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        return _parse_condition(test.operand, resolve_dim, holds=not holds)
+        return _parse_condition(test.operand, resolve_dim, holds=not holds, read=read, partly=partly)
+
+    if read is not None and isinstance(test, ast.Compare) and len(test.ops) > 1:  # `0 < n < 3`
+        sides = [test.left, *test.comparators]
+        test = ast.BoolOp(ast.And(), [ast.Compare(a, [op], [b]) for a, op, b in zip(sides, test.ops, sides[1:])])
 
     if isinstance(test, ast.BoolOp):
-        is_and = isinstance(test.op, ast.And)
-        parts: list[Condition] = []
-        for val in test.values:
-            c = _parse_condition(val, resolve_dim, holds=holds)
-            if c is None:
-                return None
-            parts.append(c)
-        if (is_and and holds) or (not is_and and not holds):
-            return all_of(*parts)
-        return any_of(*parts)
+        every = isinstance(test.op, ast.And) == holds
+        found = [_parse_condition(val, resolve_dim, holds=holds, read=read, partly=partly) for val in test.values]
+        parts = [part for part in found if part is not None]
+        if len(parts) < len(found) and not (every and partly and parts):
+            return None
+        return all_of(*parts) if every else any_of(*parts)
+
+    if read is not None and (said := read(test)) is not None:
+        return said if holds else negate(said)
 
     if isinstance(test, ast.Compare) and len(test.ops) == 1:
         op = test.ops[0]
@@ -675,6 +688,7 @@ def _parse_simple_dim_node(node: ast.AST) -> Dim | None:
     return None
 
 
+@functools.lru_cache(maxsize=1 << 10)
 def _follows(cond: Condition, given: Condition) -> bool:
     """Whether ``cond`` holds for all sizes for which ``given`` does. False with too many names to try.
 
@@ -689,8 +703,11 @@ def _follows(cond: Condition, given: Condition) -> bool:
         sizes = sorted(small)
     if len(sizes) ** len(names) > _MOST_POINTS:
         return False
-    points = (dict(zip(names, point)) for point in itertools.product(sizes, repeat=len(names)))
-    return all(cond.holds(point) or not given.holds(point) for point in points)
+    # One Python function of all sizes: `Condition.holds` takes about 50 times as long for one point.
+    args = {name: f"n{i}" for i, name in enumerate(names)}
+    after, before = (part.text(display=lambda name: args[name]) for part in (cond, given))
+    holds = eval(f"lambda {', '.join(args.values())}: ({after}) or not ({before})", {})
+    return all(itertools.starmap(holds, itertools.product(sizes, repeat=len(names))))
 
 
 def _one_name_each(conds: Iterable[Condition]) -> Any:
@@ -763,6 +780,10 @@ _FACTS_OF_ARRAY = frozenset({"shape", "ndim", "size", "dtype", "device"})
 # Functions that ask nothing of the shape of their arguments.
 _TYPE_TESTS = frozenset({"isinstance", "hasattr", "callable", "type", "id"})
 _TAKE_ANYTHING = frozenset({"len", "print", "repr", "str", "range", "enumerate"})
+# Functions of one number, and functions that read each item they get.
+_ONE_NUMBER = frozenset({"bool", "float", "int", "complex"})
+_READ_ITEMS = frozenset({"any", "all", "sum", "max", "min"})
+_ITEMS_OF = frozenset({"zip", "enumerate", "reversed", "list", "tuple", "sorted", "set"})
 _TAKE_ANYTHING_NP = frozenset({
     "array_equal", "can_cast", "iscomplexobj", "isrealobj", "isscalar", "issubdtype", "may_share_memory", "ndim",
     "result_type", "shape", "shares_memory", "size",
@@ -771,6 +792,8 @@ _TAKE_ANYTHING_NP = frozenset({
 _VIEW_RULES = frozenset({"index", "transpose", "swapaxes", "moveaxis", "expand_dims", "squeeze", "broadcast_to"})
 _ORDER_RULES = frozenset({"transpose", "swapaxes", "moveaxis"})
 _ELEMENTWISE_RULES = frozenset({"like", "clip", "diff", "broadcast", "where"})
+# Functions of PyTorch whose result is contiguous, whatever the order of the axes of the operand is.
+_PACKS = frozenset({"contiguous", "softmax", "log_softmax", "masked_fill"})
 
 
 def _reads_only_sizes(node: ast.AST, tracked: set[str]) -> bool:
@@ -784,21 +807,69 @@ def _reads_only_sizes(node: ast.AST, tracked: set[str]) -> bool:
     return all(_reads_only_sizes(child, tracked) for child in ast.iter_child_nodes(node))
 
 
-def _works_on(node: ast.AST, tracked: set[str]) -> bool:
+def _works_on(node: ast.AST, tracked: set[str], *, moves: bool = False) -> bool:
     """Whether a call, an operator or an index in ``node`` takes one of the arrays ``tracked``.
 
     ``x is None``, ``isinstance(x, np.ndarray)`` and ``x.shape[0]`` do not.
+    With ``moves``, ``-x`` and ``x.T`` do, which run for each shape.
     """
     for sub in ast.walk(node):
         if isinstance(sub, ast.Compare):
             takes = any(isinstance(op, _COMPARISONS) for op in sub.ops)
         elif isinstance(sub, ast.Call):
             takes = not (isinstance(sub.func, ast.Name) and sub.func.id in _TYPE_TESTS)
+        elif isinstance(sub, ast.UnaryOp):
+            takes = moves and not isinstance(sub.op, ast.Not)
+        elif isinstance(sub, ast.Attribute):
+            takes = moves and sub.attr in ("T", "mT")
         else:
             takes = isinstance(sub, (ast.BinOp, ast.Subscript))
         if takes and not _reads_only_sizes(sub, tracked):
             return True
     return False
+
+
+def _is_plain(node: ast.AST, tracked: set[str]) -> bool:
+    """Whether ``node`` is not an array: it reads sizes, or asks for a type or for None."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return _is_plain(node.operand, tracked)
+    if isinstance(node, ast.BoolOp):
+        return all(_is_plain(value, tracked) for value in node.values)
+    if isinstance(node, ast.Compare) and all(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops):
+        return True
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _TYPE_TESTS:
+        return True
+    return _reads_only_sizes(node, tracked)
+
+
+class _Named(ast.NodeTransformer):
+    """Puts one name in the place of another."""
+
+    def __init__(self, old: str, new: str) -> None:
+        self.old, self.new = old, new
+
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        return ast.copy_location(ast.Name(self.new, node.ctx), node) if node.id == self.old else node
+
+
+def _optional_shape(annotation: ast.expr | None, head_libs: Mapping[str, str]) -> Shape | None:
+    """The shape in ``Optional[F64["n"]]`` and ``F64["n"] | None``, None for any other annotation."""
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            annotation = ast.parse(annotation.value.strip(), mode="eval").body
+        except SyntaxError:
+            return None
+    members: list[ast.expr] = []
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        members = [annotation.left, annotation.right]
+    elif isinstance(annotation, ast.Subscript):
+        head, _ = _annotation_head_name(annotation.value)
+        if head == "Optional":
+            return parse_param_annotation(annotation.slice, head_libs)[0]
+        if head == "Union" and isinstance(annotation.slice, ast.Tuple):
+            members = annotation.slice.elts
+    arrays = [part for part in members if not (isinstance(part, ast.Constant) and part.value is None)]
+    return parse_param_annotation(arrays[0], head_libs)[0] if len(members) == 2 and len(arrays) == 1 else None
 
 
 def _as_branches(stmt: ast.stmt) -> ast.stmt:
@@ -922,12 +993,17 @@ def analyze_function_guard(
     dialect = sr if library == "numpy" else sr.library(library)
     known_callees = callee_defs or {}
 
+    optional: dict[str, Shape] = {}
+    for p in all_params if trace is None else ():
+        if p.arg not in param_shapes and (shape := _optional_shape(p.annotation, head_libs)) is not None:
+            optional[p.arg] = shape
+
     init_env: dict[str, Ref] = {p: Ref(p) for p in param_shapes}
     init_dims: dict[str, Dim] = {p: sr.dim(dname) for p, dname in scalar_dim_params.items()}
 
     guard, complete, reasons = _eval_block(
         list(fn.body),
-        inputs=param_shapes,
+        inputs={**param_shapes, **optional},
         steps=[],
         env=init_env,
         dim_env=init_dims,
@@ -939,6 +1015,7 @@ def analyze_function_guard(
         no_copy=no_copy,
         known_callees=known_callees,
         inline_stack=[fn.name],
+        optional=frozenset(optional),
         trace=trace,
         numbers=Numbers(fn, aliases),
     )
@@ -999,6 +1076,7 @@ def _eval_block(
     shared: frozenset[str] = frozenset(),
     unclear: frozenset[str] = frozenset(),
     unread: Mapping[str, int] | None = None,
+    optional: frozenset[str] = frozenset(),
     trace: LoweringTrace | None = None,
     numbers: Numbers,
     splits: int = 0,
@@ -1009,9 +1087,10 @@ def _eval_block(
     call. ``unclear`` are the names that held an array or a size, and now
     hold something the lowering did not follow. ``unread`` are the names that
     hold one of some arrays, with 0, or a tuple or another container of
-    arrays, with the number of times to index it. ``numbers`` are the names
-    that hold a number. ``splits`` counts the branches with a ``return`` in
-    them above this block.
+    arrays, with the number of times to index it. ``optional`` are the
+    parameters that hold an array or None. ``numbers`` are the names that
+    hold a number. ``splits`` counts the branches with a ``return`` in them
+    above this block.
     """
     stmts = _without_with(stmts)
     numbers = numbers.copy()
@@ -1030,10 +1109,13 @@ def _eval_block(
     shared_here = set(shared)
     lost = set(unclear)
     holders = dict(unread or {})
+    maybe = set(optional)
     made: set[int] = set()  # the expressions that gave an array
     on_arrays: set[int] = set()  # the method calls whose object is a tracked array
     packed: set[int] = set()  # the steps of ``x.contiguous()``
     layouts: dict[int, tuple[Ref, tuple[Step, ...]] | None] = {}
+    renewed: set[int | str] = set()  # with a trace, which has no step for `x[0] + 1`, the slices in such an expression
+    unordered: set[int] = set()  # with `no_copy`, the steps that give one of two arrays with another order each
 
     def add_step(step: Step) -> Ref:
         idx = len(steps)
@@ -1047,7 +1129,10 @@ def _eval_block(
 
     def computed(array: Ref) -> Ref:
         """The result of arithmetic on ``array``, which has the same shape."""
-        sliced = is_torch and trace is None and (found := layout(array)) is not None and found[1] and not moved(found)
+        sliced = is_torch and (found := layout(array)) is not None and found[1] and not moved(found)
+        if sliced and trace is not None:
+            renewed.add(array.to)
+            return array
         if no_copy or (library == "numpy" and is_written(array)) or sliced:
             return add_step(Step("like", array))
         return array
@@ -1171,6 +1256,8 @@ def _eval_block(
 
     def lower_reshape(rule: str, array: Ref, order: ast.expr | None, *shape: tuple[Dim, ...]) -> Ref | None:
         """``reshape`` or ``ravel``. With ``no_copy``, ``order="F"`` is the same of the transposed array."""
+        if unordered and has_no_order(array):
+            return None
         letter = "C" if order is None else order.value if isinstance(order, ast.Constant) else None
         if not no_copy or letter == "C":
             return add_step(Step(rule, array, *shape))
@@ -1178,6 +1265,19 @@ def _eval_block(
             return None
         made = add_step(Step(rule, add_step(Step("transpose", array)), *(sizes[::-1] for sizes in shape)))
         return made if rule == "ravel" else add_step(Step("transpose", made))
+
+    def has_no_order(array: Ref) -> bool:
+        """Whether ``array`` is made from one of the steps ``unordered``."""
+        if isinstance(array.to, str) or array.to in unordered:
+            return array.to in unordered
+        operands = [part for arg in steps[array.to].args for part in (arg if isinstance(arg, list) else [arg])]
+        return any(isinstance(part, Ref) and has_no_order(part) for part in operands)
+
+    def is_contiguous(array: Ref) -> bool:
+        """Whether an array has its axes in the memory as a new one has them. False when it is not known."""
+        if is_torch:
+            return (found := layout(array)) is not None and not found[1]
+        return _origin_input_shape(array) is not None
 
     def shape_of(node: ast.AST) -> Shape | None:
         """The shape of the array that the name ``node`` holds now, None when it is not known."""
@@ -1235,6 +1335,96 @@ def _eval_block(
             if isinstance(node.op, ast.FloorDiv):
                 return _dim_floordiv(left, right)
         return None
+
+    def shape_part(node: ast.AST) -> tuple[ast.expr | None, slice]:
+        """The array ``x`` in ``x.shape`` and ``x.shape[:2]``, and the part of its shape."""
+        if isinstance(node, ast.Subscript) and isinstance(part := resolve_index_item(node.slice), slice):
+            return shape_owner(node.value), part
+        return shape_owner(node), slice(None)
+
+    def sizes_written(node: ast.AST) -> tuple[Dim, ...] | None:
+        """The sizes in ``x.shape``, ``x.shape[:2]`` and ``(n, 3)``, None when one is not known."""
+        if isinstance(node, ast.Tuple):
+            dims = [resolve_dim_expr(elt) for elt in node.elts]
+            known = tuple(dim for dim in dims if dim is not None and not isinstance(dim, AnyDim))
+            return known if len(known) == len(dims) else None
+        owner, part = shape_part(node)
+        sizes = known_sizes(env.get(owner.id)) if isinstance(owner, ast.Name) else None
+        return None if sizes is None else sizes[part]
+
+    def sizes_counted(node: ast.AST) -> tuple[Dim, ...] | None:
+        """The shape of the array in ``x.size``, ``np.size(x)`` and ``x.numel()``."""
+        owner: ast.AST | None = None
+        if isinstance(node, ast.Attribute) and node.attr == "size" and not is_torch:
+            owner = node.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "numel" and is_torch and not node.args:
+                owner = node.func.value
+            elif attr_of_dotted(node.func, cur_aliases.np) == "size" and len(node.args) == 1 and not node.keywords:
+                owner = node.args[0]
+        return known_sizes(env.get(owner.id)) if isinstance(owner, ast.Name) else None
+
+    def resolve_test_dim(node: ast.AST) -> Dim | None:
+        if (sizes := sizes_counted(node)) is not None:
+            return functools.reduce(lambda a, b: None if a is None else _dim_mul(a, b), sizes, 1)
+        if isinstance(node, ast.Attribute) and node.attr == "ndim":
+            shape = shape_of(node.value)
+            return None if shape is None or any(isinstance(size, Run) for size in shape) else len(shape)
+        return resolve_dim_expr(node)
+
+    def read_sizes_test(test: ast.AST) -> Condition | None:
+        """The condition in ``x.size > 0``, ``x.shape == y.shape`` and ``0 in x.shape``, and in a size as a truth value.
+
+        A product is not 0 where none of its factors is, which says more
+        about each of them than ``n*m >= 1`` does.
+        """
+        if isinstance(test, ast.Name) and test.id in numbers.tests:
+            return numbers.tests[test.id]
+        if not isinstance(test, ast.Compare):
+            sizes, size = sizes_counted(test), None if isinstance(test, ast.Constant) else resolve_test_dim(test)
+            sizes = (size,) if sizes is None and size is not None and not isinstance(size, AnyDim) else sizes
+            return None if sizes is None else all_of(*(compare(each, "!=", 0) for each in sizes))
+        op, left, right = test.ops[0], test.left, test.comparators[0]
+        ours, others = sizes_written(left), sizes_written(right)
+        number, one = _int_literal(left), resolve_test_dim(left)
+        if isinstance(op, (ast.In, ast.NotIn)) and others is not None and not isinstance(one, AnyDim | None):
+            found = any_of(*(compare(one, "==", size) for size in others))
+            return found if isinstance(op, ast.In) else negate(found)
+        if isinstance(op, (ast.Eq, ast.NotEq)) and ours is not None and others is not None:
+            same = [compare(a, "==", b) for a, b in zip(ours, others)] if len(ours) == len(others) else [FALSE]
+            return all_of(*same) if isinstance(op, ast.Eq) else negate(all_of(*same))
+        if number is not None:  # `0 < x.size`
+            left, right = right, left
+            op = {ast.Lt: ast.Gt, ast.LtE: ast.GtE, ast.Gt: ast.Lt, ast.GtE: ast.LtE}.get(type(op), type(op))()
+        factors, count, number = sizes_counted(left), resolve_test_dim(left), _int_literal(right)
+        if factors is None or count is None or number is None:
+            return None
+        filled = all_of(*(compare(size, "!=", 0) for size in factors))
+        if isinstance(op, (ast.Eq, ast.NotEq)):
+            exact = negate(filled) if number == 0 else all_of(compare(count, "==", number), filled)
+            return exact if isinstance(op, ast.Eq) else negate(exact)
+        least = number + isinstance(op, (ast.Gt, ast.LtE))
+        enough = TRUE if least <= 0 else filled if least == 1 else all_of(compare(count, ">=", least), filled)
+        return enough if isinstance(op, (ast.Gt, ast.GtE)) else negate(enough)
+
+    def tested(test: ast.AST, holds: bool = True, *, partly: bool = False) -> Condition | None:
+        """What a test says about the sizes. With ``partly``, a condition that follows from it."""
+        if trace is not None:
+            return _parse_condition(test, resolve_dim_expr, holds=holds)
+        return _parse_condition(test, resolve_test_dim, holds=holds, read=read_sizes_test, partly=partly)
+
+    def not_none(test: ast.AST, holds: bool = True) -> dict[str, Ref]:
+        """The names of ``maybe`` that hold an array where a test holds: ``b is not None``."""
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return not_none(test.operand, not holds)
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) == holds:
+            return {name: ref for value in test.values for name, ref in not_none(value, holds).items()}
+        if isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id in maybe:
+            other = test.comparators[0]
+            if len(test.ops) == 1 and isinstance(other, ast.Constant) and other.value is None:
+                if isinstance(test.ops[0], ast.IsNot if holds else ast.Is):
+                    return {test.left.id: Ref(test.left.id)}
+        return {}
 
     def resolve_shape_arg(args: list[ast.expr]) -> tuple[Dim, ...] | None:
         if len(args) == 1 and (owner := shape_owner(args[0])) is not None:
@@ -1295,6 +1485,8 @@ def _eval_block(
         start_dim = 0 if start_node is None else _int_literal(start_node)
         end_dim = -1 if end_node is None else _int_literal(end_node)
         if start_dim is None or end_dim is None:
+            return None
+        if unordered and has_no_order(recv):
             return None
         if start_dim == 0 and end_dim == -1:
             return add_step(Step("ravel", recv))
@@ -1387,7 +1579,7 @@ def _eval_block(
         if is_view(layout(tensor), Step("reshape", tensor, shape)):
             return
         if trace is not None:
-            trace.loose_views = True
+            trace.loose_views = trace.loose_views or tensor.to not in renewed or moved(layout(tensor))
         incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)} of a tensor that is not contiguous")
 
     def lower_arg_reduce(operand: Ref, pos_args: list[ast.expr], keywords: list[ast.keyword]) -> Ref | None:
@@ -1452,7 +1644,7 @@ def _eval_block(
         return add_step(Step(rule, operand, kth, axis=ax))
 
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | None:
-        nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers, holders
+        nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers, holders, maybe
         callee_fn, callee_aliases = known_callees[callee_name]
         if not returns_to_caller(callee_fn):
             return None
@@ -1486,9 +1678,9 @@ def _eval_block(
             return None
 
         saved_env, saved_dims, saved_aliases, saved_names = env, dim_env, cur_aliases, (
-            lost, shared_here, numbers, holders
+            lost, shared_here, numbers, holders, maybe
         )
-        lost, shared_here, numbers, holders = set(), set(), callee_numbers, held
+        lost, shared_here, numbers, holders, maybe = set(), set(), callee_numbers, held, set()
         env = bound_env
         dim_env = bound_dims
         cur_aliases = inside
@@ -1518,7 +1710,7 @@ def _eval_block(
         finally:
             inline_stack.pop()
             env, dim_env, cur_aliases = saved_env, saved_dims, saved_aliases
-            lost, shared_here, numbers, holders = saved_names
+            lost, shared_here, numbers, holders, maybe = saved_names
         if ok and len(inlined_returns) == 1:
             return inlined_returns[0]
         return None
@@ -1585,59 +1777,126 @@ def _eval_block(
         incomplete_reasons.append(f"line {expr.lineno}: the shape of `{ast.unparse(expr)}` is not known")
         return True
 
-    def lower_test(test: ast.expr) -> None:
-        """Read the calls in a condition. Their result is a truth value, whose shape does not matter."""
+    def lower_test(test: ast.expr) -> bool:
+        """Read the calls in a condition. Whether its result is known to be one truth value, and not an array."""
+        if _reads_only_sizes(test, arrays()):
+            return True
         if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-            lower_test(test.operand)
-        elif isinstance(test, ast.BoolOp):
-            lower_test(test.values[0])
+            return lower_test(test.operand)
+        if isinstance(test, ast.BoolOp):
+            single = [lower_test(test.values[0])]
             conds: list[Condition] = []
+            given: dict[str, Ref] = {}
+            holds = isinstance(test.op, ast.And)
             for before, value in zip(test.values, test.values[1:]):
-                cond = _parse_condition(before, resolve_dim_expr, holds=isinstance(test.op, ast.And))
+                cond = tested(before, holds, partly=True)
                 conds += [] if cond is None else [cond]
-                lower_sometimes(lower_test, value, all_of(*conds))
-        elif isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], _COMPARISONS):
+                given |= not_none(before, holds)
+                lower_sometimes(lambda part: single.append(lower_test(part)), value, all_of(*conds), given)
+            return all(single)
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], _COMPARISONS):
             other = test.comparators[0]
             left, right = lower_expr(test.left), lower_expr(other)
-            if not (left is None or right is None) or shape_of_ref(left or right) != ():
-                combine(left, right, test.left, other)  # `x.sum() > tol` runs with any `tol`
-        else:
-            lower_expr(test)
+            if left is None and right is None or shape_of_ref(left or right) == () and None in (left, right):
+                return True  # `x.sum() > tol` runs with any `tol`
+            return shape_of_ref(combine(left, right, test.left, other)) == ()
+        ref = lower_expr(test)
+        return depth(test) is None or shape_of_ref(ref) == ()
 
     def read_test(test: ast.expr) -> None:
         """Read the test of an ``if`` or an ``assert`` when it computes something from an array."""
         if trace is None and _works_on(test, arrays()) and not (lost and uses_lost(test)):
             lower_test(test)
 
-    def lower_sometimes(lower: Any, expr: ast.expr, cond: Condition | None) -> tuple[Dim, ...] | None:
-        """Read an expression that runs only where ``cond`` holds, or None: at some calls. This gives its shape.
+    def lower_sometimes(
+        lower: Any, expr: ast.expr, cond: Condition | None, given: Mapping[str, Ref]
+    ) -> tuple[tuple[Dim, ...] | None, bool]:
+        """Read an expression that runs only where ``cond`` holds, or None: at some calls.
 
         A check at the top of the function cannot ask what it needs.
+        ``given`` are the names that hold an array there. This gives the
+        shape, and whether the axes are in the memory as in a new array.
         """
-        if isinstance(expr, ast.Name):
-            return known_sizes(lower(expr))
-        if not _works_on(expr, arrays()):
-            return None
-        before, known = len(steps), len(incomplete_reasons)
-        sizes = known_sizes(lower(expr))
-        if len(steps) > before and len(incomplete_reasons) == known:
-            facts, conds = _facts_from_condition(cond, cur_facts), assumed if cond is None else [*assumed, cond]
-            alone, both = (
-                _eval_chain_steps(inputs, steps[:end], facts, conds, dialect, no_copy=no_copy)
-                for end in (before, len(steps))
-            )
-            if alone != both:
-                incomplete_reasons.append(f"line {expr.lineno}: `{ast.unparse(expr)}` does not run at every call")
-        for at in range(before, len(steps)):
-            layouts.pop(at, None)
-            packed.discard(at)
-        del steps[before:]
-        return sizes
+        env.update(given)
+        try:
+            if isinstance(expr, ast.Name):
+                ref = lower(expr)
+                return known_sizes(ref), ref is not None and is_contiguous(ref)
+            if not _works_on(expr, arrays(), moves=True):
+                return None, False
+            before, known = len(steps), len(incomplete_reasons)
+            ref = lower(expr)
+            sizes, contiguous = known_sizes(ref), ref is not None and is_contiguous(ref)
+            if len(steps) > before and len(incomplete_reasons) == known:
+                facts, conds = _facts_from_condition(cond, cur_facts), assumed if cond is None else [*assumed, cond]
+                alone, both = (
+                    _eval_chain_steps(inputs, steps[:end], facts, conds, dialect, no_copy=no_copy)
+                    for end in (before, len(steps))
+                )
+                if alone != both:
+                    incomplete_reasons.append(f"line {expr.lineno}: `{ast.unparse(expr)}` does not run at every call")
+            for at in range(before, len(steps)):
+                layouts.pop(at, None)
+                packed.discard(at)
+                unordered.discard(at)
+            del steps[before:]
+            return sizes, contiguous
+        finally:
+            for name in given:
+                env.pop(name, None)
 
-    def lower_comprehension(expr: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp) -> None:
-        """Read the first iterable. What runs for each item is not followed, as in a loop."""
+    def one_of_two(expr: ast.IfExp) -> Ref | None:
+        """The result of ``a if test else b``, when the two have one shape."""
+        read_test(expr.test)
+        if (cond := tested(expr.test)) in (TRUE, FALSE):  # `x if x.ndim == 2 else x[None]`
+            return lower_expr(expr.body if cond == TRUE else expr.orelse)
+        (sizes, ordered), (others, others_ordered) = (
+            lower_sometimes(lower_expr, part, tested(expr.test, holds, partly=True), not_none(expr.test, holds))
+            for part, holds in ((expr.body, True), (expr.orelse, False))
+        )
+        if not sizes or sizes != others:
+            return None
+        ref = add_step(Step("like", sizes))
+        if not (ordered and others_ordered):  # the shape is known, and the order of the axes in the memory is not
+            if is_torch:
+                layouts[len(steps) - 1] = None
+            elif no_copy:
+                unordered.add(len(steps) - 1)
+        return ref
+
+    def reads_numbers(items: ast.expr) -> bool:
+        """Read the items that ``any`` or ``sum`` gets. False when one can be an array, and no reason says so."""
+        if isinstance(items, (ast.Tuple, ast.List, ast.Set)):
+            return all([lower_test(item) for item in items.elts])
+        if not isinstance(items, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+            return _reads_only_sizes(items, arrays())
+        first, elt = items.generators[0], items.elt
+        given = literal_items(first.iter)
+        scopes = (ast.Lambda, ast.NamedExpr, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+        if (
+            given and isinstance(first.target, ast.Name) and len(items.generators) == 1 and not first.ifs
+            and not any(isinstance(sub, scopes) for sub in ast.walk(elt))
+        ):
+            single: list[bool] = []
+            for item in given:  # `any(np.isnan(a).any() for a in (x, y))` reads each array of the tuple
+                if not isinstance(item, ast.Name):
+                    break
+                part = _Named(first.target.id, item.id).visit(copy.deepcopy(elt))
+                lower_sometimes(lambda part: single.append(lower_test(part)), part, None, {})
+            else:
+                return all(single)
+        return lower_comprehension(items)
+
+    def lower_comprehension(expr: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp) -> bool:
+        """Read the first iterable. What runs for each item is not followed, as in a loop.
+
+        False when an item can be an array, and no reason says so.
+        """
         first = expr.generators[0].iter
-        lower_expr(first)
+        if isinstance(first, ast.Call) and isinstance(first.func, ast.Name) and first.func.id in _ITEMS_OF:
+            lower_parts(first if not _reads_only_sizes(first, arrays()) else ast.Constant(None))
+        else:
+            lower_expr(first)
         names, parts = arrays(), [expr.key, expr.value] if isinstance(expr, ast.DictComp) else [expr.elt]
         works = False
         for part in expr.generators:
@@ -1647,26 +1906,25 @@ def _eval_block(
             works = works or any(_works_on(test, names) for test in part.ifs)
         if works or any(_works_on(part, names) for part in parts):
             incomplete_reasons.append(f"line {expr.lineno}: comprehension")
+            return True
+        return all(_is_plain(part, names) for part in parts)
 
     def lower_parts(expr: ast.AST) -> Ref | None:
         """Read the expressions inside one that gives no array of its own: ``(x @ y, x)``, ``f"{x @ y}"``."""
         if isinstance(expr, ast.NamedExpr):
             return lower_expr(expr.value)
         if isinstance(expr, ast.IfExp):
-            read_test(expr.test)
-            sizes, others = (
-                lower_sometimes(lower_expr, part, _parse_condition(expr.test, resolve_dim_expr, holds=holds))
-                for part, holds in ((expr.body, True), (expr.orelse, False))
-            )
-            if sizes and sizes == others and not no_copy and not is_torch:  # there, the order in the memory counts
-                return add_step(Step("like", sizes))
-        elif isinstance(expr, (ast.BoolOp, ast.UnaryOp)):
+            return one_of_two(expr)
+        if isinstance(expr, (ast.BoolOp, ast.UnaryOp)):
             lower_test(expr)
         elif isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             lower_comprehension(expr)
         elif not isinstance(expr, ast.Lambda):
             for child in ast.iter_child_nodes(expr):
                 part = child.value if isinstance(child, ast.keyword) else child
+                called = part.func.id if isinstance(part, ast.Call) and isinstance(part.func, ast.Name) else None
+                if called in _ITEMS_OF | _READ_ITEMS and _reads_only_sizes(part, arrays()):
+                    continue  # `return x, list(x.shape)`
                 if isinstance(part, ast.expr):
                     lower_expr(part)
         return None
@@ -1740,6 +1998,8 @@ def _eval_block(
 
         if isinstance(expr, ast.Call):
             ref = lower_call(expr)
+            if is_torch and ref is not None and isinstance(expr.func, ast.Attribute) and expr.func.attr in _PACKS:
+                packed.update([ref.to] if isinstance(ref.to, int) else [])
             if library in ("numpy", "torch") and isinstance(expr.func, ast.Attribute):
                 of_module = _is_module_call(expr.func)
                 known = of_module or id(expr) in on_arrays
@@ -1768,6 +2028,13 @@ def _eval_block(
                 for arg in call.args:
                     lower_expr(arg)
                 return None
+        if isinstance(call.func, ast.Name) and call.func.id not in numbers.local and trace is None:
+            if len(call.args) == 1 and not call.keywords:
+                given = call.args[0]
+                if call.func.id in _ONE_NUMBER and (shape_of_ref(lower_expr(given)) == () or number(given)):
+                    return None  # `bool(np.isnan(x).any())`
+                if call.func.id in _READ_ITEMS and reads_numbers(given):
+                    return None
         if is_namespace_call(call):
             return None  # `xp = x.__array_namespace__()`
         if _reads_only_sizes(call, arrays()) and numbers.kind(call, env, dim_env) is not None:
@@ -1797,8 +2064,6 @@ def _eval_block(
             on_arrays.add(id(call))
             if m in TORCH_CAST_METHODS and is_torch:
                 return add_step(Step("like", recv))
-            if m == "contiguous" and is_torch:
-                packed.add(len(steps))
             if m in _UNARY_SHAPE_PRESERVING_METHODS or (is_torch and m in _UNARY_SHAPE_PRESERVING_TORCH_METHODS):
                 return add_step(Step("like", recv))
             if m == "clip" or (is_torch and m == "clamp"):
@@ -2065,6 +2330,7 @@ def _eval_block(
             env.pop(name, None)
             dim_env.pop(name, None)
             holders.pop(name, None)
+            maybe.discard(name)
             numbers.bind(name, None)
 
     def write(target: ast.Subscript, value: ast.expr | None, ref: Ref | None, is_number: bool) -> None:
@@ -2072,6 +2338,8 @@ def _eval_block(
         line, array = f"line {target.lineno}", lower_expr(target.value)
         nodes = target.slice.elts if isinstance(target.slice, ast.Tuple) else [target.slice]
         items = [resolve_index_item(node) for node in nodes]
+        if ref is not None and shape_of_ref(ref) == ():
+            ref, is_number = None, True  # `x[x < 0] = x.mean()`
         if array is None:
             if not one_of_some(target.value) and ref is not None and any(isinstance(node, ast.Slice) for node in nodes):
                 incomplete_reasons.append(f"{line}: the shape of `{ast.unparse(target.value)}` is not known")
@@ -2090,6 +2358,10 @@ def _eval_block(
         if is_number:
             return
         sizes, own = known_sizes(place), shape_of_ref(ref)
+        if sizes is None and own and None not in items and Ellipsis not in items:
+            # The axes in front take any size of `x[1:] = y[0]`, whose value has the axes behind the index.
+            whole = known_sizes(array)
+            sizes = None if whole is None or len(own) > len(whole) - len(items) else whole[len(whole) - len(own) :]
         if ref is None or own is None:
             shown = ast.unparse(target if value is None else value)
             incomplete_reasons.append(f"{line}: the shape of `{shown}` is not known")
@@ -2110,9 +2382,7 @@ def _eval_block(
     def assign(targets: list[ast.expr], value: ast.expr) -> None:
         """Bind what ``targets`` get from ``value``, and forget the names that get something unknown."""
         nonlocal lost
-        owner, part_of_shape = shape_owner(value), slice(None)
-        if isinstance(value, ast.Subscript) and isinstance(found_slice := resolve_index_item(value.slice), slice):
-            owner, part_of_shape = shape_owner(value.value), found_slice  # `x.shape[:2]`
+        owner, part_of_shape = shape_part(value)
         values: dict[int, tuple[Dim | None, Ref | None, str | None]] = {}
 
         def evaluate(expr: ast.expr) -> tuple[Dim | None, Ref | None, str | None]:
@@ -2125,6 +2395,7 @@ def _eval_block(
 
         copied: set[str] = set()  # names that get the value of one of `lost`
         held: dict[str, int] = {}  # and names that get one of some arrays, or a container of arrays
+        said: dict[str, Condition | None] = {}  # and names that get the result of a test
         found: list[tuple[str, tuple[Dim | None, Ref | None, str | None]]] = []
         if owner is not None:
             shape = shape_of(owner)
@@ -2146,6 +2417,8 @@ def _eval_block(
                         copied |= {name} if part is not None else set()
                     else:
                         found.append((name, evaluate(part)))
+                        if trace is None and isinstance(part, (ast.Compare, ast.BoolOp, ast.UnaryOp)):
+                            said[name] = tested(part)
                     if (deep := depth(value if part is None else part)) is not None:
                         held[name] = deep if part is not None else max(deep - 1, 0)
         for target in targets if trace is None else ():
@@ -2163,6 +2436,8 @@ def _eval_block(
                 continue
             lost.discard(name)
             numbers.bind(name, kind)
+            if (cond := said.get(name)) is not None:
+                numbers.tests[name] = cond
             if dim is not None:
                 dim_env[name] = dim
             elif ref is not None:
@@ -2230,7 +2505,7 @@ def _eval_block(
             ref = lower_expr(stmt.value)
             if isinstance(stmt.target, ast.Subscript) and not isinstance(stmt.op, ast.MatMult):
                 write(stmt.target, stmt.value, ref, ref is None and number(stmt.value))
-            elif ref is not None or (
+            elif (ref is not None and shape_of_ref(ref) != ()) or (
                 isinstance(stmt.target, ast.Subscript) and lower_expr(stmt.target.value) is not None
             ):
                 incomplete_reasons.append(f"line {stmt.lineno}: `{ast.unparse(stmt)}`")
@@ -2245,6 +2520,7 @@ def _eval_block(
                 cur_facts = _facts_from_condition(cond, cur_facts)
                 assumed.append(cond)
                 unconditional_assumed.append(cond)
+            env.update(not_none(stmt.test))
             if trace is not None:
                 trace.read(stmt.test, cond, cur_facts)
 
@@ -2259,12 +2535,12 @@ def _eval_block(
 
         elif isinstance(stmt, ast.If):
             read_test(stmt.test)
-            cond_then = _parse_condition(stmt.test, resolve_dim_expr, holds=True)
-            cond_else = _parse_condition(stmt.test, resolve_dim_expr, holds=False)
 
             # Pure guard-and-raise (`if not (...): raise ValueError(...)`):
             # matches `_guards.py` and makes `numty_codmod --guards` idempotent.
             if not stmt.orelse and _is_pure_raise_block(stmt.body):
+                cond_else = _parse_condition(stmt.test, resolve_dim_expr, holds=False)
+                env.update(not_none(stmt.test, False))
                 if cond_else is not None:
                     cur_facts = _facts_from_condition(cond_else, cur_facts)
                     assumed.append(cond_else)
@@ -2272,6 +2548,11 @@ def _eval_block(
                 if trace is not None:
                     trace.read(stmt.test, cond_else, cur_facts)
                 continue
+
+            cond_then, cond_else = tested(stmt.test), tested(stmt.test, False)
+            # What each way knows at least: with `if x.size and flag:`, the first one that `x` has an element.
+            known_then, known_else = (tested(stmt.test, holds, partly=True) for holds in (True, False))
+            arrays_then, arrays_else = not_none(stmt.test), not_none(stmt.test, False)
 
             # A branch that returns is read with the code after the `if` behind the other branch only.
             split = trace is None and returns_inside(stmt) and splits < _MAX_SPLITS
@@ -2296,20 +2577,22 @@ def _eval_block(
                 if prefix_ok and prefix_guard not in (TRUE, FALSE)
                 else list(assumed)
             )
-            facts_then = _facts_from_condition(cond_then, base_facts)
-            facts_else = _facts_from_condition(cond_else, base_facts)
-            assumed_then = [*base_assumed, cond_then] if cond_then is not None else list(base_assumed)
-            assumed_else = [*base_assumed, cond_else] if cond_else is not None else list(base_assumed)
+            facts_then = _facts_from_condition(known_then, base_facts)
+            facts_else = _facts_from_condition(known_else, base_facts)
+            assumed_then = [*base_assumed, known_then] if known_then is not None else list(base_assumed)
+            assumed_else = [*base_assumed, known_else] if known_else is not None else list(base_assumed)
 
-            def branch(block: list[ast.stmt], facts: sr.Facts, assumed: list[Condition]) -> tuple[Condition, list[str]]:
+            def branch(
+                block: list[ast.stmt], facts: sr.Facts, assumed: list[Condition], given: dict[str, Ref]
+            ) -> tuple[Condition, list[str]]:
                 """What ``block`` needs, and the code after the ``if`` when it is read with it."""
-                if _always_raises(block):
+                if _always_raises(block) or FALSE in assumed:
                     return TRUE, []
                 guard, ok, reasons = _eval_block(
                     [*block, *rest],
                     inputs=inputs,
                     steps=steps,
-                    env=env,
+                    env={**env, **given},
                     dim_env=dim_env,
                     facts=facts,
                     assumed=assumed,
@@ -2322,13 +2605,14 @@ def _eval_block(
                     shared=frozenset(shared_here),
                     unclear=frozenset(lost),
                     unread=holders,
+                    optional=frozenset(maybe),
                     numbers=numbers,
                     splits=splits + 1,
                 )
                 return guard, [] if ok else reasons
 
-            then_guard, then_reasons = branch(stmt.body, facts_then, assumed_then)
-            else_guard, else_reasons = branch(stmt.orelse, facts_else, assumed_else)
+            then_guard, then_reasons = branch(stmt.body, facts_then, assumed_then, arrays_then)
+            else_guard, else_reasons = branch(stmt.orelse, facts_else, assumed_else, arrays_else)
             incomplete_reasons += then_reasons + else_reasons
             if cond_then is not None and cond_else is not None:
                 branch_guards.append(any_of(cond_else, then_guard))
@@ -2355,14 +2639,16 @@ def _eval_block(
                 return combined, not incomplete_reasons, incomplete_reasons
             if body_exits and not stmt.orelse:
                 # Rest of block runs only when `not test` holds.
-                if cond_else is not None:
+                if known_else is not None:
                     cur_facts = facts_else
                     assumed = assumed_else
+                env.update(arrays_else)
                 continue
             if else_exits and not body_exits:
-                if cond_then is not None:
+                if known_then is not None:
                     cur_facts = facts_then
                     assumed = assumed_then
+                env.update(arrays_then)
                 lose({name for sub in stmt.body for name in bound_names(sub)})
                 continue
             # After a branch that does not exit, a name that it binds can have either value.
