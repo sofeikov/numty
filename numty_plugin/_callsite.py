@@ -558,8 +558,9 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
     m.argmin(axis=0))` is silent where `read` expects positions on P,
     while `read(m, np.argsort(t))` (positions on N) is an error with
     the numty-names code. Positions that certainly run past the axis
-    (`read(x[1:], np.argsort(x))`) are an error, as in `x[1:][np.argsort(x)]`. Same-module plain functions only (the formal's
-    annotation is read off the callee's own node); methods,
+    (`read(x[1:], np.argsort(x))`) are an error, as in
+    `x[1:][np.argsort(x)]`. Same-module plain functions only (the
+    formal's annotation is read off the callee's own node); methods,
     cross-module calls, overloads and keyword arguments stay silent.
     Ints on either side stay silent. Never raises.
     """

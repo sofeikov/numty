@@ -394,7 +394,9 @@ def _holds_since(ctx: _Ctx, name: str, bound: _Pos, at: _Pos) -> bool:
     """
     path = getattr(getattr(ctx.api, "tree", None), "path", None)
     mod = _module_ast(path) if isinstance(path, str) else None
-    func = _site_function(path, mod, at) if isinstance(path, str) and mod is not None else None
+    if not isinstance(path, str) or mod is None:
+        return False
+    func = _site_function(path, mod, at)
     if func is None or func is not _site_function(path, mod, bound) or not _runs_before(func.body, bound, at):
         return False
     return not _rebound((name,), (bound[0], -1), (at[0], -1), _function_scope(path, func))

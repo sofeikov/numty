@@ -22,7 +22,7 @@ from ._forms import _ANY_TIME, _WRITTEN_MARK
 from ._guards import _walk_nodes
 
 if TYPE_CHECKING:
-    from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
+    from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 
 
 # Per module tree: its statements, and by line the innermost function there.
@@ -73,7 +73,7 @@ def _functions_by_line(tree: object) -> dict[int, tuple[str, object]]:
 
 
 def _enclosing_func(
-    ctx: MethodContext | FunctionSigContext | FunctionContext | AttributeContext,
+    ctx: MethodContext | FunctionSigContext | FunctionContext | AttributeContext | MethodSigContext,
     use_line: int,
 ) -> tuple[str, object | None]:
     """Innermost function containing `use_line`: (fullname, node).
