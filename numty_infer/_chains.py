@@ -962,8 +962,8 @@ class PassedOn:
     """A call in the body of a function that each run makes, of another function of the repository."""
 
     callee: Any  # the key of its observations
-    # The parameter that gets it, the caller's one that it comes from, whether it is that array itself, and the rank
-    # that the caller needs it to have.
+    # The parameter that gets it, the caller's one that it comes from, whether it is that array as the caller got it,
+    # and the rank that the caller needs it to have.
     arguments: tuple[tuple[str, str, bool, int | None], ...]
 
 
@@ -974,7 +974,8 @@ def calls_passed_on(
 ) -> list[PassedOn]:
     """The calls of ``callees`` in ``fn`` that get its parameters: ``normalize(x)`` and ``self.scale(x * 2)``."""
     params = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
-    local = params.union(*map(bound_names, fn.body))
+    assigned_names = set[str]().union(*map(bound_names, fn.body))
+    local = params | assigned_names
     calls: list[tuple[ast.Call, tuple[Any, ast.FunctionDef | ast.AsyncFunctionDef]]] = []
     for node, given in run_by_all(fn.body):
         if given is None and isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
@@ -984,17 +985,28 @@ def calls_passed_on(
                 calls.append((node, callees[name]))
     if not calls:
         return []
-    until = _parameter_until(fn, params, aliases)
+    numbers = {name: kind for name, kind in annotated_numbers(fn, aliases) if kind and name not in assigned_names}
+
+    def is_number(node: ast.expr) -> bool:
+        def kind(name: str) -> str | None:
+            return numbers.get(name) if name in local else aliases.numbers.get(name)
+
+        return number_kind(node, kind, aliases) is not None
+
+    until = _parameter_until(fn, params, lambda value, name: _keeps_axes(value, name, aliases, is_number))
+    bound = _parameter_until(fn, params, lambda value, name: False)  # `x = x / 255` can give another type
     made_of = values_of_names(fn, params)
+    arrays = params - set(numbers)
     ranks = _extract_body_cues(fn, params, aliases, {})[0]
     found: list[PassedOn] = []
     for call, (key, callee) in calls:
         arguments: list[tuple[str, str, bool, int | None]] = []
         for formal, value in arguments_of(call, callee, skip_self=isinstance(call.func, ast.Attribute)):
-            sources = {param for name in arrays_in(value) for param in made_of.get(name, ()) if param in params}
+            sources = {param for name in arrays_in(value) for param in made_of.get(name, ()) if param in arrays}
             if len(sources) == 1 and _start(call) < until.get(name := sources.pop(), _NEVER):
-                if _keeps_axes(value, name, aliases):
-                    arguments.append((formal, name, isinstance(value, ast.Name), ranks.get(name)))
+                if _keeps_axes(value, name, aliases, is_number):
+                    itself = isinstance(value, ast.Name) and _start(call) < bound.get(name, _NEVER)
+                    arguments.append((formal, name, itself, ranks.get(name)))
         if arguments:
             found.append(PassedOn(key, tuple(arguments)))
     return found
@@ -1144,10 +1156,14 @@ def _start(node: ast.AST) -> tuple[int, int]:
     return getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
 
 
+# What gives a name a new value.
+_Value: TypeAlias = ast.expr | ast.AugAssign
+
+
 def _parameter_until(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, param_names: set[str], aliases: LibAliases
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, param_names: set[str], keeps: Callable[[_Value, str], bool]
 ) -> dict[str, tuple[int, int]]:
-    """The place in the source from which a parameter's name can hold an array with other axes."""
+    """The place in the source after which a parameter's name can hold a value that ``keeps`` does not accept."""
     until: dict[str, tuple[int, int]] = {}
 
     def end(name: str, node: ast.AST) -> None:
@@ -1160,10 +1176,12 @@ def _parameter_until(
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 for name, value in assigned(target, node.value):
-                    if value is None or not _keeps_axes(value, name, aliases):
+                    if value is None or not keeps(value, name):
                         end(name, node)
             visit(node.value)
         elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name) and not keeps(node, node.target.id):
+                end(node.target.id, node)
             visit(node.value)
         elif isinstance(node, (ast.Name, *_NESTED, ast.ExceptHandler, ast.Attribute, ast.pattern)):
             own = node if isinstance(node, _NESTED) else None
@@ -1187,16 +1205,43 @@ _NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _AS_ARRAY = frozenset({"asarray", "asanyarray", "ascontiguousarray", "asfortranarray", "array", "as_tensor", "copy"})
 
 
-def _keeps_axes(value: ast.expr, name: str, aliases: LibAliases) -> bool:
-    """Whether ``value`` has the axes of the array ``name``: ``np.asarray(x)``, ``x * 2``, ``x.copy()``."""
+def _keeps_axes(
+    value: _Value, name: str, aliases: LibAliases, is_number: Callable[[ast.expr], bool] | None = None
+) -> bool:
+    """Whether ``value`` has the axes of the array ``name``: ``np.asarray(x)``, ``x * 2``, ``x.copy()``.
+
+    ``x * w`` has more of them when ``w`` has. With ``is_number`` it counts only when ``w`` has no more axes for sure.
+    """
+
+    def keeps(node: ast.expr) -> bool:
+        return _keeps_axes(node, name, aliases, is_number)
+
+    def no_more_axes(node: ast.expr) -> bool:
+        """Whether ``node`` is a number, or a reduction of the array: ``x.mean(axis=0)``, ``np.max(x)``."""
+        if is_number is None or is_number(node) or isinstance(node, ast.Constant):
+            return True
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            return False
+        options = [*node.args, *(kw.value for kw in node.keywords)]
+        reduced_array = node.func.value if keeps(node.func.value) else options.pop(0) if node.args else None
+        return (
+            node.func.attr in _REDUCTION_NAMES | {"norm", "median"}
+            and reduced_array is not None and keeps(reduced_array)
+            and not any(isinstance(sub, ast.Name) for option in options for sub in ast.walk(option))
+        )
+
+    if isinstance(value, ast.AugAssign):
+        # In place in NumPy and PyTorch. JAX makes a new array.
+        return is_number is None or keeps(ast.BinOp(value.target, value.op, value.value))
     if isinstance(value, ast.Name):
         return value.id == name
     if isinstance(value, ast.UnaryOp):
-        return _keeps_axes(value.operand, name, aliases)
+        return keeps(value.operand)
     if isinstance(value, ast.BinOp):
-        return not isinstance(value.op, ast.MatMult) and (
-            _keeps_axes(value.left, name, aliases) or _keeps_axes(value.right, name, aliases)
-        )
+        if isinstance(value.op, ast.MatMult):
+            return False
+        sides = [(side, keeps(side)) for side in (value.left, value.right)]
+        return any(kept for _, kept in sides) and all(kept or no_more_axes(side) for side, kept in sides)
     if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)):
         return False
     np_like = next(
@@ -1204,18 +1249,19 @@ def _keeps_axes(value: ast.expr, name: str, aliases: LibAliases) -> bool:
         None,
     )
     of_torch = attr_of_dotted(value.func, aliases.torch) or attr_of_dotted(value.func, aliases.torch_f)
+    fn = np_like or of_torch or value.func.attr
+    limits = [*value.args, *(kw.value for kw in value.keywords)] if fn in ("clip", "clamp", "clamp_") else []
     if np_like is not None or of_torch is not None or array_api_function(value.func, aliases) is not None:
-        fn = np_like or of_torch or value.func.attr
         same = fn in _AS_ARRAY or fn in _SHAPE_PRESERVING_NP_FUNCS or fn in TORCH_SHAPE_PRESERVING_FUNCS
         return (
             same and bool(value.args) and _kwarg(value, "ndmin") is None
-            and _keeps_axes(value.args[0], name, aliases)
+            and keeps(value.args[0]) and all(map(no_more_axes, limits[1:]))
         )
     return (
         value.func.attr in _SHAPE_PRESERVING_METHODS
         or value.func.attr in TORCH_SHAPE_PRESERVING_METHODS
         or value.func.attr in TORCH_CAST_METHODS
-    ) and _keeps_axes(value.func.value, name, aliases)
+    ) and keeps(value.func.value) and all(map(no_more_axes, limits))
 
 
 def _function_name(node: ast.AST, aliases: LibAliases) -> str | None:
@@ -1289,7 +1335,7 @@ def _extract_body_cues(
     stated: dict[str, set[int]] = {}
     axis_names: dict[tuple[str, int], str] = {}
     equal_groups: list[set[str]] = []
-    until = _parameter_until(fn, param_names, aliases)
+    until = _parameter_until(fn, param_names, lambda value, name: _keeps_axes(value, name, aliases))
     # A rank holds for each call only when the code that states it runs in each call.
     for_all = {id(node): given for node, given in run_by_all(fn.body)}
 
@@ -3140,6 +3186,10 @@ def lower_function(
             continue  # docstring
         shared |= nonlocal_names(stmt)
         lose(walrus_names(stmt))
+        if isinstance(stmt, (ast.Assign, ast.AugAssign)):
+            for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                for node in _walk_without_nested_defs(target):
+                    not_followed(node)  # `x[mask]` and `y > 0` in `x[mask], x[y > 0] = 0, 1`
         if isinstance(stmt, ast.Assign):
             assign(stmt.targets, stmt.value)
             not_followed(stmt)
