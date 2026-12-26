@@ -338,6 +338,13 @@ def _scope_of(func: ast.FunctionDef | ast.AsyncFunctionDef) -> _Scope:
     return _Scope(stores, loops, params, frozenset(declared))
 
 
+def _function_scope(path: str, func: ast.FunctionDef | ast.AsyncFunctionDef) -> _Scope:
+    scopes = _FUNC_SPANS[path].scopes
+    if func not in scopes:
+        scopes[func] = _scope_of(func)
+    return scopes[func]
+
+
 def _site(ctx: _Ctx) -> _Site | None:
     tree = getattr(ctx.api, "tree", None)
     path = getattr(tree, "path", None)
@@ -357,13 +364,7 @@ def _site(ctx: _Ctx) -> _Site | None:
         return hit[1]
     func = _site_function(path, mod, at)
     tests = _tests_at(func, at, end) if func is not None else []
-    scope = None
-    if func is not None and tests:
-        scopes = _FUNC_SPANS[path].scopes
-        scope = scopes.get(func)
-        if scope is None:
-            scope = scopes[func] = _scope_of(func)
-    site = _Site(tests, scope)
+    site = _Site(tests, _function_scope(path, func) if func is not None and tests else None)
     _SITES[key] = (mod, site)
     return site
 
@@ -383,6 +384,33 @@ def _rebound(chain: _Chain, guard: _Pos, at: _Pos, scope: _Scope) -> bool:
         if guard < pos < at or any(start <= pos < end for start, end in loops):
             return True
     return False
+
+
+def _holds_since(ctx: _Ctx, name: str, bound: _Pos, at: _Pos) -> bool:
+    """Whether the variable `name` has at `at` the value it had when the assignment at `bound` last ran.
+
+    `if flag: X = X[1:]` before `G = X.T @ X` changes nothing between `G` and a later use of `X`.
+    A store in the line of `at` itself runs after it: `y = y - mu`.
+    """
+    path = getattr(getattr(ctx.api, "tree", None), "path", None)
+    mod = _module_ast(path) if isinstance(path, str) else None
+    func = _site_function(path, mod, at) if isinstance(path, str) and mod is not None else None
+    if func is None or func is not _site_function(path, mod, bound) or not _runs_before(func.body, bound, at):
+        return False
+    return not _rebound((name,), (bound[0], -1), (at[0], -1), _function_scope(path, func))
+
+
+def _runs_before(block: list[ast.stmt], bound: _Pos, at: _Pos) -> bool:
+    """Whether the block of the statement at `bound` holds `at` too: the statement runs in each pass that reaches it."""
+    while True:
+        stmt = next((stmt for stmt in block if _holds(stmt, bound)), None)
+        if stmt is None:
+            return False
+        blocks = [stmt.body, stmt.orelse] if isinstance(stmt, ast.If) else _child_blocks(stmt)
+        inner = next((sub for sub in blocks if _in_block(sub, bound)), None)
+        if inner is None:
+            return _in_block(block, at)
+        block = inner
 
 
 def _mypy_chain(expr: Expression) -> _Chain | None:

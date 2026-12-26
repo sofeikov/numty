@@ -21,6 +21,7 @@ from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import Type, UnionType, get_proper_type
 
 from ._errors import _whole_type
+from ._guards import _holds_since
 from ._bindings import (
     _bound_values, _count_var_assignments, _enclosing_func, _nested_bodies, _scope_statements, _variable_key,
     _walk_nodes,
@@ -63,7 +64,7 @@ def _sources(
 
     `y[:, None]`, `y.mean(axis=0)` and `np.diag(y)` have the member that
     `y` has. A local bound once stands for its value: `sd = y.std(axis=0)`
-    is decided by `y` too, where `y` is not bound again. A conditional
+    is decided by `y` too, until `y` is bound again. A conditional
     expression or a call of a user's function takes a choice of its own.
     `read` gives the type of a part of the expression.
     """
@@ -140,8 +141,11 @@ def _sources_of_name(
         return own
     for source in found:
         # The variable it was made of must hold the same value still.
-        count, param = _count_var_assignments(scope, str(source.key[0]), deep=True)
-        if len(source.key) > 3 or count != (0 if param else 1):
+        name, value = str(source.key[0]), values[0][0]
+        count, param = _count_var_assignments(scope, name, deep=True)
+        if len(source.key) > 3 or count != (0 if param else 1) and not _holds_since(
+            ctx, name, (value.line, value.column), (line, max(expr.column, 0))
+        ):
             return own
     return found
 
@@ -156,7 +160,7 @@ def _one_source(ctx: _Ctx, exprs: Iterable[Expression], width: int) -> bool:
     sources: set[_Source] = set()
     for expr in exprs:
         found = _sources(ctx, expr, partial(_whole_type, ctx))
-        if found is None or len(found) != 1:
+        if not found:
             return False
         sources |= found
     return all(source.width == width for source in sources) and (len(sources) == 1 or _made_together(ctx, sources))
