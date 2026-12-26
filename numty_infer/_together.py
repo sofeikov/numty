@@ -26,10 +26,10 @@ _TURNED = frozenset({
     "T", "mT", "H", "mH", "t", "transpose", "permute", "permute_dims", "swapaxes", "moveaxis", "matrix_transpose",
     "pinv",
 })
-_PRODUCTS = frozenset({"dot", "matmul", "mm", "bmm", "einsum", "tensordot", "inner", "vdot"})
+_PRODUCTS = frozenset({"dot", "matmul", "mm", "bmm", "einsum", "tensordot", "inner", "vdot", "solve"})
 # These take arrays of any two sizes.
 _FREE = frozenset({"outer", "kron", "meshgrid", "print"})
-# These take a square matrix only.
+# These take a square matrix only, as the first argument.
 _SQUARE = frozenset({
     "inv", "det", "slogdet", "cholesky", "eig", "eigh", "eigvals", "eigvalsh", "solve", "expm", "logm", "sqrtm",
     "matrix_power", "matrix_exp", "cho_factor",
@@ -146,7 +146,9 @@ def used_together(
             for first, second in itertools.product(params, params):
                 if first in of_left and second in of_right:
                     seen = shown and given in (None, first, second)
-                    if first != second or _turns(node, left, right, of_left, of_right):
+                    # `x @ x.T + np.eye(n)` takes `np.eye(n)` for one axis of `x` only.
+                    from_size = first == second and any(_only_sizes(side, made_of) for side in (left, right))
+                    if first != second or (not from_size and _turns(node, left, right, of_left, of_right)):
                         add(first, second, seen)
                     elif _MADE in of_left | of_right and set(left) != set(right):
                         add(first, first, True, True)
@@ -155,11 +157,17 @@ def used_together(
                     if _FIXED in one and param in other - one:
                         add(param, None, False)
         if _called(node) in _SQUARE:
-            for side in sides:
+            for side in sides[:2]:  # `np.linalg` and the matrix, or the matrix in `x.det()`
                 for param in params:
                     if param in side and _GRAM not in side:
                         add(param, param, shown and given in (None, param))
     return tuple(sorted(found.values(), key=lambda pair: (order[pair.first], order.get(pair.second or "", -1))))
+
+
+def _only_sizes(uses: Iterable[_Use], made_of: Mapping[str, Set[str]]) -> bool:
+    """Whether a value is made of sizes and of no array: ``np.eye(n)``."""
+    sources = {source for use in uses for source in made_of.get(use.name, ()) if source not in _MARKS}
+    return bool(sources) and all(source.startswith("#") for source in sources)
 
 
 def _turns(node: ast.AST, left: list[_Use], right: list[_Use], of_left: Set[str], of_right: Set[str]) -> bool:

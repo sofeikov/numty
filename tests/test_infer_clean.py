@@ -27,6 +27,23 @@ def _ones(*shapes: tuple[int, ...]) -> str:
 
 
 _NUMPY = {
+    # `np.eye(n)` meets one axis of `x @ x.T`, which is not an axis of `x` of another size.
+    "gram_and_eye": Case(
+        "def f(x):\n    n, d = x.shape\n    return x @ x.T + np.eye(n) * 1e-3",
+        (_ones((4, 3)),),
+        'x: F64["n d"])',
+    ),
+    "gram_and_eye_of_the_other_axis": Case(
+        "def f(x, k):\n    n, d = x.shape\n    g = x.T @ x\n    return np.linalg.inv(g + k * np.eye(d))",
+        ("f(np.ones((4, 3)), 0.1)",),
+        'x: F64["n d"], k)',
+    ),
+    "normal_equations": Case(
+        "def f(x, y, k):\n    n, d = x.shape\n"
+        "    return np.linalg.solve(x.T @ x + k * np.eye(d), x.T @ y)",
+        ("f(np.ones((9, 3)), np.ones(9), 0.1)",),
+        'x: F64["n d"], y: F64[n], k)',
+    ),
     # An operand of a join is a result whose shape is not known, since one of its sizes is `int`.
     "join_of_a_result": Case(
         "def f(x, mu):\n    return np.concatenate([x, x - mu], axis=1)",
