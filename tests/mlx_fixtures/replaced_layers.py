@@ -40,3 +40,17 @@ def refused(net: Net, x: F32["b 5"]) -> None:
     net.fixed(x)
     for fc in (net.fc1, net.fc2):
         fc(x)
+
+
+class Other(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fc = nn.Linear(4, 10)
+        self.net = nn.Sequential(nn.Linear(4, 6))
+
+    def __call__(self, x: F32["b 5"]) -> mx.array:
+        self.net(x)
+        return self.fc(x)
+
+
+model.net.layers[0] = nn.Linear(4, 6)

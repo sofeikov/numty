@@ -342,7 +342,7 @@ def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
     result = _mypy(tmp_path / "cache", path)
     assert [line for line in result.stdout.splitlines() if ": error: " in line] == [
         f"{path.relative_to(ROOT)}:{line}: error: Linear expects last dimension {size}, got 5 (shape (b, 5))"
-        "  [numty-shape]" for line, size in ((40, 4), (42, 4), (42, 16))
+        "  [numty-shape]" for line, size in ((40, 4), (42, 4), (42, 16), (52, 4), (53, 4))
     ], result.stdout
     run = subprocess.run(
         [sys.executable, str(path)], env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True,
