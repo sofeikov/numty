@@ -26,8 +26,8 @@ from mypy.types import (
     get_proper_type,
 )
 
-from ._library import is_array_class as _is_array_class
-from ._errors import NUMTY_CALLSITE, NUMTY_NAMES, _swallowed
+from ._library import LIB, is_array_class as _is_array_class
+from ._errors import NUMTY_AXIS, NUMTY_CALLSITE, NUMTY_NAMES, _swallowed
 from ._exprs import _expr_str, _form_of, _iter_tvarlikes, _short_var
 from shaperules import forms as _sf
 from ._forms import _names, _substitute
@@ -35,6 +35,7 @@ from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
 from ._guards import _never_above, _site_facts
+from ._heads import _index_recorded_exceeds
 from ._indexing import _recorded_for_operand
 from ._memo import expression_type
 from ._types import (
@@ -541,9 +542,11 @@ def _sizes_given(sig: CallableType, ctx: FunctionSigContext, name: str) -> list[
 
 
 def _positions_fit(recorded: Type | str, axis: int | Type) -> bool:
-    """Whether positions on `recorded` are not known to be of another size than `axis`."""
+    """Whether positions on `recorded` are not known to be of another size than `axis`, or to run past it."""
     if isinstance(recorded, str):
         return not isinstance(axis, TypeVarType) or axis.name == recorded
+    if _index_recorded_exceeds(recorded, axis):
+        return False
     return not _named_sizes_differ(recorded, axis) or _never_above(recorded, axis, _site_facts())
 
 
@@ -554,7 +557,8 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
     formal declares `Index` on another is reportable: `read(m,
     m.argmin(axis=0))` is silent where `read` expects positions on P,
     while `read(m, np.argsort(t))` (positions on N) is an error with
-    the numty-names code. Same-module plain functions only (the formal's
+    the numty-names code. Positions that certainly run past the axis
+    (`read(x[1:], np.argsort(x))`) are an error, as in `x[1:][np.argsort(x)]`. Same-module plain functions only (the formal's
     annotation is read off the callee's own node); methods,
     cross-module calls, overloads and keyword arguments stay silent.
     Ints on either side stay silent. Never raises.
@@ -562,8 +566,6 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
     try:
         from mypy.types import TypeVarType as _TVT
 
-        if not _names_enabled(ctx):
-            return
         call = ctx.context
         if not isinstance(call, CallExpr):
             return
@@ -620,6 +622,7 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
             actual_rec = found[0]
             if isinstance(actual_rec, int):
                 continue
+            certain = found[1] and not (LIB.jax or LIB.mlx)
             if isinstance(actual_rec, str):
                 aname: str | None = actual_rec if actual_rec.isidentifier() else None
             elif isinstance(actual_rec, _TVT):
@@ -636,12 +639,19 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
                 continue
             wanted = _dim_str(axes[0]) if axes else formal_rec
             argname = getattr(getattr(formal, "variable", None), "name", None) or "?"
+            certain = certain and bool(axes) and not isinstance(actual_rec, str) and all(
+                _index_recorded_exceeds(actual_rec, axis) for axis in axes
+            )
+            if not certain and not _names_enabled(ctx):
+                continue
             try:
                 ctx.api.fail(
-                    f"index positions on argument '{argname}': "
-                    f"{aname} and {wanted} are {_differ_as(aname, wanted)}",
+                    f"index positions on argument '{argname}': " + (
+                        f"positions on {aname} run past the axis of size {wanted}" if certain
+                        else f"{aname} and {wanted} are {_differ_as(aname, wanted)}"
+                    ),
                     ctx.context,
-                    code=NUMTY_NAMES,
+                    code=NUMTY_AXIS if certain else NUMTY_NAMES,
                 )
             except Exception:
                 _swallowed(ctx, "_report_index_call_site")

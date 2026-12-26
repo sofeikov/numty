@@ -1269,6 +1269,8 @@ def _slice_length(
         sliced = _sliced_size(ctx, axis, size, begin, end, stride)
         if sliced is not None:
             return sliced
+        if shared is None and isinstance(get_proper_type(size), AnyType):
+            return size  # a part of a size nothing is known of fits what the size fits
     return _fresh_unknown(ctx, "slice", axis) if shared is None else shared
 
 

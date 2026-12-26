@@ -30,10 +30,16 @@ def read(m: F64[P, N], rows: Index[P, N]) -> F64[N]:
     return m[rows, np.arange(len(rows))]
 
 
+def pick(v: F64[P], at: Index[P, N]) -> F64[N]:
+    return v[at]
+
+
 def calls(m: F64[A, B], w: F64["2*A", B], z: F64[3, B]) -> None:
     read(m, m.argmin(axis=0))
     read(w, m.argmin(axis=0))
     read(z, z.argmin(axis=0))
+    pick(z[0], np.argsort(m[0]))
+    pick(np.append(m[0], 1.0), np.argsort(m[0]))
 
 
 def same_names(q: F64[N, N], t: F64[N]) -> None:
@@ -70,6 +76,12 @@ def wrong_rows(m: F64[A, B], t: F64[B]) -> None:
 def wrong_names(q: F64[N, N], m: F64[P, N]) -> None:
     # The callee's `P` is this function's `N`.
     read(q, m.argmin(axis=0))  # E: names
+
+
+def too_long(x: F64[N], w: F64["N+1"], i: Index[N, M]) -> None:
+    pick(x[1:], np.argsort(x))  # E: axis
+    pick(x, np.argsort(w))  # E: axis
+    pick(x[1:], i)  # E: names
 
 
 if __name__ == "__main__":
