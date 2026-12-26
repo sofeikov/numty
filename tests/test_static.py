@@ -13729,6 +13729,46 @@ def test_the_source_is_read_as_mypy_reads_it(how: str, tmp_path: Path) -> None:
         assert ran.stdout == "(2,) (2, 3)\n", ran.stderr
 
 
+TWO_PASSES = '''\
+from typing import TypeVar
+
+import numpy as np
+
+from numty import F64, Bool
+
+N = TypeVar("N", bound=int)
+
+
+def gaps(x: F64[N], masks: list[Bool[N]]) -> None:
+    last = None
+    for mask in masks:
+        kept = x[np.asarray(mask)]
+        if last is not None:
+            reveal_type(last + kept)
+            reveal_type(kept + kept)
+        last = kept
+
+
+def wrong(n: int) -> F64[N, N]:
+    return np.zeros((n, n + 1))
+'''
+
+
+@pytest.mark.parametrize("how", ["-c ", "-c", "--command=", "--comm="])
+def test_the_program_of_each_command_flag_is_read(how: str, tmp_path: Path) -> None:
+    """Two passes of a loop select two numbers of items, however the program is given to mypy."""
+    args = ["-c", TWO_PASSES] if how == "-c " else [how + TWO_PASSES]
+    done = subprocess.run(
+        [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), *args],
+        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    sizes = [line.split("ndarray[tuple[")[1].split("]")[0] for line in done.stdout.splitlines() if "Revealed" in line]
+    assert len(sizes) == 2 and sizes[0] == "?U@15", done.stdout + done.stderr
+    assert sizes[1] != sizes[0], done.stdout
+    errors = [line for line in done.stdout.splitlines() if ": error:" in line]
+    assert how == "--comm=" or (len(errors) == 1 and ":21: error:" in errors[0]), done.stdout
+
+
 def test_shapes_hold_no_any() -> None:
     """The fallback of a shape is no Any that the author wrote: the strict flags leave valid operators alone."""
     result = run_mypy(FIXTURES / "strict_any.py", flags=("--disallow-any-expr", "--disallow-any-explicit"))

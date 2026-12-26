@@ -144,7 +144,17 @@ def _command_text() -> str:
     """The program of `mypy -c PROGRAM`: mypy gives a plugin no other way to it."""
     if "mypy" not in os.path.normpath(sys.argv[0]).removesuffix(".exe").split(os.sep)[-2:]:
         raise FileNotFoundError(COMMAND_PATH)
-    given = [value for flag, value in zip(sys.argv[1:], sys.argv[2:]) if flag in ("-c", "--command")]
+    given = []
+    rest = iter(sys.argv[1:])
+    for arg in rest:
+        if arg in ("-c", "--command"):
+            given.append(next(rest, ""))
+        elif arg.startswith("--command="):
+            given.append(arg.removeprefix("--command="))
+        elif arg.startswith("-c"):
+            given.append(arg[2:])
+    if not given:
+        raise FileNotFoundError(COMMAND_PATH)
     return "\n".join(given)
 
 
