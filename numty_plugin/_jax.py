@@ -25,6 +25,7 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any, NamedTuple, cast
 
+from mypy.erasetype import erase_typevars
 from mypy.expandtype import expand_type
 from mypy.nodes import (
     ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Decorator, DictExpr, Expression, Import, ImportAll, ImportBase, ImportFrom,
@@ -38,6 +39,7 @@ from mypy.types import (
     AnyType, CallableType, FunctionLike, Instance, NoneType, Overloaded, TupleType, Type, TypeAliasType,
     TypeOfAny, TypeVarLikeType, UnionType, UnpackType, get_proper_type,
 )
+from mypy.typeops import get_all_type_vars
 from mypy.typevars import has_no_typevars
 
 from ._dtypes import _UFUNC_NAMES, _integers_as_float, _library_fullname, _promote_many, _result_type
@@ -453,7 +455,8 @@ def mapped_function(api: Any, tp: Type, flavor: Flavor) -> Type:
     `f` is written for one row, and the mapped function takes and
     returns a stack of them, along axes that `in_axes` and `out_axes`
     choose. So a parameter whose type says more than "an array" takes
-    anything, and an array of the result has an unknown shape.
+    anything, and an array of the result has an unknown shape. A type
+    variable that no parameter has any more can be anything too.
     """
     proper = get_proper_type(tp)
     if isinstance(proper, Overloaded):
@@ -469,9 +472,12 @@ def mapped_function(api: Any, tp: Type, flavor: Flavor) -> Type:
         formal if _without_sizes(api, formal, flavor) == formal else any_type for formal in proper.arg_types
     ]
     ret = widened(api, _without_sizes(api, proper.ret_type, flavor), flavor=flavor)
+    left = {tv.id for formal in formals for tv in get_all_type_vars(formal)}
+    ret = erase_typevars(ret, {tv.id for tv in proper.variables} - left)
     free = all(has_no_typevars(part) for part in (*formals, ret))
+    variables = [] if free else [tv for tv in proper.variables if tv.id in left]
     return proper.copy_modified(
-        arg_types=formals, ret_type=ret, variables=[] if free else proper.variables, type_guard=None, type_is=None
+        arg_types=formals, ret_type=ret, variables=variables, type_guard=None, type_is=None
     )
 
 

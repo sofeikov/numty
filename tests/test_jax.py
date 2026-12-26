@@ -200,13 +200,17 @@ def test_functions_under_vmap_scan_and_a_decorated_jit(tmp_path: Path) -> None:
         88: f'"{unknown}"',
         89: f'"tuple[{A}[{_shape(3)}, {F32}], {unknown}]"',
         90: f'"tuple[{A}[tuple[Any], {F32}], Any]"',
+        # Only the `R` has a parameter left that says what it is.
+        113: f'"tuple[Any, {A}[{_shape(5, 3)}, {F32}]]"',
+        114: _arr(F32, 5, 3),
     }, result.stdout
     errors = _errors(result)
-    assert sorted(errors) == [83, 84, 91], result.stdout
+    assert sorted(errors) == [83, 84, 91, 115], result.stdout
     assert errors[83] == [
         "call-site shape conflict for 'N': 6 (argument 'a', axis 0) vs 5 (argument 'b', axis 0)  [numty-callsite]"
     ]
     assert errors[84] == ['Too many arguments for "total"  [call-arg]']
+    assert errors[115] == ['Too many arguments for "first"  [call-arg]']
     # The carry of a scan has one shape.
     assert errors[91][0].startswith('Argument 1 to "scan" has incompatible type'), result.stdout
 

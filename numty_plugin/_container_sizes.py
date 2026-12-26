@@ -1,4 +1,4 @@
-"""_container_sizes.py — the sizes that an argument other than an array gives to a call, and those a callable value gets.
+"""_container_sizes.py — the sizes a call gets from an argument other than an array, and those a callable value gets.
 
 Top-level imports go to earlier layers only (order in
 tests/test_layout.py, _LAYERS).
@@ -10,7 +10,8 @@ from mypy.nodes import ARG_STAR, ARG_STAR2, CallExpr, DictExpr, Expression, Lamb
 from mypy.plugin import FunctionSigContext, MethodSigContext
 from mypy.typeops import get_all_type_vars
 from mypy.types import (
-    AnyType, CallableType, Overloaded, Type, TypedDictType, TypeOfAny, TypeVarId, TypeVarType, UnionType, get_proper_type,
+    AnyType, CallableType, Overloaded, Type, TypedDictType, TypeOfAny, TypeVarId, TypeVarType, UnionType,
+    get_proper_type,
 )
 
 from shaperules.forms import PolyForm
