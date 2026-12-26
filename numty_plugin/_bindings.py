@@ -984,11 +984,14 @@ def _same_value(one: object, other: object) -> bool:
 
     Numbers, variables, attributes and calls of the same function are
     compared, and any other expression is another value. A variable of a
-    union type can be another member of it in each place.
+    union type, and one that holds an array or a layer, can hold another
+    in each place.
     """
     if isinstance(one, NameExpr) and isinstance(other, NameExpr) and isinstance(one.node, Var):
         kind = get_proper_type(one.node.type)
-        return one.node is other.node and isinstance(kind, (Instance, LiteralType, TypeVarType))
+        return one.node is other.node and (
+            isinstance(kind, (LiteralType, TypeVarType)) or isinstance(kind, Instance) and not kind.args
+        )
     if isinstance(one, RefExpr):
         return _same_base(one, other)
     if type(one) is not type(other):
