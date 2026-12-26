@@ -1120,11 +1120,12 @@ def _shape_read(ctx: AttributeContext, shape: Type) -> Type:
     """`shape`, with what mypy's `==` made of the named sizes in it taken back.
 
     After `if x.shape != y.shape: raise ValueError` mypy narrows both
-    shapes to what they have in common: `Never` for two size variables,
-    and `x.shape[0] == y.shape[0]` makes the first `M`. Two names are
-    two sizes that may be equal (the test is read by `_guards`), so the
-    size stays as it is declared. A narrowing to a literal, or of a plain
-    `int`, says more than the declaration and stays.
+    shapes to what they have in common: `Never` for two size variables.
+    Two names are two sizes that may be equal (the test is read by
+    `_guards`), so the sizes stay as they are declared, or as the names
+    asked for here where the test makes them equal. A narrowing to a
+    literal, of a plain `int`, or of `x.shape[0]` alone to the size of
+    `y.shape[0]`, says something true and stays.
     """
     try:
         binder = getattr(ctx.api, "binder", None)
@@ -1136,20 +1137,34 @@ def _shape_read(ctx: AttributeContext, shape: Type) -> Type:
             found = binder._get(part)
             if found is None:
                 continue
-            if part == key:
+            if part != key:
+                lost = isinstance(get_proper_type(found.type), UninhabitedType)
+            else:
                 lost = any(
                     _size_lost(size, [tup.items[i] for tup in declared if len(tup.items) == len(now.items)])
                     for now in _tuple_members(found.type) for i, size in enumerate(now.items)
                 )
-            else:
-                axis = _axis_of_key(part)
-                fits = [] if axis is None else [t for t in declared if -len(t.items) <= axis < len(t.items)]
-                lost = _size_lost(found.type, [tup.items[axis] for tup in fits if axis is not None])
             if lost:
                 binder._cleanse_key(part)
+                if part == key:
+                    shape = _sizes_asked_for(ctx, shape)
     except Exception:
         _swallowed(ctx, "_shape_read")
     return shape
+
+
+def _sizes_asked_for(ctx: AttributeContext, shape: Type) -> Type:
+    """`shape` in the names of the tuple mypy checks it against, where a test makes them equal: `return x.shape`."""
+    stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+    want = get_proper_type(stack[-1]) if stack and stack[-1] is not None else None
+    have = get_proper_type(shape)
+    if not isinstance(want, TupleType) or not isinstance(have, TupleType) or len(want.items) != len(have.items):
+        return shape
+    facts = _site_facts()
+    return have.copy_modified(items=[
+        w if isinstance(w, TypeVarType) and not w.id.is_meta_var() and _equal_there(h, w, facts) else item
+        for h, w, item in zip(map(get_proper_type, have.items), map(get_proper_type, want.items), have.items)
+    ])
 
 
 def _tuple_members(tp: Type) -> list[TupleType]:
@@ -1166,16 +1181,6 @@ def _size_lost(now: Type, declared: list[Type]) -> bool:
         return True
     names = [name.id for name in map(get_proper_type, declared) if isinstance(name, TypeVarType)]
     return isinstance(now, TypeVarType) and bool(names) and len(names) == len(declared) and now.id not in names
-
-
-def _axis_of_key(key: object) -> int | None:
-    """`i` of mypy's key for `x.shape[i]`, a literal, else None."""
-    match key:
-        case ("Index", _, ("Literal", int(axis))):
-            return axis
-        case ("Index", _, ("Unary", "-", ("Literal", int(axis)))):
-            return -axis
-    return None
 
 
 def _shape_type(ctx: AttributeContext, tp: Type, literal: set[int] | None = None) -> Type:
