@@ -12,8 +12,8 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 from mypy.nodes import (
-    BytesExpr, CallExpr, ComparisonExpr, Expression, FloatExpr, IntExpr, ListExpr, MemberExpr, NameExpr, OpExpr,
-    RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
+    BytesExpr, CallExpr, Expression, FloatExpr, IntExpr, ListExpr, MemberExpr, NameExpr, OpExpr, RefExpr,
+    StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
 )
 from mypy.types import Instance, LiteralType, NoneType, TypeVarType, UnionType, get_proper_type
 
@@ -1043,8 +1043,6 @@ def _same_value(one: object, other: object) -> bool:
         return one.op == other.op and _same_value(one.expr, other.expr)
     if isinstance(one, OpExpr) and isinstance(other, OpExpr):
         return one.op == other.op and _same_values([one.left, one.right], [other.left, other.right])
-    if isinstance(one, ComparisonExpr) and isinstance(other, ComparisonExpr):
-        return one.operators == other.operators and _same_values(one.operands, other.operands)
     if not isinstance(one, CallExpr) or not isinstance(other, CallExpr):
         return False
     makes, also = one.callee, other.callee

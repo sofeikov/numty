@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable
 from functools import partial
 from typing import NamedTuple
 
+from mypy.literals import literal_hash
 from mypy.nodes import (
     AssignmentStmt, BytesExpr, CallExpr, ClassDef, ComparisonExpr, ComplexExpr, ConditionalExpr, Decorator,
     EllipsisExpr, Expression, FloatExpr, FuncDef, IndexExpr, IntExpr, ListExpr, MemberExpr, NameExpr, OpExpr,
@@ -21,8 +22,8 @@ from mypy.types import Type, UnionType, get_proper_type
 
 from ._errors import _whole_type
 from ._bindings import (
-    _bound_values, _count_var_assignments, _enclosing_func, _nested_bodies, _same_value, _scope_statements,
-    _variable_key, _walk_nodes,
+    _bound_values, _count_var_assignments, _enclosing_func, _nested_bodies, _scope_statements, _variable_key,
+    _walk_nodes,
 )
 from ._types import _parts_or_unpack, _union_members
 
@@ -175,7 +176,8 @@ def _made_together(ctx: _Ctx, sources: Iterable[_Source]) -> bool:
         return False
     if isinstance(first, frozenset):
         return all(choice == first for choice in choices)
-    return all(_same_value(choice, first) for choice in choices)
+    key = literal_hash(first)  # None for a call, whose answer can be another one the second time
+    return key is not None and all(isinstance(one, Expression) and literal_hash(one) == key for one in choices)
 
 
 def _choice(scope: object, source: _Source) -> frozenset[int] | Expression | None:

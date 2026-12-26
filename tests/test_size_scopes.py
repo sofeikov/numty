@@ -108,8 +108,8 @@ def test_a_mismatch_between_operands_of_one_variable_is_reported() -> None:
 
 
 def test_variables_of_one_condition_pair_and_those_of_two_keep_each_pair() -> None:
-    assert _shapes("union_one_choice_ok.py") == ["(N-1) | (N)", *["(N, Literal[3]) | (Literal[3])"] * 3]
-    assert _run_fixture("union_one_choice_ok.py") == ["(4,)", "(5,)", "(3,)", "(3,)", "(3,)"]
+    assert _shapes("union_one_choice_ok.py") == ["(N-1) | (N)", "(N)", *["(N, Literal[3]) | (Literal[3])"] * 3]
+    assert _run_fixture("union_one_choice_ok.py") == ["(4,)", "(5,)"] + ["(3,)"] * 5
 
 
 def test_a_mismatch_between_variables_of_two_conditions_is_reported() -> None:
