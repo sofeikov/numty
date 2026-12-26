@@ -947,7 +947,11 @@ def jax_hook(
     solve = flavored_hook(hook if own is None else own(hook), JAX, guard=_JAX_GUARDS.get(name), bail=bail)
 
     def solved(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
-        return _with_shape(_with_counts(ctx), name, answer)
+        try:
+            return _with_shape(_with_counts(ctx), name, answer)
+        except Exception:
+            _swallowed(ctx, "jax_hook")
+            return bail(ctx)
 
     def answer(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
         result = solve(ctx)
