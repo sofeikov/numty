@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import ast
 import keyword
-import symtable
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
@@ -998,133 +997,263 @@ def _outer_bare(analyzer: TypeAnalyser, word: str, bound: TypeVarType) -> TypeVa
         return any(alone(item) for item in getattr(tp, "items", None) or [])
 
     written = func.unanalyzed_type
-    if written is None or alone(written) or not _uses_outer_value(analyzer, func):
+    if written is None or alone(written) or not _uses_outer_array(analyzer, func):
         return bound
     return _outer_size(analyzer, scope, lambda _: bound.fullname) or bound
 
 
 _AnyDef = ast.FunctionDef | ast.AsyncFunctionDef
-_PLAIN_TYPES = frozenset({"int", "float", "complex", "bool", "str", "None"})
-_OUTER_USES: dict[str, tuple[ast.Module, dict[tuple[str, int], bool]]] = {}
+_LOCAL_USES: dict[str, tuple[ast.Module, dict[tuple[str, int], bool]]] = {}
+_REDUCTIONS = frozenset({"all", "any", "argmax", "argmin", "max", "mean", "min", "prod", "std", "sum", "var"})
+_SAME_SHAPE = frozenset({
+    "abs", "argsort", "array", "asarray", "astype", "clip", "copy", "cos", "cumsum", "empty_like", "exp", "full_like",
+    "log", "maximum", "minimum", "ones_like", "sin", "sort", "sqrt", "square", "tanh", "where", "zeros_like",
+})
+_MADE_BY_SIZE = frozenset({
+    "arange", "empty", "eye", "full", "linspace", "normal", "ones", "rand", "randn", "random", "standard_normal",
+    "uniform", "zeros",
+})
 
 
-def _uses_outer_value(analyzer: TypeAnalyser, func: FuncDef) -> bool:
-    """Whether a local function uses a value of the function around it, or of its object, that may have a size."""
+def _uses_outer_array(analyzer: TypeAnalyser, func: FuncDef) -> bool:
+    """Whether a local function uses an array of the function around it, or of its object."""
     path = getattr(getattr(analyzer.api, "cur_mod_node", None), "path", None) or ""
     module = _module_ast(path)
     if module is None:
-        return True
-    hit = _OUTER_USES.get(path)
+        return False
+    hit = _LOCAL_USES.get(path)
     if hit is None or hit[0] is not module:
         try:
-            hit = _OUTER_USES[path] = (module, _outer_uses(module, path))
+            hit = _LOCAL_USES[path] = (module, _Closures(module).local_uses())
         except Exception:
-            _swallowed(None, "_uses_outer_value")
-            return True
-    return hit[1].get((func.name, func.line), True)
+            _swallowed(None, "_uses_outer_array")
+            return False
+    return hit[1].get((func.name, func.line), False)
 
 
-def _outer_uses(module: ast.Module, path: str) -> dict[tuple[str, int], bool]:
-    """`_uses_outer_value` of each function of a module, by its name and line.
+class _Closures:
+    """Which local functions of a module use an array of the function around them.
 
-    A number, a string and a function that uses no value itself have no
-    size: a parameter `eps: float`, a local `scale = 2.0`.
+    Only what is an array for certain counts: a parameter with a head, and
+    what is made of one. A number (`eps: float`, `len(x)`, `x.mean()`), an
+    object of some class and a value that is not known do not, so the
+    function keeps the size variables that mypy gives it.
     """
-    free: dict[tuple[str, int], tuple[str, ...]] = {}
-    with open(path, encoding="utf-8") as source:
-        tables = [symtable.symtable(source.read(), path, "exec")]
-    while tables:
-        table = tables.pop()
-        tables.extend(table.get_children())
-        if isinstance(table, symtable.Function):
-            free[table.get_name(), table.get_lineno()] = table.get_frees()
-    # The functions and the class around each function.
-    around: dict[_AnyDef, tuple[tuple[_AnyDef, ...], ast.ClassDef | None]] = {}
 
-    def place(node: ast.AST, funcs: tuple[_AnyDef, ...], owner: ast.ClassDef | None) -> None:
+    def __init__(self, module: ast.Module) -> None:
+        self.module = module
+        self.heads: set[str] = set()  # what the module imports from numty, and numty itself
+        self.around: dict[_AnyDef, tuple[tuple[_AnyDef, ...], ast.ClassDef | None]] = {}
+        # What each scope puts in a name, and in `self.w`: a value, an annotation (in a tuple) or a definition.
+        self.bound: dict[ast.AST, dict[str, list[ast.AST | tuple[ast.expr]]]] = {module: {}}
+        self.ranks: dict[tuple[ast.AST, str], int] = {}
+        self.sizes: dict[tuple[ast.AST, str], bool] = {}
+        self.known: dict[_AnyDef, bool] = {}
+        self.place(module, (), None, module)
+
+    def local_uses(self) -> dict[tuple[str, int], bool]:
+        """`uses` of each local function, by its name and line."""
+        local = {func: (func.name, *where) for func, where in self.around.items() if where[0]}
+        # An item of an overload has no body: it is read as the function of its name is.
+        named = {where for func, where in local.items() if self.uses(func)}
+        return {(func.name, func.lineno): where in named for func, where in local.items()}
+
+    def place(
+        self, node: ast.AST, funcs: tuple[_AnyDef, ...], owner: ast.ClassDef | None, scope: ast.AST
+    ) -> None:
+        names = self.bound[scope]
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, _AnyDef):
-                around[child] = funcs, owner
-                place(child, (*funcs, child), None)
-            else:
-                place(child, funcs, child if isinstance(child, ast.ClassDef) else owner)
+            if isinstance(child, (_AnyDef, ast.ClassDef)):
+                names.setdefault(child.name, []).append(child)
+                self.bound[child] = {}
+                if isinstance(child, ast.ClassDef):
+                    self.place(child, funcs, child, child)
+                    continue
+                self.around[child] = funcs, owner
+                spec = child.args
+                for arg in [*spec.posonlyargs, *spec.args, *spec.kwonlyargs, spec.vararg, spec.kwarg]:
+                    if arg is not None:
+                        self.bound[child][arg.arg] = [(arg.annotation,)] if arg.annotation else []
+                self.place(child, (*funcs, child), None, child)
+                continue
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                for alias in child.names:
+                    name = alias.asname or alias.name.partition(".")[0]
+                    names.setdefault(name, [])
+                    if (getattr(child, "module", None) or alias.name).partition(".")[0] == "numty":
+                        self.heads.add(name)
+            elif isinstance(child, ast.Assign):
+                for target in child.targets:
+                    self.bind(names, target, child.value)
+            elif isinstance(child, ast.AnnAssign):
+                self.bind(names, child.target, (child.annotation,))
+            elif isinstance(child, (ast.AugAssign, ast.NamedExpr)):
+                self.bind(names, child.target, child.value)
+            elif isinstance(child, (ast.For, ast.AsyncFor)):
+                self.bind(names, child.target, ast.Subscript(child.iter, ast.Constant(0), ast.Load()))
+            elif isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+                names.setdefault(child.id, [])
+            self.place(child, funcs, owner, scope)
 
-    def params(func: _AnyDef) -> dict[str, ast.expr | None]:
-        spec = func.args
-        every = [*spec.posonlyargs, *spec.args, *spec.kwonlyargs, spec.vararg, spec.kwarg]
-        return {arg.arg: arg.annotation for arg in every if arg is not None}
+    def bind(
+        self, names: dict[str, list[ast.AST | tuple[ast.expr]]], target: ast.expr, value: ast.expr | tuple[ast.expr]
+    ) -> None:
+        if isinstance(target, (ast.Name, ast.Attribute)):
+            names.setdefault(ast.unparse(target), []).append(value)
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, ast.expr):
+            one_by_one = isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
+            for i, item in enumerate(target.elts):
+                part = value.elts[i] if one_by_one else ast.Subscript(value, ast.Constant(i), ast.Load())
+                self.bind(names, item, part)
 
-    def plain(annotation: ast.expr | None) -> bool:
-        written = annotation is not None and ast.unparse(annotation)
-        return isinstance(written, str) and all(part.strip() in _PLAIN_TYPES for part in written.split("|"))
+    def found(self, name: str, scope: ast.AST) -> tuple[ast.AST, list[ast.AST | tuple[ast.expr]]]:
+        """The scope that gives a name its value, from `scope` out, and what it puts there."""
+        while name not in self.bound[scope] and scope is not self.module:
+            funcs = self.around[scope][0] if isinstance(scope, _AnyDef) else ()
+            scope = funcs[-1] if funcs else self.module
+        return scope, self.bound[scope].get(name, [])
 
-    def stored(inside: ast.AST, names: dict[str, ast.expr | None], name: str, of: str | None) -> list[bool]:
-        """Whether each value put in `name` (in `of.name`) has no size."""
-        seen: dict[ast.AST, bool] = {}
-        for node in ast.walk(inside):
-            if isinstance(node, ast.Assign):
-                value = node.value.operand if isinstance(node.value, ast.UnaryOp) else node.value
-                number = isinstance(value, ast.Constant) or isinstance(value, ast.Name) and plain(names.get(value.id))
-                seen.update((target, number) for target in node.targets)
-            elif isinstance(node, ast.AnnAssign):
-                seen[node.target] = plain(node.annotation)
-            elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store):
-                seen.setdefault(node, False)
-        if of is None:
-            return [flag for node, flag in seen.items() if isinstance(node, ast.Name) and node.id == name]
-        return [
-            flag for node, flag in seen.items()
-            if isinstance(node, ast.Attribute) and node.attr == name
-            and isinstance(node.value, ast.Name) and node.value.id == of
-        ]
+    def annotated(self, written: ast.expr | None) -> int:
+        """How many axes a value with this annotation has at least, 0 for one that is no array.
 
-    def sized(name: str, funcs: tuple[_AnyDef, ...]) -> bool:
-        for func in reversed(funcs):
-            names = params(func)
-            found = [plain(names[name])] if name in names else []
-            found += stored(func, names, name, None)
-            found += [
-                True for node in ast.walk(func)
-                if isinstance(node, ast.alias) and (node.asname or node.name.partition(".")[0]) == name
+        A container has one more than its items.
+        """
+        if isinstance(written, ast.Constant) and isinstance(written.value, str):
+            written = ast.parse(written.value.strip(), mode="eval").body
+        if isinstance(written, ast.BinOp):
+            return max(self.annotated(written.left), self.annotated(written.right))
+        if isinstance(written, ast.List):  # the arguments of a Callable
+            return max(map(self.annotated, written.elts), default=0)
+        if not isinstance(written, ast.Subscript):
+            return 0
+        args = written.slice.elts if isinstance(written.slice, ast.Tuple) else [written.slice]
+        base = ast.unparse(written.value)
+        if base.partition(".")[0] in self.heads:
+            args = args[base.rpartition(".")[2] == "Arr":]
+            return sum(len(_spec_words(str(arg.value))) if isinstance(arg, ast.Constant) else 1 for arg in args)
+        inner = max(map(self.annotated, args), default=0)
+        return inner + (base.rpartition(".")[2] not in ("Annotated", "Final", "Optional", "Union")) if inner else 0
+
+    def rank_of(self, name: str, scope: ast.AST) -> int:
+        """`rank` of a variable. A local function, and an object of a local class, that uses an array counts as one."""
+        scope, values = self.found(name, scope)
+        if (scope, name) not in self.ranks:
+            self.ranks[scope, name] = 0  # a variable that is made of itself
+            self.ranks[scope, name] = max((
+                self.annotated(value[0]) if isinstance(value, tuple) else
+                int(self.uses(value)) if isinstance(value, _AnyDef) else
+                int(any(self.uses(item) for item in value.body if isinstance(item, _AnyDef)))
+                if isinstance(value, ast.ClassDef) else self.rank(value, scope) for value in values
+            ), default=0)
+        return self.ranks[scope, name]
+
+    def rank(self, node: ast.AST | None, scope: ast.AST, own: frozenset[str] = frozenset()) -> int:
+        """How many axes a value has at least, 0 for a number, for what is not known and for the names in `own`."""
+        def of(*parts: ast.AST | None) -> int:
+            return max((self.rank(part, scope, own) for part in parts), default=0)
+
+        if isinstance(node, ast.Name):
+            return 0 if node.id in own else self.rank_of(node.id, scope)
+        if isinstance(node, ast.Attribute):
+            return of(node.value) if node.attr in ("T", "imag", "real") else self.attribute(node, scope)
+        if isinstance(node, ast.Subscript):
+            parts = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+            taken = [part for part in parts if not isinstance(part, (ast.Compare, ast.Slice)) and not (
+                isinstance(part, ast.Constant) and part.value in (None, ...)
+            )]
+            return max(of(node.value) - len(taken), 0)
+        if isinstance(node, ast.BinOp):
+            left, right = of(node.left), of(node.right)
+            if isinstance(node.op, ast.MatMult):
+                return max(left + right - 2, 0) if left and right else 0
+            return max(left, right)
+        if isinstance(node, ast.Compare):
+            return of(node.left, *node.comparators)
+        if isinstance(node, (ast.IfExp, ast.UnaryOp)):
+            return of(node.operand) if isinstance(node, ast.UnaryOp) else of(node.body, node.orelse)
+        if isinstance(node, (ast.Dict, ast.GeneratorExp, ast.List, ast.ListComp, ast.Tuple)):
+            items = node.values if isinstance(node, ast.Dict) else getattr(node, "elts", None) or [
+                getattr(node, "elt", None)
             ]
-            found += [
-                isinstance(node, _AnyDef) and not uses(node) for node in ast.walk(func)
-                if isinstance(node, (_AnyDef, ast.ClassDef)) and node is not func and node.name == name
-            ]
-            if found:
-                return not all(found)
-        return True
+            return of(*items) and of(*items) + 1
+        if not isinstance(node, ast.Call):
+            return 0
+        func, first = node.func, node.args[0] if node.args else None
+        if isinstance(func, ast.Name):
+            made = [] if func.id in own else self.found(func.id, scope)[1]
+            defs = [one for one in made if isinstance(one, _AnyDef)]
+            if defs:  # what it gives is made of its arguments, or of what it uses
+                known = of(*node.args) or any(map(self.uses, defs))
+                return max(self.annotated(one.returns) for one in defs) if known else 0
+            return of(func if made else first if func.id == "partial" else None)
+        if not isinstance(func, ast.Attribute):
+            return 0
+        if func.attr in _SAME_SHAPE:
+            return of(func.value, *node.args)
+        if func.attr in _MADE_BY_SIZE:
+            args = [*node.args, *(word.value for word in node.keywords)]
+            return int(any(self.made_by_size(arg, scope, own) for arg in args))
+        if func.attr in _REDUCTIONS:
+            array = of(func.value)
+            axis = [word.value for word in node.keywords if word.arg == "axis"] or node.args[0 if array else 1:]
+            one = axis and isinstance(getattr(axis[0], "operand", axis[0]), ast.Constant)
+            return max((array or of(first)) - 1, 0) if one else 0
+        return 0
 
-    def attribute_sized(name: str, owner: ast.ClassDef) -> bool:
-        found: list[bool] = []
-        for item in owner.body:
-            if isinstance(item, _AnyDef):
-                names = params(item)
-                found += [not uses(item)] if item.name == name else stored(item, names, name, next(iter(names), ""))
-            else:
-                found += stored(item, {}, name, None)
-        return not found or not all(found)
+    def attribute(self, node: ast.Attribute, scope: ast.AST) -> int:
+        """`rank` of `self.name` in a method of a local class. A method that uses an array counts as one."""
+        funcs, owner = self.around.get(scope, ((), None)) if isinstance(scope, _AnyDef) else ((), None)
+        if owner is None or not funcs or ast.unparse(node.value) != next(iter(self.bound[scope]), None):
+            return 0
+        methods = [item for item in owner.body if isinstance(item, _AnyDef)]
+        places = [(owner, node.attr), *((item, f"{next(iter(self.bound[item]), '')}.{node.attr}") for item in methods)]
+        return max((self.rank_of(name, item) for item, name in places if name in self.bound[item]), default=0)
 
-    known: dict[_AnyDef, bool] = {}
+    def made_by_size(
+        self, node: ast.AST | tuple[ast.expr], scope: ast.AST, own: frozenset[str] = frozenset()
+    ) -> bool:
+        """Whether an expression has the size of an array in it: `len(x)`, `x.shape[0]`, `(n, 2)`."""
+        if isinstance(node, ast.Attribute):
+            return node.attr == "shape" and self.rank(node.value, scope, own) > 0
+        if isinstance(node, ast.Call):
+            return ast.unparse(node.func) == "len" and self.rank(node.args[0], scope, own) > 0
+        if isinstance(node, ast.Name):
+            if node.id in own:
+                return False
+            scope, values = self.found(node.id, scope)
+            if (scope, node.id) not in self.sizes:
+                self.sizes[scope, node.id] = False
+                self.sizes[scope, node.id] = any(self.made_by_size(value, scope) for value in values)
+            return self.sizes[scope, node.id]
+        return isinstance(node, (ast.BinOp, ast.Subscript, ast.Tuple)) and any(
+            self.made_by_size(child, scope, own) for child in ast.iter_child_nodes(node)
+        )
 
-    def uses(func: _AnyDef) -> bool:
-        if func not in known:
-            known[func] = False  # a function that calls itself
-            funcs, owner = around[func]
-            own = next(iter(params(func)), None) if owner is not None else None
-            known[func] = any(
-                sized(name, funcs) for name in free.get((func.name, func.lineno), ()) if not name.startswith("__")
-            ) or owner is not None and any(
-                attribute_sized(node.attr, owner) for node in ast.walk(func)
-                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == own
-            )
-        return known[func]
+    def uses(self, func: _AnyDef) -> bool:
+        """Whether a local function uses an array from outside."""
+        if func not in self.known:
+            self.known[func] = False  # a function that calls itself
+            nodes = list(ast.walk(func)) if self.around[func][0] else []
+            own = {node.arg if isinstance(node, ast.arg) else node.id for node in nodes if (
+                isinstance(node, ast.arg) or isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+            )} - {name for node in nodes if isinstance(node, ast.Nonlocal) for name in node.names}
+            self.known[func] = bool(nodes) and any(self.meets(part, func, frozenset(own)) for part in func.body)
+        return self.known[func]
 
-    place(module, (), None)
-    local = {func: (func.name, *where) for func, where in around.items() if where[0]}
-    # An item of an overload has no body: it is read as the function of its name is.
-    named = {where for func, where in local.items() if uses(func)}
-    return {(func.name, func.lineno): where in named for func, where in local.items()}
+    def meets(self, node: ast.AST, func: _AnyDef, own: frozenset[str]) -> bool:
+        """Whether an array from outside meets a value of the function in `node`, or is given back."""
+        parts = list(ast.iter_child_nodes(node))
+        if isinstance(node, ast.expr):
+            if self.rank(node, func, own) > 0:
+                return True
+            if not any(isinstance(part, ast.Name) and part.id in own for part in ast.walk(node)):
+                return False  # a number, or `norm(x)`, which is not known
+            if isinstance(node, ast.Subscript):
+                parts = [node.value] * isinstance(node.value, ast.Call) + [node.slice]  # `w[i]` is a number
+            elif isinstance(node, ast.Call):
+                called = [node.func.value] if isinstance(node.func, ast.Attribute) else []
+                parts = [] if ast.unparse(node.func) == "print" else [*called, *parts]
+        return any(self.meets(part, func, own) for part in parts)
 
 
 def _fam_bind_declared(

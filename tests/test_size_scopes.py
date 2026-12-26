@@ -332,3 +332,11 @@ def test_a_replace_that_changes_a_size() -> None:
     assert _run_fixture("replaced_sizes.py") == [
         "(2, 3) (2,) (4, 3)", "(4, 5)", "(2, 3)", "(2,) (5,) (7,)",
     ]
+
+
+def test_a_local_function_that_uses_an_outer_number() -> None:
+    # `rng`, `len(x)` and `self.eps` counted as arrays, and the function got the `N` around it.
+    _check_marked("local_functions_outer_values.py")
+    assert _run_fixture("local_functions_outer_values.py") == [
+        "(4, 3) (3,)", "(3,) (3,) (3,)", "(3,) (3,) (3,)", "(4,) (4,) (4,) (4,) 4.0 (3,)", "(3,)",
+    ]
