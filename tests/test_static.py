@@ -1223,13 +1223,13 @@ def test_the_shape_of_an_array_of_unknown_rank_has_unknown_length() -> None:
     result = run_mypy(FIXTURES / "shape_of_unknown_array.py")
     assert reveals_by_line(result) == {
         15: f'"{_ND}[tuple[Any, Any], {_F64}]"',
-        33: '"tuple[Any, ...]"',
+        43: '"tuple[Any, ...]"',
     }, result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [44, 45], result.stdout
-    assert "too many indices for 1 dimensions (got 2, " in errors[44][0], result.stdout
-    assert "too many indices for 2 dimensions (got 3, " in errors[45][0], result.stdout
-    assert _run_fixture("shape_of_unknown_array.py") == ["(9, 10) (5, 6) (6, 5)", "IndexError"]
+    assert sorted(errors) == [54, 55], result.stdout
+    assert "too many indices for 1 dimensions (got 2, " in errors[54][0], result.stdout
+    assert "too many indices for 2 dimensions (got 3, " in errors[55][0], result.stdout
+    assert _run_fixture("shape_of_unknown_array.py") == ["(9, 10) (5, 6) (5, 6) (6, 5)", "IndexError"]
 
 
 def test_einsum_reads_an_operand_with_an_int_axis() -> None:

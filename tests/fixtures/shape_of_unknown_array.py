@@ -1,6 +1,6 @@
 """An array of unknown rank has a shape of unknown length, also for a builder that takes it."""
 
-from typing import TypeVar, reveal_type
+from typing import Any, TypeVar, reveal_type
 
 import numpy as np
 
@@ -28,6 +28,16 @@ def smoothed(img: F64[N, M], r: int) -> F64[N, M]:
     return win.mean(axis=(2, 3)) + middle
 
 
+def alloc(shape: tuple[N, M]) -> F64[N, M]:
+    return np.zeros(shape)
+
+
+def filled(img: np.ndarray[Any, np.dtype[np.float64]]) -> F64[int, int]:
+    out = alloc(img.shape)
+    out[0, 0] = 1.0
+    return out
+
+
 def turned(img: F64[N, M], perm: tuple[int, ...], widths: list[int], rng: np.random.Generator) -> F64[int, int]:
     p = np.transpose(img, perm)
     reveal_type(p.shape)
@@ -47,7 +57,7 @@ def wrong(img: F64[N, M], v: F64[N], r: int) -> None:
 
 if __name__ == "__main__":
     a = np.ones((5, 6))
-    print(blur(a, 2).shape, smoothed(a, 1).shape, turned(a, (1, 0), [1, 2], np.random.default_rng(0)).shape)
+    print(blur(a, 2).shape, smoothed(a, 1).shape, filled(a).shape, turned(a, (1, 0), [1, 2], np.random.default_rng(0)).shape)
     try:
         wrong(a, np.ones(5), 1)
     except IndexError:
