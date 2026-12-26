@@ -33,7 +33,7 @@ from ._exprs import (
     _resolve_dim,
 )
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_single_site_fullname, _is_unknown_fullname
-from ._library import is_array_class as _is_array_class
+from ._library import _CARRIERS, _JOINED_SCALARS, is_array_class as _is_array_class
 from ._memo import expression_type
 from ._returns import _holder_key
 from ._types import INT_FULLNAME, _dim_value, _parts_or_unpack
@@ -971,8 +971,33 @@ def _with_int_sizes(ctx: Any, tp: Type) -> Type:
     return without_empty(expand_type(tp, env) if env else tp)
 
 
+def _joined_item(ctx: Any, found: Type) -> Type | None:
+    """The type asked for, where that is one mypy made of JAX, torch or MLX arrays of several dtypes, else None.
+
+    `batch = {"x": torch.zeros(2, 5), "y": torch.zeros(2, dtype=torch.int64)}`
+    has the item type `Tensor[..., object]`, which no array is. Another
+    array put there (`batch = {"x": torch.zeros(4, 5), ...}`) fits.
+    """
+    proper = get_proper_type(found)
+    if not isinstance(proper, Instance) or len(proper.args) != 2 or proper.type.fullname not in _CARRIERS:
+        return None
+    stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+    wanted = get_proper_type(stack[-1]) if stack and stack[-1] is not None else None
+    if not isinstance(wanted, Instance) or wanted.type is not proper.type or len(wanted.args) != 2:
+        return None
+    shape, dtype = get_proper_type(wanted.args[0]), get_proper_type(wanted.args[1])
+    if not isinstance(dtype, Instance):
+        return None
+    # float32 and int32 have a common base, `dtype[number[_32Bit]]`. A shape of any length says that mypy joined it.
+    scalar = get_proper_type(dtype.args[0]) if dtype.args and isinstance(shape, Instance) else None
+    number = isinstance(scalar, Instance) and scalar.type.fullname in _JOINED_SCALARS
+    return wanted if number or dtype.type.fullname == "builtins.object" else None
+
+
 def open_attributes(getter: Callable[[Any, str], Callable[[Any], Type] | None]) -> Callable[[Any, str], Any]:
     """A plugin's `get_..._hook`, whose hooks give no size of its own to an attribute that is set again.
+
+    And no size to an array that goes among arrays of several dtypes (`_joined_item`).
 
     mypy types an attribute from its first value. `self.sel = x[x > 0]`
     had the count of that line, and `self.rows = np.zeros((0, 3))` the
@@ -989,6 +1014,9 @@ def open_attributes(getter: Callable[[Any, str], Callable[[Any], Type] | None]) 
         def run(ctx: Any) -> Type:
             found = hook(ctx)
             try:
+                item = _joined_item(ctx, found)
+                if item is not None:
+                    return item
                 return _with_int_sizes(ctx, found) if value_of_attribute_set_again(ctx, ctx.context) else found
             except Exception:
                 _swallowed(ctx, "open_attributes")

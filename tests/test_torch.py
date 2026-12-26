@@ -1035,6 +1035,19 @@ def test_a_tensor_put_in_a_container_of_several_dtypes_or_ranks(tmp_path: Path) 
     assert _script(path) == ["['k', 'mask', 'v', 'w', 'x', 'y'] 5 3"]
 
 
+def test_a_second_batch_of_tensors_of_several_dtypes(tmp_path: Path) -> None:
+    """No array is a tensor of dtype `object`, so that type of the first items takes the tensors of a second display."""
+    path = FIXTURES / "mixed_containers_again.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert list(errors) == [25, 27, 29], result.stdout
+    assert "[arg-type]" in errors[25][0] and "[dict-item]" in errors[27][0] and "[list-item]" in errors[29][0]
+    assert [len(errors[line]) for line in errors] == [1, 1, 1], result.stdout
+    assert _script(path) == [
+        "2 torch.Size([4, 5]) torch.Size([3]) 4 ['mask', 'x', 'y'] 3",
+    ]
+
+
 def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
     """A layer that is bound twice, a `Sequential` that is changed, and a layer that is one of two."""
     path = FIXTURES / "replaced_layers.py"

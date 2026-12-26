@@ -53,6 +53,8 @@ MLX_BASE_FULLNAME = "mlx.core.array"
 STRICT_ARRAY_FULLNAME = "numty.array_api.Array"
 STRICT_BASE_FULLNAME = "array_api_strict._array_object.Array"
 NAMESPACE_FULLNAME = "numty.array_api.Namespace"
+# The scalar that mypy finds for the dtypes of arrays it joins.
+_JOINED_SCALARS = frozenset({"numpy.number", "numpy.generic", "numpy.inexact"})
 _CARRIERS = frozenset({
     JAX_ARRAY_FULLNAME, TORCH_TENSOR_FULLNAME, TORCH_PARAMETER_FULLNAME, MLX_ARRAY_FULLNAME, STRICT_ARRAY_FULLNAME,
 })

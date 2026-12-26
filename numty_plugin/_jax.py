@@ -49,7 +49,7 @@ from ._export import export_jitted_call
 from ._library import (
     CARRIER_MODULES, JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, LIBRARY_PACKAGES, MLX_ARRAY_FULLNAME,
     MLX_BASE_FULLNAME, NDARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME,
-    TORCH_BASE_PARAMETER_FULLNAME, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, _CARRIERS,
+    TORCH_BASE_PARAMETER_FULLNAME, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, _CARRIERS, _JOINED_SCALARS,
     both_arrays_mode, carriers_in_build, file_imports, jax_mode, jax_x64, mlx_mode, numpy_mode, strict_mode,
     torch_mode,
 )
@@ -326,6 +326,8 @@ def widened(api: Any, tp: Type, *, erase: bool = False, flavor: Flavor = JAX) ->
 CONTAINER_READS = frozenset({
     "builtins.dict.__getitem__", "builtins.dict.get", "builtins.dict.pop", "builtins.dict.values",
     "builtins.dict.items", "builtins.list.__getitem__", "builtins.list.__iter__", "builtins.list.pop",
+    # Calls that make another container of the items.
+    "collections.OrderedDict", "collections.defaultdict", "collections.deque",
 })
 # How an item goes into one.
 CONTAINER_WRITES = frozenset({
@@ -333,7 +335,6 @@ CONTAINER_WRITES = frozenset({
     "builtins.list.__setitem__", "builtins.list.append", "builtins.list.insert", "builtins.list.extend",
     "builtins.list.__iadd__",
 })
-_JOINED_SCALARS = frozenset({"numpy.number", "numpy.generic", "numpy.inexact"})
 
 
 def container_read_hook(ctx: FunctionContext | MethodContext) -> Type:
@@ -341,9 +342,12 @@ def container_read_hook(ctx: FunctionContext | MethodContext) -> Type:
 
     mypy joins `{"x": F32[2, 5], "y": I64[2]}` to a dict of
     `Tensor[tuple[Literal[2, 5], ...], object]`. No head takes that type,
-    so what the arrays do not share is made Any where one is read.
+    so what the arrays do not share is made Any where one is read. A new
+    container of them (`deque(items)`) takes any array.
     """
-    return _unjoined(ctx.default_return_type) if carriers_in_build(ctx.api) else ctx.default_return_type
+    if not carriers_in_build(ctx.api):
+        return ctx.default_return_type
+    return _unjoined(ctx.default_return_type, put=isinstance(ctx, FunctionContext))
 
 
 def container_write_hook(ctx: MethodSigContext) -> FunctionLike:
@@ -1376,7 +1380,8 @@ def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[.
                 return as_mlx_hook(ctx)
             if any(_mentions_carrier(tp, ARRAY_API) for tp in types):
                 return as_strict_hook(ctx)
-            return _unjoined(ctx.default_return_type if numpy is None else numpy(ctx))
+            made = ctx.default_return_type if numpy is None else numpy(ctx)
+            return _unjoined(made, put=name in ("dict", "list", "set"))
         return ctx.default_return_type if numpy is None else numpy(ctx)
 
     return solved
