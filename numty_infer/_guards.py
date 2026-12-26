@@ -19,7 +19,7 @@ import itertools
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeAlias
 
 import shaperules as sr
 from shaperules import AnyDim, Dim, Run, Shape
@@ -842,6 +842,9 @@ def _is_plain(node: ast.AST, tracked: set[str]) -> bool:
     return _reads_only_sizes(node, tracked)
 
 
+_Closure: TypeAlias = ast.Lambda | ast.FunctionDef
+
+
 class _Named(ast.NodeTransformer):
     """Puts one name in the place of another."""
 
@@ -1079,6 +1082,7 @@ def _eval_block(
     optional: frozenset[str] = frozenset(),
     trace: LoweringTrace | None = None,
     numbers: Numbers,
+    functions: Mapping[str, _Closure] | None = None,
     splits: int = 0,
 ) -> tuple[Condition, bool, list[str]]:
     """Lower and evaluate a block of statements, supporting branch-scoped ``if`` facts.
@@ -1089,7 +1093,8 @@ def _eval_block(
     hold one of some arrays, with 0, or a tuple or another container of
     arrays, with the number of times to index it. ``optional`` are the
     parameters that hold an array or None. ``numbers`` are the names that
-    hold a number. ``splits`` counts the branches with a ``return`` in them
+    hold a number. ``functions`` are the functions defined in this one, which
+    can use its arrays: ``h = lambda: x @ y``. ``splits`` counts the branches with a ``return`` in them
     above this block.
     """
     stmts = _without_with(stmts)
@@ -1110,6 +1115,7 @@ def _eval_block(
     lost = set(unclear)
     holders = dict(unread or {})
     maybe = set(optional)
+    closures = dict(functions or {})
     made: set[int] = set()  # the expressions that gave an array
     on_arrays: set[int] = set()  # the method calls whose object is a tracked array
     packed: set[int] = set()  # the steps of ``x.contiguous()``
@@ -1644,7 +1650,7 @@ def _eval_block(
         return add_step(Step(rule, operand, kth, axis=ax))
 
     def inline_callee_call(callee_name: str, call: ast.Call) -> Ref | None:
-        nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers, holders, maybe
+        nonlocal env, dim_env, cur_aliases, lost, shared_here, numbers, holders, maybe, closures
         callee_fn, callee_aliases = known_callees[callee_name]
         if not returns_to_caller(callee_fn):
             return None
@@ -1678,9 +1684,9 @@ def _eval_block(
             return None
 
         saved_env, saved_dims, saved_aliases, saved_names = env, dim_env, cur_aliases, (
-            lost, shared_here, numbers, holders, maybe
+            lost, shared_here, numbers, holders, maybe, closures
         )
-        lost, shared_here, numbers, holders, maybe = set(), set(), callee_numbers, held, set()
+        lost, shared_here, numbers, holders, maybe, closures = set(), set(), callee_numbers, held, set(), {}
         env = bound_env
         dim_env = bound_dims
         cur_aliases = inside
@@ -1710,10 +1716,33 @@ def _eval_block(
         finally:
             inline_stack.pop()
             env, dim_env, cur_aliases = saved_env, saved_dims, saved_aliases
-            lost, shared_here, numbers, holders, maybe = saved_names
+            lost, shared_here, numbers, holders, maybe, closures = saved_names
         if ok and len(inlined_returns) == 1:
             return inlined_returns[0]
         return None
+
+    def call_closure(name: str, call: ast.Call) -> Ref | None:
+        """Read ``h()`` after ``h = lambda: x @ y``. A longer function that computes something is not followed."""
+        own = closures.pop(name)  # it can call itself
+        body = own.body if isinstance(own, ast.Lambda) else own.body[-1]
+        result = body.value if isinstance(body, ast.Return) else body
+        taken = {arg.arg for arg in ast.walk(own.args) if isinstance(arg, ast.arg)}
+        try:
+            if isinstance(result, ast.expr) and not taken and (isinstance(own, ast.Lambda) or len(own.body) == 1):
+                return lower_expr(result)
+            parts = [own.body] if isinstance(own, ast.Lambda) else own.body
+            names = arrays() - taken - set().union(*map(bound_names, parts))
+            if any(_works_on(part, names) for part in parts):
+                incomplete_reasons.append(f"line {call.lineno}: {name}")
+            return None
+        finally:
+            closures[name] = own
+
+    def lower_defaults(args: ast.arguments) -> None:
+        """Read the defaults of a function, which run where it is defined: ``def h(z=x @ y)``."""
+        for default in (*args.defaults, *args.kw_defaults):
+            if default is not None:
+                lower_expr(default)
 
     def uses_lost(expr: ast.AST) -> bool:
         used = sorted({sub.id for sub in ast.walk(expr) if isinstance(sub, ast.Name) and sub.id in lost})
@@ -1919,7 +1948,9 @@ def _eval_block(
             lower_test(expr)
         elif isinstance(expr, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             lower_comprehension(expr)
-        elif not isinstance(expr, ast.Lambda):
+        elif isinstance(expr, ast.Lambda):
+            lower_defaults(expr.args)
+        else:
             for child in ast.iter_child_nodes(expr):
                 part = child.value if isinstance(child, ast.keyword) else child
                 called = part.func.id if isinstance(part, ast.Call) and isinstance(part.func, ast.Name) else None
@@ -2320,6 +2351,8 @@ def _eval_block(
             _expr_references_tracked(kw.value, arrays()) for kw in call.keywords
         ):
             incomplete_reasons.append(f"line {call.lineno}: {_call_label(call)}")
+        elif isinstance(call.func, ast.Name) and call.func.id in closures:
+            return call_closure(call.func.id, call)
         return None
 
     def lose(names: Iterable[str]) -> None:
@@ -2330,6 +2363,7 @@ def _eval_block(
             env.pop(name, None)
             dim_env.pop(name, None)
             holders.pop(name, None)
+            closures.pop(name, None)
             maybe.discard(name)
             numbers.bind(name, None)
 
@@ -2429,6 +2463,8 @@ def _eval_block(
             lose(bound_names(target))
         lost |= copied
         holders.update((name, deep) for name, deep in held.items() if name not in shared_here)
+        if isinstance(value, ast.Lambda) and trace is None:
+            closures.update((target.id, value) for target in targets if isinstance(target, ast.Name))
         for name, (dim, ref, kind) in found:
             env.pop(name, None)
             dim_env.pop(name, None)
@@ -2607,6 +2643,7 @@ def _eval_block(
                     unread=holders,
                     optional=frozenset(maybe),
                     numbers=numbers,
+                    functions=closures,
                     splits=splits + 1,
                 )
                 return guard, [] if ok else reasons
@@ -2660,7 +2697,11 @@ def _eval_block(
             lose(bound_names(stmt))
 
         else:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and trace is None:
+                lower_defaults(stmt.args)
             lose(bound_names(stmt))
+            if isinstance(stmt, ast.FunctionDef) and returns_to_caller(stmt) and trace is None:
+                closures[stmt.name] = stmt
 
     if trace is not None:
         return TRUE, False, incomplete_reasons
