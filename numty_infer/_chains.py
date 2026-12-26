@@ -1550,10 +1550,11 @@ def lower_function(
     has_own_namespace = own_aliases is not aliases and own_aliases.xp is not None
     aliases = own_aliases
     param_names = {p.arg for p in all_params}
-    called_with = {
-        name: {obs.rank for obs in found if obs.kind == "array"}
-        for name, found in callsites.items() if any(obs.kind == "array" for obs in found)
-    }
+    called_with: dict[str, set[int]] = {}
+    for name, found in callsites.items():
+        given = {obs.rank for obs in found if obs.kind == "array"}
+        if given and None not in given:  # one call of an unknown rank can give fewer axes than all others
+            called_with[name] = {rank for rank in given if rank is not None}
     ranks, body_axis_names, equal_groups, any_rank = _extract_body_cues(fn, param_names, aliases, called_with)
 
     # Merge existing annotations & same-file / harvested call-site observations.

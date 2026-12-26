@@ -233,6 +233,8 @@ def _not_told_apart(
         for param in group:
             own = [axis for axis in fc.param_axis_names[param] if class_of(axis) not in earlier]
             for axis in own if earlier else ():
+                if isinstance(solved.get(axis), AnyDim):
+                    continue  # `_unsure_axes` gave it `int`
                 if not is_named(axis):
                     if not any(
                         axis in call and all(call.get(other, call[axis]) != call[axis] for other in earlier)
