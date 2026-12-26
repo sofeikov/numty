@@ -27,6 +27,7 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any, NamedTuple
 
+from mypy.checker import TypeChecker
 from mypy.checkmember import analyze_member_access
 from mypy.nodes import (
     ARG_NAMED, ARG_POS, CallExpr, Expression, Import, ImportAll, ImportBase, ImportFrom, IndexExpr, IntExpr,
@@ -1839,3 +1840,41 @@ def parameter_annotation_hook(ctx: Any) -> Type:
     if ctx.type.args or not file_imports(semanal, imports_torch):
         return plain
     return unknown_parameter(semanal) or plain
+
+
+def tested_parameter_hook(ctx: FunctionContext) -> Type:
+    """`isinstance(w, nn.Parameter)`: a tensor that passes the test goes where `nn.Parameter` is declared.
+
+    mypy narrows `w` to a class of its own, a subclass of numty's `Tensor`
+    and of torch's `Parameter`. The annotation is numty's `Parameter`,
+    which that class does not have as a base. It is told to fit, with the
+    shape and the dtype that `w` has.
+    """
+    tested = ctx.args[1][0] if len(ctx.args) == 2 and ctx.args[1] else None
+    checker = ctx.api
+    if not isinstance(checker, TypeChecker) or not any(_is_parameter_class(expr) for expr in _tested(tested)):
+        return ctx.default_return_type
+    value = get_proper_type(ctx.arg_types[0][0])
+    plain = checker.named_type(TORCH_BASE_PARAMETER_FULLNAME)
+    for member in value.items if isinstance(value, UnionType) else [value]:
+        tensor = get_proper_type(member)
+        if not isinstance(tensor, Instance) or tensor.type.fullname != TORCH_TENSOR_FULLNAME:
+            continue
+        both = checker.intersect_instances((tensor, plain), [])
+        made = _carrier(checker, *tensor.args, flavor=TORCH._replace(array=TORCH_PARAMETER_FULLNAME))
+        if both is not None and made is not None and both.type.is_intersection:
+            both.type._promote = [made]
+    return ctx.default_return_type
+
+
+def _tested(expr: Expression | None) -> list[Expression]:
+    """The classes that the second argument of `isinstance` writes: `A`, `(A, B)` or `A | B`."""
+    if isinstance(expr, TupleExpr):
+        return [one for item in expr.items for one in _tested(item)]
+    if isinstance(expr, OpExpr) and expr.op == "|":
+        return _tested(expr.left) + _tested(expr.right)
+    return [expr] if expr is not None else []
+
+
+def _is_parameter_class(expr: Expression) -> bool:
+    return isinstance(expr, RefExpr) and getattr(expr.node, "fullname", None) == TORCH_BASE_PARAMETER_FULLNAME

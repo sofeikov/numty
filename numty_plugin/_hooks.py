@@ -128,7 +128,7 @@ from ._jax import (
 )
 from ._torch import (
     TORCH_HEAD_DTYPES, TORCH_MODULE, TORCH_PARAMETER_NAMES, TORCH_TENSOR_NAMES, imports_torch,
-    parameter_annotation_hook, torch_annotation_hook,
+    parameter_annotation_hook, tested_parameter_hook, torch_annotation_hook,
 )
 from ._torch_layers import TORCH_CARRIER_PREFIX, TorchLayerRouter
 from ._mlx import (
@@ -1054,6 +1054,8 @@ class NumtyPlugin(Plugin):
             return numpy_hook(hook)
         if fullname == "builtins.map":
             return self._given_a_function(fullname, None)
+        if fullname == "builtins.isinstance":
+            return tested_parameter_hook
         if fullname.startswith("builtins."):
             return builtin_hook(hook, fullname[len("builtins."):])
         if is_array_namespace(fullname):

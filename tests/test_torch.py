@@ -279,6 +279,16 @@ def test_torch_functions_and_parameters_as_values(tmp_path: Path) -> None:
     assert "[assignment]" in errors[70][0], result.stdout
 
 
+def test_a_tensor_tested_for_a_parameter(tmp_path: Path) -> None:
+    # mypy narrows it to a class of its own, which numty's `Parameter` is no base of.
+    path = FIXTURES / "tested_parameters.py"
+    result = _mypy(tmp_path, path)
+    marked = [i for i, line in enumerate(path.read_text().splitlines(), 1) if "# E: " in line]
+    assert sorted(_errors(result)) == marked, result.stdout
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300)
+    assert run.stdout.strip() == "2 ['p'] torch.Size([4, 3])", run.stderr
+
+
 def test_numpy_and_torch_in_one_file(tmp_path: Path) -> None:
     # Each call is answered by its own library: `np.zeros` is float64 and
     # `torch.zeros` float32, `a.sum()` a scalar and `t.sum()` a tensor.
