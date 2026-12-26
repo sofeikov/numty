@@ -16,7 +16,10 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from mypy.checker_state import checker_state
-from mypy.types import AnyType, TypeOfAny, TypeVarId, TypeVarType
+from mypy.erasetype import erase_typevars
+from mypy.nodes import Decorator, FuncDef
+from mypy.subtypes import is_same_type
+from mypy.types import AnyType, CallableType, TypeOfAny, TypeVarId, TypeVarType
 
 from ._errors import _swallowed
 from ._forms import (
@@ -220,6 +223,29 @@ def parameter_names(definition: object) -> list[str]:
         if len(names) == len(kept) and all(had is None or had == now for had, now in zip(kept, names))
     ]
     return fits[0] if len(fits) == 1 else []
+
+
+def has_own_parameters(sig: CallableType) -> bool:
+    """Whether the parameters of `sig` are the ones its definition is written with, past a bound `self`.
+
+    A decorator can take one away, add one or give them another order.
+    Its result then has other names, kinds or types than the function.
+    """
+    definition = sig.definition
+    # The definition is the function itself in a type from mypy's cache.
+    func = definition.func if isinstance(definition, Decorator) else definition
+    if not isinstance(func, FuncDef) or not func.is_decorated:
+        return True
+    written = func.type
+    if not isinstance(written, CallableType):
+        return False
+    bound = 1 if func.info and len(written.arg_types) == len(sig.arg_types) + 1 else 0
+    return (
+        written.arg_names[bound:] == sig.arg_names
+        and written.arg_kinds[bound:] == sig.arg_kinds
+        and all(is_same_type(erase_typevars(a), erase_typevars(b))
+                for a, b in zip(written.arg_types[bound:], sig.arg_types))
+    )
 
 
 # Code that runs any number of times per call of the function around it.

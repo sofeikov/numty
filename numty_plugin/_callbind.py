@@ -29,7 +29,7 @@ from mypy.types import (
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._memo import expression_type
-from ._unknowns import _fresh_own_size, parameter_names, fallback_any
+from ._unknowns import _fresh_own_size, fallback_any, has_own_parameters, parameter_names
 from shaperules import forms as _sf
 from ._forms import _as_name, _joined, _names, _substitute
 from shaperules.forms import PolyForm
@@ -58,7 +58,7 @@ def _formal_name(sig: CallableType, i: int) -> str:
     if name:
         return name
     try:
-        names = parameter_names(sig.definition)
+        names = parameter_names(sig.definition) if has_own_parameters(sig) else []
         offset = len(names) - len(sig.arg_names)
         if offset >= 0 and 0 <= i + offset < len(names) and names[i + offset]:
             return names[i + offset]

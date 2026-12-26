@@ -667,3 +667,79 @@ def test_positional_only_names_cold_warm_parity(tmp_path: Path) -> None:
     assert "(argument 'a', axis 1) vs 4 (argument 'b', axis 0)" in places["6"]
     assert "(argument 'p', axis 1) vs 4 (argument 'q', axis 0)" in places["7"]
     assert "(argument 1, axis 0) vs 4 (argument 2, axis 0)" in places["8"]
+
+
+DECORATED_LIB = '''\
+from typing import Callable, ParamSpec, TypeVar
+
+from numty import F64
+
+N = TypeVar("N", bound=int)
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def seeded(f: Callable[[F64[N], F64[N], int], R]) -> Callable[[F64[N], F64[N]], R]:
+    def call(a: F64[N], b: F64[N]) -> R:
+        return f(a, b, 0)
+    return call
+
+
+def seed_last(f: Callable[[int, F64[N], F64[N]], R]) -> Callable[[F64[N], F64[N], int], R]:
+    def call(a: F64[N], b: F64[N], seed: int) -> R:
+        return f(seed, a, b)
+    return call
+
+
+def logged(f: Callable[P, R]) -> Callable[P, R]:
+    return f
+
+
+@seeded
+def mix(left: F64[N], right: F64[N], seed: int) -> F64[N]:
+    return left + right + seed
+
+
+@seed_last
+def shift(seed: int, left: F64[N], right: F64[N], /) -> F64[N]:
+    return left + right + seed
+
+
+@logged
+def add(left: F64[N], right: F64[N], /) -> F64[N]:
+    return left + right
+
+
+class Model:
+    @logged
+    def add(self, left: F64[N], right: F64[N], /) -> F64[N]:
+        return left + right
+'''
+
+DECORATED_USE = '''\
+import numpy as np
+
+from lib import Model, add, mix, shift
+
+mix(np.zeros(3), np.zeros(4))
+shift(np.zeros(3), np.zeros(4), 0)
+add(np.zeros(3), np.zeros(4))
+Model().add(np.zeros(3), np.zeros(4))
+'''
+
+
+def test_names_of_a_decorated_function(tmp_path: Path) -> None:
+    """A decorator that takes a parameter away or moves one: a report counts the arguments, and has no name."""
+    (tmp_path / "lib.py").write_text(DECORATED_LIB)
+    (tmp_path / "use.py").write_text(DECORATED_USE)
+    cold = _run_mypy_files(tmp_path, tmp_path / "cache", "use.py")
+    with open(tmp_path / "use.py", "a") as fh:
+        fh.write("# edit\n")
+    warm = _run_mypy_files(tmp_path, tmp_path / "cache", "use.py")
+    assert cold.stdout == warm.stdout, f"--- cold ---\n{cold.stdout}\n--- warm ---\n{warm.stdout}"
+    places = {line.split(":")[1]: line for line in cold.stdout.splitlines() if "[numty-callsite]" in line}
+    assert sorted(places) == ["5", "6", "7", "8"], cold.stdout
+    assert all("3 (argument 1, axis 0) vs 4 (argument 2, axis 0)" in places[line] for line in "56"), cold.stdout
+    assert all(
+        "3 (argument 'left', axis 0) vs 4 (argument 'right', axis 0)" in places[line] for line in "78"
+    ), cold.stdout
