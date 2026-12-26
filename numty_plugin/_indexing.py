@@ -1549,7 +1549,7 @@ def iter_method_hook(ctx: MethodContext) -> Type:
         return default
 
 
-def _unpack_target_count(ctx: MethodContext) -> int | None:
+def _unpack_target_count(ctx: FunctionContext | MethodContext) -> int | None:
     """The number of names `a, b, c = <this value>` unpacks into, else None (no star, plain tuple target)."""
     tree = getattr(ctx.api, "tree", None)
     sites = _return_sites_of(getattr(tree, "path", None) or "", ctx.context.line)

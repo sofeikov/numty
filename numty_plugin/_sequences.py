@@ -15,8 +15,8 @@ from __future__ import annotations
 import ast
 
 from mypy.nodes import (
-    ARG_POS, CallExpr, Expression, ListComprehension, ListExpr, MemberExpr, NameExpr, OpExpr, StarExpr, Statement,
-    TupleExpr, Var,
+    ARG_POS, CallExpr, Expression, GlobalDecl, ListComprehension, ListExpr, MemberExpr, NameExpr, NonlocalDecl, OpExpr,
+    RefExpr, StarExpr, Statement, TupleExpr, Var,
 )
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import (
@@ -26,7 +26,9 @@ from mypy.types import (
 from shaperules import forms as _sf
 
 from ._library import LIB, NAMESPACE_FULLNAME, is_array_class as _is_array_class
-from ._bindings import _enclosing_func, _single_rvalue, _single_rvalue_of, _value_of_rebound_name, _walk_nodes
+from ._bindings import (
+    _enclosing_func, _names_of, _single_rvalue, _single_rvalue_of, _value_of_rebound_name, _walk_nodes,
+)
 from ._errors import NUMTY_SHAPE, _swallowed
 from ._forms import _form_has_unknown, _is_unknown_fullname
 from ._memo import expression_type
@@ -152,6 +154,63 @@ def _union_item_parts(
     return dims, dtype
 
 
+# `jnp.gradient` of a matrix returns a list of two arrays. The list type
+# of its result holds the count under this name. The type of a list that
+# grew has it too, so it is read through `listed_count` only.
+_COUNT = "__numty_count"
+
+
+def with_count(tp: Instance, count: int, plain_int: Instance) -> Instance:
+    """The type of a list that holds `count` items when it is made."""
+    return tp.copy_with_extra_attr(_COUNT, LiteralType(count, fallback=plain_int))
+
+
+def _made_with(tp: Type | None) -> int | None:
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance) or proper.type.fullname != "builtins.list" or proper.extra_attrs is None:
+        return None
+    count = proper.extra_attrs.attrs.get(_COUNT)
+    return count.value if isinstance(count, LiteralType) and isinstance(count.value, int) else None
+
+
+def _makes_list(expr: Expression | None) -> bool:
+    return (
+        isinstance(expr, CallExpr)
+        and isinstance(expr.callee, RefExpr)
+        and expr.callee.fullname.rpartition(".")[2] == "gradient"
+    )
+
+
+def listed_count(ctx: FunctionContext | MethodContext, tp: Type | None, expr: Expression | None) -> int | None:
+    """The number of items of a list `with_count` made, else None.
+
+    `expr` is the call, or a name each of whose values is such a call
+    with that count and whose uses keep the length (`_list_uses`).
+    """
+    count = _made_with(tp)
+    if count is None or _makes_list(expr):
+        return count
+    if not isinstance(expr, NameExpr) or not isinstance(expr.node, Var):
+        return None
+    try:
+        scope = _enclosing_func(ctx, getattr(expr, "line", 0) or 0)[1] or getattr(ctx.api, "tree", None)
+        names = _names_of(scope)
+        values = names.values.get(expr.name, [])
+        lookup = getattr(ctx.api, "lookup_type_or_none", lambda value: None)
+        if not values or names.deep[expr.name] != len(values):
+            return None
+        if any(not _makes_list(value) or _made_with(lookup(value)) not in (None, count) for value in values):
+            return None
+        if any(isinstance(node, (GlobalDecl, NonlocalDecl)) and expr.name in node.names
+               for node in _walk_nodes(_body_of(scope))):
+            return None
+        uses = _list_uses(scope, expr.node)
+        return None if uses is None or uses[1] else count
+    except Exception:
+        _swallowed(ctx, "listed_count")
+        return None
+
+
 def _comprehension_length(
     ctx: FunctionContext | MethodContext, expr: Expression | None
 ) -> int | Type | None:
@@ -222,7 +281,7 @@ def _sequence_length(ctx: FunctionContext | MethodContext, seq: Expression) -> i
         return len(proper.items)
     parts = _ndarray_parts(tp)
     if parts is None or not parts[0]:
-        return None
+        return listed_count(ctx, tp, seq)
     return parts[0][0]
 
 
@@ -604,19 +663,25 @@ def _written_items(func_node: object, var: Var) -> list[int | None] | None:
     return None if uses is None or uses[1] else uses[0]
 
 
+def _body_of(scope: object) -> object:
+    """What `_walk_nodes` reads of a function, or of a module."""
+    return getattr(scope, "body", None) or getattr(scope, "defs", None)
+
+
 def _list_uses(func_node: object, var: Var) -> tuple[list[int | None], list[Statement]] | None:
     """How a list local is used: the indexes written (None for a runtime one) and the `v.append(...)` statements.
 
     None for any other use that may change its length or let other code
     change it (another method, `del`, `+=`, a slice write, an alias, a
-    rebinding). Reading an item, iterating over it and passing it to a
-    call keep it. An item written anywhere a target can be (`v[i] = `,
+    rebinding). Reading an item, unpacking it, iterating over it and
+    passing it to a call keep it. An item written anywhere a target can be (`v[i] = `,
     `v[i] += `, `a, v[i] = `, `for v[i] in`, `with ... as v[i]`, a
     comprehension's target) is a write.
     """
     from mypy.nodes import ExpressionStmt as _ExpressionStmt
     from mypy.nodes import ForStmt as _ForStmt
     from mypy.nodes import GeneratorExpr as _GeneratorExpr
+    from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import IndexExpr as _IndexExpr
     from mypy.nodes import SliceExpr as _SliceExpr
 
@@ -626,7 +691,7 @@ def _list_uses(func_node: object, var: Var) -> tuple[list[int | None], list[Stat
     seen = fine = 0
     written: list[int | None] = []
     appends: list[Statement] = []
-    for node in _walk_nodes(getattr(func_node, "body", None)):
+    for node in _walk_nodes(_body_of(func_node)):
         for target, binding in _store_targets(node):
             if ours(target):
                 if not binding:
@@ -646,6 +711,9 @@ def _list_uses(func_node: object, var: Var) -> tuple[list[int | None], list[Stat
             fine += sum(1 for arg in node.args if ours(arg))
         elif isinstance(node, _ForStmt) and ours(node.expr):
             fine += 1
+        elif isinstance(node, _AssignmentStmt) and ours(node.rvalue):
+            # `a, b = v` reads the items, and `w = v` is an alias.
+            fine += all(isinstance(target, (TupleExpr, ListExpr)) for target in node.lvalues)
         elif isinstance(node, _GeneratorExpr):
             fine += sum(1 for seq in node.sequences if ours(seq))
         elif (
