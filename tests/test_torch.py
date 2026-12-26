@@ -1023,6 +1023,19 @@ def test_calls_torch_reads_in_its_own_way(tmp_path: Path) -> None:
     assert _script(path)[-1] == "torch.Size([3, 2])"
 
 
+def test_batch_sizes_of_bmm(tmp_path: Path) -> None:
+    """Two names are two sizes for `numty-names` only. `matmul` broadcasts them, so its result has neither."""
+    path = FIXTURES / "bmm_batches.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert {line: [text.rsplit("[", 1)[1] for text in texts] for line, texts in errors.items()} == {
+        12: ["numty-names]"], 20: ["numty-names]", "return-value]"], 24: ["numty-names]", "return-value]"],
+    }, result.stdout
+    assert "tuple[b, t, k]" in errors[20][1] and "tuple[?U@24, t, k]" in errors[24][1], result.stdout
+    assert _reveals(result) == {29: _t(F32, "c", "t", "k"), 31: _t(F32, "?U@30", "t", "t")}, result.stdout
+    assert _script(path) == ["torch.Size([3, 2, 5])", "torch.Size([3, 2, 5])", "RuntimeError"]
+
+
 def test_a_tensor_put_in_a_container_of_several_dtypes_or_ranks(tmp_path: Path) -> None:
     """The joined type of the first items, a tensor of dtype `object`, is not asked of a new one."""
     path = FIXTURES / "mixed_containers.py"

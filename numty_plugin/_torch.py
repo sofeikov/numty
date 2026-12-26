@@ -40,6 +40,7 @@ from mypy.types import (
 )
 
 from ._errors import NUMTY_SHAPE, _swallowed
+from ._forms import _is_unknown_fullname
 from ._library import (
     DTYPES, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_BASE_PARAMETER_FULLNAME, TORCH_DTYPE_NAMES,
     TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, file_imports,
@@ -307,6 +308,24 @@ def _guard_bmm(ctx: FunctionContext) -> bool:
             ctx.context, code=NUMTY_SHAPE,
         )
     return True
+
+
+def _one_batch(ctx: FunctionContext, made: Type) -> Type:
+    """The result of `bmm` with a known batch size, where `matmul` of two names gives an unknown one.
+
+    torch refuses two sizes that are not equal, so the result has both: a
+    literal before a name, and the first operand's before the second's.
+    """
+    parts = _parts_or_unpack(made)
+    if parts is None or _known_size(parts[0][0]):
+        return made
+    batches = [found[0][0] for group in ctx.arg_types for tp in group if (found := _parts_or_unpack(tp))]
+    known = sorted(filter(_known_size, batches), key=lambda dim: not isinstance(dim, int))
+    return _tensor(ctx, [known[0], *parts[0][1:]], parts[1]) if known else made
+
+
+def _known_size(dim: int | Type) -> bool:
+    return isinstance(dim, int) or (isinstance(dim, TypeVarType) and not _is_unknown_fullname(dim.fullname))
 
 
 # torch's categories of element type: an operand of a lower one never widens the result.
@@ -1492,6 +1511,8 @@ class TorchRouter:
             if result is call.default_return_type:
                 return None
             made = as_torch(ctx, result, call)
+            if short == "bmm":
+                return _one_batch(call, made)
             if twin.numpy == "einsum":
                 return _float_only(made)
             if twin.numpy.startswith("ufunc:") or twin.numpy in ("where", "clip"):
