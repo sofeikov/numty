@@ -12,8 +12,8 @@ from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
 
 from mypy.nodes import (
-    BytesExpr, CallExpr, Expression, FloatExpr, IntExpr, ListExpr, MemberExpr, NameExpr, OpExpr, RefExpr,
-    StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
+    ARG_NAMED, ARG_POS, ARG_STAR, BytesExpr, CallExpr, Expression, FloatExpr, FuncDef, IntExpr, ListExpr, MemberExpr,
+    NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
 )
 from mypy.types import Instance, LiteralType, NoneType, TypeVarType, UnionType, get_proper_type
 
@@ -937,18 +937,41 @@ def _same_base(one: object, other: object) -> bool:
     )
 
 
+# What a layer is made with that its type does not hold, and the flags that are True where they are left out.
+_NOT_IN_TYPE = frozenset({
+    "device", "eps", "inplace", "max_norm", "momentum", "negative_slope", "norm_type", "p", "padding_idx",
+    "padding_mode", "scale_grad_by_freq", "sparse", "track_running_stats",
+})
+_TRUE_FLAGS = frozenset({"affine", "bias", "elementwise_affine"})
+
+
+def _layer_arguments(call: CallExpr) -> dict[str | None, Expression] | None:
+    """By name, the arguments of the constructor of a torch or MLX layer that its type depends on."""
+    made = call.callee.node if isinstance(call.callee, RefExpr) else None
+    if not isinstance(made, TypeInfo) or not made.fullname.startswith(("torch.nn.", "mlx.nn.")):
+        return None
+    init = made.get_method("__init__")
+    if not isinstance(init, FuncDef) or any(
+        kind not in (ARG_POS, ARG_NAMED) for kind in call.arg_kinds
+    ) or ARG_STAR in init.arg_kinds or len(call.args) >= len(init.arg_names):
+        return None
+    names = [name or init.arg_names[i + 1] for i, name in enumerate(call.arg_names)]
+    return {
+        name: arg for name, arg in zip(names, call.args)
+        if name not in _NOT_IN_TYPE and not (name in _TRUE_FLAGS and getattr(arg, "fullname", "") == "builtins.True")
+    }
+
+
 def _same_value(one: object, other: object) -> bool:
     """Whether two expressions make a value of one type, as the two `nn.Linear(4, n)` of two branches do.
 
-    Numbers, integer variables, attributes and calls of the same
-    function are compared, and any other expression is another value.
+    Numbers, variables, attributes and calls of the same function are
+    compared, and any other expression is another value. A variable of a
+    union type can be another member of it in each place.
     """
     if isinstance(one, NameExpr) and isinstance(other, NameExpr) and isinstance(one.node, Var):
         kind = get_proper_type(one.node.type)
-        return one.node is other.node and (
-            isinstance(kind, (LiteralType, TypeVarType))
-            or isinstance(kind, Instance) and kind.type.fullname in ("builtins.int", "builtins.bool")
-        )
+        return one.node is other.node and isinstance(kind, (Instance, LiteralType, TypeVarType))
     if isinstance(one, RefExpr):
         return _same_base(one, other)
     if type(one) is not type(other):
@@ -964,6 +987,13 @@ def _same_value(one: object, other: object) -> bool:
     if not isinstance(one, CallExpr) or not isinstance(other, CallExpr):
         return False
     makes, also = one.callee, other.callee
+    if _same_base(makes, also):
+        own, others = _layer_arguments(one), _layer_arguments(other)
+        if own is not None and others is not None:
+            return own.keys() == others.keys() and all(_same_value(own[name], others[name]) for name in own)
+        info = makes.node if isinstance(makes, RefExpr) else None
+        if isinstance(info, TypeInfo) and not info.type_vars and not info.fullname.startswith(("torch.", "mlx.")):
+            return True  # a class of the user's, which has no sizes
     filled = (
         isinstance(makes, MemberExpr) and isinstance(also, MemberExpr) and {makes.name, also.name} <= _FILLS
         and _same_base(makes.expr, also.expr)
@@ -1050,6 +1080,7 @@ class _Changes(NamedTuple):
     bindings: dict[str, list[_Binding]]
     made: dict[int, list[_Binding]]  # by the id of the value
     layers: list[_Change]
+    casts: list[_Change]  # `net.half()`, which changes the layer in place
     items: dict[int, _Change]  # by the id of the item
     classes: dict[str, TypeInfo]
 
@@ -1079,7 +1110,7 @@ def _changes_in(tree: object) -> _Changes:
     cached = _CHANGES.get(id(tree))
     if cached is not None and cached[0] is statements:
         return cached[1]
-    found = _Changes({}, {}, [], {}, {})
+    found = _Changes({}, {}, [], [], {}, {})
     classes: dict[int, str] = {}
     in_functions: set[int] = set()
 
@@ -1121,6 +1152,9 @@ def _changes_in(tree: object) -> _Changes:
         elif isinstance(node, CallExpr) and isinstance(node.callee, MemberExpr):
             if node.callee.name in _CHANGES_LAYERS:
                 change(node.callee.expr)
+            layer, cast = _layer_of(node)
+            if cast and isinstance(layer, (NameExpr, MemberExpr)):
+                found.casts.append(_Change(layer, classes.get(id(layer), "")))
             if node.callee.name in _PUTS_ITEM:
                 put(node.callee.expr, *node.args)
         elif isinstance(node, _OpAssign):
@@ -1210,6 +1244,8 @@ def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type:
             change.reaches(one.target, one.owner, one.is_attr) for one in targets for change in changes.layers
         ):
             return OTHER_LAYER
+        if any(change.reaches(one.target, one.owner, one.is_attr) for one in targets for change in changes.casts):
+            return OTHER_DTYPE
         return found
     except Exception:
         _swallowed(ctx, "other_layer")

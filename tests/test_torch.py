@@ -1090,6 +1090,34 @@ def test_a_layer_that_is_set_again_and_is_the_same(tmp_path: Path) -> None:
     ]
 
 
+def test_a_layer_that_is_cast_in_place(tmp_path: Path) -> None:
+    """`e.half()` changes `e` too: its dtype is unknown, and its sizes stay."""
+    path = FIXTURES / "layers_cast_in_place.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert list(errors) == [30, 31, 32, 33], result.stdout
+    assert "[numty-shape]" in errors[30][0] and "[assignment]" in errors[31][0], result.stdout
+    assert "[numty-shape]" in errors[32][0] and "[assignment]" in errors[33][0], result.stdout
+    assert _script(path) == ["torch.float16 torch.float64 torch.float64"]
+
+
+def test_a_layer_that_is_set_again_with_other_settings(tmp_path: Path) -> None:
+    """The device, a dropout rate and an `eps` are not in the type of a layer. Its sizes, dtype and flags are."""
+    path = FIXTURES / "layers_set_again_settings.py"
+    result = _mypy(tmp_path, path)
+    linear = "Linear expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"
+    errors = _errors(result)
+    assert errors == {
+        54: [linear],
+        55: [linear],
+        56: [linear],
+        57: ["LayerNorm expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"],
+        58: ["BatchNorm1d expects channel dimension (axis 1) 4, got 5 (shape (3, 5))  [numty-shape]"],
+        63: [linear],
+    }, result.stdout
+    assert _script(path) == ["torch.Size([3, 8]) torch.Size([3, 9]) torch.float64 True"]
+
+
 def test_layer_parameters_after_a_cast_and_without_affine(tmp_path: Path) -> None:
     """`half`, `double`, `float` and `to` give the parameters a dtype, and `affine=False` gives none."""
     path = FIXTURES / "layer_parameters.py"
