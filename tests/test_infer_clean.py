@@ -418,6 +418,11 @@ _NUMPY = {
         'p: F64["int n"], y: F64["m n"])',
         _ones((4, 3), (5, 2, 3)),
     ),
+    "complex_and_real": Case(
+        "def f(q, w):\n    r, c = q.shape\n    return q * 2, w * 2",
+        ("f(np.zeros((2, 5), dtype=np.complex128), np.ones(2))", "f(np.zeros((2, 5)), np.ones(3))"),
+        "q, w: F64[n])",
+    ),
     # `f` gets another type or more axes than `g` gets.
     "scaled_before_it_is_passed_on": Case(
         "def f(x):\n    return x - x.min()\n\n\ndef g(x):\n    x = x / 255\n    return f(x)",

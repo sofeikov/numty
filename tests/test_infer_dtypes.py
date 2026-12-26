@@ -280,6 +280,12 @@ def test_call_sites_of_other_libraries(library: str, argument: str, expected: st
     (("np.arange(3)", "np.isfinite(y)"), None),
     (("np.ones(3)", "np.ones(3, np.float32)"), "Floating"),
     (("np.ones(3, DT)",), "F64"),  # the type is not known, and the default says it
+    # `numty` has no head for complex numbers.
+    (("np.ones(3, np.complex128)",), None),
+    (("np.ones(3, np.complex128)", "np.arange(3)"), None),
+    (("np.ones(3, 'complex64')", "np.ones(3, complex)"), None),
+    (("np.ones(3).astype(complex)", "np.ones(3)"), None),
+    (("np.abs(np.ones(3, np.complex128))", "np.ones(3)"), "F64"),
 ])
 def test_calls_with_other_types(calls: tuple[str, ...], expected: str | None) -> None:
     """The default type is not for a parameter whose calls give types that no head fits."""
@@ -290,6 +296,15 @@ def test_calls_with_other_types(calls: tuple[str, ...], expected: str | None) ->
     found = _function(src, "F64")
     assert (found.params["q"].head if "q" in found.params else None) == expected
     assert found.params["r"].head == found.returns.head == "F64"
+
+
+@pytest.mark.parametrize("types, expected", [
+    (("complex64",), "C64"), (("complex64", "complex128"), None), (("complex128", "float64"), None),
+])
+def test_calls_with_complex_tensors(types: tuple[str, ...], expected: str | None) -> None:
+    calls = "".join(f"f(torch.zeros(3, dtype=torch.{name}))\n" for name in types)
+    found = _function(f"import torch\n\ndef f(q):\n    return q * 2\n\n{calls}", "F32")
+    assert (found.params["q"].head if "q" in found.params else None) == expected
 
 
 def test_calls_with_other_types_alone() -> None:

@@ -156,7 +156,7 @@ _BOOL_RESULTS = frozenset({
 })
 # Functions of one or two arrays whose result is a bool array with all their axes.
 _MASKS = (_BOOL_RESULTS - {"any", "all"}) | {"isclose", "isin", "signbit"}
-_COMPLEX_HEADS = frozenset({"C64", "C128"})
+_REAL_PART = {"C64": "F32", "C128": "F64"}
 # Functions that give real numbers for complex ones.
 _REAL_RESULTS = frozenset({"abs", "absolute", "std", "var", "nanstd", "nanvar", "real", "imag"})
 
@@ -387,6 +387,17 @@ def _has_float(node: ast.expr) -> bool:
     )
 
 
+def _observed_head(node: ast.expr | None, aliases: LibAliases, default: str | None, *, jax: bool = False) -> str | None:
+    """`stated_head`, and C128 for complex numbers too, for which `numty` and `numty.jax` have no head."""
+    head = stated_head(node, aliases, default, jax=jax)
+    if head != UNKNOWN_DTYPE or node is None:
+        return head
+    names = [part for sub in ast.walk(node) for part in (
+        getattr(sub, "attr", None), getattr(sub, "id", None), getattr(sub, "value", None)
+    ) if isinstance(part, str)]
+    return "C128" if any("complex" in name or name in ("cdouble", "c8", "c16") for name in names) else head
+
+
 def _constructor_observed(call: ast.Call, aliases: LibAliases, number: _NumberOf) -> ObservedArray | None:
     """Recognize NumPy, JAX, and PyTorch constructors for call-site harvesting.
 
@@ -397,7 +408,7 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases, number: _NumberOf
     def head(default: str | None, *, jax: bool = False) -> str | None:
         if stated is None and hides_arguments(call):
             return UNKNOWN_DTYPE
-        return stated_head(stated, aliases, default, jax=jax)
+        return _observed_head(stated, aliases, default, jax=jax)
 
     # --- PyTorch constructors ---
     t_fn = attr_of_dotted(call.func, aliases.torch)
@@ -660,7 +671,7 @@ def collect_same_file_callsites(
                     elif m == "astype" or (m in ("to", "type", "type_as") and base.library == "torch"):
                         if m == "astype":
                             stated = dtype_argument(expr, aliases, method_of=base.library)
-                            dt = stated_head(stated, aliases, base.dtype, jax=base.library == "jax")
+                            dt = _observed_head(stated, aliases, base.dtype, jax=base.library == "jax")
                         else:
                             dt = torch_cast_head(
                                 expr, aliases, lambda node: stated_head(node, aliases, None), base.dtype
@@ -783,6 +794,8 @@ def collect_same_file_callsites(
         if base is None:
             return None
         head = "Bool" if name in _BOOL_RESULTS else elementwise(name, base.dtype, base.library, x64=aliases.jax_x64)
+        if name in _REAL_RESULTS:
+            head = _REAL_PART.get(head or "", head)
         return replace(base, dtype=head)
 
     def number_of(expr: ast.AST | None, env: _Env, local: _Local) -> str | None:
@@ -1716,10 +1729,13 @@ def lower_function(
                 ranks.setdefault(p.arg, next(iter(obs_ranks)))
             obs_dtypes = {o.dtype for o in obs_list if o.dtype is not None}
             joined = join_dtype_heads(obs_dtypes)
+            libraries = {o.library for o in obs_list}
+            if obs_dtypes & {*_REAL_PART} and (libraries & {"numpy", "jax"} or len(obs_dtypes) > 1):
+                joined = None  # `numty` and `numty.jax` have no head for complex numbers
             if joined not in (None, UNKNOWN_DTYPE) and p.arg not in param_dtypes:
                 param_dtypes[p.arg] = joined
             elif joined is None and obs_dtypes and p.arg not in param_dtypes:
-                # No annotation fits calls with integers and calls with floats.
+                # No annotation fits calls with integers and calls with floats, or calls with complex numbers.
                 any_rank.add(p.arg)
                 mixed.append(f"the calls give parameter {p.arg!r} the types {', '.join(sorted(obs_dtypes))}")
 
@@ -2383,7 +2399,7 @@ def lower_function(
         node = dtype_argument(call, cur_aliases, method_of=None if of_module else library)
         head = dtype_of(ref) if node is None else head_of(node)
         if name in _REAL_RESULTS:
-            head = {"C64": "F32", "C128": "F64"}.get(head or "", head)
+            head = _REAL_PART.get(head or "", head)
         if node is None and head == dtype_of(ref):
             return ref
         if isinstance(ref.to, int) and ref.to >= before:

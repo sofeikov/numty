@@ -44,6 +44,8 @@ _DTYPE_TO_HEAD: dict[str, str] = {
     "numpy.uint64": "U64",
     "numpy.intp": "Intp",
     "numpy.bool": "Bool",
+    "numpy.complex64": "C64",
+    "numpy.complex128": "C128",
     "numpy.floating": "Floating",
     "numpy.integer": "Integer",
 }
