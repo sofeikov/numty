@@ -106,7 +106,7 @@ from ._layers import (
     SequentialLayer,
     SoftmaxLayer,
 )
-from ._numbers import Numbers, number_kind
+from ._numbers import Numbers, annotated_numbers, number_kind
 
 # Unary elementwise ufuncs/methods that preserve shape (and dtype for floats).
 _SHAPE_PRESERVING_NP_FUNCS = frozenset({
@@ -152,6 +152,8 @@ _BOOL_RESULTS = frozenset({
     "isfinite", "isinf", "isnan", "logical_not", "logical_and", "logical_or", "logical_xor", "equal", "not_equal",
     "less", "less_equal", "greater", "greater_equal", "any", "all", "eq", "ne", "lt", "le", "gt", "ge",
 })
+# Functions of one or two arrays whose result is a bool array with all their axes.
+_MASKS = (_BOOL_RESULTS - {"any", "all"}) | {"isclose", "isin", "signbit"}
 _COMPLEX_HEADS = frozenset({"C64", "C128"})
 # Functions that give real numbers for complex ones.
 _REAL_RESULTS = frozenset({"abs", "absolute", "std", "var", "nanstd", "nanvar", "real", "imag"})
@@ -160,17 +162,27 @@ _REAL_RESULTS = frozenset({"abs", "absolute", "std", "var", "nanstd", "nanvar", 
 # Options of a torch function that makes an array. None of them changes the shape.
 _ARRAY_OPTIONS = frozenset({"dtype", "device", "layout", "requires_grad", "pin_memory"})
 _SHAPE_CONSTRUCTORS = frozenset({"zeros", "ones", "empty", "full"})
+# Functions that give one array and nothing else, whatever they get.
+_GIVES_ARRAY = _SHAPE_PRESERVING_NP_FUNCS | _BINARY_BROADCAST_NP_FUNCS | _REDUCTION_NAMES | _SHAPE_CONSTRUCTORS | {
+    "arange", "array", "asarray", "as_tensor", "tensor", "from_numpy", "eye", "linspace", "dot", "matmul", "einsum",
+    "outer", "concatenate", "concat", "cat", "stack", "vstack", "hstack", "transpose", "reshape", "cumsum", "relu",
+    "softmax",
+}
 
 
 @dataclass(slots=True)
 class ObservedArray:
-    """Rank and optional dtype observed for an expression or call-site arg."""
+    """Rank and optional dtype observed for an expression or call-site arg.
 
-    rank: int
+    The rank is None for an array whose number of axes is not known: ``np.isnan(y)``.
+    """
+
+    rank: int | None
     dtype: str | None = None
     shape: tuple[int | None, ...] | None = None
     library: str = "numpy"
-    # One of NOT_ARRAYS for a call that gives no array.
+    # One of NOT_ARRAYS for a call that gives no array, and "library" where only the library is known.
+    # `dtype` of a number is its kind, see `_numbers`.
     kind: str = "array"
     # The shapes of all arrays of the same call, by parameter.
     beside: tuple[tuple[str, tuple[int | None, ...]], ...] = ()
@@ -181,6 +193,12 @@ def of_one_call(given: Mapping[str, ObservedArray]) -> dict[str, ObservedArray]:
     beside = tuple((name, obs.shape) for name, obs in given.items() if obs.kind == "array" and obs.shape is not None)
     return {name: replace(obs, beside=beside) for name, obs in given.items()}
 
+
+# What number an expression is, see `number_kind`.
+_NumberOf: TypeAlias = Callable[["ast.expr | None"], "str | None"]
+# What the names of a block hold, and the names that a function binds, with the kind of a number.
+_Env: TypeAlias = Mapping[str, ObservedArray]
+_Local: TypeAlias = Mapping[str, "str | None"]
 
 # What a call can give in place of an array. A "scalar" is a NumPy number.
 NOT_ARRAYS = frozenset({"number", "scalar", "none", "other"})
@@ -216,6 +234,8 @@ class FunctionChain:
     seen_calls: tuple[Mapping[str, int], ...] = ()
     # Parameters that one operation reads together and that is not followed: `p[rows, y]`. It can need equal sizes.
     unread: tuple[tuple[str, ...], ...] = ()
+    # The parameters that a part of the body that is not followed uses together with another array.
+    loose: frozenset[str] = frozenset()
 
 
 # ---------------------------------------------------------------------------
@@ -328,8 +348,44 @@ def _parse_torch_varargs_shape(args: list[ast.expr]) -> tuple[int | None, ...] |
     return tuple(dims)
 
 
-def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray | None:
-    """Recognize NumPy, JAX, and PyTorch constructors for call-site harvesting."""
+def _head_of_number(kind: str | None, library: str) -> str | None:
+    """The type of ``full(shape, s)`` for a number of the given kind, None when it is not known."""
+    if library == "torch":
+        return {"bool": "Bool", "int": "I64", "float": "F32"}.get(kind or "")
+    head = None if kind is None else filled(kind, library, x64=library == "jax" and jax_x64_enabled())
+    return None if head == UNKNOWN_DTYPE else head
+
+
+def _head_of_arange(call: ast.Call, library: str, number: _NumberOf) -> str | None:
+    """The type of ``arange(start, stop, step)``, None when an argument can make it a float.
+
+    A start or a stop that is not known is a count, as in ``np.arange(n)``.
+    """
+    nodes = [*call.args[:3], *(kw.value for kw in call.keywords if kw.arg in ("start", "stop", "end", "step"))]
+    kinds = [number(node) for node in nodes]
+    if any(kind not in ("bool", "int", "float", None) for kind in kinds):
+        return None
+    if "float" in kinds:
+        return _head_of_number("float", library)
+    unknown = [node for node, kind in zip(nodes, kinds) if kind is None]
+    if argument(call, 2, "step") in unknown or any(_has_float(node) for node in unknown):
+        return None
+    return _head_of_number("int", library)
+
+
+def _has_float(node: ast.expr) -> bool:
+    """Whether a part of ``node`` can be a float: ``n * 0.5``, ``t / dt``."""
+    return any(
+        isinstance(sub, ast.Div) or (isinstance(sub, ast.Constant) and isinstance(sub.value, float))
+        for sub in ast.walk(node)
+    )
+
+
+def _constructor_observed(call: ast.Call, aliases: LibAliases, number: _NumberOf) -> ObservedArray | None:
+    """Recognize NumPy, JAX, and PyTorch constructors for call-site harvesting.
+
+    ``number`` says what number an argument is, None when it can be something else.
+    """
     stated = dtype_argument(call, aliases)
 
     def head(default: str | None, *, jax: bool = False) -> str | None:
@@ -352,16 +408,10 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
         elif t_fn == "full" and call.args:
             shape = _parse_constructor_shape(call.args[0])
             if shape is not None:
-                default_dt = "F32"
-                fill = call.args[1] if len(call.args) >= 2 else _kwarg(call, "fill_value")
-                if isinstance(fill, ast.Constant):
-                    if isinstance(fill.value, bool):
-                        default_dt = "Bool"
-                    elif isinstance(fill.value, int):
-                        default_dt = "I64"
+                default_dt = _head_of_number(number(argument(call, 1, "fill_value")), "torch")
                 return ObservedArray(rank=len(shape), dtype=head(default_dt), shape=shape, library="torch")
         elif t_fn == "arange":
-            return ObservedArray(rank=1, dtype=head("I64"), library="torch")
+            return ObservedArray(rank=1, dtype=head(_head_of_arange(call, "torch", number)), library="torch")
         elif t_fn == "linspace":
             return ObservedArray(rank=1, dtype=head("F32"), library="torch")
         elif t_fn == "eye":
@@ -399,19 +449,13 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
             if shape_node is not None:
                 shape = _parse_constructor_shape(shape_node)
                 if shape is not None:
-                    default_dt = default_f
-                    if j_fn == "full":
-                        fill = call.args[1] if len(call.args) >= 2 else _kwarg(call, "fill_value")
-                        if isinstance(fill, ast.Constant):
-                            if isinstance(fill.value, bool):
-                                default_dt = "Bool"
-                            elif isinstance(fill.value, int):
-                                default_dt = default_i
+                    fill = _head_of_number(number(argument(call, 1, "fill_value")), "jax")
+                    default_dt = fill if j_fn == "full" else default_f
                     return ObservedArray(
                         rank=len(shape), dtype=head(default_dt, jax=True), shape=shape, library="jax"
                     )
         elif j_fn == "arange":
-            return ObservedArray(rank=1, dtype=head(default_i, jax=True), library="jax")
+            return ObservedArray(rank=1, dtype=head(_head_of_arange(call, "jax", number), jax=True), library="jax")
         elif j_fn in ("linspace", "logspace", "geomspace"):
             return ObservedArray(rank=1, dtype=head(default_f, jax=True), library="jax")
         elif j_fn in ("eye", "identity"):
@@ -445,16 +489,11 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
             shape_node = call.args[0] if call.args else _kwarg(call, "shape")
             shape = _parse_constructor_shape(shape_node) if shape_node is not None else None
             if shape is not None:
-                default_dt = "F32"
-                fill = call.args[1] if len(call.args) >= 2 else _kwarg(call, "vals")
-                if m_fn == "full" and isinstance(fill, ast.Constant):
-                    if isinstance(fill.value, bool):
-                        default_dt = "Bool"
-                    elif isinstance(fill.value, int):
-                        default_dt = "I32"
+                fill = _head_of_number(number(argument(call, 1, "vals")), "mlx")
+                default_dt = fill if m_fn == "full" else "F32"
                 return ObservedArray(rank=len(shape), dtype=head(default_dt), shape=shape, library="mlx")
         elif m_fn == "arange":
-            return ObservedArray(rank=1, dtype=head("I32"), library="mlx")
+            return ObservedArray(rank=1, dtype=head(_head_of_arange(call, "mlx", number)), library="mlx")
         elif m_fn == "linspace":
             return ObservedArray(rank=1, dtype=head("F32"), library="mlx")
         elif m_fn in ("eye", "identity"):
@@ -503,18 +542,11 @@ def _constructor_observed(call: ast.Call, aliases: LibAliases) -> ObservedArray 
             return None
         default_dt = "F64"
         if fn == "full":
-            fill = call.args[1] if len(call.args) >= 2 else _kwarg(call, "fill_value")
-            if isinstance(fill, ast.Constant):
-                if isinstance(fill.value, bool):
-                    default_dt = "Bool"
-                elif isinstance(fill.value, int):
-                    default_dt = "I64"
-                elif isinstance(fill.value, float):
-                    default_dt = "F64"
+            default_dt = _head_of_number(number(argument(call, 1, "fill_value")), "numpy")
         return ObservedArray(rank=len(shape), dtype=head(default_dt), shape=shape, library="numpy")
 
     if fn == "arange":
-        return ObservedArray(rank=1, dtype=head("I64"), library="numpy")
+        return ObservedArray(rank=1, dtype=head(_head_of_arange(call, "numpy", number)), library="numpy")
     if fn in ("linspace", "logspace", "geomspace"):
         return ObservedArray(rank=1, dtype=head("F64"), library="numpy")
     if fn in ("eye", "identity"):
@@ -580,22 +612,36 @@ def collect_same_file_callsites(
                     # An `mlx.nn.Module` is called through its own `__call__`.
                     forward_defs.setdefault(stmt.name, member)
     observed: dict[str, dict[str, list[ObservedArray]]] = {}
+    modules = {
+        "numpy": (aliases.np,), "jax": (aliases.jnp, aliases.jax), "torch": (aliases.torch, aliases.torch_f),
+        "mlx": (aliases.mx, aliases.mlx_nn),
+    }
 
-    def array_obs(expr: ast.AST, env: dict[str, ObservedArray]) -> ObservedArray | None:
+    def array_obs(expr: ast.AST | None, env: _Env, local: _Local) -> ObservedArray | None:
         if isinstance(expr, ast.Name):
             obs = env.get(expr.id)
             return obs if obs is not None and obs.kind == "array" else None
         if isinstance(expr, ast.Attribute) and expr.attr == "T":
-            base = array_obs(expr.value, env)
+            base = array_obs(expr.value, env, local)
             if base is not None:
                 rev = tuple(reversed(base.shape)) if base.shape is not None else None
                 return ObservedArray(rank=base.rank, dtype=base.dtype, shape=rev, library=base.library)
+        if isinstance(expr, ast.Subscript):
+            return indexed(expr, env, local)
+        if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], _COMPARISONS):
+            return mask_of([expr.left, *expr.comparators], env, local)
+        if isinstance(expr, ast.UnaryOp) and not isinstance(expr.op, ast.Not):
+            return array_obs(expr.operand, env, local)
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.BitAnd, ast.BitOr, ast.BitXor)):
+            sides = [array_obs(side, env, local) for side in (expr.left, expr.right)]
+            is_mask = all(side is not None and side.dtype == "Bool" for side in sides)
+            return mask_of([expr.left, expr.right], env, local) if is_mask else None
         if isinstance(expr, ast.Call):
-            ctor = _constructor_observed(expr, aliases)
+            ctor = _constructor_observed(expr, aliases, lambda node: number_of(node, env, local))
             if ctor is not None or hides_arguments(expr):
                 return ctor
             if isinstance(expr.func, ast.Attribute):
-                base = array_obs(expr.func.value, env)
+                base = array_obs(expr.func.value, env, local)
                 if base is not None:
                     m = expr.func.attr
                     if m in ("reshape", "view"):
@@ -623,21 +669,109 @@ def collect_same_file_callsites(
                             shape=base.shape,
                             library=base.library,
                         )
-                    elif m in _SHAPE_PRESERVING_METHODS or m in TORCH_SHAPE_PRESERVING_METHODS:
+                    elif m in _SAME_TYPE_METHODS:
                         return base
+                    elif m in _SHAPE_PRESERVING_METHODS or m in TORCH_SHAPE_PRESERVING_METHODS:
+                        return after_function(m, base)
+                    elif m in ("any", "all"):
+                        return reduced_mask(m, base, expr.args, expr.keywords)
+                    elif m in _BOOL_RESULTS and base.library == "torch":
+                        return mask_of([expr.func.value, *expr.args], env, local)
             fn_np = (
                 attr_of_dotted(expr.func, aliases.np)
                 or attr_of_dotted(expr.func, aliases.jnp)
                 or attr_of_dotted(expr.func, aliases.mx)
             )
-            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args and (fn_np != "sort" or sort_rule(expr) == "like"):
-                return after_function(fn_np, array_obs(expr.args[0], env))
-            if attr_of_dotted(expr.func, aliases.mx) in MLX_SHAPE_PRESERVING and expr.args:
-                return array_obs(expr.args[0], env)
             fn_t = attr_of_dotted(expr.func, aliases.torch) or attr_of_dotted(expr.func, aliases.torch_f)
+            if (fn_np or fn_t) in _MASKS and expr.args:
+                return mask_of(expr.args[: 1 if (fn_np or fn_t) == "isin" else 2], env, local, library_of(expr.func))
+            if fn_np in ("any", "all") and expr.args:
+                base = array_obs(expr.args[0], env, local)
+                return None if base is None else reduced_mask(fn_np, base, expr.args[1:], expr.keywords)
+            if fn_np in _SHAPE_PRESERVING_NP_FUNCS and expr.args and (fn_np != "sort" or sort_rule(expr) == "like"):
+                return after_function(fn_np, array_obs(expr.args[0], env, local))
+            if attr_of_dotted(expr.func, aliases.mx) in MLX_SHAPE_PRESERVING and expr.args:
+                return array_obs(expr.args[0], env, local)
             if fn_t in TORCH_SHAPE_PRESERVING_FUNCS and expr.args:
-                return after_function(fn_t, array_obs(expr.args[0], env))
+                return after_function(fn_t, array_obs(expr.args[0], env, local))
         return None
+
+    def mask_of(
+        nodes: Sequence[ast.expr], env: _Env, local: _Local, library: str | None = None
+    ) -> ObservedArray | None:
+        """The bool array that a comparison of ``nodes`` gives, None when it can be one bool.
+
+        ``library`` is the one of a function that gives an array for ``nodes`` that are not known.
+        """
+        parts = [
+            mask_of([node.left, node.right], env, local)  # `x % 2 == 0`
+            if isinstance(node, ast.BinOp) and not isinstance(node.op, ast.MatMult) else array_obs(node, env, local)
+            for node in nodes
+        ]
+        others = [node for node, part in zip(nodes, parts) if part is None and number_of(node, env, local) is None]
+        arrays = [part for part in parts if part is not None]
+        libraries = {part.library for part in arrays} or ({library} if others else set())
+        if len(libraries) != 1 or (found := libraries.pop()) is None:
+            return None
+        ranks = [part.rank for part in arrays if part.rank is not None]
+        if others or len(ranks) != len(arrays):
+            return ObservedArray(rank=None, dtype="Bool", library=found)
+        shape = arrays[0].shape if len(arrays) == 1 else None
+        return ObservedArray(rank=max(ranks), dtype="Bool", shape=shape, library=found) if max(ranks) else None
+
+    def reduced_mask(
+        name: str, base: ObservedArray, args: Sequence[ast.expr], keywords: Sequence[ast.keyword]
+    ) -> ObservedArray | None:
+        """``x.any(axis=1)``, None when it gives one bool."""
+        given = {kw.arg: kw.value for kw in keywords if kw.arg is not None}
+        axis = _parse_int_or_tuple(args[0] if args else given.get("axis") or given.get("dim") or ast.Constant(None))
+        keepdims = keepdims_argument(name, args, given, base.library)
+        kept = False if keepdims is None else _bool_literal(keepdims)
+        if axis is None or kept is None:
+            return None
+        fewer = 0 if kept else 1 if isinstance(axis, int) else len(axis)
+        rank = None if base.rank is None else base.rank - fewer
+        head = reduced(name, base.dtype, base.library)
+        return ObservedArray(rank=rank, dtype=head, library=base.library) if rank is None or rank > 0 else None
+
+    def indexed(expr: ast.Subscript, env: _Env, local: _Local) -> ObservedArray | None:
+        """``x[:, 0]`` and ``x[mask]``, None when it can be one number."""
+
+        def sizes(array: ObservedArray, rank: int) -> tuple[Any, ...]:
+            return tuple(sr.ANY if size is None else size for size in array.shape or [None] * rank)
+
+        def item_of(node: ast.expr) -> Any:
+            if _is_newaxis(node, aliases):
+                return None
+            if isinstance(node, ast.Constant) and node.value is Ellipsis:
+                return Ellipsis
+            if isinstance(node, ast.Slice):
+                bounds = (node.lower, node.upper, node.step)
+                return slice(*(part and (_int_literal(part) or sr.ANY) for part in bounds))
+            index = array_obs(node, env, local)
+            if index is None and isinstance(node, ast.List):
+                rank, head = _array_literal_info(node)
+                index = ObservedArray(rank, head)
+            if index is not None:
+                if index.rank is None or index.dtype in (None, UNKNOWN_DTYPE):
+                    return _UNRESOLVED
+                return (sr.Mask if index.dtype == "Bool" else sr.IntArray)(sizes(index, index.rank))
+            if (at := _int_literal(node)) is not None:
+                return at
+            return _UNRESOLVED if number_of(node, env, local) in (None, "bool", "float") else 0
+
+        base = array_obs(expr.value, env, local)
+        if base is None:
+            return None
+        items = [item_of(node) for node in (expr.slice.elts if isinstance(expr.slice, ast.Tuple) else [expr.slice])]
+        if base.rank is None or _UNRESOLVED in items:
+            sure = any(isinstance(item, (slice, sr.Mask, sr.IntArray)) for item in items)
+            return replace(base, rank=None, shape=None) if sure else None
+        found: Any = sr.index(sizes(base, base.rank), tuple(items))
+        shape = getattr(getattr(found, "likely", None) or found, "value", ())
+        return replace(
+            base, rank=len(shape), shape=tuple(size if isinstance(size, int) else None for size in shape)
+        ) if shape else None
 
     def after_function(name: str, base: ObservedArray | None) -> ObservedArray | None:
         if base is None:
@@ -645,45 +779,71 @@ def collect_same_file_callsites(
         head = "Bool" if name in _BOOL_RESULTS else elementwise(name, base.dtype, base.library, x64=aliases.jax_x64)
         return replace(base, dtype=head)
 
-    def eval_obs(
-        expr: ast.AST, env: dict[str, ObservedArray], local: Container[str] = frozenset()
-    ) -> ObservedArray | None:
-        """The array that ``expr`` gives, or that it is surely none. ``local`` are the names of a function."""
-        found = array_obs(expr, env)
-        if found is not None:
-            return found
-        if isinstance(expr, ast.Name) and expr.id in env:
-            return env[expr.id]
+    def number_of(expr: ast.AST | None, env: _Env, local: _Local) -> str | None:
+        """What number ``expr`` is, None when it can be something else."""
         not_known: list[str] = []
 
         def name_kind(name: str) -> str | None:
             if name in env:
-                kind = env[name].kind
-                return {"number": "number", "scalar": UNKNOWN_DTYPE}.get(kind)
-            return None if name in local else aliases.numbers.get(name)
+                return env[name].dtype if env[name].kind in ("number", "scalar") else None
+            return local[name] if name in local else aliases.numbers.get(name)
 
         def reduced_kind(name: str, array: ast.expr) -> str:
-            base = array_obs(array, env)
+            base = array_obs(array, env, local)
             if base is None or base.library != "numpy":
                 not_known.append(name)  # `x.sum()` of a tensor is a tensor
             return UNKNOWN_DTYPE
 
         kind = number_kind(expr, name_kind, aliases, reduced_kind)
-        if kind is not None and not not_known:
-            return ObservedArray(rank=0, kind="number" if kind in PYTHON_NUMBERS else "scalar")
+        return None if not_known else kind
+
+    def library_of(node: ast.expr) -> str | None:
+        """The library that the function or module ``node`` is in: ``jnp.tanh``, ``jax.lax.scan``."""
+        while isinstance(node, ast.Attribute):
+            node = node.value
+            for library, names in modules.items():
+                if any(name is not None and ast.unparse(node) == name for name in names):
+                    return library
+        return None
+
+    def eval_obs(expr: ast.AST, env: _Env, local: _Local) -> ObservedArray | None:
+        """The array that ``expr`` gives, or that it is surely none. ``local`` are the names of a function."""
+        found = array_obs(expr, env, local)
+        if found is not None:
+            return found
+        if isinstance(expr, ast.Name) and expr.id in env:
+            return env[expr.id]
+        kind = number_of(expr, env, local)
+        if kind is not None:
+            return ObservedArray(rank=0, dtype=kind, kind="number" if kind in PYTHON_NUMBERS else "scalar")
         if isinstance(expr, ast.Constant):
             return ObservedArray(rank=0, kind="none" if expr.value is None else "other")
         makes = expr.func.id if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) else None
         if isinstance(expr, _DISPLAYS) or (makes in _CONTAINERS and makes not in top_defs and makes not in local):
             return ObservedArray(rank=0, kind="other")
-        return None
+        library = made_by(expr, env, local)
+        return None if library is None else ObservedArray(rank=0, library=library, kind="library")
+
+    def made_by(expr: ast.AST, env: _Env, local: _Local) -> str | None:
+        """The library of an array whose axes are not known: ``jnp.tanh(xs)``, ``2 * jnp.tanh(xs)``."""
+        if isinstance(expr, ast.BinOp):
+            sides = [eval_obs(side, env, local) for side in (expr.left, expr.right)]
+            found = {side.library for side in sides if side is not None and side.kind in ("array", "library")}
+            return found.pop() if len(found) == 1 else None
+        if not (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)):
+            return None
+        library = library_of(expr.func)
+        in_jax = aliases.jax is not None and any(
+            is_dotted_attr(expr.func.value, aliases.jax, part) for part in ("nn", "random")
+        )
+        return library if in_jax or expr.func.attr in _GIVES_ARRAY else None
 
     def record_call(
         qualname: str,
         fn_def: ast.FunctionDef | ast.AsyncFunctionDef,
         sub: ast.Call,
-        env: dict[str, ObservedArray],
-        local: Container[str],
+        env: _Env,
+        local: _Local,
         *,
         skip_self: bool = False,
     ) -> None:
@@ -699,7 +859,7 @@ def collect_same_file_callsites(
         stmts: list[ast.stmt],
         outer_env: dict[str, ObservedArray],
         outer_instances: dict[str, str],
-        hidden: frozenset[str] = frozenset(),
+        hidden: _Local,
     ) -> None:
         """Record the calls in ``stmts``. ``hidden`` are the names that a function binds itself."""
         env = dict(outer_env)
@@ -724,12 +884,21 @@ def collect_same_file_callsites(
                         names, seen = frozenset[str](), env
                     if sub.func.id in names:
                         continue
+                    inside = {**hidden, **dict.fromkeys(names)}
                     if sub.func.id in top_defs and sub.func.id not in hidden:
-                        record_call(sub.func.id, top_defs[sub.func.id], sub, seen, hidden | names)
+                        record_call(sub.func.id, top_defs[sub.func.id], sub, seen, inside)
                     elif sub.func.id in instances:
                         cls_name = instances[sub.func.id]
                         forward = forward_defs[cls_name]
-                        record_call(f"{cls_name}.forward", forward, sub, seen, hidden | names, skip_self=True)
+                        record_call(f"{cls_name}.forward", forward, sub, seen, inside, skip_self=True)
+                elif isinstance(sub, ast.Call) and (library := library_of(sub.func)) is not None:
+                    # `jax.lax.scan(cell, ...)` calls `cell` with JAX arrays.
+                    for arg in sub.args:
+                        if isinstance(arg, ast.Name) and arg.id in top_defs and arg.id not in hidden:
+                            seen_by = observed.setdefault(arg.id, {})
+                            for param in top_defs[arg.id].args.args:
+                                found_library = ObservedArray(rank=0, library=library, kind="library")
+                                seen_by.setdefault(param.arg, []).append(found_library)
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 found = [
@@ -751,14 +920,14 @@ def collect_same_file_callsites(
                 continue
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 args = stmt.args
-                local = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
-                local |= {a.arg for a in (args.vararg, args.kwarg) if a is not None}
-                local |= {name for sub in stmt.body for name in bound_names(sub)}
+                local: dict[str, str | None] = dict(annotated_numbers(stmt, aliases))
+                local |= {a.arg: None for a in (args.vararg, args.kwarg) if a is not None}
+                local |= {name: None for sub in stmt.body for name in bound_names(sub)}
                 scan_block(
                     list(stmt.body),
                     {name: obs for name, obs in env.items() if name not in local},
                     {name: cls for name, cls in instances.items() if name not in local},
-                    hidden | local,
+                    {**hidden, **local},
                 )
                 forget(bound_names(stmt))
                 continue
@@ -774,7 +943,7 @@ def collect_same_file_callsites(
                 scan_block(block, env, instances, hidden)
             forget(bound_names(stmt))
 
-    scan_block(list(tree.body), {}, {})
+    scan_block(list(tree.body), {}, {}, {})
     return observed
 
 
@@ -860,6 +1029,15 @@ def _own_expressions(stmt: ast.stmt, inner: set[int]) -> Iterator[ast.AST]:
         if isinstance(child, (ast.ExceptHandler, ast.match_case)) or id(child) in inner:
             continue
         yield from in_scope(child)
+
+
+def _only_shape(node: ast.AST) -> ast.expr | None:
+    """The array of which ``node`` reads the shape or the type alone: ``x.shape``, ``len(x)``."""
+    if isinstance(node, ast.Attribute) and node.attr in ("shape", "ndim", "size", "dtype", "device"):
+        return node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len" and node.args:
+        return node.args[0]
+    return None
 
 
 def _walk_without_nested_defs(node: ast.AST) -> list[ast.AST]:
@@ -1381,6 +1559,9 @@ def lower_function(
     # Merge existing annotations & same-file / harvested call-site observations.
     param_dtypes: dict[str, str | None] = {}
     observed_libs: set[str] = set()
+    # The libraries of arguments that were not read further.
+    likely_libs: set[str] = set()
+    mixed: list[str] = []
     defaults = dict(default_values(fn))
     not_numbers: set[str] = set()
     for p in all_params:
@@ -1402,7 +1583,8 @@ def lower_function(
 
         observed = callsites.get(p.arg, [])
         obs_list = [o for o in observed if o.kind == "array"]
-        others = {o.kind for o in observed} - {"array"}
+        others = {o.kind for o in observed} - {"array", "library"}
+        likely_libs |= {o.library for o in observed if o.kind == "library"}
         default = defaults.get(p.arg)
         if isinstance(default, ast.Constant) and default.value is None:
             others.discard("none")
@@ -1413,13 +1595,17 @@ def lower_function(
         if obs_list:
             for o in obs_list:
                 observed_libs.add(o.library)
-            obs_ranks = {o.rank for o in obs_list}
+            obs_ranks = {o.rank for o in obs_list if o.rank is not None}
             if len(obs_ranks) == 1 and p.arg not in any_rank:
                 ranks.setdefault(p.arg, next(iter(obs_ranks)))
             obs_dtypes = {o.dtype for o in obs_list if o.dtype is not None}
             joined = join_dtype_heads(obs_dtypes)
             if joined not in (None, UNKNOWN_DTYPE) and p.arg not in param_dtypes:
                 param_dtypes[p.arg] = joined
+            elif joined is None and obs_dtypes and p.arg not in param_dtypes:
+                # No annotation fits calls with integers and calls with floats.
+                any_rank.add(p.arg)
+                mixed.append(f"the calls give parameter {p.arg!r} the types {', '.join(sorted(obs_dtypes))}")
 
     _propagate_equal_ranks(ranks, equal_groups)
     for name in any_rank:
@@ -1427,10 +1613,11 @@ def lower_function(
 
     array_params = [p.arg for p in all_params if p.arg in ranks]
     if not array_params:
-        return None, None
+        return None, mixed[0] if mixed else None
 
     library = detect_function_library(
-        fn, aliases, observed_libs, is_nn_module_method=is_nn_module_method, has_own_namespace=has_own_namespace
+        fn, aliases, observed_libs, likely_libs,
+        is_nn_module_method=is_nn_module_method, has_own_namespace=has_own_namespace,
     )
     is_torch = library == "torch"
     is_jax = library == "jax"
@@ -1494,6 +1681,7 @@ def lower_function(
     # The operations that are not followed, and the expressions that `lower_expr` has read.
     unread: list[ast.AST] = []
     read: set[int] = set()
+    loose: set[str] = set()
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
         idx = len(steps)
@@ -1681,6 +1869,36 @@ def lower_function(
         size = resolve_dim_expr(node)
         return None if size is None else (size,)
 
+    def loosen(nodes: Iterable[ast.AST], held: Container[str] = frozenset()) -> None:
+        """Note the parameters in ``nodes``, which are not followed, when another array or a size is there too.
+
+        ``x * w[:, None]`` in a branch says that a size of ``w`` can be one of ``x``.
+        Of parameters alone, the first one can keep its names. A parameter
+        without an annotation states no size.
+        """
+        nodes = list(nodes)
+        aside = {id(sub.func) for sub in nodes if isinstance(sub, ast.Call)}
+        aside |= {id(owner) for sub in nodes if (owner := _only_shape(sub)) is not None}
+        no_size = {arg.arg for arg in ast.walk(fn.args) if isinstance(arg, ast.arg)} - set(array_params)
+        names = {sub.id for sub in nodes if isinstance(sub, ast.Name) and id(sub) not in aside} - no_size
+        params = [name for name in array_params if name in names]
+        others = {
+            name for name in names
+            if name in held or name in env or name in dim_env
+            or (name in numbers.local and number(ast.Name(name)) is None)
+        }
+        turned = any(
+            (isinstance(sub, ast.Attribute) and sub.attr == "T") or isinstance(sub, ast.MatMult) for sub in nodes
+        )
+        loose.update(params if turned or others - set(params) else params[1:])
+
+    def loosen_blocks(stmt: ast.stmt, held: Container[str]) -> None:
+        blocks = child_blocks(stmt)
+        loosen(_own_expressions(stmt, {id(sub) for block in blocks for sub in block}), held)
+        for block in blocks:
+            for sub in block:
+                loosen_blocks(sub, held)
+
     def lose(names: Iterable[str]) -> None:
         """Forget ``names``, which get values that are not followed."""
         for name in names:
@@ -1786,6 +2004,8 @@ def lower_function(
                 if part not in parts:  # a side of `a if c else b`
                     for node in _walk_without_nested_defs(part):
                         not_followed(node)
+            if isinstance(expr, _OPERATIONS) and len(inline_stack) == 1:
+                loosen(in_scope(expr))
         return ref
 
     def not_followed(node: ast.AST) -> None:
@@ -1972,7 +2192,12 @@ def lower_function(
             if isinstance(cur_ref, Ref) and isinstance(cur_ref.to, str) and param_dtypes.get(cur_ref.to) is None:
                 param_dtypes[cur_ref.to] = layer.dtype
                 ref_dtypes[cur_ref.to] = layer.dtype
-            return add_step(Step("matmul", arg_ref, (layer.in_features, layer.out_features)), layer.dtype)
+                head = layer.dtype
+            else:
+                # PyTorch takes an input of the type of the weights only, which `net.double()` changes.
+                given = dtype_of(arg_ref)
+                head = given if is_torch and given in ("F16", "F32", "F64", "Floating") else layer.dtype
+            return add_step(Step("matmul", arg_ref, (layer.in_features, layer.out_features)), head)
         if isinstance(layer, EmbeddingLayer):
             if layer.embedding_dim is None:
                 return None
@@ -3017,7 +3242,10 @@ def lower_function(
             if returns_inside(stmt):
                 return_non_array = True
         if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            held = {*env, *dim_env}
             plain = numbers.after(stmt, env, dim_env) - shared
+            if child_blocks(stmt) and not isinstance(stmt, _NESTED) and not refuses(stmt):
+                loosen_blocks(stmt, held)
             lose(bound_names(stmt) - plain)
             for name in plain:
                 env.pop(name, None)
@@ -3053,6 +3281,7 @@ def lower_function(
         repeated=frozenset(repeated),
         seen_calls=_seen_calls(callsites, param_axis_names),
         unread=_read_together(fn, unread, array_params) if unread and len(array_params) > 1 else (),
+        loose=frozenset(loose),
     ), None
 
 

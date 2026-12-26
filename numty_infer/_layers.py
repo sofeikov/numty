@@ -7,7 +7,7 @@ constraints and forward shape transforms. Pure AST, zero mypy/torch imports.
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field
 
 from ._bindings import bound_names
@@ -435,24 +435,73 @@ _CHANGES_LAYER = frozenset({
 })
 
 
-def _set_on_self(node: ast.AST) -> set[str]:
-    """The attributes of ``self`` that ``node`` can set, or whose layer it can change."""
-    found: set[str] = set()
+def _changed(node: ast.AST) -> Iterator[tuple[ast.expr, str, list[str]]]:
+    """The places in ``node`` that can get another layer: the code, the first name and the attributes after it.
+
+    ``self.net[0] = layer`` changes ``net`` of ``self``.
+    """
     # `self.fc.weight.data *= 0.1` keeps the shape.
     in_place = {id(sub.target) for sub in ast.walk(node) if isinstance(sub, ast.AugAssign)}
     for sub in ast.walk(node):
         if isinstance(sub, (ast.Attribute, ast.Subscript)) and isinstance(sub.ctx, (ast.Store, ast.Del)):
             if id(sub) not in in_place and not _keeps_layer(sub):
-                found.add(_self_attribute(sub) or "")
+                yield sub, *_place(sub)
         elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in _CHANGES_LAYER:
-            if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "self":
-                found.add(_text(sub.args[0]) if sub.args else "")  # `self.add_module("fc", layer)`
-            else:
-                found.add(_self_attribute(sub.func) or "")
+            name, attributes = _place(sub.func.value)
+            added = [_text(sub.args[0])] if sub.args else []  # `self.add_module("fc", layer)`
+            yield sub, name, attributes + added
         elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "setattr":
-            if len(sub.args) == 3 and isinstance(sub.args[0], ast.Name) and sub.args[0].id == "self":
-                found.add(_text(sub.args[1]))
-    return found - {""}
+            if len(sub.args) == 3:
+                name, attributes = _place(sub.args[0])
+                yield sub, name, [*attributes, _text(sub.args[1])]
+
+
+def _place(node: ast.expr) -> tuple[str, list[str]]:
+    """The first name in ``net.body[0].weight`` and the attributes after it."""
+    attributes: list[str] = []
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        if isinstance(node, ast.Attribute):
+            attributes.insert(0, node.attr)
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else "", attributes
+
+
+def _set_on_self(node: ast.AST) -> set[str]:
+    """The attributes of ``self`` that ``node`` can set, or whose layer it can change."""
+    return {attributes[0] for _, name, attributes in _changed(node) if name == "self" and attributes} - {""}
+
+
+def replaced_layers(trees: Iterable[ast.Module]) -> dict[str, set[str]]:
+    """The attributes that code outside a class gives another layer, by the name of the class.
+
+    A subclass sets ``self.fc`` in its own ``__init__``. The entry of ``""``
+    is for every class: ``net.head = nn.Linear(6, 5)`` does not say what ``net`` is.
+    """
+    found: dict[str, set[str]] = {"": set()}
+    bases: dict[str, set[str]] = {}
+    in_class: dict[str, set[str]] = {}
+    for tree in trees:
+        # `config.head = 4` sets no layer.
+        plain = {
+            id(target) for sub in ast.walk(tree) if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Constant)
+            for target in sub.targets
+        }
+        for node, name, attributes in _changed(tree):
+            if id(node) not in plain:
+                found[""].update(attributes[1:] if name == "self" else attributes)
+        for cls in ast.walk(tree):
+            if isinstance(cls, ast.ClassDef):
+                names = {ast.unparse(base).rsplit(".", 1)[-1] for base in cls.bases}
+                bases.setdefault(cls.name, set()).update(names)
+                in_class.setdefault(cls.name, set()).update(_set_on_self(cls))
+    for name, attributes in in_class.items():
+        above, todo = {name}, set(bases[name])
+        while todo - above:
+            above.add(base := (todo - above).pop())
+            todo |= bases.get(base, set())
+        for base in above - {name}:
+            found.setdefault(base, set()).update(attributes)
+    return found
 
 
 def _keeps_layer(target: ast.Attribute | ast.Subscript) -> bool:
@@ -490,8 +539,12 @@ def extract_class_layers(
     nn_direct: Mapping[str, str],
     module_consts: Mapping[str, int],
     mlx: MlxNames | None = None,
+    replaced: Set[str] = frozenset(),
 ) -> dict[str, LayerSpec]:
-    """Extract ``self.<attr> = nn.<Layer>(...)`` specs from ``cls.__init__``."""
+    """Extract ``self.<attr> = nn.<Layer>(...)`` specs from ``cls.__init__``.
+
+    ``replaced`` are the attributes that other code sets, see `replaced_layers`.
+    """
     consts = dict(module_consts)
     init_fn: ast.FunctionDef | None = None
     for stmt in cls.body:
@@ -518,7 +571,7 @@ def extract_class_layers(
         local_consts.pop(arg.arg, None)
 
     # A layer that another method can replace is not known.
-    set_elsewhere = {attr for stmt in cls.body if stmt is not init_fn for attr in _set_on_self(stmt)}
+    set_elsewhere = {attr for stmt in cls.body if stmt is not init_fn for attr in _set_on_self(stmt)} | replaced
     layers: dict[str, LayerSpec] = {}
 
     def forget(stmt: ast.AST) -> None:

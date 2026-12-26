@@ -6,7 +6,7 @@ value the lowering did not follow can hold an array, so it is not one.
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Container, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 
 from ._bindings import bound_names, default_values, in_scope, value_bindings
 from ._dialects import LibAliases, attr_of_dotted, dtype_from_expr
@@ -202,6 +202,15 @@ def module_numbers(tree: ast.Module, aliases: LibAliases) -> Mapping[str, str]:
         if isinstance(sub, ast.Global):
             found |= dict.fromkeys(sub.names)  # a function can give it another value
     return {name: kind for name, kind in found.items() if kind is not None}
+
+
+def annotated_numbers(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, aliases: LibAliases
+) -> Iterator[tuple[str, str | None]]:
+    """The parameters of ``fn`` with the kind of number that their annotation states, None for another parameter."""
+    types = dict(aliases.number_types)
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+        yield arg.arg, _type_kind(arg.annotation, types, aliases)
 
 
 def number_types(tree: ast.Module) -> Mapping[str, str | None]:

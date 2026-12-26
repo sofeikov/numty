@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 import itertools
 import keyword
-from collections.abc import Callable, Iterable, Iterator, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import replace
 from typing import Any
 
@@ -477,6 +477,28 @@ def _axes_of_size_one(
     return ones
 
 
+def _unsure_axes(fc: FunctionChain, parts: GuardParts, returned: Sequence[Any] | None) -> set[str]:
+    """The axes that a part of the body that was not followed can make equal to another one.
+
+    A name of its own would say that the size differs. A name that the body
+    states stays, and so do the sizes of the result when one parameter gives them.
+    """
+    tied = {axis for group in parts.same for axis in group} | set(parts.solved) | set(fc.preferred_names)
+    for size in parts.solved.values():
+        tied.update(sr.forms.names(size) if isinstance(size, PolyForm) else ())
+    stated: dict[object, list[str]] = {}
+    for axis in itertools.chain(*fc.param_axis_names.values()):
+        stated.setdefault(fc.facts.simplify(axis), []).append(axis)  # `assert x.shape == y.shape`
+    tied.update(axis for axes in stated.values() if len(axes) > 1 for axis in axes)
+    kept = {
+        name for size in returned or () if isinstance(size, (str, PolyForm))
+        for name in ([size] if isinstance(size, str) else sr.forms.names(size))
+    }
+    if len({name.rpartition("__")[0] for name in kept}) == 1:
+        tied |= kept
+    return {axis for name in fc.loose for axis in fc.param_axis_names[name]} - tied
+
+
 # Steps that give an array with no axes for an array, and a number for a NumPy number.
 _VIEWS = frozenset({"reshape", "transpose", "swapaxes", "moveaxis", "squeeze"})
 _ARRAYS = frozenset({"where", "tensordot", "broadcast_to"})
@@ -741,6 +763,9 @@ def solve_function(
         complete = not fc.incomplete_reasons
         return_shape = None
         several = False
+
+    unsure = dict.fromkeys(_unsure_axes(fc, parts, return_shape), sr.ANY)
+    parts = _replace_parts(parts, parts.same, {**parts.solved, **unsure})
 
     declared = _declared_sizes(fc, existing_annotated_params)
     rename, solved_dims = _choose_canonical_names(

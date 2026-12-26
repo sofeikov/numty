@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -14,8 +14,10 @@ from _numty_source import read_source
 from ._bindings import module_functions
 from ._chains import ObservedArray, PassedOn, pass_on
 from ._dialects import LibAliases, aliases_of_module
+from ._emit import module_non_typevar_names
 from ._harvest import MypyDiagnostic, calls_between, harvest_repo, verify_repo
 from ._ir import InferResult
+from ._layers import replaced_layers
 from ._stubs import SourceModule, render_stub
 
 _SKIP_DIRS = frozenset({
@@ -178,6 +180,32 @@ def _packages_of(paths: Iterable[Path]) -> set[Path]:
     return found
 
 
+def _names_of_star_importers(modules: Mapping[str, SourceModule]) -> dict[str, set[str]]:
+    """For each module, the names that the modules with ``from it import *`` have from elsewhere.
+
+    A name added to the module would take their place.
+    """
+    found: dict[str, set[str]] = {name: set() for name in modules}
+    names = {name: module_non_typevar_names(module.tree) for name, module in modules.items()}
+    stars = {
+        name: {
+            source for star in module.stars
+            if (source := module.source_of(star)) in modules and "__all__" not in modules[source].bound
+        }
+        for name, module in modules.items()
+    }
+    changed = True
+    while changed:  # the names of an importer's importer too
+        changed = False
+        for name, sources in stars.items():
+            for source in sources:
+                others = {other for more in sources - {source} for other in names[more]}
+                new = (names[name] | others | found[name]) - names[source] - found[source]
+                found[source] |= new
+                changed = changed or bool(new)
+    return found
+
+
 def _resolve_repo_callees(
     originals: dict[Path, str],
     repo_root: Path,
@@ -278,6 +306,8 @@ def infer_repo(
     for p, name in module_of.items():
         modules[name] = SourceModule(ast.parse(originals[p]), name, p.name == "__init__.py", modules)
     star_names = {p: modules[name].names_of_stars() for p, name in module_of.items()}
+    replaced = replaced_layers(module.tree for module in modules.values())
+    importers = _names_of_star_importers(modules)
     results: dict[Path, InferResult] = {}
     rounds_run = 0
 
@@ -304,6 +334,8 @@ def infer_repo(
                 callee_defs=callees_by_file.get(p),
                 refine=refine,
                 star_names=star_names[p],
+                replaced=replaced,
+                star_importers=importers[module_of[p]],
             )
             next_results[p] = res
             next_sources[p] = res.source_out
@@ -357,6 +389,8 @@ def infer_repo(
                         refine=refine,
                         skip_functions=skip_q,
                         star_names=star_names[p],
+                        replaced=replaced,
+                        star_importers=importers[module_of[p]],
                     )
                     res_map[p] = r
                     srcs[p] = r.source_out
