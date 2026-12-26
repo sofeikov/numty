@@ -126,7 +126,7 @@ class _Site(NamedTuple):
     scope: _Scope | None
 
 
-_SITES: dict[tuple[str, int, int], tuple[ast.Module, _Site]] = {}
+_SITES: dict[tuple[str, _Pos, _Pos], tuple[ast.Module, _Site]] = {}
 
 
 class _Spans(NamedTuple):
@@ -220,8 +220,8 @@ def _tests_after(block: list[ast.stmt]) -> list[_Test]:
     return tests
 
 
-def _tests_at(func: ast.FunctionDef | ast.AsyncFunctionDef, at: _Pos) -> list[_Test]:
-    """The tests that hold at `at`, outermost first."""
+def _tests_at(func: ast.FunctionDef | ast.AsyncFunctionDef, at: _Pos, end: _Pos) -> list[_Test]:
+    """The tests that hold for the expression from `at` to `end`, outermost first."""
     tests: list[_Test] = []
     block: list[ast.stmt] = func.body
     while True:
@@ -239,24 +239,25 @@ def _tests_at(func: ast.FunctionDef | ast.AsyncFunctionDef, at: _Pos) -> list[_T
                 tests.append(_Test(stmt, False))
                 block = stmt.orelse
                 continue
-            return tests + _tests_within(stmt, at)
+            return tests + _tests_within(stmt, at, end)
         inner = next((sub for sub in _child_blocks(stmt) if _in_block(sub, at)), None)
         if inner is None:
-            return tests + _tests_within(stmt, at)
+            return tests + _tests_within(stmt, at, end)
         block = inner
 
 
-def _tests_within(node: ast.AST, at: _Pos) -> list[_Test]:
-    """The tests of the conditional expressions, `and` and `or` around `at` in one statement, outermost first.
+def _tests_within(node: ast.AST, at: _Pos, end: _Pos) -> list[_Test]:
+    """The tests of the conditional expressions, `and` and `or` around an expression in one statement, outermost first.
 
     `x @ x if n == d else None`, and `len(a) == len(b) and f(a + b)`: an
     operand runs only once every operand before it held (`and`) or
     failed (`or`). An arm stands before its test, so a test that binds a
-    name (`:=`) is left out.
+    name (`:=`) is left out. mypy starts `(x if t else y) @ z` at the `x`,
+    so the end tells that the arm does not hold the product.
     """
     tests: list[_Test] = []
     while True:
-        child = next((part for part in ast.iter_child_nodes(node) if _holds(part, at)), None)
+        child = next((part for part in ast.iter_child_nodes(node) if _holds(part, at) and end <= _end(part)), None)
         if child is None:
             return tests
         if isinstance(node, ast.IfExp) and child is not node.test:
@@ -337,6 +338,13 @@ def _scope_of(func: ast.FunctionDef | ast.AsyncFunctionDef) -> _Scope:
     return _Scope(stores, loops, params, frozenset(declared))
 
 
+def _function_scope(path: str, func: ast.FunctionDef | ast.AsyncFunctionDef) -> _Scope:
+    scopes = _FUNC_SPANS[path].scopes
+    if func not in scopes:
+        scopes[func] = _scope_of(func)
+    return scopes[func]
+
+
 def _site(ctx: _Ctx) -> _Site | None:
     tree = getattr(ctx.api, "tree", None)
     path = getattr(tree, "path", None)
@@ -347,19 +355,16 @@ def _site(ctx: _Ctx) -> _Site | None:
     mod = _module_ast(path)
     if mod is None:
         return None
-    key = (path, line, col)
+    at = (line, col)
+    last, last_col = getattr(ctx.context, "end_line", None), getattr(ctx.context, "end_column", None)
+    end = (last, last_col) if isinstance(last, int) and isinstance(last_col, int) else at
+    key = (path, at, end)
     hit = _SITES.get(key)
     if hit is not None and hit[0] is mod:
         return hit[1]
-    func = _site_function(path, mod, (line, col))
-    tests = _tests_at(func, (line, col)) if func is not None else []
-    scope = None
-    if func is not None and tests:
-        scopes = _FUNC_SPANS[path].scopes
-        scope = scopes.get(func)
-        if scope is None:
-            scope = scopes[func] = _scope_of(func)
-    site = _Site(tests, scope)
+    func = _site_function(path, mod, at)
+    tests = _tests_at(func, at, end) if func is not None else []
+    site = _Site(tests, _function_scope(path, func) if func is not None and tests else None)
     _SITES[key] = (mod, site)
     return site
 
@@ -379,6 +384,35 @@ def _rebound(chain: _Chain, guard: _Pos, at: _Pos, scope: _Scope) -> bool:
         if guard < pos < at or any(start <= pos < end for start, end in loops):
             return True
     return False
+
+
+def _holds_since(ctx: _Ctx, name: str, bound: _Pos, at: _Pos) -> bool:
+    """Whether the variable `name` has at `at` the value it had when the assignment at `bound` last ran.
+
+    `if flag: X = X[1:]` before `G = X.T @ X` changes nothing between `G` and a later use of `X`.
+    A store in the line of `at` itself runs after it: `y = y - mu`.
+    """
+    path = getattr(getattr(ctx.api, "tree", None), "path", None)
+    mod = _module_ast(path) if isinstance(path, str) else None
+    if not isinstance(path, str) or mod is None:
+        return False
+    func = _site_function(path, mod, at)
+    if func is None or func is not _site_function(path, mod, bound) or not _runs_before(func.body, bound, at):
+        return False
+    return not _rebound((name,), (bound[0], -1), (at[0], -1), _function_scope(path, func))
+
+
+def _runs_before(block: list[ast.stmt], bound: _Pos, at: _Pos) -> bool:
+    """Whether the block of the statement at `bound` holds `at` too: the statement runs in each pass that reaches it."""
+    while True:
+        stmt = next((stmt for stmt in block if _holds(stmt, bound)), None)
+        if stmt is None:
+            return False
+        blocks = [stmt.body, stmt.orelse] if isinstance(stmt, ast.If) else _child_blocks(stmt)
+        inner = next((sub for sub in blocks if _in_block(sub, bound)), None)
+        if inner is None:
+            return _in_block(block, at)
+        block = inner
 
 
 def _mypy_chain(expr: Expression) -> _Chain | None:

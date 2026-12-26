@@ -1,4 +1,5 @@
 """A size test in a conditional expression, an `and` or an `or` holds for what runs after it."""
+import contextlib
 from typing import TypeVar
 
 import numpy as np
@@ -38,6 +39,19 @@ def nested(a: F64[N], b: F64[M], c: F64[D]) -> object:
     return (a + b if len(a) == len(b) else a + c) if len(a) == len(c) else None
 
 
+def whole_choice(v: F64[N], x: F64[N, D], w: F64[M]) -> None:
+    # The product uses either arm, so the test does not hold for it.
+    print((np.resize(v, 3) if len(v) != 3 else v) @ np.ones(3))
+    print((np.zeros((3, 3)) if x.shape[1] != 3 else x) @ np.ones(3))
+    print((v[: len(w)] if len(v) > len(w) else v) @ w[: len(v)])
+    print((v + w) @ w if len(v) == len(w) else (w + w) @ w)
+
+
+def untested_choice(a: F64[N], b: F64[M], c: F64[M]) -> None:
+    print((b if len(a) == len(b) else c) @ a)  # E: names
+    print((b if len(a) == len(b) else c) + a)  # E: names
+
+
 def other_arm(a: F64[N], b: F64[M]) -> object:
     return a if len(a) == len(b) else a + b  # E: names
 
@@ -66,4 +80,6 @@ if __name__ == "__main__":
         scale(np.ones((n, m)), np.ones(m)), scale(np.ones((n, m)), np.ones(9))
         either_arm(np.ones(n), np.ones(m))
         nested(np.ones(n), np.ones(m), np.ones(n))
+        with contextlib.redirect_stdout(None):
+            whole_choice(np.ones(n), np.ones((4, n)), np.ones(m))
     print("ok")

@@ -939,7 +939,7 @@ def _pad_widths(
     """Per-axis (before, after) pad widths (None = unknown side).
 
     Returns "mismatch" when the entry count fits neither one axis nor all
-    of them, None to bail.
+    of them, "unread" for one plain `int` on every side, None to bail.
     """
     if pair is None:
         return None
@@ -1014,6 +1014,8 @@ def _pad_widths(
         except Exception:
             _swallowed(ctx, "_pad_widths")
     side = _pad_side_fallback_single(tp)
+    if side is None:
+        return "unread"
     return None if isinstance(side, str) else [(side, side)] * ndim
 
 
@@ -1062,6 +1064,9 @@ def pad_function_hook(ctx: FunctionContext) -> Type:
     widths = _pad_widths(ctx, found, len(dims))
     if widths is None:
         return ctx.default_return_type
+    if widths == "unread":
+        unread = AnyType(TypeOfAny.explicit)
+        return _ndarray_type(ctx, [d if _opaque_dim(d) else unread for d in dims], dtype)
     if widths == "mismatch":
         ctx.api.fail(
             f"pad pad_width entries do not match {len(dims)} dimensions "

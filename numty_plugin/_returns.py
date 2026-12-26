@@ -61,7 +61,7 @@ from ._exprs import (
 from shaperules import Facts, forms as _sf
 from shaperules.forms import PolyForm
 
-from ._bindings import _is_conditional_branch, _single_rvalue_of
+from ._bindings import _enclosing_func, _is_conditional_branch, _single_rvalue_of, _types_wanted_of
 from ._forms import (
     _form_has_unknown, _forms_provably_ne, _is_dynamic_fullname, _is_unknown_fullname, _linear_coeffs, _names,
     _one_mask, _scaled_name, _substitute,
@@ -71,6 +71,8 @@ from ._types import (
     _OWN_NAME_OF, INT_FULLNAME, _dim_eq, _dim_str, _dim_value, _fold_int, _names_enabled, _ndarray_parts,
 )
 from ._unknowns import _AST_REPEATED, _module_ast
+
+_Ctx = FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext
 
 
 def _is_dynamic_return_dim(d: object) -> bool:
@@ -753,7 +755,7 @@ def _fits_without_rename(have: Type, want: Type) -> bool:
 
 
 def _pick_declared_shape(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    ctx: _Ctx,
     candidates: list[list[Type]],
     items: Sequence[Type],
     free: dict[str, TypeVarType],
@@ -874,7 +876,7 @@ def _unpacked_into(ctx: FunctionContext) -> int | None:
 
 
 def _target_declared(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext, item: int
+    ctx: _Ctx, item: int
 ) -> Type | None:
     """The declared type of the local bound to item `item` of the hooked value, else None.
 
@@ -899,7 +901,7 @@ def _target_declared(
 
 
 def _name_born_sizes(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext, tp: Type
+    ctx: _Ctx, tp: Type
 ) -> Type:
     """`tp` with the sizes born here written as the free name declared for them (issues 306, 307, 332).
 
@@ -952,7 +954,7 @@ def _name_born_sizes(
 
 
 def _name_born_item(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    ctx: _Ctx,
     tp: Type,
     item: int,
     length: int,
@@ -1065,7 +1067,7 @@ def _name_born_class(ctx: FunctionContext | MethodContext, tp: Type) -> Type:
 
 
 def _name_born_array(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    ctx: _Ctx,
     tp: Type,
     item: int | None,
     length: int,
@@ -1273,17 +1275,33 @@ def _name_born_array(
         return tp
 
 
-def _sizes_as_declared(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext, tp: Type
-) -> Type:
+def _checked_against(ctx: _Ctx, rank: int) -> list[list[Type]]:
+    """The array shapes mypy checks the hooked value against, else those declared for the local it is given to."""
+    stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+    # A size of a function that is called has the name of no size here.
+    shapes = [
+        shape for shape in _array_shapes(stack[-1] if stack else None, rank)
+        if not any(isinstance(size, TypeVarType) and size.id.is_meta_var() for size in shape)
+    ]
+    if shapes:
+        return shapes
+    returned = getattr(ctx.api, "return_types", None)
+    scope = _enclosing_func(ctx, ctx.context.line)[1]
+    for tp in _types_wanted_of(scope, returned[-1] if returned else None, ctx.context):
+        shapes.extend(shape for shape in _array_shapes(tp, rank) if shape not in shapes)
+    return shapes
+
+
+def _sizes_as_declared(ctx: _Ctx, tp: Type) -> Type:
     """`tp` with a size written as the declared one a test makes it equal to (issues 404, 596).
 
     After `if B.shape[1] != 1: raise`, with `B: F64[N, M]`, `M` is 1, so
     `return u.reshape(1, -1)` of shape (1, K) is the declared (M, K).
     Under `if n == m:` a returned (N, K) is the declared (M, K).
-    Only at a returned value (directly, or through one unannotated local)
-    or the value of an annotated assignment, against the one declared
-    shape of its rank.
+    Only against the one shape of its rank that is declared for the value:
+    that of the `return` or the annotated assignment it is in (directly,
+    or through one unannotated local), or of the item, the argument or
+    the local it is checked against there.
     """
     proper = get_proper_type(tp)
     if not isinstance(proper, Instance) or not _is_array_class(proper.type.fullname) or len(proper.args) != 2:
@@ -1310,11 +1328,10 @@ def _sizes_as_declared(
             _assigned_name_returned(returns, assigns, line, col) is not None
         ):
             wanted = _declared_return_shapes(ctx, len(items))
-        elif _is_annotated_value(path, line, col):
-            stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
-            wanted = _array_shapes(stack[-1] if stack else None, len(items))
         else:
-            return tp
+            wanted = []
+        if not wanted:
+            wanted = _checked_against(ctx, len(items))
         if len(wanted) != 1:
             return tp
         want = wanted[0]
@@ -1784,7 +1801,7 @@ def _is_any_shape(shape: Type) -> bool:
 
 
 def _check_builder_consistency(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    ctx: _Ctx,
     tp: Type,
     fullname: str,
 ) -> None:
@@ -1854,7 +1871,7 @@ def _check_builder_consistency(
 
 
 def _return_any_for_dynamic(
-    ctx: FunctionContext | MethodContext | AttributeContext | FunctionSigContext | MethodSigContext,
+    ctx: _Ctx,
     tp: Type,
     fullname: str = "",
 ) -> Type:

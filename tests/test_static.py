@@ -766,10 +766,13 @@ def test_index_positions_fit_a_longer_axis() -> None:
     # each was reported as a different size.
     result = run_mypy(FIXTURES / "index_longer_axis.py")
     errors = _errors_by_line(result)
-    assert sorted(errors) == [47, 48, 49, 50, 51, 52, 59, 67, 72], result.stdout
-    assert all(len(found) == 1 and "[numty-names]" in found[0] for found in errors.values()), result.stdout
-    assert "index positions on argument 'rows': B and A are different names" in errors[67][0], result.stdout
-    assert "index positions on argument 'rows': P and N are different names" in errors[72][0], result.stdout
+    assert sorted(errors) == [53, 54, 55, 56, 57, 58, 65, 73, 78, 82, 83, 84], result.stdout
+    for line, found in errors.items():
+        assert len(found) == 1 and ("numty-axis" if line in (82, 83) else "numty-names") in found[0], result.stdout
+    assert "index positions on argument 'rows': B and A are different names" in errors[73][0], result.stdout
+    assert "index positions on argument 'rows': P and N are different names" in errors[78][0], result.stdout
+    assert "positions on N run past the axis of size N-1" in errors[82][0], result.stdout
+    assert "positions on N+1 run past the axis of size N" in errors[83][0], result.stdout
     assert _run_fixture("index_longer_axis.py") == ["ok", "IndexError"]
 
 
@@ -1219,14 +1222,14 @@ def test_the_shape_of_an_array_of_unknown_rank_has_unknown_length() -> None:
     # `np.zeros(b.shape)` was 1-D and `rng.normal(size=b.shape)` a float.
     result = run_mypy(FIXTURES / "shape_of_unknown_array.py")
     assert reveals_by_line(result) == {
-        15: f'"{_ND}[tuple[?U@14, ?U@14b], {_F64}]"',
-        25: '"tuple[Any, ...]"',
+        15: f'"{_ND}[tuple[Any, Any], {_F64}]"',
+        43: '"tuple[Any, ...]"',
     }, result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [36, 37], result.stdout
-    assert "too many indices for 1 dimensions (got 2, " in errors[36][0], result.stdout
-    assert "too many indices for 2 dimensions (got 3, " in errors[37][0], result.stdout
-    assert _run_fixture("shape_of_unknown_array.py") == ["(9, 10) (6, 5)", "IndexError"]
+    assert sorted(errors) == [54, 55], result.stdout
+    assert "too many indices for 1 dimensions (got 2, " in errors[54][0], result.stdout
+    assert "too many indices for 2 dimensions (got 3, " in errors[55][0], result.stdout
+    assert _run_fixture("shape_of_unknown_array.py") == ["(9, 10) (5, 6) (5, 6) (6, 5)", "IndexError"]
 
 
 def test_einsum_reads_an_operand_with_an_int_axis() -> None:
@@ -5094,7 +5097,7 @@ def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     assert sorted(errors) == [22, 23] and len(errors[22]) == len(errors[23]) == 1, result.stdout
     assert errors[22][0].endswith("Too many values to unpack (2 expected, 3 provided)  [misc]"), result.stdout
     assert "unstack axis 2 is out of range for 2 dimensions (shape (N, K))" in errors[23][0], result.stdout
-    assert _run_fixture("unstack_shape.py") == ["3 (2,)", "float32 2.0"]
+    assert _run_fixture("unstack_shape.py") == ["3 (2,)", "float32 2.0", "[2, 'aa']"]
 
 
 def test_builders_read_a_max_as_one_size() -> None:
@@ -5121,19 +5124,23 @@ def test_builders_read_a_max_as_one_size() -> None:
 
 def test_a_shape_keeps_its_sizes_after_an_equality_test() -> None:
     # mypy narrows both sides of `x.shape == y.shape` to what they have in
-    # common, `Never` for two names, and `x.shape[-1]` to y's size.
+    # common, `Never` for two names, and `x.shape[-1]` to y's size. The
+    # result has x's names or y's, as the return declares.
     result = run_mypy(FIXTURES / "shape_after_equal_test.py")
     assert reveals_by_line(result) == {
-        38: '"tuple[N, K]"',
-        39: f'"{_ND}[tuple[M, N], {_F64}]"',
-        43: '"tuple[N] | tuple[K]"',
-        49: '"tuple[N, Literal[3]?]"',
+        83: '"tuple[N, K]"',
+        84: f'"{_ND}[tuple[M, N], {_F64}]"',
+        88: '"tuple[N] | tuple[K]"',
+        94: '"tuple[N, Literal[3]?]"',
     }, result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [54, 55], result.stdout
-    assert "broadcast shapes disagree at trailing axis 0: N vs N+2" in errors[54][0], result.stdout
-    assert "[dict-item]" in errors[55][0], result.stdout
-    assert _run_fixture("shape_after_equal_test.py") == ["0.0 (2, 3) (2,)", "0.0 (5, 3) (5,)"]
+    assert sorted(errors) == [78, 99, 100], result.stdout
+    assert "[return-value]" in errors[78][0] and "tuple[K]" in errors[78][0], result.stdout
+    assert "broadcast at trailing axis 0 (shapes (N,) vs (M+2,))" in errors[99][0], result.stdout
+    assert "[dict-item]" in errors[100][0], result.stdout
+    assert _run_fixture("shape_after_equal_test.py") == [
+        "0.0 (2, 3) (2,)", "(2, 3) (2,) 2 (2, 3)", "0.0 (5, 3) (5,)", "(5, 3) (5,) 5 (5, 3)",
+    ]
 
 
 def test_unstack_reports_input_numpy_refuses() -> None:

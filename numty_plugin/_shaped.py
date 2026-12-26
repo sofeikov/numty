@@ -38,7 +38,7 @@ from ._types import (
 from ._reshape import (
     _all_positionals, _all_positionals_expanded, _check_axis, _construct_dtype, _dtype_fullname, _dtype_kind_size,
     _fold_flag, _formal_pair, _int_or_none, _is_none_type, _known_rank_parts, _normalize_axis, _parse_axis_arg,
-    _promote_all,
+    _promote_all, _scalar_of_dtype,
 )
 from ._builders import _builder_shape, _display_list_dtype, _join_dtype, _named_dtype, _scalar_spec
 from ._joins import _join_along
@@ -708,10 +708,9 @@ def unstack_function_hook(ctx: FunctionContext) -> Type:
         if ax is None:
             return ctx.default_return_type
         item: Type = _ndarray_type(ctx, dims[:ax] + dims[ax + 1 :], dtype)
-        of = get_proper_type(dtype)
-        if len(dims) == 1 and not LIB.other and isinstance(of, Instance) and of.args:
+        if len(dims) == 1 and not LIB.other:
             # numpy takes each entry of a vector as `x[i]`: a scalar, not a 0-d array.
-            item = of.args[0]
+            item = _scalar_of_dtype(dtype) or AnyType(TypeOfAny.explicit)
         fallback = ctx.api.named_generic_type("builtins.tuple", [item])
         size = dims[ax]
         if isinstance(size, int) and size <= _UNSTACK_ITEMS:

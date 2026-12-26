@@ -15,14 +15,14 @@ from mypy.nodes import (
     ARG_NAMED, ARG_POS, ARG_STAR, BytesExpr, CallExpr, Expression, FloatExpr, FuncDef, IntExpr, ListExpr, MemberExpr,
     NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
 )
-from mypy.types import Instance, LiteralType, NoneType, TypeVarType, UnionType, get_proper_type
+from mypy.types import Instance, LiteralType, NoneType, TupleType, Type, TypeVarType, UnionType, get_proper_type
 
 from ._errors import _swallowed
 from ._forms import _ANY_TIME, _WRITTEN_MARK
 from ._guards import _walk_nodes
 
 if TYPE_CHECKING:
-    from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
+    from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 
 
 # Per module tree: its statements, and by line the innermost function there.
@@ -73,7 +73,7 @@ def _functions_by_line(tree: object) -> dict[int, tuple[str, object]]:
 
 
 def _enclosing_func(
-    ctx: MethodContext | FunctionSigContext | FunctionContext | AttributeContext,
+    ctx: MethodContext | FunctionSigContext | FunctionContext | AttributeContext | MethodSigContext,
     use_line: int,
 ) -> tuple[str, object | None]:
     """Innermost function containing `use_line`: (fullname, node).
@@ -683,6 +683,92 @@ def _names_bound_to(
     if func_node is None:
         return None
     return _names_of(func_node).given.get(id(expr), []), func_node
+
+
+class _LocalUses(NamedTuple):
+    """The locals of one function that a declaration checks."""
+
+    # By the id of a value, the locals it is given to; and by local, the types declared where it is used.
+    given: dict[int, list[str]]
+    wanted: dict[str, list[Type]]
+
+
+# Of the function asked about last: its statements, the type it declares to return, and its locals.
+_LOCAL_USES: list[tuple[object, object, _LocalUses]] = []
+
+
+def _types_wanted_of(scope: object, returned: Type | None, value: object) -> list[Type]:
+    """The types a function declares for a value through a local: that of the `return` or `q: T = m` it is used in.
+
+    After `m = <value>` the item of `return m, 1`, `return {"w": m}` or `return [m]` has the type
+    that is declared at its place.
+    """
+    statements = _scope_statements(scope)
+    if not _LOCAL_USES or _LOCAL_USES[0][0] is not statements or _LOCAL_USES[0][1] is not returned:
+        _LOCAL_USES[:] = [(statements, returned, _local_uses(statements, returned))]
+    uses = _LOCAL_USES[0][2]
+    return [tp for name in uses.given.get(id(value), ()) for tp in uses.wanted.get(name, ())]
+
+
+def _local_uses(statements: list, returned: Type | None) -> _LocalUses:
+    from mypy.nodes import (
+        AssignmentExpr, AssignmentStmt, ClassDef, ConditionalExpr, Decorator, DictExpr, FuncDef, OverloadedFuncDef,
+        ReturnStmt, SetExpr,
+    )
+
+    found = _LocalUses({}, {})
+
+    def give(target: object, value: Expression) -> None:
+        if isinstance(value, ConditionalExpr):
+            give(target, value.if_expr)
+            give(target, value.else_expr)
+        elif isinstance(target, NameExpr):
+            found.given.setdefault(id(value), []).append(target.name)
+        elif isinstance(target, (TupleExpr, ListExpr)) and isinstance(value, (TupleExpr, ListExpr)):
+            if len(target.items) == len(value.items) and not any(
+                isinstance(item, StarExpr) for item in (*target.items, *value.items)
+            ):
+                for part, item in zip(target.items, value.items):
+                    give(part, item)
+
+    def want(value: object, declared: Type) -> None:
+        tp = get_proper_type(declared)
+        if isinstance(value, NameExpr):
+            found.wanted.setdefault(value.name, []).append(tp)
+        elif isinstance(value, ConditionalExpr):
+            want(value.if_expr, tp)
+            want(value.else_expr, tp)
+        elif isinstance(value, AssignmentExpr):
+            want(value.value, tp)
+        elif isinstance(tp, UnionType):
+            for member in tp.items:
+                want(value, member)
+        elif isinstance(value, TupleExpr) and isinstance(tp, TupleType) and len(value.items) == len(tp.items):
+            for item, part in zip(value.items, tp.items):
+                want(item, part)
+        elif isinstance(value, (TupleExpr, ListExpr, SetExpr)) and isinstance(tp, Instance) and len(tp.args) == 1:
+            for item in value.items:
+                want(item, tp.args[0])
+        elif isinstance(value, DictExpr) and isinstance(tp, Instance) and len(tp.args) == 2:
+            for _, item in value.items:
+                want(item, tp.args[1])
+
+    def walk(stmts: list) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (FuncDef, ClassDef, Decorator, OverloadedFuncDef)):
+                continue
+            if isinstance(stmt, ReturnStmt) and stmt.expr is not None and returned is not None:
+                want(stmt.expr, returned)
+            elif isinstance(stmt, AssignmentStmt) and stmt.type is not None:
+                want(stmt.rvalue, stmt.type)
+            elif isinstance(stmt, AssignmentStmt):
+                for target in stmt.lvalues:
+                    give(target, stmt.rvalue)
+            for inner in _nested_bodies(stmt):
+                walk(inner)
+
+    walk(statements)
+    return found
 
 
 def _value_of_rebound_name(

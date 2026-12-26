@@ -116,6 +116,11 @@ def test_a_mismatch_between_variables_of_two_conditions_is_reported() -> None:
     _check_marked("bad_union_two_choices.py", ("--allow-redefinition",))
 
 
+def test_a_local_of_a_union_variable_set_before_it_pairs_with_the_variable() -> None:
+    _check_marked("union_set_before_use.py", ("--allow-redefinition",))
+    assert _run_fixture("union_set_before_use.py") == ["ValueError"] * 2
+
+
 def test_a_fold_of_sizes_is_an_int() -> None:
     assert _shapes("folded_sizes_ok.py") == ["(int)"] * 7 + ["(N)", "(N)", "(N) | Literal[0]"] + ["(int)"] * 2
     assert _run_fixture("folded_sizes_ok.py") == [
