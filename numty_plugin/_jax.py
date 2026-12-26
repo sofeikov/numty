@@ -28,7 +28,7 @@ from typing import Any, NamedTuple, cast
 from mypy.erasetype import erase_typevars
 from mypy.expandtype import expand_type
 from mypy.nodes import (
-    ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Decorator, DictExpr, Expression, Import, ImportAll, ImportBase, ImportFrom,
+    ARG_POS, CallExpr, Decorator, DictExpr, Expression, Import, ImportAll, ImportBase, ImportFrom,
     IndexExpr, IntExpr, ListComprehension, ListExpr, MemberExpr, MypyFile, NameExpr, OpExpr, RefExpr, StrExpr,
     TupleExpr, TypeInfo, UnaryExpr,
 )
@@ -465,9 +465,8 @@ def mapped_function(api: Any, tp: Type, flavor: Flavor) -> Type:
     if isinstance(proper, (AnyType, TypeVarLikeType)):
         return tp
     any_type = AnyType(TypeOfAny.special_form)
-    function = api.named_generic_type("builtins.function", [])
     if not isinstance(proper, CallableType) or proper.is_type_obj():
-        return CallableType([any_type, any_type], [ARG_STAR, ARG_STAR2], [None, None], any_type, function)
+        return any_type  # it fits a name that has the object: `f = partial(f, k=2)`, then `f = jax.vmap(f)`
     formals = [
         formal if _without_sizes(api, formal, flavor) == formal else any_type for formal in proper.arg_types
     ]

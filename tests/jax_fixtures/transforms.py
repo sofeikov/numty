@@ -113,3 +113,6 @@ left = jax.vmap(first)(Pair(x, x))
 reveal_type(jax.vmap(other_way)(x, Pair(x, x)))
 reveal_type(jax.vmap(same)(x))
 jax.vmap(first)(Pair(x, x), x)
+
+again = functools.partial(lin, w=jnp.ones(3))
+again = jax.vmap(again)
