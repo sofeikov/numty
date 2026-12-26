@@ -102,7 +102,8 @@ from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_
 from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
 from ._callsite import (
-    FOLDS, decorator_hook, folded_sizes_hook, keep_returned_sizes, solved_sizes_hook, takes_a_function, with_open_sizes,
+    FOLDS, decorator_hook, folded_sizes_hook, keep_returned_sizes, open_left_out_sizes, solved_sizes_hook,
+    takes_a_function,
 )
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
@@ -617,9 +618,9 @@ class NumtyPlugin(Plugin):
         if isinstance(sig, CallableType) and not overloaded:
             if not quiet:
                 _report_call_site_names(sig, ctx)
-            sig = with_open_sizes(widen_protocol_formals(
+            sig = open_left_out_sizes(widen_protocol_formals(
                 _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx), ctx
-            ))
+            ), ctx)
         _note_rank_mismatches(ctx, sig)
         return sig
 
@@ -730,9 +731,9 @@ class NumtyPlugin(Plugin):
             _swallowed(ctx, "_callsite_check")
             pass
         _report_call_site_names(sig, ctx)
-        return with_open_sizes(widen_protocol_formals(
+        return open_left_out_sizes(widen_protocol_formals(
             _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx), ctx
-        ))
+        ), ctx)
 
     # Familiar-style heads (_FAM_HEAD_DTYPES, defined in numty/__init__.py): the
     # dtype rides the head name, dims ride flat args. Hooked here because

@@ -22,7 +22,8 @@ from mypy.subtypes import is_same_type
 from mypy.typeops import get_all_type_vars, make_simplified_union
 from mypy.types import (
     AnyType, CallableType, Instance, NoneType, Overloaded, TupleType, Type, TypeAliasType, TypeOfAny, TypeType,
-    TypeVarTupleType, TypeVarType, UninhabitedType, UnionType, UnpackType, flatten_nested_unions, get_proper_type,
+    TypeVarId, TypeVarTupleType, TypeVarType, UninhabitedType, UnionType, UnpackType, flatten_nested_unions,
+    get_proper_type,
 )
 
 from ._library import is_array_class as _is_array_class
@@ -1023,17 +1024,29 @@ def without_never(tp: Type) -> Type:
     return tp
 
 
-def with_open_sizes(sig: CallableType) -> CallableType:
-    """`sig` with `Any` as the size that no argument of the call gives: the `K` of a `b: F64[N, K] | None = None`."""
+def open_left_out_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> CallableType:
+    """`sig` with `Any` as the size that no argument of the call gives: the `K` of a `b: F64[N, K] | None = None`.
+
+    A size of a parameter that is given an array of another rank stays
+    `Never`: the error says so.
+    """
     returned = {
         tv.id for array in _ndarrays_in(sig.ret_type) for tv in _iter_tvarlikes(array) if isinstance(tv, TypeVarType)
     }
-    open_size = AnyType(TypeOfAny.special_form)
+    sizes = {v.id for v in sig.variables if isinstance(v, TypeVarType) and _is_int_bound(v)}
+    ranked: set[TypeVarId] = set()
+    for formal, exprs in zip(sig.arg_types, ctx.args):
+        names = sizes.intersection(tv.id for tv in _iter_tvarlikes(formal))
+        if names and any(_fixed_shape(expression_type(ctx.api, expr)) is not None for expr in exprs):
+            ranked |= names
+    defaults: dict[TypeVarId, Type] = {
+        **dict.fromkeys(sizes & returned, AnyType(TypeOfAny.special_form)),
+        **dict.fromkeys(ranked, AnyType(TypeOfAny.from_omitted_generics)),
+    }
     return sig.copy_modified(variables=[
-        v.copy_modified(default=open_size)
-        if isinstance(v, TypeVarType) and v.id in returned and not v.has_default() and _is_int_bound(v) else v
+        v.copy_modified(default=defaults[v.id]) if v.id in defaults and isinstance(v, TypeVarType) else v
         for v in sig.variables
-    ]) if returned else sig
+    ]) if defaults else sig
 
 
 def takes_a_function(node: Node | None) -> bool:
