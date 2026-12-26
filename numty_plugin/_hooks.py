@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import (
     ARG_POS, CallExpr, Decorator, Expression, FuncDef, ListExpr, MypyFile, OpExpr,
-    OverloadedFuncDef, StarExpr, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr, Var,
+    OverloadedFuncDef, StarExpr, SymbolNode, TupleExpr, TypeAlias, TypeInfo, TypeVarLikeExpr, Var,
 )
 from mypy.argmap import map_actuals_to_formals
 from mypy.build import PRI_MED
@@ -101,7 +101,10 @@ from ._values import value_checked_method
 from ._callsite import _relax_dynamic_formals, _report_call_site_names, _report_index_call_site, minmax_function_hook
 from ._protocols import widen_protocol_formals
 from ._callsite import _overloaded_method, failed_overload_hook, overloaded_with_arrays, record_overload_start
-from ._callsite import FOLDS, decorator_hook, folded_sizes_hook, keep_returned_sizes
+from ._callsite import (
+    FOLDS, decorator_hook, folded_sizes_hook, keep_returned_sizes, open_left_out_sizes, solved_sizes_hook,
+    takes_a_function,
+)
 from ._types import shape_attribute_hook
 from ._attrs import (  # noqa: F401 (re-exported by __init__.py)
     _has_expr_var, _subst_attr_type, _subst_expr_dim, _subst_method_sig, alias_with_args, base_has_formula,
@@ -620,9 +623,9 @@ class NumtyPlugin(Plugin):
         if isinstance(sig, CallableType) and not overloaded:
             if not quiet:
                 _report_call_site_names(sig, ctx)
-            sig = widen_protocol_formals(
+            sig = open_left_out_sizes(widen_protocol_formals(
                 _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx), ctx
-            )
+            ), ctx)
         _note_rank_mismatches(ctx, sig)
         return sig
 
@@ -733,9 +736,9 @@ class NumtyPlugin(Plugin):
             _swallowed(ctx, "_callsite_check")
             pass
         _report_call_site_names(sig, ctx)
-        return widen_protocol_formals(
+        return open_left_out_sizes(widen_protocol_formals(
             _return_sig_for_dynamic(_relax_dynamic_formals(_callsite_formula_return(sig, ctx), ctx), ctx), ctx
-        )
+        ), ctx)
 
     # Familiar-style heads (_FAM_HEAD_DTYPES, defined in numty/__init__.py): the
     # dtype rides the head name, dims ride flat args. Hooked here because
@@ -1051,44 +1054,55 @@ class NumtyPlugin(Plugin):
         hook = self._solved_function_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
+        if fullname == "builtins.map":
+            return self._given_a_function(fullname, None)
         if fullname.startswith("builtins."):
             return builtin_hook(hook, fullname[len("builtins."):])
         if is_array_namespace(fullname):
             return array_namespace_hook
-        if self._returns_its_parameters(fullname):
-            hook = decorator_hook
+        hook = decorator_hook if self._returns_its_parameters(fullname) else self._given_a_function(fullname, hook)
         hook = user_hook(hook)
         if self._holds_a_library_value(fullname):
             hook = partial(library_value_hook, hook=hook)
         return wrap_infer_export(self, fullname, hook, method=False)
 
-    def _holds_a_library_value(self, fullname: str) -> bool:
-        """Whether a name that is called is a variable, or a method that its class has from a library."""
+    def _declared(self, fullname: str) -> SymbolNode | None:
+        """What declares the function `fullname`, or the method of a class, one it has from a base included."""
         owner, _, name = fullname.rpartition(".")
         if not owner:
-            return True  # a local name
+            return None  # a local name
         try:
             sym = self.lookup_fully_qualified(owner)
             info = sym.node if sym is not None else None
             found = info.get(name) if isinstance(info, TypeInfo) else self.lookup_fully_qualified(fullname)
         except Exception:
-            _swallowed(None, "_holds_a_library_value")
-            return False
-        node = found.node if found is not None else None
-        defined = getattr(node, "fullname", "")
-        return isinstance(node, Var) or defined.partition(".")[0] in LIBRARY_PACKAGES
+            _swallowed(None, "_declared")
+            return None
+        return found.node if found is not None else None
+
+    def _holds_a_library_value(self, fullname: str) -> bool:
+        """Whether a name that is called is a variable, or a method that its class has from a library."""
+        if "." not in fullname:
+            return True
+        node = self._declared(fullname)
+        return isinstance(node, Var) or getattr(node, "fullname", "").partition(".")[0] in LIBRARY_PACKAGES
 
     def _returns_its_parameters(self, fullname: str) -> bool:
         """Whether a function returns one with the parameters of its argument (`-> Callable[P, T]`)."""
-        try:
-            sym = self.lookup_fully_qualified(fullname)
-        except Exception:
-            _swallowed(None, "_returns_its_parameters")
-            return False
-        node = sym.node if sym is not None else None
+        node = self._declared(fullname)
         made = get_proper_type(node.type) if isinstance(node, FuncDef) else None
         ret = get_proper_type(made.ret_type) if isinstance(made, CallableType) else None
         return isinstance(ret, CallableType) and ret.param_spec() is not None
+
+    def _given_a_function(self, fullname: str, hook: Callable[..., Type] | None) -> Callable[..., Type] | None:
+        """`hook`, for a call that may be given a function (`map`, `submit`), which has no hook of its own there.
+
+        No size of the result is left `Never`, and a plain `torch.Tensor`
+        that `torch.tanh` returns is numty's class.
+        """
+        if "." in fullname and not takes_a_function(self._declared(fullname)):
+            return hook
+        return partial(library_value_hook, hook=partial(solved_sizes_hook, hook=hook))
 
     def _numpy_fullname(self, name: str) -> str | None:
         """The name mypy reports for a public numpy name: `numpy._core.fromnumeric.sum` for `numpy.sum`."""
@@ -1140,6 +1154,8 @@ class NumtyPlugin(Plugin):
         return TorchLayerRouter(**self._solvers, lookup=self.lookup_fully_qualified)
 
     def _solved_function_hook(self, fullname: str) -> Callable[[FunctionContext], Type] | None:
+        if fullname in CONTAINER_READS:
+            return container_read_hook
         self._ensure_startup_check(fullname)
         hook = masked_function_hook(fullname, self._function_hook(fullname))
         if hook is not None and fullname in _DISPLAY_FUNCTIONS:
@@ -1197,12 +1213,14 @@ class NumtyPlugin(Plugin):
         hook = self._solved_method_hook(fullname)
         if fullname.startswith("numpy."):
             return numpy_hook(hook)
-        hook = user_hook(hook)
+        hook = user_hook(self._given_a_function(fullname, hook))
         if self._holds_a_library_value(fullname):
             hook = partial(library_value_hook, hook=hook)
         return wrap_infer_export(self, fullname, hook, method=True)
 
     def _solved_method_hook(self, fullname: str) -> Callable[[MethodContext], Type] | None:
+        if fullname in CONTAINER_READS:
+            return container_read_hook  # not through _guard_mixed: the item is the array that was put in
         self._ensure_startup_check(fullname)
         hook = masked_method_hook(fullname, self._method_hook(fullname), self._method_hook)
         short = fullname[len("numpy.ndarray."):] if fullname.startswith("numpy.ndarray.") else ""
@@ -1249,8 +1267,6 @@ class NumtyPlugin(Plugin):
             return len_function_hook
         if fullname in ("builtins.list", "builtins.iter", "builtins.enumerate", "builtins.zip"):
             return rows_function_hook
-        if fullname == "builtins.reversed":
-            return container_read_hook
         if fullname == "builtins.divmod":
             return divmod_function_hook
         if fullname in ("builtins.max", "builtins.min"):
@@ -1305,8 +1321,6 @@ class NumtyPlugin(Plugin):
             return partial(frame_to_numpy_hook, rank=1)
         if fullname == POLARS_FRAME_TO_NUMPY:
             return partial(frame_to_numpy_hook, rank=2)
-        if fullname in CONTAINER_READS:
-            return container_read_hook
         reflected = _reflected_name(fullname)
         if reflected is not None:
             # Issues #252, #255, #256: a reflected operator on a union of arrays.

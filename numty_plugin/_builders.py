@@ -18,7 +18,7 @@ from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.subtypes import is_same_type
 from mypy.types import (
     AnyType, CallableType, Instance, LiteralType, Overloaded, TupleType, Type, TypeOfAny, TypeVarType, UnionType,
-    get_proper_type,
+    flatten_nested_unions, get_proper_type,
 )
 
 from ._library import LIB, MLX_DTYPE_NAMES, TORCH_DTYPE_NAMES
@@ -492,6 +492,11 @@ def _guard_mixed(
             return result
         if len(arrays) == 1 and keeps(ctx):
             return result
+        if not fullname.startswith("numpy.") and not any(
+            isinstance(member, Instance) and _is_array_class(member.type.fullname)
+            for t in operands for member in map(get_proper_type, flatten_nested_unions([t]))
+        ):
+            return result  # `list(xs)`, `max(xs, key=f)`, `box.item`: what a container holds comes out as it is
         return _widen_literal_dims(result, _literal_positions(arrays))
 
     return guarded

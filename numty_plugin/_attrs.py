@@ -10,22 +10,24 @@ from collections.abc import Callable, Sequence, Set
 from functools import partial, wraps
 from typing import Any
 
+from mypy.constraints import SUPERTYPE_OF, infer_constraints
 from mypy.expandtype import expand_type, expand_type_by_instance
-from mypy.maptype import class_derivation_paths
-from mypy.nodes import Decorator, FuncDef, NameExpr, OverloadedFuncDef, TypeInfo, Var
+from mypy.maptype import class_derivation_paths, map_instance_to_supertype
+from mypy.nodes import ARG_STAR2, CallExpr, Decorator, FuncDef, NameExpr, OverloadedFuncDef, TypeInfo, Var
 from mypy.plugin import AttributeContext, FunctionSigContext, MethodSigContext
-from mypy.typeops import make_simplified_union
+from mypy.typeops import get_all_type_vars, make_simplified_union
 from mypy.types import (
     AnyType, CallableType, FunctionLike, Instance, LiteralType, ProperType, TupleType, Type, TypeAliasType, TypeOfAny,
     TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType, get_proper_type,
 )
+from mypy.typevars import fill_typevars
 from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._bindings import value_of_attribute_set_again
 from ._callbind import _is_int_bound, _is_plain_int, _parts_with_int, _strip_optional
-from ._errors import NUMTY_ANNOTATION, _swallowed
+from ._errors import NUMTY_ANNOTATION, _quiet_type, _swallowed
 from ._exprs import (
     _EXPR_PREFIX, _LATE_PREFIXES, _form_names, _form_of, _iter_tvarlikes, _materialize_dim, _normalize_ns, _ns_of_ctx,
     _resolve_dim,
@@ -799,22 +801,94 @@ def _put_in(ctx: _MemberContext, receiver: Type, declarer: str, name: str, defau
 
 
 def replace_signature_hook(ctx: FunctionSigContext, hook: Callable[[FunctionSigContext], FunctionLike]) -> FunctionLike:
-    """`dataclasses.replace(p, d=d)` as mypy checks it, with the class arguments of `p` in the formulas."""
+    """`dataclasses.replace(p, d=d)` as mypy checks it, with the class arguments of `p` in the formulas.
+
+    A call that gives every field that has a size may change that size:
+    `replace(d, x=d.x[mask], y=d.y[mask])` of a `Data[N, D]` is a
+    `Data[Any, D]`.
+    """
     sig = hook(ctx)
     try:
-        if not isinstance(sig, CallableType) or not any(_has_expr_var(tp) for tp in sig.arg_types[1:]):
+        if not isinstance(sig, CallableType):
             return sig
         receiver = get_proper_type(sig.arg_types[0])
-        fields = [
-            _put_in(ctx, receiver, receiver.type.fullname, name, tp)
-            if name is not None and isinstance(receiver, Instance) and receiver.type.get(name) is not None
-            else _with_unknown(tp)
-            for name, tp in zip(sig.arg_names[1:], sig.arg_types[1:])
-        ]
-        return sig.copy_modified(arg_types=[sig.arg_types[0], *fields])
+        base = get_proper_type(receiver.upper_bound) if isinstance(receiver, TypeVarType) else receiver
+        new = _sizes_set_again(ctx, sig, base) if isinstance(base, Instance) else {}
+        if not new and not any(_has_expr_var(tp) for tp in sig.arg_types[1:]):
+            return sig
+        given = base
+        ret = sig.ret_type
+        unknown = AnyType(TypeOfAny.special_form)
+        if new and isinstance(base, Instance):
+            given = base.copy_modified(args=[new.get(i, arg) for i, arg in enumerate(base.args)])
+            if ret is sig.arg_types[0] and base is receiver:
+                ret = base.copy_modified(args=[unknown if i in new else arg for i, arg in enumerate(base.args)])
+        fields: list[Type] = []
+        for name, tp in zip(sig.arg_names[1:], sig.arg_types[1:]):
+            if name is None or not isinstance(given, Instance) or given.type.get(name) is None:
+                fields.append(unknown if new else _with_unknown(tp))
+                continue
+            declared = _field_type(given, name) if new else None
+            fields.append(_put_in(ctx, given, given.type.fullname, name, tp if declared is None else declared))
+        return sig.copy_modified(arg_types=[sig.arg_types[0], *fields], ret_type=ret)
     except Exception:
         _swallowed(ctx, "replace_signature_hook")
         return sig
+
+
+def _field_type(owner: Instance, name: str) -> Type | None:
+    """The declared type of a field, with the class arguments of `owner` in it."""
+    sym = owner.type.get(name)
+    node = sym.node if sym is not None else None
+    if not isinstance(node, Var) or node.type is None or not node.info:
+        return None
+    return expand_type_by_instance(node.type, map_instance_to_supertype(owner, node.info))
+
+
+def _names_of(tv: TypeVarLikeType) -> set[str]:
+    return {tv.fullname, *_form_names(tv)}
+
+
+def _sizes_set_again(ctx: FunctionSigContext, sig: CallableType, base: Instance) -> dict[int, Type]:
+    """What a `replace` gives for each size of the class that no field it keeps has, by the place of the size.
+
+    A size that the new fields do not agree on is left out, so that
+    mypy reports the one that does not fit the object. A field that is
+    kept and may be `None` says nothing.
+    """
+    call = ctx.context
+    own = fill_typevars(base.type)
+    if not isinstance(call, CallExpr) or not isinstance(own, Instance):
+        return {}
+    exprs = dict(zip(call.arg_names, call.args))
+    starred = ARG_STAR2 in call.arg_kinds
+    found: dict[TypeVarId, list[Type]] = {}
+    kept: set[str] = set()
+    for name in sig.arg_names[1:]:
+        declared = _field_type(own, name) if name is not None else None
+        if declared is None:
+            continue
+        if name in exprs:
+            actual = _quiet_type(ctx, exprs[name])
+            for constraint in infer_constraints(declared, actual, SUPERTYPE_OF):
+                found.setdefault(constraint.type_var, []).append(constraint.target)
+        elif not starred and _strip_optional(declared) is declared:
+            kept.update(*map(_names_of, get_all_type_vars(declared)))
+    new: dict[int, Type] = {}
+    for i, (tv, old) in enumerate(zip(base.type.defn.type_vars, base.args)):
+        if not isinstance(tv, TypeVarType) or not _is_int_bound(tv) or tv.fullname in kept or _dim_value(old) is None:
+            continue
+        sizes = [_dim_value(target) for target in found.get(tv.id, ())]
+        if sizes and all(size == _dim_value(old) for size in sizes):
+            continue
+        if not sizes or any(
+            size is None or isinstance(size, TypeVarType) and any(map(_is_unknown_fullname, _names_of(size)))
+            for size in sizes
+        ):
+            new[i] = AnyType(TypeOfAny.special_form)
+        elif all(size == sizes[0] for size in sizes):
+            new[i] = found[tv.id][0]
+    return new
 
 
 def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import keyword
+import symtable
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
@@ -23,7 +24,7 @@ from ._state import STATE, IndexRecord
 from ._types import (
     INT_FULLNAME, _dim_eq, _dim_str, _dim_value,
 )
-from ._unknowns import _is_same_unknown, fallback_any
+from ._unknowns import _is_same_unknown, _module_ast, fallback_any
 
 _reserved_func_ids = STATE.reserved_func_ids
 _overload_late = STATE.overload_late
@@ -969,6 +970,9 @@ def _outer_bare(analyzer: TypeAnalyser, word: str, bound: TypeVarType) -> TypeVa
     mypy finds no `N` in the outer `F64["N D"]`, and binds the `N` of an
     inner `F64[N]` to the inner function. A name that the inner
     signature has outside the heads too (`n: N`) stays the inner one.
+    So do all names of a function that uses no array of the one around
+    it: `def unit(v: F64[N]) -> F64[N]: return v / norm(v)` takes a
+    vector of any size, also in `map(unit, rows)`.
     """
     here = _normalize_ns(bound.id.namespace)
     scope: TypeVarLikeScope | None = analyzer.tvar_scope
@@ -994,9 +998,133 @@ def _outer_bare(analyzer: TypeAnalyser, word: str, bound: TypeVarType) -> TypeVa
         return any(alone(item) for item in getattr(tp, "items", None) or [])
 
     written = func.unanalyzed_type
-    if written is None or alone(written):
+    if written is None or alone(written) or not _uses_outer_value(analyzer, func):
         return bound
     return _outer_size(analyzer, scope, lambda _: bound.fullname) or bound
+
+
+_AnyDef = ast.FunctionDef | ast.AsyncFunctionDef
+_PLAIN_TYPES = frozenset({"int", "float", "complex", "bool", "str", "None"})
+_OUTER_USES: dict[str, tuple[ast.Module, dict[tuple[str, int], bool]]] = {}
+
+
+def _uses_outer_value(analyzer: TypeAnalyser, func: FuncDef) -> bool:
+    """Whether a local function uses a value of the function around it, or of its object, that may have a size."""
+    path = getattr(getattr(analyzer.api, "cur_mod_node", None), "path", None) or ""
+    module = _module_ast(path)
+    if module is None:
+        return True
+    hit = _OUTER_USES.get(path)
+    if hit is None or hit[0] is not module:
+        try:
+            hit = _OUTER_USES[path] = (module, _outer_uses(module, path))
+        except Exception:
+            _swallowed(None, "_uses_outer_value")
+            return True
+    return hit[1].get((func.name, func.line), True)
+
+
+def _outer_uses(module: ast.Module, path: str) -> dict[tuple[str, int], bool]:
+    """`_uses_outer_value` of each function of a module, by its name and line.
+
+    A number, a string and a function that uses no value itself have no
+    size: a parameter `eps: float`, a local `scale = 2.0`.
+    """
+    free: dict[tuple[str, int], tuple[str, ...]] = {}
+    with open(path, encoding="utf-8") as source:
+        tables = [symtable.symtable(source.read(), path, "exec")]
+    while tables:
+        table = tables.pop()
+        tables.extend(table.get_children())
+        if isinstance(table, symtable.Function):
+            free[table.get_name(), table.get_lineno()] = table.get_frees()
+    # The functions and the class around each function.
+    around: dict[_AnyDef, tuple[tuple[_AnyDef, ...], ast.ClassDef | None]] = {}
+
+    def place(node: ast.AST, funcs: tuple[_AnyDef, ...], owner: ast.ClassDef | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _AnyDef):
+                around[child] = funcs, owner
+                place(child, (*funcs, child), None)
+            else:
+                place(child, funcs, child if isinstance(child, ast.ClassDef) else owner)
+
+    def params(func: _AnyDef) -> dict[str, ast.expr | None]:
+        spec = func.args
+        every = [*spec.posonlyargs, *spec.args, *spec.kwonlyargs, spec.vararg, spec.kwarg]
+        return {arg.arg: arg.annotation for arg in every if arg is not None}
+
+    def plain(annotation: ast.expr | None) -> bool:
+        written = annotation is not None and ast.unparse(annotation)
+        return isinstance(written, str) and all(part.strip() in _PLAIN_TYPES for part in written.split("|"))
+
+    def stored(inside: ast.AST, names: dict[str, ast.expr | None], name: str, of: str | None) -> list[bool]:
+        """Whether each value put in `name` (in `of.name`) has no size."""
+        seen: dict[ast.AST, bool] = {}
+        for node in ast.walk(inside):
+            if isinstance(node, ast.Assign):
+                value = node.value.operand if isinstance(node.value, ast.UnaryOp) else node.value
+                number = isinstance(value, ast.Constant) or isinstance(value, ast.Name) and plain(names.get(value.id))
+                seen.update((target, number) for target in node.targets)
+            elif isinstance(node, ast.AnnAssign):
+                seen[node.target] = plain(node.annotation)
+            elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store):
+                seen.setdefault(node, False)
+        if of is None:
+            return [flag for node, flag in seen.items() if isinstance(node, ast.Name) and node.id == name]
+        return [
+            flag for node, flag in seen.items()
+            if isinstance(node, ast.Attribute) and node.attr == name
+            and isinstance(node.value, ast.Name) and node.value.id == of
+        ]
+
+    def sized(name: str, funcs: tuple[_AnyDef, ...]) -> bool:
+        for func in reversed(funcs):
+            names = params(func)
+            found = [plain(names[name])] if name in names else []
+            found += stored(func, names, name, None)
+            found += [
+                True for node in ast.walk(func)
+                if isinstance(node, ast.alias) and (node.asname or node.name.partition(".")[0]) == name
+            ]
+            found += [
+                isinstance(node, _AnyDef) and not uses(node) for node in ast.walk(func)
+                if isinstance(node, (_AnyDef, ast.ClassDef)) and node is not func and node.name == name
+            ]
+            if found:
+                return not all(found)
+        return True
+
+    def attribute_sized(name: str, owner: ast.ClassDef) -> bool:
+        found: list[bool] = []
+        for item in owner.body:
+            if isinstance(item, _AnyDef):
+                names = params(item)
+                found += [not uses(item)] if item.name == name else stored(item, names, name, next(iter(names), ""))
+            else:
+                found += stored(item, {}, name, None)
+        return not found or not all(found)
+
+    known: dict[_AnyDef, bool] = {}
+
+    def uses(func: _AnyDef) -> bool:
+        if func not in known:
+            known[func] = False  # a function that calls itself
+            funcs, owner = around[func]
+            own = next(iter(params(func)), None) if owner is not None else None
+            known[func] = any(
+                sized(name, funcs) for name in free.get((func.name, func.lineno), ()) if not name.startswith("__")
+            ) or owner is not None and any(
+                attribute_sized(node.attr, owner) for node in ast.walk(func)
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == own
+            )
+        return known[func]
+
+    place(module, (), None)
+    local = {func: (func.name, *where) for func, where in around.items() if where[0]}
+    # An item of an overload has no body: it is read as the function of its name is.
+    named = {where for func, where in local.items() if uses(func)}
+    return {(func.name, func.lineno): where in named for func, where in local.items()}
 
 
 def _fam_bind_declared(
@@ -1110,6 +1238,9 @@ def _add_overload_vars(defn: FuncDef) -> None:
             for tv in _iter_tvarlikes(formal):
                 if tv.fullname in names and tv.fullname not in have:
                     have.add(tv.fullname)
+                    if isinstance(tv, TypeVarType) and not defn.is_overload:
+                        # What the size is where no argument of a call gives it, instead of `Never`.
+                        tv = tv.copy_modified(default=AnyType(TypeOfAny.special_form))
                     add.append(tv)
         if add:
             # In place: the overload's own type holds this same object.
