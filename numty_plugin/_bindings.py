@@ -8,20 +8,72 @@ imports go to earlier layers only (order in tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections import Counter
 from typing import TYPE_CHECKING, NamedTuple
 
-from mypy.nodes import Expression, ListExpr, NameExpr, StarExpr, TupleExpr, TypeInfo
+from mypy.nodes import (
+    ARG_NAMED, ARG_POS, ARG_STAR, BytesExpr, CallExpr, Expression, FloatExpr, FuncDef, IntExpr, ListExpr, MemberExpr,
+    NameExpr, OpExpr, RefExpr, StarExpr, StrExpr, TupleExpr, TypeInfo, UnaryExpr, Var,
+)
+from mypy.types import Instance, LiteralType, NoneType, TupleType, Type, TypeVarType, UnionType, get_proper_type
 
 from ._errors import _swallowed
 from ._forms import _ANY_TIME, _WRITTEN_MARK
+from ._guards import _walk_nodes
 
 if TYPE_CHECKING:
-    from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext
+    from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
+
+
+# Per module tree: its statements, and by line the innermost function there.
+_FUNCTIONS: dict[int, tuple[object, dict[int, tuple[str, object]]]] = {}
+
+
+def _functions_by_line(tree: object) -> dict[int, tuple[str, object]]:
+    """By line, the full name and the node of the innermost function of a module that holds it."""
+    from mypy.nodes import ClassDef as _ClassDef
+    from mypy.nodes import Decorator as _Decorator
+    from mypy.nodes import FuncDef as _FuncDef
+    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
+
+    # The daemon puts the new statements of an edited module in the old tree object.
+    statements = getattr(tree, "defs", None)
+    cached = _FUNCTIONS.get(id(tree))
+    if cached is not None and cached[0] is statements:
+        return cached[1]
+    module = getattr(tree, "fullname", "") or ""
+    found: dict[int, tuple[str, object]] = {}
+    spans: dict[int, int] = {}
+
+    def _visit(stmt: object) -> None:
+        if isinstance(stmt, _FuncDef):
+            line = stmt.line or 0
+            end = stmt.end_line or line
+            here = (stmt.fullname or f"{module}::{stmt.name or '?'}", stmt)
+            for at in range(line, end + 1):
+                if at not in spans or end - line < spans[at]:
+                    found[at], spans[at] = here, end - line
+            for inner in stmt.body.body:
+                _visit(inner)
+        elif isinstance(stmt, _Decorator):
+            _visit(stmt.func)
+        elif isinstance(stmt, _OverloadedFuncDef):
+            for item in (*stmt.items, stmt.impl):
+                _visit(item)
+        elif isinstance(stmt, _ClassDef):
+            for member in stmt.defs.body:
+                _visit(member)
+
+    for top in statements if isinstance(statements, list) else []:
+        _visit(top)
+    if len(_FUNCTIONS) > 64:
+        _FUNCTIONS.clear()
+    _FUNCTIONS[id(tree)] = (statements, found)
+    return found
 
 
 def _enclosing_func(
-    ctx: MethodContext | FunctionSigContext | FunctionContext | AttributeContext,
+    ctx: MethodContext | FunctionSigContext | FunctionContext | AttributeContext | MethodSigContext,
     use_line: int,
 ) -> tuple[str, object | None]:
     """Innermost function containing `use_line`: (fullname, node).
@@ -32,58 +84,16 @@ def _enclosing_func(
     (documented limit: a global mask reused in two functions mints one
     count per function).
     """
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import FuncDef as _FuncDef
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-
+    tree = getattr(ctx.api, "tree", None)
+    module = getattr(tree, "fullname", "") or ""
     try:
-        tree = getattr(ctx.api, "tree", None)
-        module = getattr(tree, "fullname", "") or ""
-        if tree is None or use_line <= 0:
-            return f"{module}::<module>", None
-        best: tuple[str, object | None] = (f"{module}::<module>", None)
-        best_span = -1
-
-        def _visit_func(node: object, prefix: str) -> None:
-            nonlocal best, best_span
-            line = getattr(node, "line", 0) or 0
-            end = getattr(node, "end_line", 0) or line
-            if not (line <= use_line <= end):
-                return
-            span = end - line
-            fullname = getattr(node, "fullname", "") or f"{module}::{prefix}"
-            if best[1] is None or span < best_span or best_span < 0:
-                best = (fullname, node)
-                best_span = span
-            body = getattr(getattr(node, "body", None), "body", []) or []
-            for stmt in body:
-                _visit_stmt(stmt)
-
-        def _visit_stmt(stmt: object) -> None:
-            if isinstance(stmt, _FuncDef):
-                _visit_func(stmt, getattr(stmt, "name", "?") or "?")
-            elif isinstance(stmt, _Decorator):
-                _visit_func(stmt.func, getattr(stmt.func, "name", "?") or "?")
-            elif isinstance(stmt, _OverloadedFuncDef):
-                for item in stmt.items:
-                    _visit_stmt(item)
-                if stmt.impl is not None:
-                    _visit_stmt(stmt.impl)
-            elif isinstance(stmt, _ClassDef):
-                members = getattr(getattr(stmt, "defs", None), "body", []) or []
-                for member in members:
-                    _visit_stmt(member)
-
-        defs = getattr(tree, "defs", []) or []
-        for top in defs:
-            _visit_stmt(top)
-        return best
+        if tree is not None and use_line > 0:
+            found = _functions_by_line(tree).get(use_line)
+            if found is not None:
+                return found
     except Exception:
         _swallowed(ctx, "_enclosing_func")
-        tree = getattr(ctx.api, "tree", None)
-        module = getattr(tree, "fullname", "") or "" if tree is not None else ""
-        return f"{module}::<module>", None
+    return f"{module}::<module>", None
 
 
 def _scope_statements(scope: object) -> list:
@@ -131,13 +141,39 @@ def _shallow_bodies(stmt: object) -> list[list]:
     return out
 
 
-def _count_var_assignments(func_node: object | None, varname: str, deep: bool = False) -> tuple[int, bool]:
-    """(assignments to `varname`, is_param) in one function body, or at the top level of a module.
+def _target_names(lvalue: object) -> list[str]:
+    """The names a target binds: `a`, and each of `a, (b, *c)`."""
+    if isinstance(lvalue, NameExpr):
+        return [lvalue.name]
+    if isinstance(lvalue, (TupleExpr, ListExpr)):
+        return [name for item in lvalue.items for name in _target_names(item)]
+    if isinstance(lvalue, StarExpr):
+        return _target_names(lvalue.expr)
+    return []
 
-    Flow-insensitive: any `Name = ...`, `for Name in ...`, `with ... as
-    Name` or `+=` counts. Nested functions/classes are different scopes
-    and are skipped (documented limit). `is_param` is whether the name is
-    a parameter of the function.
+
+class _Names(NamedTuple):
+    """How the statements of one scope bind its names."""
+
+    # Bindings of each name at any depth, and those `_shallow_bodies` reaches.
+    deep: Counter[str]
+    shallow: Counter[str]
+    # The names bound in a `for` or a `while`.
+    looped: set[str]
+    # The values of `name = <value>`, and by the value's id the names it is given.
+    values: dict[str, list[Expression]]
+    given: dict[int, list[str]]
+
+
+# Per scope: its statements, and what `_names_of` found in them.
+_NAMES: dict[int, tuple[object, _Names]] = {}
+
+
+def _names_of(scope: object) -> _Names:
+    """The names a function body, or the top level of a module, binds: read once for each parse.
+
+    Any `Name = ...`, `for Name in ...` or `+=` counts. Nested functions
+    and classes are different scopes and are skipped (documented limit).
     """
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
     from mypy.nodes import ClassDef as _ClassDef
@@ -146,52 +182,60 @@ def _count_var_assignments(func_node: object | None, varname: str, deep: bool = 
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import OperatorAssignmentStmt as _OpAssign
     from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-    from mypy.nodes import WithStmt as _WithStmt
+    from mypy.nodes import WhileStmt as _WhileStmt
 
-    if func_node is None:
-        return 0, False
-    arg_names = getattr(func_node, "arg_names", []) or []
-    is_param = varname in (arg_names or [])
-    count = 0
+    statements = _scope_statements(scope)
+    cached = _NAMES.get(id(scope))
+    if cached is not None and cached[0] is statements:
+        return cached[1]
+    found = _Names(Counter(), Counter(), set(), {}, {})
 
-    def _targets(lvalue: object) -> list[str]:
-        if isinstance(lvalue, NameExpr):
-            return [lvalue.name]
-        if isinstance(lvalue, (TupleExpr, ListExpr)):
-            out: list[str] = []
-            for item in getattr(lvalue, "items", []) or []:
-                out.extend(_targets(item))
-            return out
-        if isinstance(lvalue, StarExpr):
-            return _targets(getattr(lvalue, "expr", None))
-        return []
-
-    def _walk(stmts: object) -> None:
-        nonlocal count
-        items = list(stmts) if isinstance(stmts, list) else []
-        for stmt in items:
+    def _walk(stmts: list, shallow: bool, in_loop: bool) -> None:
+        for stmt in stmts:
             if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
                 continue
+            loop = in_loop or isinstance(stmt, (_ForStmt, _WhileStmt))
+            targets: list = []
             if isinstance(stmt, _AssignmentStmt):
-                for lv in getattr(stmt, "lvalues", []) or []:
-                    if varname in _targets(lv):
-                        count += 1
+                targets = stmt.lvalues
+                plain = [target.name for target in targets if isinstance(target, NameExpr)]
+                if plain:
+                    found.given.setdefault(id(stmt.rvalue), []).extend(plain)
+                if plain and len(targets) == 1:
+                    found.values.setdefault(plain[0], []).append(stmt.rvalue)
             elif isinstance(stmt, _OpAssign):
-                if varname in _targets(getattr(stmt, "lvalue", None)):
-                    count += 1
+                targets = [stmt.lvalue]
             elif isinstance(stmt, _ForStmt):
-                if varname in _targets(getattr(stmt, "index", None)):
-                    count += 1
-            elif isinstance(stmt, _WithStmt):
-                for item in getattr(stmt, "items", []) or []:
-                    target = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else None
-                    if target is not None and varname in _targets(target):
-                        count += 1
-            for inner in _nested_bodies(stmt) if deep else _shallow_bodies(stmt):
-                _walk(inner)
+                targets = [stmt.index]
+            for target in targets:
+                names = set(_target_names(target))
+                found.deep.update(names)
+                if shallow:
+                    found.shallow.update(names)
+                if loop and not isinstance(stmt, _OpAssign):
+                    found.looped.update(names)
+            near = {id(body) for body in _shallow_bodies(stmt)} if shallow else set()
+            for inner in _nested_bodies(stmt):
+                _walk(inner, id(inner) in near, loop)
 
-    _walk(_scope_statements(func_node))
-    return count, is_param
+    _walk(statements, True, False)
+    if len(_NAMES) > 256:
+        _NAMES.clear()
+    _NAMES[id(scope)] = (statements, found)
+    return found
+
+
+def _count_var_assignments(func_node: object | None, varname: str, deep: bool = False) -> tuple[int, bool]:
+    """(assignments to `varname`, is_param) in one function body, or at the top level of a module.
+
+    Flow-insensitive (`_names_of`). `is_param` is whether the name is a
+    parameter of the function.
+    """
+    if func_node is None:
+        return 0, False
+    names = _names_of(func_node)
+    is_param = varname in (getattr(func_node, "arg_names", None) or [])
+    return (names.deep if deep else names.shallow)[varname], is_param
 
 
 def _bound_in_loop(func_node: object | None, varname: str) -> bool:
@@ -201,43 +245,8 @@ def _bound_in_loop(func_node: object | None, varname: str) -> bool:
     so does a name with no binding of its own in the function that is
     not a parameter (a comprehension variable, a walrus, a global).
     """
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import ForStmt as _ForStmt
-    from mypy.nodes import FuncDef as _FuncDef
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-    from mypy.nodes import WhileStmt as _WhileStmt
-
     count, is_param = _count_var_assignments(func_node, varname, deep=True)
-    if count == 0:
-        return not is_param
-
-    def _names(lvalue: object) -> list[str]:
-        if isinstance(lvalue, NameExpr):
-            return [lvalue.name]
-        if isinstance(lvalue, (TupleExpr, ListExpr)):
-            return [n for item in getattr(lvalue, "items", []) or [] for n in _names(item)]
-        if isinstance(lvalue, StarExpr):
-            return _names(getattr(lvalue, "expr", None))
-        return []
-
-    def _walk(stmts: object, in_loop: bool) -> bool:
-        for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
-                continue
-            loop = in_loop or isinstance(stmt, (_ForStmt, _WhileStmt))
-            if loop:
-                if isinstance(stmt, _ForStmt) and varname in _names(stmt.index):
-                    return True
-                if isinstance(stmt, _AssignmentStmt) and any(varname in _names(lv) for lv in stmt.lvalues):
-                    return True
-            for inner in _nested_bodies(stmt):
-                if _walk(inner, loop):
-                    return True
-        return False
-
-    return _walk(getattr(getattr(func_node, "body", None), "body", None), False)
+    return varname in _names_of(func_node).looped if count else not is_param
 
 
 def _same_operand(a: object, b: object) -> bool:
@@ -251,96 +260,23 @@ def _same_operand(a: object, b: object) -> bool:
     return False
 
 
-_SKIPPED_ATTRS = frozenset({"node", "analyzed", "info", "expanded", "__match_args__"})
-
-
-def _walk_nodes(root: object, line: int | None = None) -> Iterator[object]:
-    """Every expression, statement and block under `root`, `root` included.
-
-    With a `line`, statements that do not reach over it are left out, so
-    a long module is not read again for each of its errors.
-
-    mypy's compiled `TraverserVisitor` cannot be subclassed from a
-    plugin, so the children are read from the attributes mypyc lists
-    for each node class. A name's `node` (its symbol), a special form's
-    `analyzed` copy and a class's `info` are not children, and a
-    function's `expanded` list holds the function itself once mypy has
-    checked it.
-    """
-    from mypy.nodes import Block as _Block
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-    from mypy.nodes import Statement as _Statement
-
-    def is_elsewhere(item: object) -> bool:
-        if line is None or not isinstance(item, _Statement) or item.end_line is None:
-            return False
-        # The lines of these need not include their decorators.
-        if isinstance(item, (_Block, _ClassDef, _Decorator, _OverloadedFuncDef)):
-            return False
-        return not item.line <= line <= item.end_line
-
-    stack: list[object] = [root]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, (list, tuple)):
-            stack.extend(item)
-            continue
-        if not isinstance(item, (Expression, _Statement, _Block)) or is_elsewhere(item):
-            continue
-        yield item
-        for attr in _node_attrs(item):
-            if attr not in _SKIPPED_ATTRS:
-                value = getattr(item, attr, None)
-                if isinstance(value, (list, tuple, Expression, _Statement, _Block)):
-                    stack.append(value)
-
-
-def _node_attrs(item: object) -> tuple[str, ...]:
-    """A node's attribute names: mypyc lists them; an interpreted mypy has `__slots__` and `__dict__`."""
-    listed = getattr(type(item), "__mypyc_attrs__", None)
-    if listed:
-        return tuple(listed)
-    names: list[str] = []
-    for klass in type(item).__mro__:
-        slots = klass.__dict__.get("__slots__", ())
-        names.extend((slots,) if isinstance(slots, str) else slots)
-    names.extend(getattr(item, "__dict__", {}))
-    return tuple(dict.fromkeys(names))
-
-
 def _single_rvalue(func_node: object | None, varname: str) -> Expression | None:
     """The value of `varname = <expr>` when that is the only binding of the name in the function."""
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import FuncDef as _FuncDef
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-
     count, is_param = _count_var_assignments(func_node, varname, deep=True)
-    if is_param or count != 1:
+    if is_param or count != 1 or getattr(func_node, "body", None) is None:
         return None
-    found: list[Expression] = []
-
-    def _walk(stmts: object) -> None:
-        for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
-                continue
-            if isinstance(stmt, _AssignmentStmt) and len(stmt.lvalues) == 1:
-                lv = stmt.lvalues[0]
-                if isinstance(lv, NameExpr) and lv.name == varname:
-                    found.append(stmt.rvalue)
-            for inner in _nested_bodies(stmt):
-                _walk(inner)
-
-    _walk(getattr(getattr(func_node, "body", None), "body", None))
+    found = _names_of(func_node).values.get(varname, [])
     return found[0] if len(found) == 1 else None
 
 
 def _variable_key(var: object) -> tuple[str, int, int]:
     """A variable by its name and the place of its definition, the same in mypy's copies of a function."""
     return getattr(var, "name", "") or "", getattr(var, "line", 0) or 0, getattr(var, "column", 0) or 0
+
+
+_Key = tuple[str, int, int]
+# Per scope: its statements, and what `_bound_values` found in them.
+_VALUES: dict[int, tuple[object, dict[_Key, list[tuple[Expression, bool]]]]] = {}
 
 
 def _bound_values(scope: object, var: object) -> list[tuple[Expression, bool]]:
@@ -358,13 +294,15 @@ def _bound_values(scope: object, var: object) -> list[tuple[Expression, bool]]:
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
 
-    found: list[tuple[Expression, bool]] = []
-    key = _variable_key(var)
+    statements = _scope_statements(scope)
+    cached = _VALUES.get(id(scope))
+    if cached is not None and cached[0] is statements:
+        return cached[1].get(_variable_key(var), [])
+    found: dict[_Key, list[tuple[Expression, bool]]] = {}
 
     def _pair(target: object, value: Expression, unpacked: bool) -> None:
         if isinstance(target, NameExpr):
-            if _variable_key(target.node) == key:
-                found.append((value, unpacked))
+            found.setdefault(_variable_key(target.node), []).append((value, unpacked))
         elif isinstance(target, StarExpr):
             _pair(target.expr, value, True)
         elif isinstance(target, (TupleExpr, ListExpr)):
@@ -385,13 +323,15 @@ def _bound_values(scope: object, var: object) -> list[tuple[Expression, bool]]:
             for inner in _nested_bodies(stmt):
                 _walk(inner)
 
-    statements = _scope_statements(scope)
     _walk(statements)
-    if not found:
-        for node in _walk_nodes(statements):
-            if isinstance(node, _AssignmentExpr) and _variable_key(node.target.node) == key:
-                found.append((node.value, False))
-    return found
+    by_statements = frozenset(found)
+    for node in _walk_nodes(statements):
+        if isinstance(node, _AssignmentExpr) and _variable_key(node.target.node) not in by_statements:
+            found.setdefault(_variable_key(node.target.node), []).append((node.value, False))
+    if len(_VALUES) > 256:
+        _VALUES.clear()
+    _VALUES[id(scope)] = (statements, found)
+    return found.get(_variable_key(var), [])
 
 
 # Calls that write into an array: methods of it, and functions of numpy
@@ -739,28 +679,96 @@ def _names_bound_to(
     ctx: MethodContext | FunctionContext | AttributeContext, expr: object
 ) -> tuple[list[str], object] | None:
     """The local names of `name = expr` statements whose whole value is `expr`, and the function, else None."""
-    from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import ClassDef as _ClassDef
-    from mypy.nodes import Decorator as _Decorator
-    from mypy.nodes import FuncDef as _FuncDef
-    from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
-
     _, func_node = _enclosing_func(ctx, getattr(expr, "line", 0) or 0)
     if func_node is None:
         return None
-    names: list[str] = []
+    return _names_of(func_node).given.get(id(expr), []), func_node
 
-    def _walk(stmts: object) -> None:
-        for stmt in stmts if isinstance(stmts, list) else []:
-            if isinstance(stmt, (_FuncDef, _ClassDef, _Decorator, _OverloadedFuncDef)):
+
+class _LocalUses(NamedTuple):
+    """The locals of one function that a declaration checks."""
+
+    # By the id of a value, the locals it is given to; and by local, the types declared where it is used.
+    given: dict[int, list[str]]
+    wanted: dict[str, list[Type]]
+
+
+# Of the function asked about last: its statements, the type it declares to return, and its locals.
+_LOCAL_USES: list[tuple[object, object, _LocalUses]] = []
+
+
+def _types_wanted_of(scope: object, returned: Type | None, value: object) -> list[Type]:
+    """The types a function declares for a value through a local: that of the `return` or `q: T = m` it is used in.
+
+    After `m = <value>` the item of `return m, 1`, `return {"w": m}` or `return [m]` has the type
+    that is declared at its place.
+    """
+    statements = _scope_statements(scope)
+    if not _LOCAL_USES or _LOCAL_USES[0][0] is not statements or _LOCAL_USES[0][1] is not returned:
+        _LOCAL_USES[:] = [(statements, returned, _local_uses(statements, returned))]
+    uses = _LOCAL_USES[0][2]
+    return [tp for name in uses.given.get(id(value), ()) for tp in uses.wanted.get(name, ())]
+
+
+def _local_uses(statements: list, returned: Type | None) -> _LocalUses:
+    from mypy.nodes import (
+        AssignmentExpr, AssignmentStmt, ClassDef, ConditionalExpr, Decorator, DictExpr, FuncDef, OverloadedFuncDef,
+        ReturnStmt, SetExpr,
+    )
+
+    found = _LocalUses({}, {})
+
+    def give(target: object, value: Expression) -> None:
+        if isinstance(value, ConditionalExpr):
+            give(target, value.if_expr)
+            give(target, value.else_expr)
+        elif isinstance(target, NameExpr):
+            found.given.setdefault(id(value), []).append(target.name)
+        elif isinstance(target, (TupleExpr, ListExpr)) and isinstance(value, (TupleExpr, ListExpr)):
+            if len(target.items) == len(value.items) and not any(
+                isinstance(item, StarExpr) for item in (*target.items, *value.items)
+            ):
+                for part, item in zip(target.items, value.items):
+                    give(part, item)
+
+    def want(value: object, declared: Type) -> None:
+        tp = get_proper_type(declared)
+        if isinstance(value, NameExpr):
+            found.wanted.setdefault(value.name, []).append(tp)
+        elif isinstance(value, ConditionalExpr):
+            want(value.if_expr, tp)
+            want(value.else_expr, tp)
+        elif isinstance(value, AssignmentExpr):
+            want(value.value, tp)
+        elif isinstance(tp, UnionType):
+            for member in tp.items:
+                want(value, member)
+        elif isinstance(value, TupleExpr) and isinstance(tp, TupleType) and len(value.items) == len(tp.items):
+            for item, part in zip(value.items, tp.items):
+                want(item, part)
+        elif isinstance(value, (TupleExpr, ListExpr, SetExpr)) and isinstance(tp, Instance) and len(tp.args) == 1:
+            for item in value.items:
+                want(item, tp.args[0])
+        elif isinstance(value, DictExpr) and isinstance(tp, Instance) and len(tp.args) == 2:
+            for _, item in value.items:
+                want(item, tp.args[1])
+
+    def walk(stmts: list) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (FuncDef, ClassDef, Decorator, OverloadedFuncDef)):
                 continue
-            if isinstance(stmt, _AssignmentStmt) and stmt.rvalue is expr:
-                names.extend(lv.name for lv in stmt.lvalues if isinstance(lv, NameExpr))
+            if isinstance(stmt, ReturnStmt) and stmt.expr is not None and returned is not None:
+                want(stmt.expr, returned)
+            elif isinstance(stmt, AssignmentStmt) and stmt.type is not None:
+                want(stmt.rvalue, stmt.type)
+            elif isinstance(stmt, AssignmentStmt):
+                for target in stmt.lvalues:
+                    give(target, stmt.rvalue)
             for inner in _nested_bodies(stmt):
-                _walk(inner)
+                walk(inner)
 
-    _walk(getattr(getattr(func_node, "body", None), "body", None))
-    return names, func_node
+    walk(statements)
+    return found
 
 
 def _value_of_rebound_name(
@@ -850,10 +858,11 @@ def _is_conditional_branch(ctx: MethodContext | FunctionContext, expr: object) -
 
 # Per module tree: (its statements, binding counts of attributes, of module
 # names, names declared `global`, targets per assignment value id, targets of
-# the `+=` statements). Rebuilt when the statements are a new list (a daemon
-# re-parse).
+# the `+=` statements, targets per id of a part of a value). Rebuilt when the
+# statements are a new list (a daemon re-parse).
 _TargetIndex = tuple[
-    dict[tuple[str, str], int], dict[str, int], set[str], dict[int, list[tuple[str, str, str]]], list[tuple[str, str]]
+    dict[tuple[str, str], int], dict[str, int], set[str], dict[int, list[tuple[str, str, str]]],
+    list[tuple[str, str]], dict[int, list[tuple[str, str, str]]],
 ]
 _TARGET_INDEX: dict[int, tuple[object, _TargetIndex]] = {}
 # The count an annotated binding adds: it marks the target declared.
@@ -872,6 +881,7 @@ def _target_index(tree: object) -> _TargetIndex:
     from mypy.nodes import ForStmt as _ForStmt
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import GlobalDecl as _GlobalDecl
+    from mypy.nodes import IndexExpr as _IndexExpr
     from mypy.nodes import MemberExpr as _MemberExpr
     from mypy.nodes import OperatorAssignmentStmt as _OpAssign
     from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
@@ -887,6 +897,19 @@ def _target_index(tree: object) -> _TargetIndex:
     declared: set[str] = set()
     values: dict[int, list[tuple[str, str, str]]] = {}
     changed: list[tuple[str, str]] = []
+    parts: dict[int, list[tuple[str, str, str]]] = {}
+
+    def _part(lvalue: object, value: object, places: dict[int, tuple[str, str, str]]) -> None:
+        """Each value of `self.a, self.b = x[m], y[m]`, and the call of `self.a = np.where(m)[0]`."""
+        if isinstance(lvalue, (TupleExpr, ListExpr)):
+            if isinstance(value, (TupleExpr, ListExpr)) and len(value.items) == len(lvalue.items) and not any(
+                isinstance(item, StarExpr) for item in (*lvalue.items, *value.items)
+            ):
+                for item, part in zip(lvalue.items, value.items):
+                    _part(item, part, places)
+        elif id(lvalue) in places:
+            whole = value.base if isinstance(value, _IndexExpr) and isinstance(value.index, IntExpr) else value
+            parts.setdefault(id(whole), []).append(places[id(lvalue)])
 
     def _flat(lvalue: object) -> list[object]:
         if isinstance(lvalue, (TupleExpr, ListExpr)):
@@ -925,7 +948,7 @@ def _target_index(tree: object) -> _TargetIndex:
                 lvalues = [stmt.index]
             elif isinstance(stmt, _WithStmt):
                 lvalues = [target for target in stmt.target if target is not None]
-            found: list[tuple[str, str, str]] = []
+            places: dict[int, tuple[str, str, str]] = {}
             # An annotated binding declares the type, which every binding
             # is checked against: such a target is never "bound again".
             annotated = isinstance(stmt, _AssignmentStmt) and stmt.unanalyzed_type is not None
@@ -934,29 +957,29 @@ def _target_index(tree: object) -> _TargetIndex:
                     if isinstance(leaf, _MemberExpr) or (isinstance(leaf, NameExpr) and level == "class"):
                         key = (owner, leaf.name)
                         attrs[key] = attrs.get(key, 0) + (_DECLARED if annotated else 1)
-                        found.append(("attr", owner, leaf.name))
+                        places[id(leaf)] = ("attr", owner, leaf.name)
                     elif isinstance(leaf, NameExpr):
                         if level == "module" or leaf.name in declared:
                             names[leaf.name] = names.get(leaf.name, 0) + (_DECLARED if annotated else 1)
-                        found.append((level, owner, leaf.name))
+                        places[id(leaf)] = (level, owner, leaf.name)
             if isinstance(stmt, _AssignmentStmt):
-                values[id(stmt.rvalue)] = found
+                values[id(stmt.rvalue)] = list(places.values())
+                for lvalue in lvalues:
+                    _part(lvalue, stmt.rvalue, places)
             elif isinstance(stmt, _OpAssign):
-                changed.extend((owner, name) for _, owner, name in found)
+                changed.extend((owner, name) for _, owner, name in places.values())
             for inner in _nested_bodies(stmt):
                 _walk(inner, level, owner)
 
     _walk(statements, "module")
     if len(_TARGET_INDEX) > 64:
         _TARGET_INDEX.clear()
-    index = (attrs, names, declared, values, changed)
+    index = (attrs, names, declared, values, changed, parts)
     _TARGET_INDEX[id(tree)] = (statements, index)
     return index
 
 
-def _value_of_rebound_target(
-    ctx: MethodContext | FunctionContext, expr: object, *, attributes_only: bool = False
-) -> bool:
+def _value_of_rebound_target(ctx: MethodContext | FunctionContext, expr: object) -> bool:
     """Whether `expr` is the whole value of an attribute or a module name bound elsewhere too.
 
     _value_of_rebound_name for the bindings it does not see: mypy types
@@ -972,11 +995,11 @@ def _value_of_rebound_target(
         tree = getattr(ctx.api, "tree", None)
         if tree is None:
             return False
-        attrs, names, declared, values, _ = _target_index(tree)
+        attrs, names, declared, values, *_ = _target_index(tree)
         for kind, owner, name in values.get(id(expr), []):
             if kind == "attr":
                 count = attrs.get((owner, name), 0) + (attrs.get(("", name), 0) if owner else 0)
-            elif kind == "module" and not attributes_only:
+            elif kind == "module":
                 count = names.get(name, 0) + (2 if name in declared else 0)
             else:
                 continue
@@ -991,32 +1014,180 @@ def _value_of_rebound_target(
 # The methods that change the layers a `torch.nn.Sequential` holds. The first three put an item in a list too.
 _PUTS_ITEM = ("append", "extend", "insert")
 _CHANGES_LAYERS = frozenset({*_PUTS_ITEM, "add_module", "pop", "register_module"})
+# The methods of a layer that return the layer itself. The second set can give its parameters another dtype.
+_RETURNS_LAYER = frozenset({
+    "apply", "cpu", "cuda", "eval", "freeze", "ipu", "requires_grad_", "share_memory", "to_empty", "train",
+    "unfreeze", "update", "xpu",
+})
+_CASTS_LAYER = frozenset({"bfloat16", "double", "float", "half", "to", "type"})
+# The functions that make a tensor of the sizes they are given, whatever its values are.
+_FILLS = frozenset({"empty", "ones", "rand", "randn", "zeros"})
+
+# What else a name or an attribute that gets a layer holds: that layer alone, the layer in another
+# dtype (`net = net.half()`), or another layer.
+SAME_LAYER, OTHER_DTYPE, OTHER_LAYER = range(3)
+
+
+def _same_base(one: object, other: object) -> bool:
+    """Whether two expressions name one module, function, object or attribute. `self` is one object in a class."""
+    if isinstance(one, NameExpr) and isinstance(other, NameExpr):
+        if one.node is None or other.node is None:
+            return False
+        return one.node is other.node or all(isinstance(x.node, Var) and x.node.is_self for x in (one, other))
+    return (
+        isinstance(one, MemberExpr) and isinstance(other, MemberExpr) and one.name == other.name
+        and _same_base(one.expr, other.expr)
+    )
+
+
+# What a layer is made with that its type does not hold, and the flags that are True where they are left out.
+_NOT_IN_TYPE = frozenset({
+    "device", "eps", "inplace", "max_norm", "momentum", "negative_slope", "norm_type", "p", "padding_idx",
+    "padding_mode", "scale_grad_by_freq", "sparse", "track_running_stats",
+})
+_TRUE_FLAGS = frozenset({"affine", "bias", "elementwise_affine"})
+
+
+def _layer_arguments(call: CallExpr) -> dict[str | None, Expression] | None:
+    """By name, the arguments of the constructor of a torch or MLX layer that its type depends on."""
+    made = call.callee.node if isinstance(call.callee, RefExpr) else None
+    if not isinstance(made, TypeInfo) or not made.fullname.startswith(("torch.nn.", "mlx.nn.")):
+        return None
+    init = made.get_method("__init__")
+    if not isinstance(init, FuncDef) or any(
+        kind not in (ARG_POS, ARG_NAMED) for kind in call.arg_kinds
+    ) or ARG_STAR in init.arg_kinds or len(call.args) >= len(init.arg_names):
+        return None
+    names = [name or init.arg_names[i + 1] for i, name in enumerate(call.arg_names)]
+    return {
+        name: arg for name, arg in zip(names, call.args)
+        if name not in _NOT_IN_TYPE and not (name in _TRUE_FLAGS and getattr(arg, "fullname", "") == "builtins.True")
+    }
+
+
+def _same_value(one: object, other: object) -> bool:
+    """Whether two expressions make a value of one type, as the two `nn.Linear(4, n)` of two branches do.
+
+    Numbers, variables, attributes and calls of the same function are
+    compared, and any other expression is another value. A variable of a
+    union type, and one that holds an array or a layer, can hold another
+    in each place.
+    """
+    if isinstance(one, NameExpr) and isinstance(other, NameExpr) and isinstance(one.node, Var):
+        kind = get_proper_type(one.node.type)
+        return one.node is other.node and (
+            isinstance(kind, (LiteralType, TypeVarType)) or isinstance(kind, Instance) and not kind.args
+        )
+    if isinstance(one, RefExpr):
+        return _same_base(one, other)
+    if type(one) is not type(other):
+        return False
+    if isinstance(one, (BytesExpr, FloatExpr, IntExpr, StrExpr)):
+        return one.value == getattr(other, "value", None)
+    if isinstance(one, (ListExpr, TupleExpr)) and isinstance(other, (ListExpr, TupleExpr)):
+        return _same_values(one.items, other.items)
+    if isinstance(one, UnaryExpr) and isinstance(other, UnaryExpr):
+        return one.op == other.op and _same_value(one.expr, other.expr)
+    if isinstance(one, OpExpr) and isinstance(other, OpExpr):
+        return one.op == other.op and _same_values([one.left, one.right], [other.left, other.right])
+    if not isinstance(one, CallExpr) or not isinstance(other, CallExpr):
+        return False
+    makes, also = one.callee, other.callee
+    if _same_base(makes, also):
+        own, others = _layer_arguments(one), _layer_arguments(other)
+        if own is not None and others is not None:
+            return own.keys() == others.keys() and all(_same_value(own[name], others[name]) for name in own)
+        info = makes.node if isinstance(makes, RefExpr) else None
+        if isinstance(info, TypeInfo) and not info.type_vars and not info.fullname.startswith(("torch.", "mlx.")):
+            return True  # a class of the user's, which has no sizes
+    filled = (
+        isinstance(makes, MemberExpr) and isinstance(also, MemberExpr) and {makes.name, also.name} <= _FILLS
+        and _same_base(makes.expr, also.expr)
+    )
+    return (
+        (filled or _same_base(makes, also)) and one.arg_kinds == other.arg_kinds and one.arg_names == other.arg_names
+        and _same_values(one.args, other.args)
+    )
+
+
+def _same_values(ones: list[Expression], others: list[Expression]) -> bool:
+    return len(ones) == len(others) and all(map(_same_value, ones, others))
+
+
+def _keeps_dtype(call: CallExpr) -> bool:
+    """Whether `layer.to(...)` names a device only: a string, or a variable of a type or a name that says so."""
+    for name, arg in zip(call.arg_names, call.args):
+        if name in ("device", "non_blocking") or isinstance(arg, StrExpr):
+            continue
+        ref = arg.callee if isinstance(arg, CallExpr) else arg
+        if not isinstance(ref, RefExpr):
+            return False
+        kind = get_proper_type(ref.node.type) if isinstance(ref.node, Var) else None
+        for one in kind.items if isinstance(kind, UnionType) else [kind]:
+            part = get_proper_type(one)
+            made = part.fallback if isinstance(part, LiteralType) else part
+            known = isinstance(made, Instance) and made.type.fullname in (
+                "builtins.bool", "builtins.int", "builtins.str", "torch._C.device",
+            )
+            if not known and not isinstance(made, NoneType) and not getattr(ref, "name", "").endswith("device"):
+                return False
+    return True
+
+
+def _layer_of(value: object) -> tuple[object, bool]:
+    """`net` of `net.to(device).eval()`, and whether a call on the way can give another dtype."""
+    cast = False
+    while isinstance(value, CallExpr) and isinstance(value.callee, MemberExpr):
+        name = value.callee.name
+        if name not in _RETURNS_LAYER and name not in _CASTS_LAYER:
+            break
+        cast = cast or (name in _CASTS_LAYER and not (name == "to" and _keeps_dtype(value)))
+        value = value.callee.expr
+    return value, cast
+
+
+class _Binding(NamedTuple):
+    """`target = value` in one module, or a target that gets what an iterator or a `with` gives, `value` None."""
+
+    target: NameExpr | MemberExpr
+    owner: str  # the class around it, "" outside every class
+    is_attr: bool  # `x.name`, or a name in the body of a class
+    declared: bool
+    value: object
+
+    def of_self(self) -> bool:
+        """Whether it is an attribute of the class around it."""
+        if not isinstance(self.target, MemberExpr):
+            return self.is_attr
+        base = self.target.expr
+        return isinstance(base, NameExpr) and isinstance(base.node, Var) and base.node.is_self
 
 
 class _Change(NamedTuple):
-    """One place where the items of a name or an attribute change."""
+    """One place where the items of a name or an attribute change, and the items it puts there."""
 
-    is_attr: bool
+    target: NameExpr | MemberExpr
     owner: str  # the class around the place, "" outside every class
-    name: str
-    line: int
+    items: tuple[object, ...] = ()
 
-    def reaches(self, other: _Change, function: object) -> bool:
-        """Whether both can be the same variable, `function` the one that `other` is in, None for a module's name."""
-        if self.name != other.name or self.is_attr != other.is_attr:
-            return False
-        if self.is_attr:
-            return self.owner == other.owner or "" in (self.owner, other.owner)
-        first = getattr(function, "line", None)
-        return first is None or first <= self.line <= (getattr(function, "end_line", None) or self.line)
+    def reaches(self, target: NameExpr | MemberExpr, owner: str, is_attr: bool) -> bool:
+        """Whether both can be the same variable."""
+        if isinstance(self.target, NameExpr) and isinstance(target, NameExpr):
+            return _same_base(self.target, target)
+        return (
+            isinstance(self.target, MemberExpr) and is_attr
+            and self.target.name == target.name and (self.owner == owner or "" in (self.owner, owner))
+        )
 
 
 class _Changes(NamedTuple):
-    """The changes in one module, and the items put in lists and dicts: by the item's id, and one per place."""
+    """What the names and attributes of one module are bound to, and where their items change."""
 
+    bindings: dict[str, list[_Binding]]
+    made: dict[int, list[_Binding]]  # by the id of the value
     layers: list[_Change]
-    items: dict[int, _Change]
-    places: list[_Change]
+    casts: list[_Change]  # `net.half()`, which changes the layer in place
+    items: dict[int, _Change]  # by the id of the item
     classes: dict[str, TypeInfo]
 
 
@@ -1024,123 +1195,174 @@ _CHANGES: dict[int, tuple[object, _Changes]] = {}
 
 
 def _changes_in(tree: object) -> _Changes:
-    """Where a module changes the layers of a name or an attribute in place, and where it puts an item in one.
+    """The bindings of a module, where it changes the layers a name holds in place, and where it puts an item in one.
 
     `net.append(l)`, `net[0] = l`, `del net[0]`, `net += other`, and for
     MLX `net.layers.append(l)` and `net.layers = [...]`. An item is put
     by `append`, `insert`, `d[k] = l` and `rows = [l]`.
     """
     from mypy.nodes import AssignmentStmt as _AssignmentStmt
-    from mypy.nodes import CallExpr as _CallExpr
     from mypy.nodes import ClassDef as _ClassDef
     from mypy.nodes import DelStmt as _DelStmt
     from mypy.nodes import DictExpr as _DictExpr
+    from mypy.nodes import ForStmt as _ForStmt
+    from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import IndexExpr as _IndexExpr
-    from mypy.nodes import MemberExpr as _MemberExpr
     from mypy.nodes import OperatorAssignmentStmt as _OpAssign
+    from mypy.nodes import WithStmt as _WithStmt
 
     # The daemon puts the new statements of an edited module in the old tree object.
     statements = getattr(tree, "defs", None)
     cached = _CHANGES.get(id(tree))
     if cached is not None and cached[0] is statements:
         return cached[1]
-    found = _Changes([], {}, [], {})
+    found = _Changes({}, {}, [], [], {}, {})
     classes: dict[int, str] = {}
+    in_functions: set[int] = set()
 
-    def place(target: object, line: int) -> _Change | None:
-        if not isinstance(target, (NameExpr, _MemberExpr)):
-            return None
-        return _Change(isinstance(target, _MemberExpr), classes.get(id(target), ""), target.name, line)
+    def bind(target: object, value: object, declared: bool = False) -> None:
+        if isinstance(target, StarExpr):
+            bind(target.expr, None)
+        elif isinstance(target, (TupleExpr, ListExpr)):
+            values = value.items if isinstance(value, (TupleExpr, ListExpr)) else []
+            fits = len(values) == len(target.items) and not any(
+                isinstance(item, StarExpr) for item in (*values, *target.items)
+            )
+            for at, item in enumerate(target.items):
+                bind(item, values[at] if fits else None)
+        elif isinstance(target, (NameExpr, MemberExpr)):
+            owner = classes.get(id(target), "")
+            is_attr = isinstance(target, MemberExpr) or (owner != "" and id(target) not in in_functions)
+            one = _Binding(target, owner, is_attr, declared, value)
+            found.bindings.setdefault(target.name, []).append(one)
+            if value is not None:
+                found.made.setdefault(id(_layer_of(value)[0]), []).append(one)
 
-    def change(target: object, line: int) -> None:
-        for one in (target, target.expr if isinstance(target, _MemberExpr) and target.name == "layers" else None):
-            where = place(one, line)
-            if where is not None:
-                found.layers.append(where)
+    def change(target: object) -> None:
+        for one in (target, target.expr if isinstance(target, MemberExpr) and target.name == "layers" else None):
+            if isinstance(one, (NameExpr, MemberExpr)):
+                found.layers.append(_Change(one, classes.get(id(one), "")))
 
-    def put(target: object, line: int, *items: object) -> None:
-        where = place(target, line)
-        if where is not None:
-            found.places.append(where)
+    def put(target: object, *items: object) -> None:
+        if isinstance(target, (NameExpr, MemberExpr)):
+            where = _Change(target, classes.get(id(target), ""), items)
             found.items.update((id(item), where) for item in items)
 
     for node in _walk_nodes(statements):
         if isinstance(node, _ClassDef):
             found.classes[node.fullname] = node.info
             classes.update((id(inner), node.fullname) for inner in _walk_nodes(node.defs))
-        elif isinstance(node, _CallExpr) and isinstance(node.callee, _MemberExpr):
+        elif isinstance(node, _FuncDef):
+            if id(node) in classes:
+                in_functions.update(id(inner) for inner in _walk_nodes(node.body))
+        elif isinstance(node, CallExpr) and isinstance(node.callee, MemberExpr):
             if node.callee.name in _CHANGES_LAYERS:
-                change(node.callee.expr, node.line)
+                change(node.callee.expr)
+            layer, cast = _layer_of(node)
+            if cast and isinstance(layer, (NameExpr, MemberExpr)):
+                found.casts.append(_Change(layer, classes.get(id(layer), "")))
             if node.callee.name in _PUTS_ITEM:
-                put(node.callee.expr, node.line, *node.args)
+                put(node.callee.expr, *node.args)
         elif isinstance(node, _OpAssign):
-            change(node.lvalue, node.line)
+            change(node.lvalue)
         elif isinstance(node, _DelStmt) and isinstance(node.expr, _IndexExpr):
-            change(node.expr.base, node.line)
+            change(node.expr.base)
+        elif isinstance(node, _ForStmt):
+            bind(node.index, None)
+        elif isinstance(node, _WithStmt):
+            for target in node.target:
+                bind(target, None)
         elif isinstance(node, _AssignmentStmt):
             for target in node.lvalues:
+                bind(target, node.rvalue, node.unanalyzed_type is not None)
                 if isinstance(target, _IndexExpr):
-                    change(target.base, node.line)
-                    put(target.base, node.line, node.rvalue)
-                elif isinstance(target, _MemberExpr) and target.name == "layers":
-                    change(target.expr, node.line)
+                    change(target.base)
+                    put(target.base, node.rvalue)
+                elif isinstance(target, MemberExpr) and target.name == "layers":
+                    change(target.expr)
                 if isinstance(node.rvalue, ListExpr) and node.rvalue.items:
-                    put(target, node.line, *node.rvalue.items)
+                    put(target, *node.rvalue.items)
                 elif isinstance(node.rvalue, _DictExpr) and node.rvalue.items:
-                    put(target, node.line, *(value for _, value in node.rvalue.items))
+                    put(target, *(value for _, value in node.rvalue.items))
     if len(_CHANGES) > 64:
         _CHANGES.clear()
     _CHANGES[id(tree)] = (statements, found)
     return found
 
 
-def _another_layer_later(ctx: FunctionContext, *, holds_layers: bool) -> bool:
-    """Whether the name, attribute, list or dict that gets the layer a constructor makes gets another one too.
+def _is_one_variable(one: _Binding, other: _Binding, classes: dict[str, TypeInfo]) -> bool:
+    """Whether the type of `one` is that of `other` too: one name, or one attribute of a class or an object."""
+    if not one.is_attr or not other.is_attr:
+        return not one.is_attr and not other.is_attr and _same_base(one.target, other.target)
+    if not one.of_self():
+        # `out.fc = l`: the class of `out` is not known here.
+        return not other.of_self() and _same_base(one.target, other.target)
+    if not other.of_self() and isinstance(getattr(other.target, "expr", None), MemberExpr) and other.owner == one.owner:
+        return False  # `self.block.fc`, which is no attribute of `self`
+    here, there = classes.get(one.owner), classes.get(other.owner)
+    if one.owner == other.owner or other.owner == "" or here is None or there is None:
+        return one.owner == other.owner or other.owner == ""
+    return here.has_base(other.owner) or there.has_base(one.owner)  # a subclass gives its own layer
+
+
+def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type: bool = False) -> int:
+    """What the name, attribute, list or dict that gets the layer a constructor makes gets elsewhere.
 
     mypy types `self.fc = nn.Linear(4, 10)` and the items of `layers`
     in `layers.append(nn.Linear(4, 10))` from that place, so another
     size at a later one is refused. A `Sequential` keeps the layers it
     was made with through `net.append(l)`. A name that
-    `allow_redefinition` types at each binding is not bound again.
+    `allow_redefinition` types at each binding is not bound again. With
+    `makes_type`, a target whose type is not that of its value, as the
+    `weight` of a layer, is not either.
     """
     expr = ctx.context
-    if ctx.api.options.allow_redefinition:
-        rebound = _value_of_rebound_target(ctx, expr, attributes_only=True)
-    else:
-        rebound = _value_of_rebound_name(ctx, expr) or _value_of_rebound_target(ctx, expr)
     tree = getattr(ctx.api, "tree", None)
-    if rebound or tree is None:
-        return rebound
+    if tree is None:
+        return SAME_LAYER
     try:
         changes = _changes_in(tree)
-        attrs, _, _, values, _ = _target_index(tree)
-        targets = values.get(id(expr), [])
-        for kind, owner, name in targets:
-            here = changes.classes.get(owner)
-            if kind != "attr" or here is None:
+        found = SAME_LAYER
+        targets = changes.made.get(id(expr), [])
+        for one in targets:
+            others = [
+                other for other in changes.bindings[one.target.name]
+                if other is one or _is_one_variable(one, other, changes.classes)
+            ]
+            if (makes_type and not one.of_self() and one.is_attr) or any(other.declared for other in others) or (
+                not one.is_attr and ctx.api.options.allow_redefinition
+            ):
                 continue
-            for (other, attr), count in attrs.items():
-                there = changes.classes.get(other)
-                if attr != name or other == owner or there is None or count >= _DECLARED:
-                    continue
-                if here.has_base(other) or there.has_base(owner):
-                    return True  # a subclass gives its own layer
-        function = _enclosing_func(ctx, expr.line)[1]
+            for other in others:
+                value, cast = _layer_of(other.value)
+                empty = isinstance(value, NameExpr) and value.name == "None"
+                if not (empty or value is expr or _same_base(value, other.target) or _same_value(value, expr)):
+                    return OTHER_LAYER
+                found = OTHER_DTYPE if cast and len(others) > 1 else found
         put = changes.items.get(id(expr))
-        if put is not None and sum(other.reaches(put, function) for other in changes.places) > 1:
-            return True
-        return holds_layers and any(
-            change.reaches(_Change(kind == "attr", owner, name, expr.line), None if kind == "module" else function)
-            for kind, owner, name in targets
-            for change in changes.layers
-        )
+        if put is not None and any(
+            other.reaches(put.target, put.owner, isinstance(put.target, MemberExpr))
+            and not all(_same_value(item, expr) for item in other.items)
+            for other in {id(place): place for place in changes.items.values()}.values() if other is not put
+        ):
+            return OTHER_LAYER
+        if holds_layers and any(
+            change.reaches(one.target, one.owner, one.is_attr) for one in targets for change in changes.layers
+        ):
+            return OTHER_LAYER
+        if any(change.reaches(one.target, one.owner, one.is_attr) for one in targets for change in changes.casts):
+            return OTHER_DTYPE
+        return found
     except Exception:
-        _swallowed(ctx, "_another_layer_later")
-        return False
+        _swallowed(ctx, "other_layer")
+        return SAME_LAYER
 
 
 def value_of_attribute_set_again(ctx: MethodContext | FunctionContext | AttributeContext, expr: object) -> bool:
     """Whether `expr` is the whole value of an attribute, or of a name under `global`, that gets another value too.
+
+    An item of the value counts, `np.where(m)[0]`, and so does one of
+    several values in a row.
 
     `allow_redefinition` gives a name a type for each value, but not an
     attribute. `x += 1` writes into the array it has.
@@ -1148,8 +1370,8 @@ def value_of_attribute_set_again(ctx: MethodContext | FunctionContext | Attribut
     tree = getattr(ctx.api, "tree", None)
     if tree is None:
         return False
-    attrs, names, declared, values, changed = _target_index(tree)
-    for kind, owner, name in values.get(id(expr), []):
+    attrs, names, declared, values, changed, parts = _target_index(tree)
+    for kind, owner, name in values.get(id(expr)) or parts.get(id(expr), []):
         if kind == "attr":
             keys = {(owner, name), ("", name)}
             count = sum(attrs.get(key, 0) - changed.count(key) for key in keys)

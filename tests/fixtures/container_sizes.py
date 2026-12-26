@@ -111,8 +111,8 @@ def use(x: F64[P], y: F64[Q]) -> F64["P-1"]:
 
 def wrong(x: F64[P], y: F64[Q]) -> F64[P]:
     first, second = longer([x], [y])
-    first + second if len(x) == len(y) else None  # E: numty-names
-    hist(x)["edges"] + x if len(x) == 1 else None  # E: numty-broadcast
+    first + second if x is y else None  # E: numty-names
+    hist(x)["edges"] + x if x is y else None  # E: numty-broadcast
     return diffs(Box(x))  # E: return-value
 
 

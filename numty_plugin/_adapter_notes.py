@@ -57,6 +57,7 @@ from ._library import (
 from ._repairs import namespace_name
 from ._rules import Dim, _compared
 from ._types import _dim_value, _named_size, _ndarray_parts, _rule_size
+from ._unknowns import source_path
 
 if TYPE_CHECKING:
     from mypy.checker import TypeChecker
@@ -434,7 +435,7 @@ def _operand(checker: TypeChecker, expr: Expression) -> str:
     if isinstance(expr, NameExpr):
         return expr.name
     try:
-        with open(checker.path, "rb") as source:
+        with open(source_path(checker.path), "rb") as source:
             line = source.read().splitlines()[expr.line - 1]
         exact = expr.end_line == expr.line and (line.isascii() or not checker.options.native_parser)
         text = line[expr.column:expr.end_column].decode() if exact else ""

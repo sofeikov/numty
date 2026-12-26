@@ -14,12 +14,13 @@ from mypy.nodes import (
     ListExpr, MemberExpr, NameExpr, OperatorAssignmentStmt, OpExpr, SliceExpr, StarExpr, TupleExpr, TypeInfo,
     UnaryExpr, Var,
 )
+from mypy.literals import literal_hash
 from mypy.messages import callable_name
 from mypy.operators import op_methods_to_symbols
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 from mypy.types import (
     AnyType, CallableType, Instance, LiteralType, NoneType, TupleType, Type, TypeOfAny, TypeVarId,
-    TypeVarTupleType, TypeVarType, UnionType, UnpackType, get_proper_type,
+    TypeVarTupleType, TypeVarType, UninhabitedType, UnionType, UnpackType, get_proper_type,
 )
 
 if TYPE_CHECKING:
@@ -43,7 +44,7 @@ from ._bindings import _mask_var_key, _single_rvalue_of
 from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
 from ._library import LIB, is_array_class as _is_array_class
 from ._guards import _equal_there, _site_facts
-from ._unknowns import _fresh_mask_count, _held_origin, _is_single_site, _unknown_names
+from ._unknowns import _fresh_mask_count, _held_origin, _is_single_site, _unknown_names, fallback_any
 
 INT_FULLNAME = "builtins.int"
 TUPLE_FULLNAME = "builtins.tuple"
@@ -934,7 +935,7 @@ def _dtype_of_array(ctx: FunctionContext | MethodContext, expr: Expression | Non
     return owner.args[1]
 
 
-def _has_unpack(dims: list[int | Type]) -> bool:
+def _has_unpack(dims: Sequence[int | Type]) -> bool:
     """Whether a dims list carries a *Ts unpack item."""
     return any(isinstance(d, UnpackType) for d in dims)
 
@@ -1111,13 +1112,85 @@ def shape_attribute_hook(ctx: AttributeContext) -> Type:
             for axis, v in enumerate(shape[0] if shape is not None else ()):
                 sizes.setdefault(axis, set()).add(v if isinstance(v, int) else None)
         literal = {axis for axis, seen in sizes.items() if len(seen) != 1 or None in seen}
-        return _union_results([_shape_type(ctx, member, literal) for member in members])
-    return _shape_type(ctx, ctx.type)
+        return _shape_read(ctx, _union_results([_shape_type(ctx, member, literal) for member in members]))
+    return _shape_read(ctx, _shape_type(ctx, ctx.type))
+
+
+def _shape_read(ctx: AttributeContext, shape: Type) -> Type:
+    """`shape`, with what mypy's `==` made of the named sizes in it taken back.
+
+    After `if x.shape != y.shape: raise ValueError` mypy narrows both
+    shapes to what they have in common: `Never` for two size variables.
+    Two names are two sizes that may be equal (the test is read by
+    `_guards`), so the sizes stay as they are declared, or as the names
+    asked for here where the test makes them equal. A narrowing to a
+    literal, of a plain `int`, or of `x.shape[0]` alone to the size of
+    `y.shape[0]`, says something true and stays.
+    """
+    try:
+        binder = getattr(ctx.api, "binder", None)
+        key = literal_hash(ctx.context) if isinstance(ctx.context, MemberExpr) else None
+        if binder is None or key is None:
+            return shape
+        declared = _tuple_members(shape)
+        for part in (key, *binder.dependencies.get(key, ())):
+            found = binder._get(part)
+            if found is None:
+                continue
+            if part != key:
+                lost = isinstance(get_proper_type(found.type), UninhabitedType)
+            else:
+                lost = any(
+                    _size_lost(size, [tup.items[i] for tup in declared if len(tup.items) == len(now.items)])
+                    for now in _tuple_members(found.type) for i, size in enumerate(now.items)
+                )
+            if lost:
+                binder._cleanse_key(part)
+                if part == key:
+                    shape = _sizes_asked_for(ctx, shape)
+    except Exception:
+        _swallowed(ctx, "_shape_read")
+    return shape
+
+
+def _sizes_asked_for(ctx: AttributeContext, shape: Type) -> Type:
+    """`shape` in the names of the tuple mypy checks it against, where a test makes them equal: `return x.shape`."""
+    stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+    want = get_proper_type(stack[-1]) if stack and stack[-1] is not None else None
+    have = get_proper_type(shape)
+    if not isinstance(want, TupleType) or not isinstance(have, TupleType) or len(want.items) != len(have.items):
+        return shape
+    facts = _site_facts()
+    return have.copy_modified(items=[
+        w if isinstance(w, TypeVarType) and not w.id.is_meta_var() and _equal_there(h, w, facts) else item
+        for h, w, item in zip(map(get_proper_type, have.items), map(get_proper_type, want.items), have.items)
+    ])
+
+
+def _tuple_members(tp: Type) -> list[TupleType]:
+    """The tuples of a tuple type, or of a union of them."""
+    proper = get_proper_type(tp)
+    members = [get_proper_type(item) for item in proper.items] if isinstance(proper, UnionType) else [proper]
+    return [member for member in members if isinstance(member, TupleType)]
+
+
+def _size_lost(now: Type, declared: list[Type]) -> bool:
+    """Whether a narrowed size is `Never`, or a name where the declared sizes are other names."""
+    now = get_proper_type(now)
+    if isinstance(now, UninhabitedType):
+        return True
+    names = [name.id for name in map(get_proper_type, declared) if isinstance(name, TypeVarType)]
+    return isinstance(now, TypeVarType) and bool(names) and len(names) == len(declared) and now.id not in names
 
 
 def _shape_type(ctx: AttributeContext, tp: Type, literal: set[int] | None = None) -> Type:
     parts = _parts_or_unpack(tp)
     if parts is None:
+        # mypy's Any for a call with several matching overloads is not
+        # Any to its next overload check: `np.zeros(b.shape)` would take
+        # the first overload, of one size, and answer 1-D.
+        if isinstance(get_proper_type(ctx.default_attr_type), AnyType):
+            return ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)])
         return ctx.default_attr_type
     dims, _ = parts
     int_fallback = ctx.api.named_generic_type("builtins.int", [])
@@ -1138,7 +1211,7 @@ def _shape_type(ctx: AttributeContext, tp: Type, literal: set[int] | None = None
         else:
             items.append(v)
     fallback = ctx.api.named_generic_type(
-        TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]
+        TUPLE_FULLNAME, [fallback_any()]
     )
     return TupleType(items, fallback)
 
@@ -1394,9 +1467,29 @@ def _ndarray_type(
     plain_int = any(
         isinstance(i, Instance) and i.type.fullname == INT_FULLNAME for i in items
     )
-    element: Type = int_instance if plain_int else AnyType(TypeOfAny.explicit)
+    element: Type = int_instance if plain_int else fallback_any()
     tuple_fallback = checker.named_generic_type(TUPLE_FULLNAME, [element])
     return checker.named_generic_type(NDARRAY_FULLNAME, [TupleType(items, tuple_fallback), dtype])
+
+
+def _unread_sizes(ctx: FunctionContext | MethodContext, dims: Sequence[int | Type], dtype: Type) -> Instance:
+    """An array of the rank of `dims`, every size `Any`: the call changes an axis numty cannot read.
+
+    The stubs answer the input's own shape for such a call, a wrong exact
+    claim. `Any` and not `?U`: it fits a declared name in an assignment.
+    """
+    unknown = AnyType(TypeOfAny.explicit)
+    if _has_unpack(dims):
+        shape = ctx.api.named_generic_type(TUPLE_FULLNAME, [unknown])
+        return ctx.api.named_generic_type(NDARRAY_FULLNAME, [shape, dtype])
+    return _ndarray_type(ctx, [unknown for _ in dims], dtype)
+
+
+def _axes_moved(ctx: FunctionContext | MethodContext, dims: Sequence[int | Type], dtype: Type) -> Instance:
+    """The array after its axes moved in an order numty cannot read; equal sizes are the same in any order."""
+    if dims and not _has_unpack(dims) and all(d == dims[0] or _dim_eq(d, dims[0]) for d in dims):
+        return _ndarray_type(ctx, dims, dtype)
+    return _unread_sizes(ctx, dims, dtype)
 
 
 def _single_shape_arg(ctx: FunctionContext | MethodContext) -> Type | None:
@@ -1580,6 +1673,18 @@ def _enum_member_count(info) -> int | None:
 def _is_extreme_call(expr: Expression | None) -> TypeIs[CallExpr]:
     """Whether `expr` is a call of the builtin `max` or `min` on two or more plain arguments."""
     return _extreme_call(expr) is not None
+
+
+def _extremes_fold(ctx: FunctionContext | MethodContext, expr: Expression | None) -> bool:
+    """Whether a shape has a `max` or `min` call in it, alone or as an item, and each is one size.
+
+    mypy types `max(len(x), 3)` as `N | Literal[3]`, two sizes where the
+    call is one, and tries an overload with each. So the call is read.
+    """
+    calls = [part for part in (expr.items if isinstance(expr, TupleExpr) else [expr]) if _is_extreme_call(part)]
+    return bool(calls) and all(
+        isinstance(_builder_fold_dim_expr(ctx, call, i), (int, TypeVarType)) for i, call in enumerate(calls)
+    )
 
 
 def _extreme_call(expr: Expression | None) -> str | None:

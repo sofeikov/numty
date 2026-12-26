@@ -56,7 +56,10 @@ if TYPE_CHECKING:
         def __getitem__(self, index: Any) -> _AtRef[_ShapeT_co, _DTypeT_co]: ...
 
     class _AtRef(_IndexUpdateRef, Generic[_ShapeT_co, _DTypeT_co]):
-        """`x.at[index]`: `set`, `add` and the rest return an array like `x`."""
+        """`x.at[index]`: `set`, `add` and the rest return an array like `x`.
+
+        `divide` is a true division: the plugin gives a float dtype for an integer or bool `x`.
+        """
 
         def set(self, *args: Any, **kwargs: Any) -> Array[_ShapeT_co, _DTypeT_co]: ...
         def add(self, *args: Any, **kwargs: Any) -> Array[_ShapeT_co, _DTypeT_co]: ...

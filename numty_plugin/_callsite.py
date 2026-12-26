@@ -14,36 +14,40 @@ from mypy.errorcodes import ARG_TYPE
 from mypy.expandtype import expand_type_by_instance
 from mypy.maptype import map_instance_to_supertype
 from mypy.nodes import (
-    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, CallExpr, Context, NameExpr, OverloadedFuncDef, RefExpr,
+    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, CallExpr, Context, Decorator, FuncDef, NameExpr, Node,
+    OverloadedFuncDef, RefExpr, TypeInfo,
 )
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 from mypy.subtypes import is_same_type
-from mypy.typeops import make_simplified_union
+from mypy.typeops import get_all_type_vars, make_simplified_union
 from mypy.types import (
-    AnyType, CallableType, Instance, NoneType, Overloaded, TupleType, Type, TypeOfAny, TypeType, TypeVarTupleType,
-    TypeVarType, UninhabitedType, UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, Instance, NoneType, Overloaded, TupleType, Type, TypeAliasType, TypeOfAny, TypeType,
+    TypeVarId, TypeVarTupleType, TypeVarType, UninhabitedType, UnionType, UnpackType, flatten_nested_unions,
+    get_proper_type,
 )
 
-from ._library import is_array_class as _is_array_class
-from ._errors import NUMTY_CALLSITE, NUMTY_NAMES, _swallowed
+from ._library import LIB, is_array_class as _is_array_class
+from ._errors import NUMTY_AXIS, NUMTY_CALLSITE, NUMTY_NAMES, _swallowed
 from ._exprs import _expr_str, _form_of, _iter_tvarlikes, _short_var
 from shaperules import forms as _sf
 from ._forms import _names, _substitute
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _forms_provably_ne, _scaled_name
+from ._guards import _never_above, _site_facts
+from ._heads import _index_recorded_exceeds
 from ._indexing import _recorded_for_operand
 from ._memo import expression_type
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_str, _dim_value, _dims_provably_ne, _dims_str, _fixed_shape, _has_unpack,
-    _info_mentions_array, _mentions_ndarray, _names_enabled, _ndarray_parts, _parts_or_unpack,
+    _info_mentions_array, _mentions_ndarray, _named_sizes_differ, _names_enabled, _ndarray_parts, _parts_or_unpack,
     _report_mask_names, _report_names, _shape_note_str,
 )
 from ._callbind import (
     ActualOverrides, _actual_axes, _actual_type, _arg_phrase, _formal_name, _is_int_bound, _ranked_member,
     _shape_tvar_formals, _strip_optional, _where,
 )
-from ._reshape import _is_plain_int, _known_rank_parts, _scalar_key
+from ._reshape import _is_plain_int, _known_rank_parts, _ndarrays_in, _scalar_key
 from ._reshape import _is_numpy_scalar
 
 if TYPE_CHECKING:
@@ -526,6 +530,26 @@ def _index_formal_recorded(ann: object | None) -> int | str | None:
         return None
 
 
+def _sizes_given(sig: CallableType, ctx: FunctionSigContext, name: str) -> list[int | Type]:
+    """The sizes that the arrays of a call give the callee's size `name`."""
+    given: list[int | Type] = []
+    for i, formal in enumerate(sig.arg_types):
+        if i >= len(ctx.args) or len(ctx.args[i]) != 1:
+            continue
+        sizes = _sized_positions(formal, expression_type(ctx.api, ctx.args[i][0]))
+        given += [size for _, tvar, size in sizes if tvar.name == name]
+    return given
+
+
+def _positions_fit(recorded: Type | str, axis: int | Type) -> bool:
+    """Whether positions on `recorded` are not known to be of another size than `axis`, or to run past it."""
+    if isinstance(recorded, str):
+        return not isinstance(axis, TypeVarType) or axis.name == recorded
+    if _index_recorded_exceeds(recorded, axis):
+        return False
+    return not _named_sizes_differ(recorded, axis) or _never_above(recorded, axis, _site_facts())
+
+
 def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
     """Opt-in positions check at a call (issues #285/#286).
 
@@ -533,16 +557,16 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
     formal declares `Index` on another is reportable: `read(m,
     m.argmin(axis=0))` is silent where `read` expects positions on P,
     while `read(m, np.argsort(t))` (positions on N) is an error with
-    the numty-names code. Same-module plain functions only (the formal's
-    annotation is read off the callee's own node); methods,
+    the numty-names code. Positions that certainly run past the axis
+    (`read(x[1:], np.argsort(x))`) are an error, as in
+    `x[1:][np.argsort(x)]`. Same-module plain functions only (the
+    formal's annotation is read off the callee's own node); methods,
     cross-module calls, overloads and keyword arguments stay silent.
     Ints on either side stay silent. Never raises.
     """
     try:
         from mypy.types import TypeVarType as _TVT
 
-        if not _names_enabled(ctx):
-            return
         call = ctx.context
         if not isinstance(call, CallExpr):
             return
@@ -599,21 +623,36 @@ def _report_index_call_site(sig: CallableType, ctx: FunctionSigContext) -> None:
             actual_rec = found[0]
             if isinstance(actual_rec, int):
                 continue
+            certain = found[1] and not (LIB.jax or LIB.mlx)
             if isinstance(actual_rec, str):
                 aname: str | None = actual_rec if actual_rec.isidentifier() else None
             elif isinstance(actual_rec, _TVT):
                 aname = actual_rec.name
             else:
                 continue
-            if not aname or aname == formal_rec:
+            if not aname:
                 continue
+            # The formal's `P` is a size of the caller where another argument has it.
+            axes = _sizes_given(sig, ctx, formal_rec)
+            if not axes and aname == formal_rec:
+                continue
+            if any(_positions_fit(actual_rec, axis) for axis in axes):
+                continue
+            wanted = _dim_str(axes[0]) if axes else formal_rec
             argname = getattr(getattr(formal, "variable", None), "name", None) or "?"
+            certain = certain and bool(axes) and not isinstance(actual_rec, str) and all(
+                _index_recorded_exceeds(actual_rec, axis) for axis in axes
+            )
+            if not certain and not _names_enabled(ctx):
+                continue
             try:
                 ctx.api.fail(
-                    f"index positions on argument '{argname}': "
-                    f"{aname} and {formal_rec} are {_differ_as(aname, formal_rec)}",
+                    f"index positions on argument '{argname}': " + (
+                        f"positions on {aname} run past the axis of size {wanted}" if certain
+                        else f"{aname} and {wanted} are {_differ_as(aname, wanted)}"
+                    ),
                     ctx.context,
-                    code=NUMTY_NAMES,
+                    code=NUMTY_AXIS if certain else NUMTY_NAMES,
                 )
             except Exception:
                 _swallowed(ctx, "_report_index_call_site")
@@ -989,4 +1028,79 @@ def decorator_hook(ctx: FunctionContext) -> Type:
     for group in ctx.arg_types:
         for given in group:
             made = keep_returned_sizes(made, given)
-    return made
+    return without_never(made)
+
+
+def without_never(tp: Type) -> Type:
+    """`tp` with `Any` for each size of an array that mypy found nothing for.
+
+    `map(center, parts)`, with `center: (F64["n d"]) -> F64["n d"]` and
+    `parts: list[np.ndarray]`: the arrays have no rank, so no size is
+    given for `n`, and mypy writes `Never` and asks for an annotation.
+    """
+    if isinstance(tp, TypeAliasType) and tp.is_recursive or not has_uninhabited_component(tp):
+        return tp
+    proper = get_proper_type(tp)
+    if isinstance(proper, Instance) and _is_array_class(proper.type.fullname) and proper.args:
+        shape = get_proper_type(proper.args[0])
+        if not isinstance(shape, TupleType):
+            return tp
+        unknown = AnyType(TypeOfAny.special_form)
+        items = [unknown if isinstance(get_proper_type(item), UninhabitedType) else item for item in shape.items]
+        return proper.copy_modified(args=[shape.copy_modified(items=items), *proper.args[1:]])
+    if isinstance(proper, Instance):
+        return proper.copy_modified(args=[without_never(arg) for arg in proper.args])
+    if isinstance(proper, TupleType):
+        return proper.copy_modified(items=[without_never(item) for item in proper.items])
+    if isinstance(proper, UnionType):
+        return UnionType([without_never(item) for item in proper.items], proper.line, proper.column)
+    if isinstance(proper, CallableType):
+        return proper.copy_modified(
+            arg_types=[without_never(arg) for arg in proper.arg_types], ret_type=without_never(proper.ret_type)
+        )
+    return tp
+
+
+def open_left_out_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> CallableType:
+    """`sig` with `Any` as the size that no argument of the call gives: the `K` of a `b: F64[N, K] | None = None`.
+
+    A size of a parameter that is given an array of another rank stays
+    `Never`: the error says so.
+    """
+    returned = {
+        tv.id for array in _ndarrays_in(sig.ret_type) for tv in _iter_tvarlikes(array) if isinstance(tv, TypeVarType)
+    }
+    sizes = {v.id for v in sig.variables if isinstance(v, TypeVarType) and _is_int_bound(v)}
+    ranked: set[TypeVarId] = set()
+    for formal, exprs in zip(sig.arg_types, ctx.args):
+        names = sizes.intersection(tv.id for tv in _iter_tvarlikes(formal))
+        if names and any(_fixed_shape(expression_type(ctx.api, expr)) is not None for expr in exprs):
+            ranked |= names
+    defaults: dict[TypeVarId, Type] = {
+        **dict.fromkeys(sizes & returned, AnyType(TypeOfAny.special_form)),
+        **dict.fromkeys(ranked, AnyType(TypeOfAny.from_omitted_generics)),
+    }
+    return sig.copy_modified(variables=[
+        v.copy_modified(default=defaults[v.id]) if v.id in defaults and isinstance(v, TypeVarType) else v
+        for v in sig.variables
+    ]) if defaults else sig
+
+
+def takes_a_function(node: Node | None) -> bool:
+    """Whether a function, or a class where it is called, has a parameter that is a function with type variables."""
+    if isinstance(node, TypeInfo):
+        return any(takes_a_function(node.get_method(name)) for name in ("__init__", "__new__"))
+    tp = get_proper_type(node.type) if isinstance(node, (FuncDef, Decorator, OverloadedFuncDef)) else None
+    if isinstance(node, Decorator):
+        tp = get_proper_type(node.var.type)
+    items = tp.items if isinstance(tp, Overloaded) else [tp] if isinstance(tp, CallableType) else []
+    return any(
+        isinstance(member, CallableType) and bool(get_all_type_vars(member))
+        for item in items for formal in item.arg_types
+        for member in map(get_proper_type, flatten_nested_unions([formal]))
+    )
+
+
+def solved_sizes_hook(ctx: FunctionContext | MethodContext, hook: Callable[..., Type] | None) -> Type:
+    """The result of a call that is given a function, as `hook` or mypy has it, `without_never`."""
+    return without_never(ctx.default_return_type if hook is None else hook(ctx))

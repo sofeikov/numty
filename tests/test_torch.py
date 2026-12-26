@@ -731,6 +731,23 @@ def test_torch_parameter_carrier(tmp_path: Path) -> None:
     assert any("[arg-type]" in msg for msg in errors[27]), result.stdout
 
 
+def test_a_copy_of_a_parameter_is_a_tensor(tmp_path: Path) -> None:
+    """`p.clone()` is a tensor, so another tensor can take its place, and `p.requires_grad_()` is `p`."""
+    path = FIXTURES / "parameter_copies.py"
+    result = _mypy(tmp_path, path)
+    assert _reveals(result) == {
+        38: _t(F32, 3, 4),
+        39: _t(F32, 3, 4),
+        40: _t(F32, 3, 4).replace(T, "numty.torch.Parameter"),
+        41: _t(F32, 3, 4),
+    }, result.stdout
+    errors = _errors(result)
+    assert set(errors) == {42} and "[assignment]" in errors[42][0], result.stdout
+    assert _script(path) == [
+        "Tensor Tensor Tensor Parameter", "{'weight': (2, 4), 'bias': (2,)} 2 2 torch.Size([3, 4])",
+    ]
+
+
 def test_torch_nn_layer_carriers(tmp_path: Path) -> None:
     """Embedding, LayerNorm, BatchNorm*, GroupNorm, Flatten, Softmax carriers (#561)."""
     result = _mypy(tmp_path, FIXTURES / "nn_layers.py")
@@ -965,7 +982,7 @@ def test_tensors_and_layers_in_containers(tmp_path: Path) -> None:
         "broadcast shapes disagree at trailing axis 0: 4 vs 3 (shapes (4,) vs (3,))  [numty-broadcast]"
     ], result.stdout
     assert 'expected "list[Linear]"' in errors[83][0], result.stdout
-    assert _script(path)[-2:] == ["2 1", "2"]
+    assert _script(path)[-3:] == ["2 1", "2", "torch.Size([2, 5])"]
 
 
 def test_calls_torch_reads_in_its_own_way(tmp_path: Path) -> None:
@@ -1006,6 +1023,44 @@ def test_calls_torch_reads_in_its_own_way(tmp_path: Path) -> None:
     assert _script(path)[-1] == "torch.Size([3, 2])"
 
 
+def test_batch_sizes_of_bmm(tmp_path: Path) -> None:
+    """Two names are two sizes for `numty-names` only. `matmul` broadcasts them, so its result has neither."""
+    path = FIXTURES / "bmm_batches.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert {line: [text.rsplit("[", 1)[1] for text in texts] for line, texts in errors.items()} == {
+        12: ["numty-names]"], 20: ["numty-names]", "return-value]"], 24: ["numty-names]", "return-value]"],
+    }, result.stdout
+    assert "tuple[b, t, k]" in errors[20][1] and "tuple[?U@24, t, k]" in errors[24][1], result.stdout
+    assert _reveals(result) == {29: _t(F32, "c", "t", "k"), 31: _t(F32, "?U@30", "t", "t")}, result.stdout
+    assert _script(path) == ["torch.Size([3, 2, 5])", "torch.Size([3, 2, 5])", "RuntimeError"]
+
+
+def test_a_tensor_put_in_a_container_of_several_dtypes_or_ranks(tmp_path: Path) -> None:
+    """The joined type of the first items, a tensor of dtype `object`, is not asked of a new one."""
+    path = FIXTURES / "mixed_containers.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert list(errors) == [20, 21, 23], result.stdout
+    assert 'target has type "Tensor[Any, Any]"' in errors[20][0], result.stdout
+    assert 'incompatible type "str"' in errors[21][0], result.stdout
+    assert "[arg-type]" in errors[23][0], result.stdout
+    assert _script(path) == ["['k', 'mask', 'v', 'w', 'x', 'y'] 5 3"]
+
+
+def test_a_second_batch_of_tensors_of_several_dtypes(tmp_path: Path) -> None:
+    """No array is a tensor of dtype `object`, so that type of the first items takes the tensors of a second display."""
+    path = FIXTURES / "mixed_containers_again.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert list(errors) == [25, 27, 29], result.stdout
+    assert "[arg-type]" in errors[25][0] and "[dict-item]" in errors[27][0] and "[list-item]" in errors[29][0]
+    assert [len(errors[line]) for line in errors] == [1, 1, 1], result.stdout
+    assert _script(path) == [
+        "2 torch.Size([4, 5]) torch.Size([3]) 4 ['mask', 'x', 'y'] 3",
+    ]
+
+
 def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
     """A layer that is bound twice, a `Sequential` that is changed, and a layer that is one of two."""
     path = FIXTURES / "replaced_layers.py"
@@ -1025,6 +1080,55 @@ def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
         "torch.Size([3, 2]) torch.Size([2, 3])", "torch.Size([3, 2])", "torch.Size([3, 5])", "torch.Size([1, 3])",
         "torch.Size([1, 6])", "torch.Size([1, 7])", "torch.Size([2, 5])",
     ]
+
+
+def test_a_layer_that_is_set_again_and_is_the_same(tmp_path: Path) -> None:
+    """`net = net.to(device)`, one constructor in two branches, a parameter of the same sizes, and two names alike."""
+    path = FIXTURES / "layers_set_again.py"
+    result = _mypy(tmp_path, path)
+    linear = "Linear expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"
+    errors = _errors(result)
+    assert "[assignment]" in errors.pop(59)[0], result.stdout
+    assert errors == {
+        54: [linear],
+        55: [linear],
+        56: [linear],
+        57: ["broadcast shapes disagree at trailing axis 0: 4 vs 5 (shapes (4,) vs (3, 5))  [numty-broadcast]"],
+        58: [linear, '"None" not callable  [misc]'],
+        62: [linear],
+    }, result.stdout
+    assert _script(path) == [
+        "torch.Size([3, 2]) torch.float64",
+        "torch.Size([2, 4]) torch.Size([2, 4]) torch.Size([3, 4]) torch.Size([3])",
+    ]
+
+
+def test_a_layer_that_is_cast_in_place(tmp_path: Path) -> None:
+    """`e.half()` changes `e` too: its dtype is unknown, and its sizes stay."""
+    path = FIXTURES / "layers_cast_in_place.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert list(errors) == [30, 31, 32, 33], result.stdout
+    assert "[numty-shape]" in errors[30][0] and "[assignment]" in errors[31][0], result.stdout
+    assert "[numty-shape]" in errors[32][0] and "[assignment]" in errors[33][0], result.stdout
+    assert _script(path) == ["torch.float16 torch.float64 torch.float64"]
+
+
+def test_a_layer_that_is_set_again_with_other_settings(tmp_path: Path) -> None:
+    """The device, a dropout rate and an `eps` are not in the type of a layer. Its sizes, dtype and flags are."""
+    path = FIXTURES / "layers_set_again_settings.py"
+    result = _mypy(tmp_path, path)
+    linear = "Linear expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"
+    errors = _errors(result)
+    assert errors == {
+        54: [linear],
+        55: [linear],
+        56: [linear],
+        57: ["LayerNorm expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"],
+        58: ["BatchNorm1d expects channel dimension (axis 1) 4, got 5 (shape (3, 5))  [numty-shape]"],
+        63: [linear],
+    }, result.stdout
+    assert _script(path) == ["torch.Size([3, 8]) torch.Size([3, 9]) torch.float64 True"]
 
 
 def test_layer_parameters_after_a_cast_and_without_affine(tmp_path: Path) -> None:
@@ -1056,3 +1160,22 @@ def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
     result = _mypy(tmp_path, FIXTURES / "union_one_source.py")
     assert list(_errors(result)) == [20], result.stdout
     assert _reveals(result) == {17: f'"{_t(F32, "N-1", "N-1")[1:-1]} | {_t(F32, "N", "N")[1:-1]}"'}, result.stdout
+
+
+def test_a_result_narrowed_to_a_subclass(tmp_path: Path) -> None:
+    """mypy does not narrow the stubs' plain tensor, which `map(torch.tanh, xs)` gave."""
+    path = FIXTURES / "narrowed_results.py"
+    result = _mypy(tmp_path, path)
+    errors = _errors(result)
+    assert set(errors) == {36}, result.stdout
+    assert '"Tensor[Any, Any]" has no attribute "kind"' in errors[36][0], result.stdout
+    assert _script(path) == ["['mask', 'mask', 'mask', 'mask']", "torch.Size([2])"]
+
+
+def test_members_of_two_union_variables_keep_each_pair(tmp_path: Path) -> None:
+    result = _mypy(tmp_path, FIXTURES / "union_two_choices.py")
+    assert set(_errors(result)) == {23, 24}, result.stdout
+    assert _reveals(result) == {
+        15: f'"{_t(F32, "D", "N")[1:-1]} | {_t(F32, "N")[1:-1]}"',
+        17: _t(F32, "D", "N"),
+    }, result.stdout

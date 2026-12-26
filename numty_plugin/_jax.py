@@ -21,15 +21,15 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any, NamedTuple, cast
 
 from mypy.expandtype import expand_type
 from mypy.nodes import (
     ARG_POS, ARG_STAR, ARG_STAR2, CallExpr, Decorator, DictExpr, Expression, Import, ImportAll, ImportBase, ImportFrom,
-    IntExpr, ListComprehension, ListExpr, MemberExpr, MypyFile, NameExpr, OpExpr, RefExpr, StrExpr, TupleExpr, TypeInfo,
-    UnaryExpr,
+    IndexExpr, IntExpr, ListComprehension, ListExpr, MemberExpr, MypyFile, NameExpr, OpExpr, RefExpr, StrExpr,
+    TupleExpr, TypeInfo, UnaryExpr,
 )
 from mypy.maptype import map_instance_to_supertype
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
@@ -40,22 +40,25 @@ from mypy.types import (
 )
 from mypy.typevars import has_no_typevars
 
-from ._dtypes import _UFUNC_NAMES, _integers_as_float, _library_fullname, _promote_many
+from ._dtypes import _UFUNC_NAMES, _integers_as_float, _library_fullname, _promote_many, _result_type
 from ._broadcast import _ufunc_types
-from ._builders import _explicit_dtype, _named_dtype
+from ._builders import _explicit_dtype, _named_dtype, _scalar_spec
+from ._unknowns import fallback_any
 from ._errors import NUMTY_SHAPE, _quiet_type, _swallowed
 from ._export import export_jitted_call
 from ._library import (
     CARRIER_MODULES, JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, LIB, LIBRARY_PACKAGES, MLX_ARRAY_FULLNAME,
     MLX_BASE_FULLNAME, NDARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME,
-    TORCH_BASE_PARAMETER_FULLNAME, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, _CARRIERS,
+    TORCH_BASE_PARAMETER_FULLNAME, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, _CARRIERS, _JOINED_SCALARS,
     both_arrays_mode, carriers_in_build, file_imports, jax_mode, jax_x64, mlx_mode, numpy_mode, strict_mode,
     torch_mode,
 )
 from ._reshape import (
     _construct_dtype, _dtype_fullname, _dtype_kind_size, _fold_flag, _formal_pair, _is_none_type, _is_numpy_scalar,
 )
-from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _ndarray_type, _parts_or_unpack
+from ._sequences import listed_count, with_count
+from ._indexing import _unpack_target_count
+from ._types import DTYPE_FULLNAME, TUPLE_FULLNAME, _fold_int, _ndarray_type, _parts_or_unpack
 
 JAX_NUMPY = "jax.numpy."
 JAX_MODULE = "numty.jax"
@@ -92,6 +95,7 @@ ARRAY_API_BUILTINS: dict[str, Callable[[Callable[..., Type]], Callable[..., Type
 # the class of the receiver.
 JAX_METHOD = JAX_BASE_FULLNAME + "."
 JAX_CARRIER_METHOD = JAX_ARRAY_FULLNAME + "."
+JAX_AT_DIVIDE = "numty.jax._AtRef.divide"
 
 # The heads of numty.jax, by the numpy scalar that names their dtype.
 JAX_HEAD_DTYPES = {
@@ -192,6 +196,9 @@ JAX_METHODS = frozenset({
     "argsort", "sort", "cumsum", "cumprod", "dot", "clip", "round", "take", "diagonal", "trace",
     "searchsorted", "nonzero", "compress", "choose",
 })
+
+# The ufunc each unary operator of an array is.
+JAX_UNARY_OPERATORS = {"__neg__": "negative", "__pos__": "positive", "__abs__": "absolute", "__invert__": "invert"}
 
 # Attributes of `jax.Array`, by the numpy attribute whose hook reads them.
 JAX_ATTRIBUTES = {
@@ -321,8 +328,15 @@ def widened(api: Any, tp: Type, *, erase: bool = False, flavor: Flavor = JAX) ->
 CONTAINER_READS = frozenset({
     "builtins.dict.__getitem__", "builtins.dict.get", "builtins.dict.pop", "builtins.dict.values",
     "builtins.dict.items", "builtins.list.__getitem__", "builtins.list.__iter__", "builtins.list.pop",
+    # Calls that make another container of the items.
+    "collections.OrderedDict", "collections.defaultdict", "collections.deque",
 })
-_JOINED_SCALARS = frozenset({"numpy.number", "numpy.generic", "numpy.inexact"})
+# How an item goes into one.
+CONTAINER_WRITES = frozenset({
+    "builtins.dict.__setitem__", "builtins.dict.setdefault", "builtins.dict.update", "builtins.dict.__ior__",
+    "builtins.list.__setitem__", "builtins.list.append", "builtins.list.insert", "builtins.list.extend",
+    "builtins.list.__iadd__",
+})
 
 
 def container_read_hook(ctx: FunctionContext | MethodContext) -> Type:
@@ -330,27 +344,51 @@ def container_read_hook(ctx: FunctionContext | MethodContext) -> Type:
 
     mypy joins `{"x": F32[2, 5], "y": I64[2]}` to a dict of
     `Tensor[tuple[Literal[2, 5], ...], object]`. No head takes that type,
-    so what the arrays do not share is made Any where one is read.
+    so what the arrays do not share is made Any where one is read. A new
+    container of them (`deque(items)`) takes any array.
     """
-    return _unjoined(ctx.default_return_type) if carriers_in_build(ctx.api) else ctx.default_return_type
+    if not carriers_in_build(ctx.api):
+        return ctx.default_return_type
+    where = ctx.context
+    if isinstance(ctx, MethodContext) and isinstance(where, IndexExpr):
+        count = listed_count(ctx, ctx.type, where.base)
+        index = None if count is None else _fold_int(where.index)
+        if count is not None and index is not None and not -count <= index < count:
+            ctx.api.fail(f"index {index} is out of range: gradient returned {count} arrays", where, code=NUMTY_SHAPE)
+    return _unjoined(ctx.default_return_type, put=isinstance(ctx, FunctionContext))
 
 
-def _unjoined(tp: Type) -> Type:
+def container_write_hook(ctx: MethodSigContext) -> FunctionLike:
+    """An array put in a list or dict of arrays of several dtypes or ranks.
+
+    The joined item type is the type of no item, so what the items do
+    not share is not asked of another one. A dict of several dtypes
+    takes an array of any shape: `batch["mask"] = torch.ones(2)`.
+    """
+    sig = ctx.default_signature
+    if not carriers_in_build(ctx.api):
+        return sig
+    items = [item.copy_modified(arg_types=[_unjoined(tp, put=True) for tp in item.arg_types]) for item in sig.items]
+    return Overloaded(items) if isinstance(sig, Overloaded) else items[0]
+
+
+def _unjoined(tp: Type, *, put: bool = False) -> Type:
+    """`tp` with the shapes and dtypes that joined arrays do not share unknown, `put` for the type of a new item."""
     if isinstance(tp, TypeAliasType) and tp.is_recursive:
         return tp
     proper = get_proper_type(tp)
     if isinstance(proper, UnionType):
-        items = [_unjoined(item) for item in proper.items]
+        items = [_unjoined(item, put=put) for item in proper.items]
         return tp if all(map(operator.is_, items, proper.items)) else UnionType.make_union(items)
     if isinstance(proper, TupleType):
-        items = [_unjoined(item) for item in proper.items]
+        items = [_unjoined(item, put=put) for item in proper.items]
         return tp if all(map(operator.is_, items, proper.items)) else proper.copy_modified(items=items)
     if not isinstance(proper, Instance) or not proper.args:
         return tp
     if proper.type.fullname not in _CARRIERS:
         if proper.type.fullname in ("builtins.list", "builtins.dict"):
             return tp  # invariant, and its own read comes here
-        args = [_unjoined(arg) for arg in proper.args]
+        args = [_unjoined(arg, put=put) for arg in proper.args]
         return tp if all(map(operator.is_, args, proper.args)) else proper.copy_modified(args=args)
     shape, dtype = proper.args
     sizes, kind = get_proper_type(shape), get_proper_type(dtype)
@@ -358,9 +396,10 @@ def _unjoined(tp: Type) -> Type:
     unknown = AnyType(TypeOfAny.special_form)
     if isinstance(sizes, Instance) and sizes.type.fullname == TUPLE_FULLNAME:
         shape = unknown
-    if (isinstance(kind, Instance) and kind.type.fullname == "builtins.object") or (
-        isinstance(scalar, Instance) and scalar.type.fullname in _JOINED_SCALARS
-    ):
+    if isinstance(kind, Instance) and kind.type.fullname == "builtins.object":
+        dtype = unknown
+        shape = unknown if put else shape
+    elif isinstance(scalar, Instance) and scalar.type.fullname in _JOINED_SCALARS:
         dtype = unknown
     return tp if shape is proper.args[0] and dtype is proper.args[1] else proper.copy_modified(args=[shape, dtype])
 
@@ -576,7 +615,238 @@ def _jax_dtype(ctx: FunctionContext | MethodContext | AttributeContext, dtype: T
         return dtype
     # Only the context's `api` is read, which an attribute's context has too.
     built = _construct_dtype(cast("FunctionContext", ctx), made)
-    return dtype if built is None else built
+    if built is None:
+        return dtype
+    return _marked_weak(built) if _maybe_weak(dtype) else built
+
+
+# JAX types an array weakly when its dtype comes from a Python number alone
+# (`jnp.where(q, 1.0, 0.0)`, `counts + 0.5`): it is float32 on its own, and
+# gives way to float16 as a Python number does. The dtype of such an array
+# holds this mark. It says "maybe": a variable keeps the mark when a strong
+# array is assigned to it. So where the two answers differ, the dtype is
+# unknown.
+_WEAK = "__numty_weak"
+# The calls whose result JAX types weakly when no array of its kind goes in.
+_MAKES_WEAK = JAX_UFUNC_FUNCTIONS | frozenset({
+    "where", "full", "asarray", "array", "select", "clip", "broadcast_to", "atleast_1d", "atleast_2d", "atleast_3d",
+    "__add__", "__radd__", "__sub__", "__rsub__", "__mul__", "__rmul__", "__truediv__", "__rtruediv__",
+    "__floordiv__", "__rfloordiv__", "__mod__", "__rmod__", "__pow__", "__rpow__", *JAX_UNARY_OPERATORS,
+    "__matmul__", "__rmatmul__", "dot", "inner", "vdot", "tensordot", "einsum", "interp", "det", "cond",
+})
+# The arguments that have no part in the dtype of the result.
+_NO_DTYPE = frozenset({"condition", "condlist", "shape", "axis", "decimals"})
+# The calls whose result has the dtype of the first array, whatever the others are.
+_FIRST_DTYPE = frozenset({
+    "__getitem__", "take", "take_along_axis", "compress", "repeat", "roll", "pad", "delete", "full_like",
+})
+# The calls whose result has a dtype of its own (a position is int32), or an array in the dtype of each argument.
+_OWN_DTYPE = frozenset({"searchsorted", "digitize", "meshgrid", "broadcast_arrays"})
+# An array of an unknown dtype holds the dtype it would have if no operand
+# were weak. A reduction has no answer for an unknown dtype, so it is
+# solved with this one, for the shape (`_with_shape`).
+_IF_STRONG = "__numty_if_strong"
+_KIND_RANKS = {"b": 0, "i": 1, "u": 1, "f": 2, "c": 3}
+_KIND_NUMBERS = {"i": "builtins.int", "u": "builtins.int", "f": "builtins.float", "c": "builtins.complex"}
+_NUMBER_RANKS = {"builtins.bool": 0, "builtins.int": 1, "builtins.float": 2, "builtins.complex": 3}
+
+
+def _maybe_weak(dtype: Type) -> bool:
+    proper = get_proper_type(dtype)
+    return isinstance(proper, Instance) and proper.extra_attrs is not None and _WEAK in proper.extra_attrs.attrs
+
+
+def _marked_weak(dtype: Type) -> Type:
+    proper = get_proper_type(dtype)
+    return proper.copy_with_extra_attr(_WEAK, NoneType()) if isinstance(proper, Instance) else dtype
+
+
+class _DtypeOperands(NamedTuple):
+    """What decides the dtype of a result.
+
+    Attributes:
+        arrays: The dtype of each array and numpy scalar.
+        numbers: The place of each Python number in bool, int, float, complex.
+    """
+
+    arrays: list[Type]
+    numbers: list[int]
+
+
+def _dtype_operands(ctx: FunctionContext | MethodContext, name: str) -> _DtypeOperands:
+    found = _DtypeOperands([], [])
+    # `jnp.array(2.0)` is weak, and `jnp.array([2.0])` is not.
+    bare = name in ("array", "asarray")
+
+    def read(tp: Type, expr: Expression | None) -> None:
+        if bare and _is_sequence(tp):
+            return
+        if isinstance(expr, (ListExpr, TupleExpr)):
+            for item in expr.items:
+                read(_quiet_type(ctx, item), item)
+            return
+        proper = get_proper_type(tp)
+        if isinstance(proper, (UnionType, TupleType)):
+            for item in proper.items:
+                read(item, None)
+            return
+        parts = _parts_or_unpack(proper)
+        if parts is not None:
+            found.arrays.append(parts[1])
+            return
+        spec = _scalar_spec(proper)
+        if spec is not None and spec[0] == "weak":
+            found.numbers.append(_NUMBER_RANKS.get(spec[1], 0))
+        elif _is_numpy_scalar(proper) and isinstance(proper, Instance):
+            found.arrays.append(_scalar_dtype(ctx, proper))
+        elif isinstance(proper, Instance) and proper.type.fullname == "builtins.list" and proper.args:
+            read(proper.args[0], None)
+
+    if isinstance(ctx, MethodContext):
+        read(ctx.type, None)
+    for i, (formal, types, exprs) in enumerate(zip(ctx.callee_arg_names, ctx.arg_types, ctx.args)):
+        # The condition of `where` has no name for mypy: it is positional only.
+        if formal not in _NO_DTYPE and (i or name != "where"):
+            for tp, expr in zip(types, exprs):
+                read(tp, expr)
+    return found
+
+
+def _is_sequence(tp: Type) -> bool:
+    proper = get_proper_type(tp)
+    return isinstance(proper, TupleType) or (isinstance(proper, Instance) and proper.type.has_base("typing.Sequence"))
+
+
+def _promotes_otherwise(weak: Type, strong: Type) -> bool:
+    """Whether an array marked weak gives another dtype with one of `strong` than a strong array of its dtype."""
+    name, other, kind = _dtype_fullname(weak), _dtype_fullname(strong), _dtype_kind_size(weak)
+    number = None if kind is None else _KIND_NUMBERS.get(kind[0])
+    if name is None or other is None or number is None:
+        return False
+    return _result_type([("strong", name), ("strong", other)]) != _result_type([("weak", number), ("strong", other)])
+
+
+def _unsure_array(array: Instance, if_strong: Type) -> Instance:
+    """An array with an unknown dtype, which holds the one a solver gives it (`_IF_STRONG`)."""
+    unknown = array.copy_modified(args=[array.args[0], AnyType(TypeOfAny.special_form)])
+    return unknown.copy_with_extra_attr(_IF_STRONG, if_strong)
+
+
+def _if_strong(tp: Type | None) -> Type | None:
+    """The dtype an array of an unknown dtype holds, else None."""
+    proper = get_proper_type(tp)
+    if not isinstance(proper, Instance) or proper.type.fullname != JAX_ARRAY_FULLNAME or proper.extra_attrs is None:
+        return None
+    return proper.extra_attrs.attrs.get(_IF_STRONG) if isinstance(get_proper_type(proper.args[1]), AnyType) else None
+
+
+def _as_strong(tp: Type) -> Type:
+    dtype, proper = _if_strong(tp), get_proper_type(tp)
+    if dtype is None or not isinstance(proper, Instance):
+        return tp
+    plain = proper.copy_modified(args=[proper.args[0], dtype])
+    plain.extra_attrs = None
+    return plain
+
+
+def _with_shape(ctx: Any, name: str, solve: Callable[..., Type]) -> Type:
+    """What `solve` answers, with the shape too where an operand has an unknown dtype and holds a likely one."""
+    result = solve(ctx)
+    held = [] if isinstance(ctx, AttributeContext) else [
+        dtype
+        for group in ctx.args for expr in group
+        for item in (expr.items if isinstance(expr, (ListExpr, TupleExpr)) else [expr])
+        if (dtype := _if_strong(ctx.api.lookup_type_or_none(item))) is not None
+    ]
+    swapped = ctx
+    if not isinstance(ctx, FunctionContext):
+        swapped = swapped._replace(type=_as_strong(ctx.type))
+        held += [dtype for dtype in [_if_strong(ctx.type)] if dtype is not None]
+    if not isinstance(ctx, AttributeContext):
+        swapped = swapped._replace(arg_types=[[_as_strong(tp) for tp in group] for group in ctx.arg_types])
+        held += [dtype for group in ctx.arg_types for tp in group if (dtype := _if_strong(tp)) is not None]
+    if not held:
+        return result
+    exact = not isinstance(ctx, AttributeContext) and (
+        _explicit_dtype(ctx) or (name in _FIRST_DTYPE and _if_strong(_receiver_and_args(ctx)[0]) is None)
+    )
+    return _merged(result, solve(swapped), held[0], exact)
+
+
+def _padded(items: Sequence[Type], count: int) -> Sequence[Type | None]:
+    return items if len(items) == count else [None] * count
+
+
+def _merged(honest: Type | None, likely: Type, dtype: Type, exact: bool) -> Type:
+    """The dtype of `honest` where it has one, with the shape of `likely`, solved with a dtype that is not sure.
+
+    `dtype` is what the result holds when `likely` has none, and with
+    `exact` the call names its own.
+    """
+    first, second = get_proper_type(honest), get_proper_type(likely)
+    if isinstance(second, (TupleType, UnionType)):
+        known = first.items if isinstance(first, (TupleType, UnionType)) and type(first) is type(second) else []
+        items = [
+            _merged(old, new, dtype, exact) for old, new in zip(_padded(known, len(second.items)), second.items)
+        ]
+        return second.copy_modified(items=items) if isinstance(second, TupleType) else UnionType.make_union(items)
+    if not isinstance(second, Instance):
+        return likely if honest is None else honest
+    if second.type.fullname != JAX_ARRAY_FULLNAME:
+        known = first.args if isinstance(first, Instance) and first.type is second.type else []
+        return second.copy_modified(args=[
+            _merged(old, new, dtype, exact) for old, new in zip(_padded(known, len(second.args)), second.args)
+        ])
+    if isinstance(first, Instance) and first.type is second.type:
+        if _dtype_kind_size(first.args[1]) is not None:
+            return first
+        if not isinstance(get_proper_type(first.args[0]), AnyType):
+            second = second.copy_modified(args=[first.args[0], second.args[1]])
+    kind = _dtype_kind_size(second.args[1])
+    if kind is not None and (exact or kind[0] == "b"):
+        return second
+    return _unsure_array(second, dtype if kind is None else second.args[1])
+
+
+def _with_weak_types(ctx: FunctionContext | MethodContext, name: str, result: Type) -> Type:
+    """The answer of the call `name`, by JAX's weak types (`_WEAK`): marked, or with an unknown dtype."""
+    proper = get_proper_type(result)
+    if isinstance(proper, (UnionType, TupleType)):
+        items = [_with_weak_types(ctx, name, item) for item in proper.items]
+        if all(map(operator.is_, items, proper.items)):
+            return result
+        return UnionType.make_union(items) if isinstance(proper, UnionType) else proper.copy_modified(items=items)
+    if not isinstance(proper, Instance) or proper.type.fullname != JAX_ARRAY_FULLNAME or len(proper.args) != 2:
+        return result
+    shape, dtype = proper.args
+    kind = _dtype_kind_size(dtype)
+    if kind is None or kind[0] == "b" or name in _OWN_DTYPE or _explicit_dtype(ctx):
+        return result
+    arrays, numbers = _dtype_operands(ctx, name)
+    marked = [tp for tp in arrays if _maybe_weak(tp)]
+    if name in _FIRST_DTYPE:
+        # An item of a weak array (`w[0]`) is weak too.
+        same = any(_dtype_fullname(tp) == _dtype_fullname(dtype) for tp in marked)
+        return proper.copy_modified(args=[shape, _marked_weak(dtype)]) if same else result
+    strong = [tp for tp in arrays if not _maybe_weak(tp)]
+    if any(_promotes_otherwise(one, other) for one in marked for other in strong):
+        return _unsure_array(proper, dtype)
+    if name not in _MAKES_WEAK:
+        return result
+    rank = _KIND_RANKS[kind[0]]
+    ranks = [_KIND_RANKS.get(found[0], 0) if (found := _dtype_kind_size(tp)) else rank for tp in strong]
+    given = numbers + [_KIND_RANKS.get(found[0], 0) for tp in marked if (found := _dtype_kind_size(tp))]
+    # `sin(2)` is float32 of an int, and weak. `sin(counts)` and `counts / 2` are float32 too, and strong.
+    weak = rank in given and rank not in ranks if strong else bool(given)
+    if weak is _maybe_weak(dtype):
+        return result
+    if weak:
+        return proper.copy_modified(args=[shape, _marked_weak(dtype)])
+    plain = get_proper_type(dtype)
+    assert isinstance(plain, Instance)
+    plain = plain.copy_modified()
+    plain.extra_attrs = None
+    return proper.copy_modified(args=[shape, plain])
 
 
 def as_jax(ctx: FunctionContext | MethodContext | AttributeContext, tp: Type, flavor: Flavor = JAX) -> Type:
@@ -607,7 +877,7 @@ def as_jax(ctx: FunctionContext | MethodContext | AttributeContext, tp: Type, fl
                 dtype = AnyType(TypeOfAny.special_form)
             else:
                 dtype = _jax_dtype(ctx, _scalar_dtype(ctx, proper))
-            empty = TupleType([], ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]))
+            empty = TupleType([], ctx.api.named_generic_type(TUPLE_FULLNAME, [fallback_any()]))
             made = _carrier(ctx.api, empty, dtype, flavor)
             return tp if made is None else made
         if proper.args and fullname != flavor.base:
@@ -636,6 +906,25 @@ def _default(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
     return ctx.default_attr_type if isinstance(ctx, AttributeContext) else ctx.default_return_type
 
 
+def _with_counts(ctx: FunctionContext | MethodContext | AttributeContext) -> Any:
+    """The context with a list of a known number of arrays (`jnp.gradient(x)`) as a tuple of them."""
+    if not isinstance(ctx, FunctionContext):
+        return ctx
+    types = [
+        [_counted(ctx, tp, expr) for tp, expr in zip(group, exprs)] for group, exprs in zip(ctx.arg_types, ctx.args)
+    ]
+    same = all(new is old for news, olds in zip(types, ctx.arg_types) for new, old in zip(news, olds))
+    return ctx if same else ctx._replace(arg_types=types)
+
+
+def _counted(ctx: FunctionContext, tp: Type, expr: Expression) -> Type:
+    count = listed_count(ctx, tp, expr)
+    proper = get_proper_type(tp)
+    if count is None or not isinstance(proper, Instance):
+        return tp
+    return TupleType([proper.args[0]] * count, ctx.api.named_generic_type(TUPLE_FULLNAME, [proper.args[0]]))
+
+
 def jax_hook(
     hook: Callable[..., Type] | None,
     *,
@@ -657,7 +946,27 @@ def jax_hook(
     if hook is None:
         return bail
     own = _JAX_DTYPES.get(name)
-    return flavored_hook(hook if own is None else own(hook), JAX, guard=_JAX_GUARDS.get(name), bail=bail)
+    solve = flavored_hook(hook if own is None else own(hook), JAX, guard=_JAX_GUARDS.get(name), bail=bail)
+
+    def solved(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
+        try:
+            return _with_shape(_with_counts(ctx), name, answer)
+        except Exception:
+            _swallowed(ctx, "jax_hook")
+            return bail(ctx)
+
+    def answer(ctx: FunctionContext | MethodContext | AttributeContext) -> Type:
+        result = solve(ctx)
+        if isinstance(ctx, AttributeContext) or not name:
+            return result
+        with jax_mode():
+            try:
+                return _with_weak_types(ctx, name, result)
+            except Exception:
+                _swallowed(ctx, "jax_hook")
+                return result
+
+    return solved
 
 
 def flavored_hook(
@@ -1008,6 +1317,43 @@ def _unpromoted(hook: Callable[..., Type]) -> Callable[..., Type]:
     return solved
 
 
+def _listed(hook: Callable[..., Type]) -> Callable[..., Type]:
+    """`jnp.gradient` along two axes or more: a list of arrays of one type, where NumPy returns a tuple.
+
+    The type of the list holds the number of arrays (`listed_count`).
+    """
+
+    def solved(ctx: FunctionContext | MethodContext) -> Type:
+        result = hook(ctx)
+        proper = get_proper_type(result)
+        if not isinstance(proper, TupleType) or not proper.items:
+            return result
+        count = len(proper.items)
+        names = _unpack_target_count(ctx)
+        if names is not None and names != count:
+            ctx.api.fail(
+                f"cannot unpack the {count} arrays of gradient into {names} names", ctx.context, code=NUMTY_SHAPE
+            )
+        plain_int = ctx.api.named_generic_type("builtins.int", [])
+        return with_count(ctx.api.named_generic_type("builtins.list", [proper.items[0]]), count, plain_int)
+
+    return solved
+
+
+def at_divide_hook(ctx: MethodContext) -> Type:
+    """`x.at[i].divide(y)`: a true division, so an integer or bool `x` comes back float."""
+    result = get_proper_type(ctx.default_return_type)
+    if not isinstance(result, Instance) or len(result.args) != 2:
+        return ctx.default_return_type
+    kind = _dtype_kind_size(result.args[1])
+    if kind is None or kind[0] in "fc":
+        return ctx.default_return_type
+    with jax_mode():
+        name = _integers_as_float(_dtype_fullname(result.args[1]))
+        made = None if name is None else _construct_dtype(cast("FunctionContext", ctx), name)
+        return _redone(ctx, result, None if made is None else _jax_dtype(ctx, made))
+
+
 def _interpolated(hook: Callable[..., Type]) -> Callable[..., Type]:
     """`jnp.interp(x, xp, fp)`: the float type of its arguments together, where NumPy always answers float64.
 
@@ -1057,10 +1403,8 @@ _JAX_DTYPES: dict[str, Callable[[Callable[..., Type]], Callable[..., Type]]] = {
     "sum": _unpromoted,
     "prod": _unpromoted,
     "interp": _interpolated,
+    "gradient": _listed,
 }
-
-# The ufunc each unary operator of an array is.
-JAX_UNARY_OPERATORS = {"__neg__": "negative", "__pos__": "positive", "__abs__": "absolute", "__invert__": "invert"}
 
 
 def unary_operator_hook(name: str) -> Callable[..., Type]:
@@ -1074,7 +1418,7 @@ def unary_operator_hook(name: str) -> Callable[..., Type]:
     def solve(ctx: MethodContext) -> Type:
         return _ufunc_types(ctx, ufunc, ctx.type)
 
-    hook = jax_hook(solve, bail=self_typed_hook("view"))
+    hook = jax_hook(solve, name=name, bail=self_typed_hook("view"))
     assert hook is not None
     return hook
 
@@ -1176,7 +1520,8 @@ def builtin_hook(hook: Callable[..., Type] | None, name: str = "") -> Callable[.
                 return as_mlx_hook(ctx)
             if any(_mentions_carrier(tp, ARRAY_API) for tp in types):
                 return as_strict_hook(ctx)
-            return _unjoined(ctx.default_return_type if numpy is None else numpy(ctx))
+            made = ctx.default_return_type if numpy is None else numpy(ctx)
+            return _unjoined(made, put=name in ("dict", "list", "set"))
         return ctx.default_return_type if numpy is None else numpy(ctx)
 
     return solved
@@ -1198,7 +1543,7 @@ def self_typed_hook(name: str) -> Callable[..., Type] | None:
         default = _default(ctx)
         refused = _SELF_KEEPS_UNLESS.get(name)
         if refused is not None:
-            receiver = get_proper_type(ctx.type)
+            receiver = get_proper_type(_as_strong(ctx.type))
             if isinstance(receiver, Instance) and len(receiver.args) == 2:
                 kind = _dtype_kind_size(receiver.args[1])
                 if kind is not None and kind[0] != refused:
@@ -1411,6 +1756,8 @@ class JaxRouter:
             return jit_call_hook
         if fullname in JAX_UFUNC_CALLS:
             return self._ufunc_call
+        if fullname == JAX_AT_DIVIDE:
+            return at_divide_hook
         if not fullname.startswith(JAX_CARRIER_METHOD):
             return widen_hook
         short = fullname[len(JAX_CARRIER_METHOD):]

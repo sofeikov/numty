@@ -107,6 +107,20 @@ def test_a_mismatch_between_operands_of_one_variable_is_reported() -> None:
     _check_marked("bad_union_one_source.py")
 
 
+def test_variables_of_one_condition_pair_and_those_of_two_keep_each_pair() -> None:
+    assert _shapes("union_one_choice_ok.py") == ["(N-1) | (N)", "(N)", *["(N, Literal[3]) | (Literal[3])"] * 3]
+    assert _run_fixture("union_one_choice_ok.py") == ["(4,)", "(5,)"] + ["(3,)"] * 5
+
+
+def test_a_mismatch_between_variables_of_two_conditions_is_reported() -> None:
+    _check_marked("bad_union_two_choices.py", ("--allow-redefinition",))
+
+
+def test_a_local_of_a_union_variable_set_before_it_pairs_with_the_variable() -> None:
+    _check_marked("union_set_before_use.py", ("--allow-redefinition",))
+    assert _run_fixture("union_set_before_use.py") == ["ValueError"] * 2
+
+
 def test_a_fold_of_sizes_is_an_int() -> None:
     assert _shapes("folded_sizes_ok.py") == ["(int)"] * 7 + ["(N)", "(N)", "(N) | Literal[0]"] + ["(int)"] * 2
     assert _run_fixture("folded_sizes_ok.py") == [
@@ -160,7 +174,7 @@ def test_a_function_used_as_a_value() -> None:
     assert _shapes("functions_as_values_ok.py") == [
         "(Any)", *["(Literal[5], Literal[4])"] * 5, "(Any)", "(Any)",
     ]
-    assert _run_fixture("functions_as_values_ok.py") == ["(5, 4) (5, 4) (4,)"]
+    assert _run_fixture("functions_as_values_ok.py") == ["(5, 4) (5, 4) (4,)", "(2, 2) (3, 3) (3, 2) (3, 2)"]
 
 
 def test_a_wrong_argument_of_a_function_used_as_a_value() -> None:
@@ -248,6 +262,16 @@ def test_a_formula_over_the_size_of_a_container() -> None:
     ]
 
 
+def test_a_dict_display_given_for_a_typed_dict() -> None:
+    # `{"a": x}` is a plain dict without the parameter, and the size of the result was unknown.
+    _check_marked("typed_dict_displays.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "typed_dict_displays.py"))
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown.values()] == [
+        "Literal[5]", "Literal[6]",
+    ]
+    assert _run_fixture("typed_dict_displays.py") == ["(5,)", "(6,)", "(4,)"]
+
+
 def test_a_formula_in_an_alias() -> None:
     # `N` stayed bound in the module after `F64["N+1"]`, and `Edges[K]`
     # kept the `A+1` of the alias.
@@ -269,3 +293,78 @@ def test_an_attribute_set_again_has_no_size_of_its_first_value() -> None:
     shown = reveals_by_line(run_mypy(FIXTURES / "attributes_set_again.py")).values()
     assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["int"], ["int, Literal[3]"]]
     assert _run_fixture("attributes_set_again.py") == ["(2,) (1,) (1, 3) (3, 1) (8,) (1, 3)", "(2,)", "(1, 3)"]
+
+
+def test_an_attribute_set_again_to_a_part_of_a_value() -> None:
+    # `self.hits = np.where(m)[0]` in two methods kept the unknown size of the first one.
+    for flags in ((), ("--allow-redefinition", "--local-partial-types")):
+        _check_marked("attributes_set_again_parts.py", flags)
+    assert _run_fixture("attributes_set_again_parts.py") == ["(4,) (2,) (4,) (0,)"]
+
+
+def test_an_item_of_a_container_keeps_its_known_sizes() -> None:
+    # The read was taken for an operation on an array, which can move an axis.
+    _check_marked("container_items.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "container_items.py")).values()
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown] == [
+        *["int, Literal[3]"] * 8, "Literal[3]",
+    ]
+    assert _run_fixture("container_items.py") == [
+        "(8, 3)", "train (8,)", "(2, 3)", "test (2,)", "(2, 3)", "(2, 3)", "(8, 3)", "(4, 3)", "(2, 3)", "(4, 3)",
+        "(5, 3)", "(3,)",
+    ]
+
+
+def test_a_size_that_no_argument_gives_is_unknown() -> None:
+    # mypy wrote `Never` for it, and asked for an annotation of the variable.
+    _check_marked("unsolved_sizes.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "unsolved_sizes.py")).values()
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown] == [
+        "Literal[3], Any", "Literal[3], Literal[2]", "Literal[5], Literal[2]",
+    ]
+    assert _run_fixture("unsolved_sizes.py") == [
+        "(3, 3) (3, 1) (3, 1) (3, 1) (3, 1) (3, 2)", "(3, 2) (3, 1)",
+        "(3, 1) (3, 1) (3, 1) (3, 1) 1 (3, 1) (3, 1)", "(3, 1)", "(3, 2)", "(5, 2)",
+    ]
+
+
+def test_a_lambda_next_to_a_container() -> None:
+    # The size that `xs: list[F64[N]]` gives was `Any` in the whole call.
+    _check_marked("lambda_after_container.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "lambda_after_container.py")).values()
+    assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["Literal[4]"]] * 4
+    assert _run_fixture("lambda_after_container.py") == [*["(4,)"] * 4, "(2,) (4,) 0"]
+
+
+def test_a_local_function_that_uses_no_outer_array() -> None:
+    # Its `N` was the `N` of the `F64["N D"]` around it, so `map(unit, rows)` was refused for rows of size `D`.
+    _check_marked("local_functions_of_their_own.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "local_functions_of_their_own.py")).values()
+    assert [re.findall(r"tuple\[(.*?)\], ", text) for text in shown] == [["D"]] * 3
+    assert _run_fixture("local_functions_of_their_own.py") == [*["(3,)"] * 3, "(2,) (3,) True (4,)", "1 (4,)"]
+
+
+def test_a_replace_that_changes_a_size() -> None:
+    # The new arrays were checked against the sizes of the old object.
+    _check_marked("replaced_sizes.py")
+    shown = reveals_by_line(run_mypy(FIXTURES / "replaced_sizes.py")).values()
+    assert [re.sub(r".*tuple\[(.*)\], numpy.dtype.*", r"\1", text) for text in shown] == [
+        "Literal[4], Any", "Literal[4], Literal[3]",
+    ]
+    assert _run_fixture("replaced_sizes.py") == [
+        "(2, 3) (2,) (4, 3)", "(4, 5)", "(2, 3)", "(2,) (5,) (7,)",
+    ]
+
+
+def test_a_local_function_that_uses_an_outer_number() -> None:
+    # `rng`, `len(x)` and `self.eps` counted as arrays, and the function got the `N` around it.
+    _check_marked("local_functions_outer_values.py")
+    assert _run_fixture("local_functions_outer_values.py") == [
+        "(4, 3) (3,)", "(3,) (3,) (3,)", "(3,) (3,) (3,)", "(4,) (4,) (4,) (4,) 4.0 (3,)", "(3,)",
+    ]
+
+
+def test_replace_on_a_class_with_words() -> None:
+    # `n` and `d` of a class that is not generic stayed in what `replace` asks for, and no array has them.
+    _check_marked("replaced_words.py")
+    assert _run_fixture("replaced_words.py") == ["(1, 2) (2, 2) (2, 2)", "(5, 2)", "(4, 3) (5, 3)"]

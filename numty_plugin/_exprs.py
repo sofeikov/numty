@@ -22,7 +22,7 @@ from shaperules.forms import PolyForm
 
 from ._forms import _eval_form
 from ._state import STATE
-from ._unknowns import _fresh_unknown, _unknown_names
+from ._unknowns import _fresh_unknown, _id_of_key, _unknown_names
 from mypy.types import (
     CallableType, Instance, TupleType, TypeAliasType, TypedDictType, UnionType, UnpackType, get_proper_type,
 )
@@ -303,11 +303,7 @@ def _expr_id(fullname: str) -> TypeVarId:
     A formula over the count of a mask has one id before and after a write
     into the mask, as the count has (`_unknowns._fresh_mask_count`).
     """
-    key = _one_mask(fullname)
-    vid = _expr_ids.get(key)
-    if vid is None:
-        vid = _expr_ids[key] = TypeVarId.new(0)
-    return vid
+    return _id_of_key(_expr_ids, _one_mask(fullname))
 
 
 def _expr_var(

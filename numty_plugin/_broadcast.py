@@ -11,11 +11,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from ._unknowns import fallback_any
 from ._errors import (
-    NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _whole_arg_type, _whole_object_type, _whole_type,
+    NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _whole_arg_type, _whole_type,
 )
 from ._memo import expression_type
 from ._library import LIB
+from ._sources import _one_source
 from ._repairs import _message_count, _operand_exprs, _repair_note
 from ._dtypes import (
     _NO_LOOP, _SAME, _WEAK_DEFAULT, _result_type, _ufunc_arity,
@@ -797,11 +799,14 @@ def _solve_clip(ctx: FunctionContext) -> Type:
     if not pairs:
         return ctx.default_return_type
     types = [tp for tp, _ in pairs]
-    owner = pairs[0][1]
-    if owner is not None and any(_union_members(tp) for tp in types[1:]):
-        # A method of torch comes here once for each member of its object.
-        whole = _whole_type(ctx, owner)
-        types[0] = whole if _union_members(whole) else types[0]
+    exprs = [expr for tp, expr in pairs if expr is not None and _union_members(_whole_arg_type(ctx, tp, expr))]
+    if pairs[0][1] is not None and exprs and pairs[0][1] not in exprs:
+        # A method of torch comes here once for each member of its object: the
+        # members of a bound that the same variable decides pair with these.
+        whole = _whole_type(ctx, pairs[0][1])
+        members = _union_members(whole)
+        if members is not None and _one_source(ctx, [pairs[0][1], *exprs], len(members)):
+            types[0] = whole
     dist = _distribute_solve(types, lambda *ts: _clip_types(ctx, list(ts)))
     if dist is not None:
         return dist
@@ -1392,7 +1397,7 @@ def broadcast_arrays_function_hook(ctx: FunctionContext) -> Type:
     shape = _broadcast_shapes(ctx, [list(part[0]) for part in known], "broadcast_arrays")
     if shape is None:
         return ctx.default_return_type
-    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+    fallback = ctx.api.named_generic_type("builtins.tuple", [fallback_any()])
     return TupleType([_ndarray_type(ctx, list(shape), part[1]) for part in known], fallback)
 
 
@@ -1414,7 +1419,7 @@ def broadcast_shapes_function_hook(ctx: FunctionContext) -> Type:
         int_type.copy_modified(last_known_value=LiteralType(d, fallback=int_type)) if isinstance(d, int) else d
         for d in shape
     ]
-    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)]))
+    return TupleType(items, ctx.api.named_generic_type("builtins.tuple", [fallback_any()]))
 
 
 def broadcast_to_function_hook(ctx: FunctionContext) -> Type:
@@ -1550,13 +1555,6 @@ def clip_method_hook(ctx: MethodContext) -> Type:
     pairs = [(tp, expr) for tp, expr in pairs if not _is_none_type(tp)]
     if not pairs:
         return ctx.default_return_type
-    # mypy calls the hook once for each member of a union `a`: with the
-    # whole type its members pair with those of a bound.
-    bounds = [_whole_arg_type(ctx, *pair) for pair in pairs]
-    owner = _whole_object_type(ctx) if any(_union_members(tp) for tp in bounds) else ctx.type
-    dist = _distribute_solve([owner, *bounds], lambda *ts: _clip_types(ctx, list(ts)))
-    if dist is not None:
-        return dist
     types = [ctx.type] + [tp for tp, _ in pairs]
     dist = _distribute_solve(types, lambda *ts: _clip_types(ctx, list(ts)))
     if dist is not None:

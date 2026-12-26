@@ -11,8 +11,10 @@ from typing import TYPE_CHECKING
 
 from ._library import LIB
 from ._errors import (
-    NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _past_overload_trial, _swallowed, _whole_object_type,
+    NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _object_expr, _past_overload_trial, _swallowed,
+    _whole_object_type,
 )
+from ._sources import _one_source
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve, _fold_int,
     _has_unpack, _int_value, _named_sizes_differ, _names_enabled, _ndarray_parts, _ndarray_type,
@@ -24,7 +26,8 @@ from ._heads import (
 )
 import ast
 
-from ._returns import _module_ast
+from ._returns import _return_sites_of
+from ._guards import _never_above, _site_facts
 from ._casts import _report_cast
 from ._index_sources import (
     _FromEnd, _is_size_bound, _product_slice, _sliced_size, _strided_count, _symbolic_slice,
@@ -1108,9 +1111,10 @@ def _check_index_positions(
     if members is not None:
         # An index assigned in both branches of an `if`: each member has
         # its own record (issue 319). The first report is enough. Members of
-        # the array and of the index pair index-wise.
+        # the array and of the index that one variable decides pair index-wise.
         owners = _union_members(_whole_object_type(ctx)) or []
-        if len(owners) == len(members):
+        exprs = [one for one in (_object_expr(ctx), expr) if one is not None]
+        if len(owners) == len(members) and len(exprs) == 2 and _one_source(ctx, exprs, len(members)):
             members = [m for owner, m in zip(owners, members) if is_same_type(owner, ctx.type)] or members
         for member in members:
             if _check_index_positions(ctx, (member, expr), size, axis, dims):
@@ -1177,6 +1181,9 @@ def _check_index_positions(
             code=NUMTY_AXIS if certain else NUMTY_NAMES,
         )
         return True
+    if _never_above(recorded, size, _site_facts()):
+        # Every position below N is inside an axis of 2*N or N+M.
+        return False
     _report_names(
         ctx,
         recorded,
@@ -1262,6 +1269,8 @@ def _slice_length(
         sliced = _sliced_size(ctx, axis, size, begin, end, stride)
         if sliced is not None:
             return sliced
+        if shared is None and isinstance(get_proper_type(size), AnyType):
+            return size  # a part of a size nothing is known of fits what the size fits
     return _fresh_unknown(ctx, "slice", axis) if shared is None else shared
 
 
@@ -1542,15 +1551,13 @@ def iter_method_hook(ctx: MethodContext) -> Type:
         return default
 
 
-def _unpack_target_count(ctx: MethodContext) -> int | None:
+def _unpack_target_count(ctx: FunctionContext | MethodContext) -> int | None:
     """The number of names `a, b, c = <this value>` unpacks into, else None (no star, plain tuple target)."""
     tree = getattr(ctx.api, "tree", None)
-    mod = _module_ast(getattr(tree, "path", None) or "")
-    if mod is None:
-        return None
+    sites = _return_sites_of(getattr(tree, "path", None) or "", ctx.context.line)
     where = (ctx.context.line, ctx.context.column)
-    for node in ast.walk(mod):
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+    for node, _ in sites[1] if sites is not None else []:
+        if len(node.targets) != 1:
             continue
         if (node.value.lineno, node.value.col_offset) != where:
             continue
@@ -1587,8 +1594,10 @@ def ufunc_at_method_hook(ctx: MethodContext) -> Type:
     if len(pairs) not in (2, 3):
         return ctx.default_return_type
     target, index = pairs[0][0], pairs[1]
-    # A union index pairs index-wise with a union target.
-    paired = _union_members(target) is not None and _distribute_solve(
+    # A union index pairs index-wise with a union target of the same variable.
+    exprs = [expr for _, expr in pairs[:2] if expr is not None]
+    members = _union_members(target)
+    paired = members is not None and len(exprs) == 2 and _one_source(ctx, exprs, len(members)) and _distribute_solve(
         [target, index[0]], lambda t, i: _getitem_types(ctx, t, (i, index[1]))
     )
     if not paired:

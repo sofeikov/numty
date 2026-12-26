@@ -14,7 +14,7 @@ from mypy import api
 
 from numty_infer._chains import lower_function
 from numty_infer._dialects import aliases_of_module
-from tests.test_static import FIXTURES, ROOT, _errors_by_line, reveals_by_line, run_mypy
+from tests.test_static import FIXTURES, ROOT, _errors_by_line, _run_fixture, reveals_by_line, run_mypy
 
 _F64 = "numpy.dtype[numpy.float64]"
 
@@ -55,6 +55,29 @@ def test_a_size_that_stops_at_zero_proves_less() -> None:
     for line, messages in errors.items():
         assert len(messages) == 1 and f"[numty-{marked[line]}]" in messages[0], messages
     assert "numty internal error" not in result.stdout
+
+
+def test_a_size_test_settles_a_max_and_a_min() -> None:
+    # `min(M, N)` after `if n < m: raise` was two different sizes against `M`.
+    result = run_mypy(FIXTURES / "size_facts_extremes.py")
+    errors = _errors_by_line(result)
+    marked = re.findall(r"# E: (\S+)", (FIXTURES / "size_facts_extremes.py").read_text())
+    assert [found[0].rsplit("[")[-1][:-1].removeprefix("numty-") for _, found in sorted(errors.items())] == marked, (
+        result.stdout
+    )
+    assert sorted(errors) == sorted(_marked("size_facts_extremes.py")), result.stdout
+    assert _run_fixture("size_facts_extremes.py") == ["ok"]
+
+
+def test_a_size_test_in_an_expression_holds_for_what_runs_after_it() -> None:
+    # Only the tests of `if` and `assert` were read.
+    result = run_mypy(FIXTURES / "size_facts_expressions.py")
+    errors = _errors_by_line(result)
+    marked = _marked("size_facts_expressions.py")
+    assert sorted(errors) == sorted(marked), result.stdout
+    for line, messages in errors.items():
+        assert len(messages) == 1 and f"[numty-{marked[line]}]" in messages[0], messages
+    assert _run_fixture("size_facts_expressions.py") == ["ok"]
 
 
 def test_torch_keeps_an_axis_that_is_not_one(tmp_path: Path) -> None:
@@ -127,11 +150,12 @@ _CALLS = (
     "x.squeeze()", "x.reshape(a, -1, 2)", "x.reshape(-1, 2)", "x.reshape(c, d)", "x.reshape(a, c, d)",
     "x.reshape(a, c, -1)", "np.broadcast_to(x, (c, d))", "np.where(x > 0, x, y)", "np.vecdot(x, y)",
     "np.hstack([x, y])", "x[0] + y[:, 0]", "p + q", "p @ q.T", "p.T @ y", "np.stack([p, q])", "p.squeeze(0)",
-    "p.T @ np.ones(1)",
+    "p.T @ np.ones(1)", "np.zeros(min(a, c)) + y[:, 0]", "np.zeros(max(a, c)) + x[:, 0]", "np.zeros(min(a, 2)) @ y",
 )
 _FORMS = (
     "if {t}:\n    {c}", "assert {t}\n{c}", "if not ({t}):\n    raise SystemExit\n{c}",
     "if {t}:\n    raise SystemExit\nelse:\n    {c}",
+    "r = {e} if {t} else exit(); reveal_type(r)", "r = exit() if not ({t}) else {e}; reveal_type(r)",
 )
 
 
@@ -142,12 +166,13 @@ def _guarded_cases(count: int, seed: int) -> list[tuple[str, str]]:
     for _ in range(count):
         parts = rng.sample(_ATOMS, rng.choice((1, 1, 2, 3)))
         test = rng.choice((" and ", " and ", " or ")).join(f"({part})" for part in parts)
-        out.append((test, rng.choice(_FORMS).format(t=test, c="r = " + rng.choice(_CALLS) + "; reveal_type(r)")))
+        call = rng.choice(_CALLS)
+        out.append((test, rng.choice(_FORMS).format(t=test, c=f"r = {call}; reveal_type(r)", e=call)))
     return out
 
 
 def test_guarded_calls_agree_with_numpy(tmp_path: Path) -> None:
-    cases = _guarded_cases(400, seed=596)
+    cases = _guarded_cases(480, seed=596)
     head = (
         "from typing import TypeVar\nimport numpy as np\nfrom numty import F64\n"
         + "".join(f'{n} = TypeVar("{n}", bound=int)\n' for n in "ABCD")
@@ -187,7 +212,7 @@ def test_guarded_calls_agree_with_numpy(tmp_path: Path) -> None:
         inner = re.fullmatch(r'"numpy\.ndarray\[tuple\[(.*)\], numpy\.dtype\[.*\]\]"', text)
         if found or inner is None or "..." in inner[1]:
             continue
-        dims = [part.strip() for part in inner[1].split(", ")]
+        dims = [part.strip() for part in re.split(r", (?![^()]*\))", inner[1])]
         settled += 1
         for sizes, shape in shapes.items():
             if shape is None or not all(sizes):

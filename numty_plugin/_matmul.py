@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from mypy.nodes import ARG_POS, CallExpr, Expression, ListExpr, MemberExpr, NameExpr, OpExpr, TupleExpr, Var
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
@@ -16,7 +16,7 @@ from mypy.types import (
 
 from shaperules.cases import compare
 
-from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _quiet_type, _swallowed
+from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _quiet_type, _split_types, _swallowed
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname
 from ._memo import expression_type
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
@@ -58,6 +58,10 @@ from ._reshape import (
     _mixed_result,
 )
 
+if TYPE_CHECKING:
+    from mypy.checker import TypeChecker
+
+
 def _matmul_inner(x: int | Type, y: int | Type) -> tuple[bool, str | None]:
     """(match, error) for inner dims: match on equality, error when both
     ints differ or linear forms are provably unequal (N vs N-1 from
@@ -89,6 +93,15 @@ def _contraction_parts(
     """`_operand_parts`, with a `*Ts` shape read as itself (issue 411)."""
     parts_a, parts_b = _operand_parts(left, right)
     return parts_a or _parts_or_unpack(left), parts_b or _parts_or_unpack(right)
+
+
+def _partly_known_clash(left: Type, right: Type) -> str | None:
+    """The report for two inner sizes that are known, where another axis is not (`Any`): `(?, 3) @ (4,)`."""
+    parts_a = _parts_or_unpack(left) or _known_rank_parts(left)
+    parts_b = _parts_or_unpack(right) or _known_rank_parts(right)
+    pair = _contracted_pair(parts_a[0], parts_b[0]) if parts_a is not None and parts_b is not None else None
+    known = pair is not None and isinstance(pair[0], int) and isinstance(pair[1], int)
+    return _matmul_inner(*pair)[1] if pair is not None and known else None
 
 
 def _names_contracted(x: int | Type, y: int | Type) -> bool:
@@ -396,6 +409,9 @@ def _solve_matmul(ctx: FunctionContext | MethodContext, left: Type, right: Type)
         return _mixed_result(_matmul_promoted(ctx, dims, dtype_a, dtype_b), left, right)
     parts_a, parts_b = _contraction_parts(left, right)
     if parts_a is None or parts_b is None:
+        clash = _partly_known_clash(left, right)
+        if clash is not None:
+            ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
     (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
     before = _message_count(ctx)
@@ -834,11 +850,37 @@ def _product_solution(
     return _mixed_result(_matmul_promoted(ctx, out, dtype_a, dtype_b), *mixed)
 
 
+# In the place of the expression in the keys of mypy's cache.
+_DOT, _CONTRACTION = object(), object()
+
+
+def _answers(ctx: FunctionContext | FunctionSigContext) -> dict[Any, Any]:
+    """Where an answer for the operands of a call is kept, as `_unions._shape_clash` keeps one.
+
+    Nowhere while mypy tries one member of a union operand.
+    """
+    return {} if _split_types(ctx) else cast("TypeChecker", ctx.api).expr_checker.expr_cache
+
+
 def dot_function_hook(ctx: FunctionContext) -> Type:
+    """np.dot, solved once for the overloads mypy tries: a nested call is tried for each one of the calls around it.
+
+    An answer with a report is not kept, since the report is a part of
+    it, nor is the overload's own type.
+    """
     pair = _two_arrays(ctx)
     if pair is None:
         return ctx.default_return_type
-    return _solve_dot(ctx, pair[0], pair[1])
+    kept = _answers(ctx)
+    key = (_DOT, *pair, ctx.context)
+    if key not in kept:
+        with cast("TypeChecker", ctx.api).msg.filter_errors(filter_errors=False) as watcher:
+            solved = _solve_dot(ctx, *pair)
+        if solved is ctx.default_return_type or watcher.has_new_errors():
+            return solved
+        kept[key] = solved
+    result: Type = kept[key]
+    return result
 
 
 def _contraction_names_report(op: str, left: Type, right: Type) -> bool:
@@ -868,7 +910,7 @@ def _matmul_reports(ctx: FunctionSigContext, left: Type, right: Type) -> bool:
         parts = _ndarray_parts(tp)
         if (parts is not None and not parts[0]) or _scalar_key(tp) is not None:
             return True
-    if _union_contraction_verdict(left, right, "matmul") is not None:
+    if _partly_known_clash(left, right) is not None or _union_contraction_verdict(left, right, "matmul") is not None:
         return True
     parts_a, parts_b = _operand_parts(left, right)
     return parts_a is not None and parts_b is not None and _matmul_names_report(ctx, parts_a[0], parts_b[0])
@@ -893,28 +935,34 @@ def _contraction_signature(ctx: FunctionSigContext, op: str) -> FunctionLike:
         with ctx.api.msg.filter_errors() as watcher:
             left = expression_type(ctx.api, call.args[0])
             right = expression_type(ctx.api, call.args[1])
-        widened = sig.copy_modified(arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types])
-        if watcher.has_new_errors():
-            # An operand reports (a nested `np.dot` that does not fit): it
-            # fails each overload as well (issue 364). mypy reports it
-            # when it checks the arguments.
-            return widened
-        places = _contraction_places(ctx, left, right) or []
-        if op == "dot" and (
-            _union_contraction_verdict(left, right, op) is not None
-            or any(_contraction_clash(a, b, op) is not None for a, b in places)
-        ):
-            return widened
-        if op == "matmul":
-            return widened if _matmul_reports(ctx, left, right) else sig
-        if not _names_enabled(ctx) or _union_operand(ctx):
-            return sig
-        if not _contraction_names_report(op, left, right):
-            return sig
-        return widened
+        # An operand reports (a nested `np.dot` that does not fit): it
+        # fails each overload as well (issue 364). mypy reports it
+        # when it checks the arguments.
+        reports = watcher.has_new_errors()
+        if not reports:
+            # Asked for each overload, and for each one of the calls around this one.
+            kept = _answers(ctx)
+            key = (_CONTRACTION, op, left, right, call)
+            if key not in kept:
+                kept[key] = _contraction_reports(ctx, op, left, right)
+            reports = kept[key]
+        return sig.copy_modified(arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types]) if reports else sig
     except Exception:
         _swallowed(ctx, "_contraction_signature")
         return sig
+
+
+def _contraction_reports(ctx: FunctionSigContext, op: str, left: Type, right: Type) -> bool:
+    """Whether the function hook makes a report for these operands."""
+    if op == "matmul":
+        return _matmul_reports(ctx, left, right)
+    places = _contraction_places(ctx, left, right) or []
+    if op == "dot" and (
+        _union_contraction_verdict(left, right, op) is not None
+        or any(_contraction_clash(a, b, op) is not None for a, b in places)
+    ):
+        return True
+    return _names_enabled(ctx) and not _union_operand(ctx) and _contraction_names_report(op, left, right)
 
 
 def contraction_signature_hook(fullname: str) -> Callable[[FunctionSigContext], FunctionLike] | None:

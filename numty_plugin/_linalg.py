@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING
 
 from shaperules import forms as _sf
 
-from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed, _whole_arg_type
+from ._unknowns import fallback_any
+from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._forms import _extreme_of, _form_has_unknown
 from ._dtypes import (
     _GENERIC_KIND, _NAME_OF_KIND_SIZE,
@@ -50,7 +51,7 @@ from mypy.types import (
 
 def _linalg_tuple(ctx: FunctionContext | MethodContext, items: list[Type]) -> Type:
     fallback = ctx.api.named_generic_type(
-        TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]
+        TUPLE_FULLNAME, [fallback_any()]
     )
     return TupleType(items, fallback)
 
@@ -165,9 +166,11 @@ def _linalg_solve(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    a, b = (_whole_arg_type(ctx, *pair) for pair in pairs[:2])
+    a, b = pairs[0][0], pairs[1][0]
     dist = _distribute_solve([a, b], lambda ma, mb: _linalg_solve_types(ctx, ma, mb))
-    return dist if dist is not None else _linalg_solve_types(ctx, pairs[0][0], pairs[1][0])
+    if dist is not None:
+        return dist
+    return _linalg_solve_types(ctx, a, b)
 
 
 def _linalg_solve_types(ctx: FunctionContext, a: Type, b: Type) -> Type:
@@ -603,9 +606,9 @@ def _linalg_lstsq(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    a, b = (_whole_arg_type(ctx, *pair) for pair in pairs[:2])
+    a, b = pairs[0][0], pairs[1][0]
     dist = _distribute_solve([a, b], lambda ma, mb: _linalg_lstsq_one(ctx, ma, mb))
-    return dist if dist is not None else _linalg_lstsq_one(ctx, pairs[0][0], pairs[1][0])
+    return dist if dist is not None else _linalg_lstsq_one(ctx, a, b)
 
 
 def _norm_ord_fits(ctx: FunctionContext, dims: list[int | Type], reduced: int) -> bool:
@@ -1209,9 +1212,9 @@ def _linalg_tensorsolve(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    a, b = (_whole_arg_type(ctx, *pair) for pair in pairs[:2])
+    a, b = pairs[0][0], pairs[1][0]
     dist = _distribute_solve([a, b], lambda ma, mb: _linalg_tensorsolve_one(ctx, ma, mb))
-    return dist if dist is not None else _linalg_tensorsolve_one(ctx, pairs[0][0], pairs[1][0])
+    return dist if dist is not None else _linalg_tensorsolve_one(ctx, a, b)
 
 
 def _cross_int_value(
@@ -1323,9 +1326,9 @@ def cross_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    a, b = (_whole_arg_type(ctx, *pair) for pair in pairs[:2])
+    a, b = pairs[0][0], pairs[1][0]
     dist = _distribute_solve([a, b], lambda ma, mb: _cross_one(ctx, ma, mb))
-    return dist if dist is not None else _cross_one(ctx, pairs[0][0], pairs[1][0])
+    return dist if dist is not None else _cross_one(ctx, a, b)
 
 
 def _linalg_cross_one(ctx: FunctionContext, a: Type, b: Type) -> Type:
@@ -1396,9 +1399,9 @@ def linalg_cross_function_hook(ctx: FunctionContext) -> Type:
     pairs = _all_positionals(ctx)
     if len(pairs) < 2:
         return ctx.default_return_type
-    a, b = (_whole_arg_type(ctx, *pair) for pair in pairs[:2])
+    a, b = pairs[0][0], pairs[1][0]
     dist = _distribute_solve([a, b], lambda ma, mb: _linalg_cross_one(ctx, ma, mb))
-    return dist if dist is not None else _linalg_cross_one(ctx, pairs[0][0], pairs[1][0])
+    return dist if dist is not None else _linalg_cross_one(ctx, a, b)
 
 
 def _kind_of(name: str) -> str | None:
