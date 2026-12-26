@@ -422,6 +422,10 @@ def test_unpack_leaves_risky_forms_alone() -> None:
         ("sorted(xs + [v], key=lambda t: -t)", True),
         ("(t for t in xs + [v])", True),
         ('f"{v=}"', False),
+        ('f"{(v) = !r}"', False),
+        ('f"{v}{v=:>5}"', False),
+        ('f"v={v}, {v + 1:>{v}} {v == 1}"', True),
+        ('", ".join(str(v + t) for t in xs)', True),
     ],
 )
 def test_unpack_mapped_keeps_the_values(element: str, unrolled: bool) -> None:
