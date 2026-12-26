@@ -42,6 +42,7 @@ _CREATED = frozenset({"ones", "zeros", "empty", "full", "eye", "identity", "aran
 _TOTALS = frozenset({"sum", "mean", "max", "min", "amax", "amin", "prod", "std", "var", "any", "all", "item", "norm"})
 
 # What the value of a name is made of is a set of parameters, and of these marks. `#x` is a size of `x`.
+# `!fixed` is an array whose last two axes have one size that the source states, as `np.eye(3)`.
 _TURN, _GRAM, _MADE, _RESIZE, _FIXED = _MARKS = "!turned", "!gram", "!made", "!resized", "!fixed"
 
 
@@ -50,7 +51,7 @@ class Together:
     """Two parameters whose arrays a part that is not followed uses together.
 
     ``second`` is ``first`` for an array that meets its own transpose, and
-    None for an array of a size that no parameter gives, as ``np.eye(3)``.
+    None for an array such as ``np.eye(3)``, which makes the last two axes equal.
     """
 
     first: str
@@ -152,9 +153,10 @@ def used_together(
                         add(first, second, seen)
                     elif _MADE in of_left | of_right and set(left) != set(right):
                         add(first, first, True, True)
+            by_axis = isinstance(node, (ast.BinOp, ast.Compare, ast.AugAssign)) and not _is_product(node)
             for one, other in ((of_left, of_right), (of_right, of_left)):
                 for param in params:
-                    if _FIXED in one and param in other - one:
+                    if by_axis and _FIXED in one and param in other - one:
                         add(param, None, False)
         if _called(node) in _SQUARE:
             for side in sides[:2]:  # `np.linalg` and the matrix, or the matrix in `x.det()`
@@ -182,7 +184,9 @@ def _turns(node: ast.AST, left: list[_Use], right: list[_Use], of_left: Set[str]
 
 
 def _is_product(node: ast.AST) -> bool:
-    return _called(node) in _PRODUCTS or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.MatMult))
+    return _called(node) in _PRODUCTS or (
+        isinstance(node, (ast.BinOp, ast.AugAssign)) and isinstance(node.op, ast.MatMult)
+    )
 
 
 def _is_gram(node: ast.AST) -> bool:
@@ -258,13 +262,15 @@ def _uses(node: ast.AST, is_number: Callable[[ast.AST], bool]) -> list[_Use]:
         found = [_Use(use.name, "made" if use.arrays == "size" else use.arrays, use.sizes and "made") for use in found]
         if name in _RESIZED:
             found.append(_Use(_RESIZE))
-        if name in _CREATED and _has_fixed_size(node):
+        if name in _CREATED and _is_square(node):
             found.append(_Use(_FIXED))
     if isinstance(node, ast.Subscript) and any(
         isinstance(sub, ast.Slice) and (sub.lower is not None or sub.upper is not None or sub.step is not None)
         for sub in ast.walk(node.slice)
     ):
         found.append(_Use(_RESIZE))
+    if isinstance(node, ast.Subscript) or name in _RESIZED or _is_product(node):
+        found = [use for use in found if use.name != _FIXED]  # `np.eye(3)[y]` and `x @ np.eye(3)`
     if (name or getattr(node, "attr", None)) in _TURNED:
         found.append(_Use(_TURN))
     if _is_gram(node) or name in ("cov", "corrcoef"):
@@ -284,18 +290,23 @@ def _is_total(node: ast.AST) -> bool:
     )
 
 
-def _has_fixed_size(call: ast.Call) -> bool:
-    """Whether the source states a size of more than 1 for the array that ``call`` makes: ``np.eye(3)``."""
-    if any(isinstance(sub, ast.Name) for arg in call.args for sub in ast.walk(arg)):
-        return False
-    if _called(call) in ("array", "asarray"):
-        return any(
-            isinstance(sub, (ast.List, ast.Tuple)) and len(sub.elts) > 1 for arg in call.args for sub in ast.walk(arg)
-        )
-    return any(
-        isinstance(sub, ast.Constant) and type(sub.value) is int and sub.value > 1
-        for arg in call.args for sub in ast.walk(arg)
-    )
+def _is_square(call: ast.Call) -> bool:
+    """Whether the source gives the last two axes of the array that ``call`` makes one size of more than 1."""
+    name, args = _called(call), call.args
+    shape: list[ast.expr] = []
+    if args and isinstance(args[0], (ast.Tuple, ast.List)) and name in ("ones", "zeros", "empty", "full"):
+        shape = args[0].elts
+    elif name in ("ones", "zeros", "empty"):
+        shape = args  # `torch.ones(3, 3)`
+    elif name in ("eye", "identity") and args:
+        shape = [args[0], args[1] if len(args) > 1 else args[0]]
+    elif name in ("array", "asarray"):
+        rows = args[0] if args else None
+        while isinstance(rows, (ast.List, ast.Tuple)) and rows.elts:
+            shape.append(ast.Constant(len(rows.elts)))
+            rows = rows.elts[0]
+    sizes = [size.value for size in shape[-2:] if isinstance(size, ast.Constant) and type(size.value) is int]
+    return len(sizes) == 2 and sizes[0] == sizes[1] and sizes[0] != 1
 
 
 def arrays_in(node: ast.AST) -> set[str]:
@@ -400,7 +411,9 @@ def not_told_apart(
 
     for pair in together:
         if pair.second is None:
-            give_way(*(axis for axis in axes[pair.first] if not claim(axis)[0]))
+            # An axis with a name in the body, or that is equal to another one, keeps its name.
+            last = axes[pair.first][-2:]
+            give_way(*(axis for axis in last if len(last) == 2 and not any(claim(axis))))
             continue
         earlier_met, later_met = met(pair.first, pair.second), met(pair.second, pair.first)
         for axis, other in itertools.product(axes[pair.first], axes[pair.second]):
