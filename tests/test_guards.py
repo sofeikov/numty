@@ -421,7 +421,35 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         ("z = x @ y if x.sum() < 0 else x\n    return z", "True", "line 5: `x @ y` does not run at every call"),
         ("return [row.max() for row in x]", "True", "line 5: comprehension"),
         ("return [x[i] for i in range(2)]", "True", "line 5: comprehension"),
+        # Tests about sizes, in more forms than a comparison of two of them.
+        ("top = x.max() if x.size else 0.0\n    return x @ y", "m == k", ""),
+        ("top = 0.0 if x.size == 0 else x.max()\n    return x @ y", "m == k", ""),
+        ("top = x[0] if len(x) else None\n    return x @ y", "m == k", ""),
+        ("if x.size > 0 and x[0, 0] > 100:\n        raise ValueError\n    return x @ y", "m == k", ""),
+        ("assert x.size == 0 or x.min() > -100\n    return x @ y", "m == k", ""),
+        ("return x.max() if x.size else 0.0", "True", ""),
+        ("return x[2] if x.size > 2 and 2 < len(x) < 9 else 0.0", "True", ""),
+        ("filled = x.size > 0\n    return x.max() if filled and x.sum() > 0 else 0.0", "True", ""),
+        ("return x[:, 0] if 0 not in x.shape else 0.0", "True", ""),
+        ("return x.shape == y.shape and (x == y).all()", "True", ""),
+        ("if x.shape != y.shape:\n        return 0\n    return x + y", "True", ""),
+        ("return x[0] if x.ndim == 1 else x", "True", ""),
+        ("return x[3] if x.size > 2 else 0.0", "m*n <= 2 or n == 0 or m == 0 or n >= 4", ""),
+        ("return x.max() if len(x) and x.sum() > 0 else 0.0", "m >= 1", "line 5: the test of `if` is not about sizes"),
+        ("top = x.max() if len(x) else 0.0\n    return top", "True", "line 5: `x.max()` does not run at every call"),
+        # `bool`, `any` and `all` in a test.
+        ("if bool(np.isnan(x).any()):\n        raise ValueError\n    return x @ y", "m == k", ""),
+        ("return bool((x @ y).sum())", "m == k", ""),
+        ("return bool(x @ y)", "m == k", "line 5: bool"),
+        ("if any(a.ndim != 2 for a in (x, y)):\n        raise ValueError\n    return x @ y", "m == k", ""),
+        ("if not all(isinstance(a, np.ndarray) for a in (x, y)):\n        raise ValueError", "True", ""),
+        ("if any(np.isnan(a).any() for a in (x, y)):\n        raise ValueError\n    return x @ y", "m == k", ""),
+        ("if max(x.shape) > 9 or np.isnan(x).any():\n        raise ValueError\n    return x @ y", "m == k", ""),
+        ("return any(a[0, 0] for a in (x,))", "True", "line 5: `x[0, 0]` does not run at every call"),
+        ("return any(a for a in (x, y))", "True", "line 5: any"),
+        ("return sum([x, y]) is None", "True", "line 5: sum"),
         # One of two arrays, and a tuple of arrays.
+        ("x = -x if x.sum() < 0 else x\n    return x @ y", "m == k", ""),
         ("z = x if x.sum() < 0 else x * 2\n    return z @ y", "m == k", ""),
         ("return (x if x.sum() < 0 else y)[0]", "True", "line 5: the shape of `x if x.sum() < 0 else y` is not known"),
         ("z = x if x.sum() < 0 else y\n    return z, z.shape", "True", ""),
@@ -440,6 +468,11 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         ("x[0] = y", "n >= 1", "line 5: `x[0]`"),
         ("x[len(y):] = 0", "True", ""),
         ("x[len(y):] = y", "True", "line 5: dynamic indexing"),
+        ("x[np.isnan(x)] = x.sum()\n    return x @ y", "m == k", ""),
+        ("x[1:] = x.sum()\n    x[:2] -= y.sum()\n    return x @ y", "m == k", ""),
+        ("x[1:] = y[0]", "k >= 1 and (p == m or p == 1)", ""),
+        ("x[np.isnan(x)] = x.sum(axis=0)", "True", "line 5: dynamic indexing"),
+        ("x[1:] = y", "True", "line 5: `x[1:]`"),
         # Weights and masks.
         ("return np.average(x, axis=1, weights=y[0])", "k >= 1 and m == p and m >= 1", ""),
         ("return np.average(x, 1, y[0])", "k >= 1 and m == p and m >= 1", ""),
@@ -470,6 +503,8 @@ def test_every_expression_is_read(body: str, guard: str, why: str) -> None:
         ("x.T.ravel(order='F')", "True", ""),
         ("x.ravel('C')", "True", ""),
         ("x.ravel(order='A')", "True", "line 3: x.ravel"),
+        ("(-x if x.sum() < 0 else x).reshape(-1)", "True", ""),
+        ("(-x.T if x.sum() < 0 else x.T).reshape(-1)", "True", "line 3: reshape"),
     ],
 )
 def test_no_copy_in_the_order_of_fortran(value: str, guard: str, why: str) -> None:
@@ -496,12 +531,60 @@ def test_no_copy_in_the_order_of_fortran(value: str, guard: str, why: str) -> No
         ("x[:, 0:2].view(x.shape[0], -1)", "b >= 1", ""),
         ("x[:, :, 0:2].view(-1)", "True", "view"),
         ("(x[:, :, 0:2] + 1).view(-1)", "True", ""),
+        ("torch.softmax(x.transpose(1, 2), dim=-1).view(-1)", "True", ""),
+        ("x.transpose(1, 2).masked_fill(y.transpose(1, 2) > 9, 0.0).view(-1)", "True", ""),
+        ("torch.relu(x.transpose(1, 2)).view(-1)", "True", "view"),
+        ("(torch.relu(x) if x.sum() < 0 else x).view(-1)", "True", ""),
+        ("(torch.relu(x) if x.sum() < 0 else x).mean(dim=0)", "True", ""),
+        ("(torch.relu(x.transpose(1, 2)) if x.sum() < 0 else x.transpose(1, 2)).reshape(-1)", "True", ""),
+        ("(torch.relu(x.transpose(1, 2)) if x.sum() < 0 else x.transpose(1, 2)).view(-1)", "True", "view"),
     ],
 )
 def test_a_view_of_a_tensor_that_is_not_contiguous(value: str, guard: str, view: str) -> None:
     src = f"import torch\ndef f(x: F64['b n m'], y: F64['b n m']):\n    return {value}\n"
     why = f"line 3: {view} of a tensor that is not contiguous" if view else ""
     assert _agrees_with_run(src) == (guard, why)
+
+
+@pytest.mark.parametrize(
+    ("body", "guard", "why"),
+    [
+        ("z = x @ y\n    return z + b if b is not None else z", "m == k", ""),
+        ("return x @ y if b is None else (x @ y) @ b", "m == k", ""),
+        ("z = x @ y\n    return b is not None and (z @ b).sum() > 0", "m == k", ""),
+        ("if b is None:\n        return x\n    return y + b", "True", ""),
+        ("return x if b is None else x @ b", "m == p", "line 5: the test of `if` is not about sizes"),
+        ("return x if b is None and x.sum() < 0 else y + b", "True", "line 5: the shape of `b` is not known"),
+    ],
+)
+@pytest.mark.parametrize("annotation", ["Optional[F64['p']]", "F64['p'] | None"])
+def test_an_array_that_can_be_none(annotation: str, body: str, guard: str, why: str) -> None:
+    src = (
+        "from __future__ import annotations\nfrom typing import Optional\nfrom numty import F64\n"
+        f"def f(x: F64['n m'], y: F64['k p'], b: {annotation}):\n    {body}\n"
+    )
+    found = guard_for_source(src, "f")
+    assert found is not None and (found.guard_str, "; ".join(found.incomplete_reasons)) == (guard, why)
+    names: dict[str, Any] = {}
+    exec(_strip_numty_imports(src), names)
+    for n, m, k, p in itertools.product(range(4), repeat=4) if found.complete else ():
+        for b in (None, np.ones(p)):
+            try:
+                names["f"](np.ones((n, m)), np.ones((k, p)), b)
+                runs = True
+            except ValueError:
+                runs = False
+            assert runs == found.guard.holds({"n": n, "m": m, "k": k, "p": p}), (n, m, k, p)
+
+
+def test_a_view_with_six_names() -> None:
+    """The view keeps the moved axes apart, which has other words for each of many ranges of the sizes."""
+    src = (
+        "import torch\nfrom numty.torch import F64\n"
+        "def f(x: F64['b s t h w c']):\n    return x.transpose(4, 5).view(x.shape[0], -1, x.shape[5], x.shape[4])\n"
+    )
+    found = guard_for_source(src, "f")
+    assert found is not None and (found.guard_str, found.complete) == ("b*c*w >= 1", True)
 
 
 @pytest.mark.parametrize("value", ["np.hstack([x, y]).reshape(-1, 2)", "np.vstack([x, y[:, :2]]).reshape(-1, 4)"])
@@ -1046,6 +1129,11 @@ def test_codmod_guards_where_a_line_can_be_put(tmp_path: Path) -> None:
     out, _ = codemod_source(head + signature + decorated, guards=True)
     assert out == head + signature + guard + decorated
     ast.parse(out)
+
+    for above in ("\n    # the data is in C:\\\n", "  # C:\\\n", "\n    # a \\\n    # b \\\n"):
+        out, _ = codemod_source(head + signature.rstrip() + above + "    return x @ y\n", guards=True)
+        assert out == head + signature.rstrip() + above + guard + "    return x @ y\n"
+        ast.parse(out)
 
     one_line = "single-line function body"
     after_docstring = "a statement on the line of the docstring"
