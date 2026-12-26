@@ -5,13 +5,15 @@ tests/test_layout.py, _LAYERS).
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from mypy.constraints import SUPERTYPE_OF, infer_constraints
 from mypy.nodes import ARG_STAR, ARG_STAR2, CallExpr, DictExpr, Expression, LambdaExpr, StrExpr
 from mypy.plugin import FunctionSigContext, MethodSigContext
 from mypy.typeops import get_all_type_vars
 from mypy.types import (
-    AnyType, CallableType, Overloaded, Type, TypedDictType, TypeOfAny, TypeVarId, TypeVarType, UnionType,
-    get_proper_type,
+    AnyType, CallableType, Instance, Overloaded, TupleType, Type, TypeAliasType, TypedDictType, TypeOfAny, TypeVarId,
+    TypeVarType, UnionType, get_proper_type,
 )
 
 from shaperules.forms import PolyForm
@@ -85,6 +87,20 @@ def sizes_in_containers(
     return {name: size for name, size in found.items() if size is not None}
 
 
+def _named_outside_callables(tp: Type) -> set[TypeVarId]:
+    """The sizes that a parameter names, but those of a callable in it (`f: Callable[[F64[N]], F64[N]] | None`)."""
+    if isinstance(tp, TypeAliasType) and tp.is_recursive:
+        return set()
+    proper = get_proper_type(tp)
+    if isinstance(proper, (TupleType, UnionType)):
+        parts: Sequence[Type] = proper.items
+    elif isinstance(proper, Instance) and _parts_or_unpack(proper) is None:
+        parts = proper.args
+    else:
+        return set() if isinstance(proper, CallableType) else {tv.id for tv in _iter_tvarlikes(proper)}
+    return {name for part in parts for name in _named_outside_callables(part)}
+
+
 def handed_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
     """The sizes in the parameters of a callable value that this call gives only sizes an array of the caller names.
 
@@ -95,8 +111,7 @@ def handed_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) 
     for item in getattr(getattr(ctx.api, "scope", None), "stack", None) or []:
         tp = get_proper_type(getattr(item, "type", None))
         for arg in tp.arg_types if isinstance(tp, CallableType) else ():
-            if not isinstance(get_proper_type(arg), CallableType):
-                named |= {tv.id for tv in _iter_tvarlikes(arg)}
+            named |= _named_outside_callables(arg)
     handed: set[str] = set()
     other: set[str] = set()
     for formal, actuals in zip(sig.arg_types, ctx.args):

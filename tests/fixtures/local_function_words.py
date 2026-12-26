@@ -95,6 +95,10 @@ def both_ways(f: Callable[[F64[N]], F64[N]], norm: Callable[[F64["N"]], np.float
     return f(x[:, 0])
 
 
+def maybe(f: Callable[[F64["D"]], F64["N"]] | None, x: F64["N M"]) -> F64["N"]:
+    return x[:, 0] if f is None else f(x[0])  # no array here has a D
+
+
 def folds(fit: Callable[[F64["N D"], F64["N"]], F64["D"]], x: F64["N D"], y: F64["N"]) -> F64["D"]:
     half = len(x) // 2
     return fit(x[:half], y[:half])
@@ -132,6 +136,7 @@ product_wrong(np.negative, np.ones((5, 4)))
 quadrature(np.sin, 200)
 table(np.cos, np.ones(3), np.ones(4))
 both_ways(np.sin, np.linalg.norm, np.ones((5, 4)))
+maybe(np.ones((5, 4)).dot, np.ones((5, 4)))
 folds(lambda x, y: y @ x, np.ones((5, 4)), np.ones(5))
 own_size(np.ones((5, 4)))
 wrong(np.ones((5, 4)))

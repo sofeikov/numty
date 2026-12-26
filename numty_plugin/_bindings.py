@@ -1403,7 +1403,7 @@ def _own_class(owner: str, changes: _Changes) -> list[TypeInfo] | None:
 
 
 def _is_related(ones: list[TypeInfo], others: list[TypeInfo]) -> bool:
-    """Whether an object can be of a class in both, or of a subclass of both that the file shows as one of them."""
+    """Whether an object of a class in one list can be of a class in the other: one is the base of the other."""
     return any(one.has_base(other.fullname) or other.has_base(one.fullname) for one in ones for other in others)
 
 
