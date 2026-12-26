@@ -1,5 +1,5 @@
 """A layer that gets the same sizes in several places, on another device or with another rate."""
-import torch
+import torch; from numty.torch import F32
 from torch import nn
 
 
@@ -61,3 +61,29 @@ def refused(net: Net, first: bool) -> None:
     else:
         fc = nn.Linear(4, 8, bias=True)
     fc(x)
+
+
+class Base(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.enc = nn.Linear(6, 12)
+        self.head = nn.Linear(12, 3)
+
+    def forward(self, x: F32["b 6"]) -> F32["b 3"]:
+        self.head(x) if len(x) == 99 else None
+        return self.head(self.enc(x))
+
+
+class Bigger(Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self.head = nn.Linear(12, 3, bias=False)
+
+    def zero(self) -> None:
+        if self.head.bias is not None:
+            self.head.bias.data.zero_()
+        nn.init.zeros_(self.enc.bias)
+
+
+Bigger().zero()
+print(Bigger()(torch.zeros(2, 6)).shape)

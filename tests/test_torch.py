@@ -1140,20 +1140,24 @@ def test_a_layer_that_is_cast_in_place(tmp_path: Path) -> None:
 
 
 def test_a_layer_that_is_set_again_with_other_settings(tmp_path: Path) -> None:
-    """The device, a dropout rate and an `eps` are not in the type of a layer. Its sizes, dtype and flags are."""
+    """The device, a dropout rate and an `eps` are not in the type of a layer. Its sizes are, and one that differs in
+    the dtype or the bias keeps them."""
     path = FIXTURES / "layers_set_again_settings.py"
     result = _mypy(tmp_path, path)
     linear = "Linear expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"
     errors = _errors(result)
     assert errors == {
+        51: [linear],
+        52: [linear],
         54: [linear],
         55: [linear],
         56: [linear],
         57: ["LayerNorm expects last dimension 4, got 5 (shape (3, 5))  [numty-shape]"],
         58: ["BatchNorm1d expects channel dimension (axis 1) 4, got 5 (shape (3, 5))  [numty-shape]"],
         63: [linear],
+        73: ["Linear expects last dimension 12, got 6 (shape (b, 6))  [numty-shape]"],
     }, result.stdout
-    assert _script(path) == ["torch.Size([3, 8]) torch.Size([3, 9]) torch.float64 True"]
+    assert _script(path) == ["torch.Size([3, 8]) torch.Size([3, 9]) torch.float64 True", "torch.Size([2, 3])"]
 
 
 def test_layer_parameters_after_a_cast_and_without_affine(tmp_path: Path) -> None:

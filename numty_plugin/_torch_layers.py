@@ -21,7 +21,7 @@ from mypy.types import (
     get_proper_type,
 )
 
-from ._bindings import OTHER_DTYPE, SAME_LAYER, other_layer
+from ._bindings import OTHER_BIAS, OTHER_DTYPE, OTHER_LAYER, SAME_LAYER, other_layer
 from ._errors import NUMTY_AXIS, NUMTY_NAMES, NUMTY_SHAPE, NUMTY_VALUE, _quiet_type
 from ._jax import TORCH, TORCH_MODULE, _carrier, unknown_parameter
 from ._reshape import _construct_dtype, _dtype_fullname, _fold_bool, _is_none_type, _known_rank_parts
@@ -358,8 +358,8 @@ def _linear_bias(ctx: AttributeContext) -> Type | None:
     tensor = _make_torch_tensor(ctx, [_axis_of(out_tp)], layer_dt)
     if tensor is None:
         return None
-    if isinstance(proper_bias, LiteralType) and proper_bias.value is True:
-        return tensor
+    if isinstance(proper_bias, AnyType) or isinstance(proper_bias, LiteralType) and proper_bias.value is True:
+        return tensor  # `Any` for one of two layers (see `one_binding_hook`): code that reads it knows which
     return UnionType([tensor, NoneType()])
 
 
@@ -1342,6 +1342,17 @@ def _sequential_call(ctx: MethodContext) -> Type | None:
 _CASTS = {"half": "numpy.float16", "float": "numpy.float32", "double": "numpy.float64"}
 
 
+def _with_any_bias(tp: Type) -> Type:
+    """The type of a torch or MLX layer that says nothing of its bias."""
+    layer = get_proper_type(tp)
+    if not isinstance(layer, Instance) or "_BiasT_co" not in layer.type.type_vars:
+        return tp
+    return layer.copy_modified(args=[
+        AnyType(TypeOfAny.special_form) if name == "_BiasT_co" else arg
+        for name, arg in zip(layer.type.type_vars, layer.args)
+    ])
+
+
 def _recast(tp: Type, dtype: Type) -> Type:
     """The type of a layer with its dtype replaced, and those of the layers a `Sequential` holds."""
     layer = get_proper_type(tp)
@@ -1381,16 +1392,20 @@ def _layer_cast(name: str) -> Callable[[MethodContext], Type | None]:
 def one_binding_hook(constructor: Callable[..., Type], *, holds_layers: bool = False) -> Callable[..., Type]:
     """The hook of a layer's constructor: its carrier, or the plain class for a layer that is replaced or changed.
 
-    A layer that a cast replaces (`net = net.half()`) keeps its sizes.
+    A layer that a cast replaces (`net = net.half()`) keeps its sizes,
+    and so does one that another of the same sizes replaces, with or
+    without a bias.
     """
 
     def hook(ctx: FunctionContext) -> Type:
         made = constructor(ctx)
         plain = ctx.default_return_type
         other = SAME_LAYER if made is plain else other_layer(ctx, holds_layers=holds_layers)
-        if other == OTHER_DTYPE:
-            return _recast(made, AnyType(TypeOfAny.special_form))
-        return made if other == SAME_LAYER else plain
+        if other & OTHER_LAYER:
+            return plain
+        if other & OTHER_BIAS:
+            made = _with_any_bias(made)
+        return _recast(made, AnyType(TypeOfAny.special_form)) if other & OTHER_DTYPE else made
 
     return hook
 

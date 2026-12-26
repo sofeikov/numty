@@ -1027,8 +1027,8 @@ _CASTS_LAYER = frozenset({"bfloat16", "double", "float", "half", "to", "type"})
 _FILLS = frozenset({"empty", "ones", "rand", "randn", "zeros"})
 
 # What else a name or an attribute that gets a layer holds: that layer alone, the layer in another
-# dtype (`net = net.half()`), or another layer.
-SAME_LAYER, OTHER_DTYPE, OTHER_LAYER = range(3)
+# dtype (`net = net.half()`), one with or without a bias, or another layer. The two in the middle can both hold.
+SAME_LAYER, OTHER_DTYPE, OTHER_BIAS, OTHER_LAYER = 0, 1, 2, 4
 
 
 def _same_base(one: object, other: object) -> bool:
@@ -1111,6 +1111,20 @@ def _same_value(one: object, other: object) -> bool:
         (filled or _same_base(makes, also)) and one.arg_kinds == other.arg_kinds and one.arg_names == other.arg_names
         and _same_values(one.args, other.args)
     )
+
+
+def _other_settings(one: object, other: object) -> int:
+    """What differs between two constructor calls of one layer, OTHER_LAYER for more than the dtype and the bias."""
+    if not isinstance(one, CallExpr) or not isinstance(other, CallExpr) or not _same_base(one.callee, other.callee):
+        return OTHER_LAYER
+    own, others = _layer_arguments(one), _layer_arguments(other)
+    if own is None or others is None:
+        return OTHER_LAYER
+    found = SAME_LAYER
+    for name in own.keys() | others.keys():
+        if name not in own or name not in others or not _same_value(own[name], others[name]):
+            found |= {"dtype": OTHER_DTYPE, "bias": OTHER_BIAS}.get(name or "", OTHER_LAYER)
+    return found
 
 
 def _same_values(ones: list[Expression], others: list[Expression]) -> bool:
@@ -1421,7 +1435,7 @@ def _is_one_variable(one: _Binding, other: _Binding, changes: _Changes) -> bool:
 
 
 def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type: bool = False) -> int:
-    """What the name, attribute, list or dict that gets the layer a constructor makes gets elsewhere.
+    """What the name, attribute, list or dict that gets the layer a constructor makes gets elsewhere (OTHER_LAYER, ...).
 
     mypy types `self.fc = nn.Linear(4, 10)` and the items of `layers`
     in `layers.append(nn.Linear(4, 10))` from that place, so another
@@ -1452,8 +1466,8 @@ def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type:
                 value, cast = _layer_of(other.value)
                 empty = isinstance(value, NameExpr) and value.name == "None"
                 if not (empty or value is expr or _same_base(value, other.target) or _same_value(value, expr)):
-                    return OTHER_LAYER
-                found = OTHER_DTYPE if cast and len(others) > 1 else found
+                    found |= _other_settings(value, expr)
+                found |= OTHER_DTYPE if cast and len(others) > 1 else SAME_LAYER
         put = changes.items.get(id(expr))
         if put is not None and any(
             other.reaches(put.target, put.owner, isinstance(put.target, MemberExpr), changes)
@@ -1468,7 +1482,7 @@ def other_layer(ctx: FunctionContext, *, holds_layers: bool = False, makes_type:
         if any(
             change.reaches(one.target, one.owner, one.is_attr, changes) for one in targets for change in changes.casts
         ):
-            return OTHER_DTYPE
+            return found | OTHER_DTYPE
         return found
     except Exception:
         _swallowed(ctx, "other_layer")
