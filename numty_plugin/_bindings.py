@@ -274,6 +274,11 @@ def _variable_key(var: object) -> tuple[str, int, int]:
     return getattr(var, "name", "") or "", getattr(var, "line", 0) or 0, getattr(var, "column", 0) or 0
 
 
+_Key = tuple[str, int, int]
+# Per scope: its statements, and what `_bound_values` found in them.
+_VALUES: dict[int, tuple[object, dict[_Key, list[tuple[Expression, bool]]]]] = {}
+
+
 def _bound_values(scope: object, var: object) -> list[tuple[Expression, bool]]:
     """What the assignments of a scope give a variable, at any depth: (value, whether it is unpacked).
 
@@ -289,13 +294,15 @@ def _bound_values(scope: object, var: object) -> list[tuple[Expression, bool]]:
     from mypy.nodes import FuncDef as _FuncDef
     from mypy.nodes import OverloadedFuncDef as _OverloadedFuncDef
 
-    found: list[tuple[Expression, bool]] = []
-    key = _variable_key(var)
+    statements = _scope_statements(scope)
+    cached = _VALUES.get(id(scope))
+    if cached is not None and cached[0] is statements:
+        return cached[1].get(_variable_key(var), [])
+    found: dict[_Key, list[tuple[Expression, bool]]] = {}
 
     def _pair(target: object, value: Expression, unpacked: bool) -> None:
         if isinstance(target, NameExpr):
-            if _variable_key(target.node) == key:
-                found.append((value, unpacked))
+            found.setdefault(_variable_key(target.node), []).append((value, unpacked))
         elif isinstance(target, StarExpr):
             _pair(target.expr, value, True)
         elif isinstance(target, (TupleExpr, ListExpr)):
@@ -316,13 +323,15 @@ def _bound_values(scope: object, var: object) -> list[tuple[Expression, bool]]:
             for inner in _nested_bodies(stmt):
                 _walk(inner)
 
-    statements = _scope_statements(scope)
     _walk(statements)
-    if not found:
-        for node in _walk_nodes(statements):
-            if isinstance(node, _AssignmentExpr) and _variable_key(node.target.node) == key:
-                found.append((node.value, False))
-    return found
+    by_statements = frozenset(found)
+    for node in _walk_nodes(statements):
+        if isinstance(node, _AssignmentExpr) and _variable_key(node.target.node) not in by_statements:
+            found.setdefault(_variable_key(node.target.node), []).append((node.value, False))
+    if len(_VALUES) > 256:
+        _VALUES.clear()
+    _VALUES[id(scope)] = (statements, found)
+    return found.get(_variable_key(var), [])
 
 
 # Calls that write into an array: methods of it, and functions of numpy

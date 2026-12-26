@@ -184,30 +184,56 @@ def _made_together(ctx: _Ctx, sources: Iterable[_Source]) -> bool:
     return key is not None and all(isinstance(one, Expression) and literal_hash(one) == key for one in choices)
 
 
-def _choice(scope: object, source: _Source) -> frozenset[int] | Expression | None:
-    """The blocks under a condition or in a loop that bind a variable, or the condition of its one value."""
-    blocks: set[int] = set()
-    conditions: list[Expression] = []
-    plain = 0
+class _Bindings(NamedTuple):
+    """Where a scope gives a variable its values: blocks under a condition or in a loop, conditions of a value."""
+
+    blocks: set[int]
+    conditions: list[Expression]
+    plain: list[int]
+
+
+# Per scope: its statements, and the bindings of its variables.
+_CHOICES: dict[int, tuple[object, dict[tuple[object, ...], _Bindings]]] = {}
+
+
+def _bindings_of(scope: object) -> dict[tuple[object, ...], _Bindings]:
+    """The bindings of each variable of a scope: read once for each parse."""
+    statements = _scope_statements(scope)
+    cached = _CHOICES.get(id(scope))
+    if cached is not None and cached[0] is statements:
+        return cached[1]
+    found: dict[tuple[object, ...], _Bindings] = {}
 
     def walk(statements: list, block: int) -> None:
-        nonlocal plain
         for stmt in statements:
             targets = stmt.lvalues if isinstance(stmt, AssignmentStmt) else ()
-            if any(isinstance(node, NameExpr) and _variable_key(node.node) == source.key
-                   for target in targets for node in _walk_nodes(target)):
+            for key in {_variable_key(node.node) for target in targets for node in _walk_nodes(target) if (
+                isinstance(node, NameExpr)
+            )}:
+                one = found.setdefault(key, _Bindings(set(), [], []))
                 if isinstance(stmt.rvalue, ConditionalExpr):
-                    conditions.append(stmt.rvalue.cond)
+                    one.conditions.append(stmt.rvalue.cond)
                 elif block:
-                    blocks.add(block)
+                    one.blocks.add(block)
                 else:
-                    plain += 1
+                    one.plain.append(stmt.line)
             for inner in () if isinstance(stmt, (ClassDef, Decorator, FuncDef, OverloadedFuncDef)) else (
                 _nested_bodies(stmt)
             ):
                 walk(inner, id(inner))
 
-    walk(_scope_statements(scope), 0)
-    if conditions:
-        return conditions[0] if len(conditions) == 1 and not blocks and not plain else None
-    return frozenset(blocks) or None
+    walk(statements, 0)
+    if len(_CHOICES) > 256:
+        _CHOICES.clear()
+    _CHOICES[id(scope)] = (statements, found)
+    return found
+
+
+def _choice(scope: object, source: _Source) -> frozenset[int] | Expression | None:
+    """The blocks under a condition or in a loop that bind a variable, or the condition of its one value."""
+    one = _bindings_of(scope).get(source.key)
+    if one is None:
+        return None
+    if one.conditions:
+        return one.conditions[0] if len(one.conditions) == 1 and not one.blocks and not one.plain else None
+    return frozenset(one.blocks) or None
