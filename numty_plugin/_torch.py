@@ -490,9 +490,10 @@ TORCH_INPLACE_OPERATORS = frozenset({
 
 # Methods that return a tensor of the receiver's shape and dtype.
 _KEEPS = frozenset({
-    "clone", "detach", "contiguous", "cpu", "cuda", "pin_memory", "requires_grad_", "nan_to_num", "share_memory_",
-    "detach_", "conj", "resolve_conj", "resolve_neg",
+    "clone", "detach", "contiguous", "cpu", "cuda", "pin_memory", "nan_to_num", "conj", "resolve_conj", "resolve_neg",
 })
+# Methods that change what is not in the type, and return the receiver.
+_KEEPS_ITSELF = frozenset({"requires_grad_", "share_memory_", "detach_"})
 # In-place methods (`x.add_(y)`) return `x` as it was, except these, which
 # change its shape where it stands. The type of `x` cannot follow that.
 _INPLACE_RESHAPES = frozenset({
@@ -918,15 +919,32 @@ def _in_torch_words(ctx: FunctionContext | MethodContext, before: tuple[int, ...
                 info.message = torch + info.message[len(numpy):]
 
 
+def _of_tensors(ctx: Any) -> Any:
+    """The call or attribute with each `nn.Parameter` it is given read as a tensor of its shape and dtype."""
+
+    def tensor(tp: Type) -> Type:
+        given = get_proper_type(tp)
+        if not isinstance(given, Instance) or given.type.fullname != TORCH_PARAMETER_FULLNAME:
+            return tp
+        return _carrier(ctx.api, given.args[0], given.args[1], TORCH) or tp
+
+    if not isinstance(ctx, AttributeContext):
+        ctx = ctx._replace(arg_types=[[tensor(tp) for tp in group] for group in ctx.arg_types])
+    return ctx if isinstance(ctx, FunctionContext) else ctx._replace(type=tensor(ctx.type))
+
+
 def solved(
     solve: Callable[[Any], Type | None],
     *,
     bail: Callable[..., Type] = unknown_hook,
+    in_place: bool = False,
 ) -> Callable[..., Type]:
     """A hook of a torch name: `solve` run in torch mode, outside torch's own files.
 
     `solve` returns the type torch returns, or None where it has no
-    answer.
+    answer. torch makes a tensor of an `nn.Parameter`, so `solve` reads
+    one as a tensor, except for a method that works `in_place` and
+    returns the parameter itself.
     """
 
     def hook(ctx: Any) -> Type:
@@ -934,7 +952,7 @@ def solved(
             return _default(ctx)
         with torch_mode():
             try:
-                result = solve(ctx)
+                result = solve(ctx if in_place else _of_tensors(ctx))
             except Exception:
                 _swallowed(ctx, "torch_hook")
                 result = None
@@ -1020,17 +1038,16 @@ def _expand(twin: Callable[..., Type | None]) -> Callable[..., Type | None]:
     return solve
 
 
-def _keep(ctx: MethodContext) -> Type | None:
-    """The receiver's own type: the method returns a tensor of its shape and dtype."""
+def _unknown_receiver(ctx: MethodContext) -> Type:
+    """The answer of a method that returns its receiver and that no solver answers: `p *= 2` is a parameter still."""
+    receiver = get_proper_type(ctx.type)
+    parameter = isinstance(receiver, Instance) and receiver.type.fullname == TORCH_PARAMETER_FULLNAME
+    return (unknown_parameter(ctx.api) if parameter else None) or unknown_hook(ctx)
+
+
+def _keep(ctx: MethodContext | AttributeContext) -> Type | None:
+    """`x.clone()`, `x.data`: a tensor of the receiver's shape and dtype."""
     return ctx.type if _is_tensor(ctx.type) else None
-
-
-def _data(ctx: AttributeContext) -> Type | None:
-    """`x.data`: a tensor as `x` is, for an `nn.Parameter` too: a tensor is what a program assigns to it."""
-    tp = get_proper_type(ctx.type)
-    if not isinstance(tp, Instance) or not _is_tensor(tp):
-        return None
-    return tp if tp.type.fullname == TORCH_TENSOR_FULLNAME else _carrier(ctx.api, tp.args[0], tp.args[1], TORCH)
 
 
 def _cast(name: str) -> Callable[[MethodContext], Type | None]:
@@ -1565,10 +1582,12 @@ class TorchRouter:
         if short in TORCH_UNARY_OPERATORS:
             ufunc = self._ufunc_hook(TORCH_UNARY_OPERATORS[short])
             return torch_widen_hook if ufunc is None else solved(self._unary_operator(ufunc))
-        if short in _KEEPS:
-            return solved(_keep)
+        if short in _KEEPS or short in _KEEPS_ITSELF:
+            return solved(_keep, in_place=short in _KEEPS_ITSELF)
         if short in TORCH_INPLACE_OPERATORS or (short.endswith("_") and not short.endswith("__")):
-            return unknown_hook if short in _INPLACE_RESHAPES else solved(self._inplace(short))
+            if short in _INPLACE_RESHAPES:
+                return _unknown_receiver
+            return solved(self._inplace(short), bail=_unknown_receiver, in_place=True)
         if short in _CASTS:
             return solved(_cast(_CASTS[short]))
         own = _METHODS.get(short)
@@ -1631,7 +1650,7 @@ class TorchRouter:
             if plain is None:
                 bare = not any(ctx.arg_types) or _float_kept(ctx.type) is not None
                 return ctx.type if bare else None
-            made = plain(ctx)
+            made = plain(_of_tensors(ctx))
             if made is None or _parts_or_unpack(made) is None:
                 # The plain operation is not solved: an int or bool `x` may not hold its result.
                 return ctx.type if _float_kept(ctx.type) is not None else None
@@ -1665,7 +1684,7 @@ class TorchRouter:
         twin = _ATTRIBUTES.get(short)
         hook = None if twin is None else self._attribute_hook(twin)
         if hook is None:
-            return solved(_data, bail=unknown_hook) if short == "data" else unknown_hook
+            return solved(_keep, bail=unknown_hook) if short == "data" else unknown_hook
 
         def solve(ctx: AttributeContext) -> Type | None:
             if not _is_tensor(ctx.type):

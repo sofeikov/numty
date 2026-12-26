@@ -11,15 +11,20 @@ from collections.abc import Callable, Iterable
 from functools import partial
 from typing import NamedTuple
 
+from mypy.literals import literal_hash
 from mypy.nodes import (
-    BytesExpr, CallExpr, ComparisonExpr, ComplexExpr, EllipsisExpr, Expression, FloatExpr, IndexExpr, IntExpr,
-    ListExpr, MemberExpr, NameExpr, OpExpr, RefExpr, SliceExpr, StrExpr, TupleExpr, UnaryExpr, Var,
+    AssignmentStmt, BytesExpr, CallExpr, ClassDef, ComparisonExpr, ComplexExpr, ConditionalExpr, Decorator,
+    EllipsisExpr, Expression, FloatExpr, FuncDef, IndexExpr, IntExpr, ListExpr, MemberExpr, NameExpr, OpExpr,
+    OverloadedFuncDef, RefExpr, SliceExpr, StrExpr, TupleExpr, UnaryExpr, Var,
 )
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import Type, UnionType, get_proper_type
 
 from ._errors import _whole_type
-from ._bindings import _bound_values, _count_var_assignments, _enclosing_func, _variable_key
+from ._bindings import (
+    _bound_values, _count_var_assignments, _enclosing_func, _nested_bodies, _scope_statements, _variable_key,
+    _walk_nodes,
+)
 from ._types import _parts_or_unpack, _union_members
 
 _Ctx = FunctionContext | MethodContext | FunctionSigContext
@@ -146,9 +151,59 @@ def _one_source(ctx: _Ctx, exprs: Iterable[Expression], width: int) -> bool:
 
     Their members then pair place by place: `(N-1,)` of
     `y = x[1:] if skip else x` never meets the `(N,)` of the same `y`.
+    Two variables that one choice makes count as one (`_made_together`).
     """
-    sources = [_sources(ctx, expr, partial(_whole_type, ctx)) for expr in exprs]
-    first = sources[0]
-    return first is not None and len(first) == 1 and next(iter(first)).width == width and all(
-        found == first for found in sources
-    )
+    sources: set[_Source] = set()
+    for expr in exprs:
+        found = _sources(ctx, expr, partial(_whole_type, ctx))
+        if found is None or len(found) != 1:
+            return False
+        sources |= found
+    return all(source.width == width for source in sources) and (len(sources) == 1 or _made_together(ctx, sources))
+
+
+def _made_together(ctx: _Ctx, sources: Iterable[_Source]) -> bool:
+    """Whether one choice in the program gives each of the variables its member.
+
+    `if skip: X = X[1:]; y = y[1:]` does: the same branches and loops
+    bind each of them. So does one condition, in
+    `X = A if skip else B; y = a if skip else b`.
+    """
+    scope = _enclosing_func(ctx, ctx.context.line)[1] or getattr(ctx.api, "tree", None)
+    choices = [_choice(scope, source) for source in sources]
+    first = choices[0]
+    if first is None:
+        return False
+    if isinstance(first, frozenset):
+        return all(choice == first for choice in choices)
+    key = literal_hash(first)  # None for a call, whose answer can be another one the second time
+    return key is not None and all(isinstance(one, Expression) and literal_hash(one) == key for one in choices)
+
+
+def _choice(scope: object, source: _Source) -> frozenset[int] | Expression | None:
+    """The blocks under a condition or in a loop that bind a variable, or the condition of its one value."""
+    blocks: set[int] = set()
+    conditions: list[Expression] = []
+    plain = 0
+
+    def walk(statements: list, block: int) -> None:
+        nonlocal plain
+        for stmt in statements:
+            targets = stmt.lvalues if isinstance(stmt, AssignmentStmt) else ()
+            if any(isinstance(node, NameExpr) and _variable_key(node.node) == source.key
+                   for target in targets for node in _walk_nodes(target)):
+                if isinstance(stmt.rvalue, ConditionalExpr):
+                    conditions.append(stmt.rvalue.cond)
+                elif block:
+                    blocks.add(block)
+                else:
+                    plain += 1
+            for inner in () if isinstance(stmt, (ClassDef, Decorator, FuncDef, OverloadedFuncDef)) else (
+                _nested_bodies(stmt)
+            ):
+                walk(inner, id(inner))
+
+    walk(_scope_statements(scope), 0)
+    if conditions:
+        return conditions[0] if len(conditions) == 1 and not blocks and not plain else None
+    return frozenset(blocks) or None
