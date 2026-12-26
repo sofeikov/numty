@@ -16,6 +16,7 @@ import ast
 import builtins
 import itertools
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from functools import reduce
@@ -169,6 +170,11 @@ _GIVES_ARRAY = _SHAPE_PRESERVING_NP_FUNCS | _BINARY_BROADCAST_NP_FUNCS | _REDUCT
     "outer", "concatenate", "concat", "cat", "stack", "vstack", "hstack", "transpose", "reshape", "cumsum", "relu",
     "softmax",
 }
+# Functions that give an array for a number and for a list too.
+_MAKES_ARRAY = _SHAPE_CONSTRUCTORS | {
+    "arange", "array", "asarray", "as_tensor", "tensor", "from_numpy", "eye", "linspace", "matmul", "outer",
+    "concatenate", "concat", "cat", "stack", "vstack", "hstack",
+}
 
 
 @dataclass(slots=True)
@@ -183,6 +189,7 @@ class ObservedArray:
     shape: tuple[int | None, ...] | None = None
     library: str = "numpy"
     # One of NOT_ARRAYS for a call that gives no array, and "library" where only the library is known.
+    # "computed" for what a function computes from its own arrays, as `x @ w`, where nothing more is known.
     # `dtype` of a number is its kind, see `_numbers`.
     kind: str = "array"
     # The shapes of all arrays of the same call, by parameter.
@@ -965,6 +972,9 @@ class PassedOn:
     # The parameter that gets it, the caller's one that it comes from, whether it is that array as the caller got it,
     # and the rank that the caller needs it to have.
     arguments: tuple[tuple[str, str, bool, int | None], ...]
+    # The parameters that get something else, which is an array when one of these of the caller's is one: `x * w`.
+    # With none of them it is one for sure: `x @ w`.
+    computed: tuple[tuple[str, frozenset[str]], ...] = ()
 
 
 def calls_passed_on(
@@ -998,18 +1008,74 @@ def calls_passed_on(
     made_of = values_of_names(fn, params)
     arrays = params - set(numbers)
     ranks = _extract_body_cues(fn, params, aliases, {})[0]
+    once = _given_once(fn)
+
+    def source_of(value: ast.expr, at: tuple[int, int]) -> tuple[str, bool] | None:
+        """The parameter whose axes ``value`` has at ``at``, and whether it is that array as the caller got it."""
+        itself = True
+        while True:
+            name = next((n for n in sorted(arrays_in(value)) if _keeps_axes(value, n, aliases, is_number)), None)
+            itself = itself and isinstance(value, ast.Name)
+            if name is None:
+                return None
+            if name in arrays and at < until.get(name, _NEVER):
+                return name, itself and at < bound.get(name, _NEVER)
+            if name not in once or _start(once[name]) >= at:
+                return None
+            at, value = _start(once[name]), once[name].value
+
     found: list[PassedOn] = []
     for call, (key, callee) in calls:
         arguments: list[tuple[str, str, bool, int | None]] = []
+        computed: list[tuple[str, frozenset[str]]] = []
         for formal, value in arguments_of(call, callee, skip_self=isinstance(call.func, ast.Attribute)):
-            sources = {param for name in arrays_in(value) for param in made_of.get(name, ()) if param in arrays}
-            if len(sources) == 1 and _start(call) < until.get(name := sources.pop(), _NEVER):
-                if _keeps_axes(value, name, aliases, is_number):
-                    itself = isinstance(value, ast.Name) and _start(call) < bound.get(name, _NEVER)
-                    arguments.append((formal, name, itself, ranks.get(name)))
-        if arguments:
-            found.append(PassedOn(key, tuple(arguments)))
+            source = source_of(value, _start(call))
+            if source is not None:
+                arguments.append((formal, *source, ranks.get(source[0])))
+            if _is_surely_array(value, aliases, once) or (source is not None and ranks.get(source[0])):
+                computed.append((formal, frozenset()))
+            elif source is None and not is_number(value):
+                made_by = frozenset(param for name in arrays_in(value) for param in made_of.get(name, ())) & arrays
+                if made_by:
+                    computed.append((formal, made_by))
+        if arguments or computed:
+            found.append(PassedOn(key, tuple(arguments), tuple(computed)))
     return found
+
+
+def _given_once(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.Assign]:
+    """The assignment of each name that gets one value in ``fn``, and the same one in each call."""
+    params = {a.arg for a in ast.walk(fn.args) if isinstance(a, ast.arg)}
+    times = Counter(name for stmt in fn.body for name, _ in bindings(stmt))
+    return {
+        stmt.targets[0].id: stmt for stmt, given in run_by_all(fn.body)
+        if given is None and isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name)
+        and times[stmt.targets[0].id] == 1 and stmt.targets[0].id not in params
+    }
+
+
+def _is_surely_array(node: ast.expr, aliases: LibAliases, once: Mapping[str, ast.Assign]) -> bool:
+    """Whether ``node`` gives an array, or one item of it, whatever is in it: ``x @ w``, ``x[:, None]``."""
+    if isinstance(node, ast.Name) and node.id in once:
+        value = once[node.id].value
+        return _is_surely_array(value, aliases, {name: stmt for name, stmt in once.items() if name != node.id})
+    if isinstance(node, ast.BinOp):
+        return isinstance(node.op, ast.MatMult) or any(
+            _is_surely_array(side, aliases, once) for side in (node.left, node.right)
+        )
+    if isinstance(node, ast.UnaryOp):
+        return not isinstance(node.op, ast.Not) and _is_surely_array(node.operand, aliases, once)
+    if isinstance(node, ast.Subscript):
+        index = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        return any(isinstance(part, ast.Slice) or _is_newaxis(part, aliases) for part in index)
+    if isinstance(node, ast.Attribute):
+        return node.attr == "T"
+    name = _function_name(node.func, aliases) if isinstance(node, ast.Call) else None
+    if name is None or not isinstance(node, ast.Call):
+        return False
+    return name in _MAKES_ARRAY or (name in _GIVES_ARRAY - _REDUCTION_NAMES and any(
+        _is_surely_array(arg, aliases, once) for arg in node.args
+    ))
 
 
 def pass_on(observed: dict[Any, dict[str, list[ObservedArray]]], passed: Mapping[Any, list[PassedOn]]) -> None:
@@ -1017,19 +1083,32 @@ def pass_on(observed: dict[Any, dict[str, list[ObservedArray]]], passed: Mapping
     left = list(passed)
     while left:
         caller = left.pop()
+        given = observed.get(caller, {})
         for call in passed.get(caller, ()):
             bucket = observed.setdefault(call.callee, {})
-            for formal, param, itself, rank in call.arguments:
+
+            def add(formal: str, obs: ObservedArray, bucket: dict[str, list[ObservedArray]] = bucket) -> None:
                 known = bucket.setdefault(formal, [])
-                for obs in observed.get(caller, {}).get(param, ()):
+                if obs not in known:
+                    known.append(obs)
+                    left.append(call.callee)
+
+            for formal, param, itself, rank in call.arguments:
+                for obs in tuple(given.get(param, ())):
+                    if obs.kind == "computed":
+                        add(formal, obs)
+                        continue
                     if (obs.kind != "array" and not itself) or (rank is not None and obs.rank != rank):
                         continue
                     shapes = dict(obs.beside)
                     beside = tuple((to, shapes[of]) for to, of, whole, _ in call.arguments if whole and of in shapes)
-                    new = replace(obs, beside=beside) if itself else replace(obs, dtype=None, shape=None, beside=())
-                    if new not in known:
-                        known.append(new)
-                        left.append(call.callee)
+                    add(formal, replace(obs, beside=beside) if itself else replace(
+                        obs, dtype=None, shape=None, beside=()
+                    ))
+            for formal, params in call.computed:
+                kinds = {obs.kind for name in params for obs in given.get(name, ())}
+                if not params or kinds & {"array", "computed"}:
+                    add(formal, ObservedArray(rank=None, kind="computed"))
 
 
 def _own_expressions(stmt: ast.stmt, inner: set[int]) -> Iterator[ast.AST]:
@@ -1620,14 +1699,14 @@ def lower_function(
 
         observed = callsites.get(p.arg, [])
         obs_list = [o for o in observed if o.kind == "array"]
-        others = {o.kind for o in observed} - {"array", "library"}
+        others = {o.kind for o in observed} - {"array", "library", "computed"}
         likely_libs |= {o.library for o in observed if o.kind == "library"}
         default = defaults.get(p.arg)
         if isinstance(default, ast.Constant) and default.value is None:
             others.discard("none")
         if others and p.annotation is None and _takes_others(fn, p.arg, others, ranks.get(p.arg)):
             any_rank.add(p.arg)
-        if obs_list or others & {"none", "other"}:
+        if obs_list or others & {"none", "other"} or (not others and any(o.kind == "computed" for o in observed)):
             not_numbers.add(p.arg)
         if obs_list:
             for o in obs_list:

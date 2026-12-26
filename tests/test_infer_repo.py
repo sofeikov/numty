@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -811,6 +812,28 @@ def test_what_a_function_passes_on_without_mypy(body: str, expected: str) -> Non
     )
     exec(src, {})
     assert f"def f({expected}:" in infer_source(src, default_dtype="F64").source_out
+
+
+@pytest.mark.parametrize("value, returns", [
+    # `z` is an array with axes that are not known.
+    ("x @ w", False), ("x[:, None]", False), ("x * w.sum(axis=0)", False), ("np.array(rows)", False),
+    ("np.tanh(x @ w)", False), ("(x @ w).T", False), ("h", False), ("load()[None]", False),
+    # A number, or something that counts as one.
+    ("x.sum()", True), ("x.shape[0]", True), ("2.0", True), ("x.max() / len(x)", True), ("cfg.scale", True),
+])
+@pytest.mark.parametrize("through", ["", "\ndef g(z, b):\n    return f(z, b)\n"])
+def test_a_computed_array_is_no_number_for_the_function_that_gets_it(value: str, returns: bool, through: str) -> None:
+    src = (
+        "import types\nimport numpy as np\n\ndef load():\n    return np.ones(2)\n\n"
+        f"def f(z, b):\n    return z + b\n{through}\n"
+        f"def layer(x, w, b, rows, cfg):\n    h = x @ w\n    return {'g' if through else 'f'}({value}, b)\n\n"
+        "cfg = types.SimpleNamespace(scale=2.0)\n"
+        "out = layer(np.ones((2, 2)), np.ones((2, 2)), np.ones(2), [[1.0, 2.0]] * 3, cfg)\n"
+    )
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    assert (scope["out"].shape == (2,)) == returns
+    assert f"def f(z, b: F64[n]){' -> F64[n]' if returns else ''}:" in infer_source(src).source_out
 
 
 @pytest.mark.parametrize("body, head", [
