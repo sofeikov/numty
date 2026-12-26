@@ -340,3 +340,9 @@ def test_a_local_function_that_uses_an_outer_number() -> None:
     assert _run_fixture("local_functions_outer_values.py") == [
         "(4, 3) (3,)", "(3,) (3,) (3,)", "(3,) (3,) (3,)", "(4,) (4,) (4,) (4,) 4.0 (3,)", "(3,)",
     ]
+
+
+def test_replace_on_a_class_with_words() -> None:
+    # `n` and `d` of a class that is not generic stayed in what `replace` asks for, and no array has them.
+    _check_marked("replaced_words.py")
+    assert _run_fixture("replaced_words.py") == ["(1, 2) (2, 2) (2, 2)", "(5, 2)", "(4, 3) (5, 3)"]

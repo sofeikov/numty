@@ -805,7 +805,9 @@ def replace_signature_hook(ctx: FunctionSigContext, hook: Callable[[FunctionSigC
 
     A call that gives every field that has a size may change that size:
     `replace(d, x=d.x[mask], y=d.y[mask])` of a `Data[N, D]` is a
-    `Data[Any, D]`.
+    `Data[Any, D]`. A size that is no argument of the class (`F64["n d"]`
+    in a class that is not generic) is unknown, as it is to the
+    constructor.
     """
     sig = hook(ctx)
     try:
@@ -814,21 +816,30 @@ def replace_signature_hook(ctx: FunctionSigContext, hook: Callable[[FunctionSigC
         receiver = get_proper_type(sig.arg_types[0])
         base = get_proper_type(receiver.upper_bound) if isinstance(receiver, TypeVarType) else receiver
         new = _sizes_set_again(ctx, sig, base) if isinstance(base, Instance) else {}
+        unknown = AnyType(TypeOfAny.special_form)
+        words = [
+            _own_words(base, name) if name is not None and isinstance(base, Instance) else {} for name in sig.arg_names
+        ]
+        if any(words):
+            sig = sig.copy_modified(arg_types=[
+                expand_type(tp, dict.fromkeys(ids, unknown)) for ids, tp in zip(words, sig.arg_types)
+            ])
         if not new and not any(_has_expr_var(tp) for tp in sig.arg_types[1:]):
             return sig
         given = base
         ret = sig.ret_type
-        unknown = AnyType(TypeOfAny.special_form)
         if new and isinstance(base, Instance):
             given = base.copy_modified(args=[new.get(i, arg) for i, arg in enumerate(base.args)])
             if ret is sig.arg_types[0] and base is receiver:
                 ret = base.copy_modified(args=[unknown if i in new else arg for i, arg in enumerate(base.args)])
         fields: list[Type] = []
-        for name, tp in zip(sig.arg_names[1:], sig.arg_types[1:]):
+        for name, tp, ids in zip(sig.arg_names[1:], sig.arg_types[1:], words[1:]):
             if name is None or not isinstance(given, Instance) or given.type.get(name) is None:
                 fields.append(unknown if new else _with_unknown(tp))
                 continue
             declared = _field_type(given, name) if new else None
+            if declared is not None:
+                declared = expand_type(declared, dict.fromkeys(ids, unknown))
             fields.append(_put_in(ctx, given, given.type.fullname, name, tp if declared is None else declared))
         return sig.copy_modified(arg_types=[sig.arg_types[0], *fields], ret_type=ret)
     except Exception:
@@ -843,6 +854,19 @@ def _field_type(owner: Instance, name: str) -> Type | None:
     if not isinstance(node, Var) or node.type is None or not node.info:
         return None
     return expand_type_by_instance(node.type, map_instance_to_supertype(owner, node.info))
+
+
+def _own_words(owner: Instance, name: str) -> set[TypeVarId]:
+    """The sizes in the annotation of a field that are no arguments of its class, with the formulas over them."""
+    sym = owner.type.get(name)
+    node = sym.node if sym is not None else None
+    if not isinstance(node, Var) or node.type is None or not node.info:
+        return set()
+    args = {tv.id for tv in node.info.defn.type_vars}
+    names = {tv.fullname for tv in node.info.defn.type_vars}
+    return {tv.id for tv in _iter_tvarlikes(node.type) if tv.id not in args and (
+        not tv.fullname.startswith(_EXPR_PREFIX) or not _form_names(tv) <= names
+    )}
 
 
 def _names_of(tv: TypeVarLikeType) -> set[str]:

@@ -95,6 +95,15 @@ def _contraction_parts(
     return parts_a or _parts_or_unpack(left), parts_b or _parts_or_unpack(right)
 
 
+def _partly_known_clash(left: Type, right: Type) -> str | None:
+    """The report for two inner sizes that are known, where another axis is not (`Any`): `(?, 3) @ (4,)`."""
+    parts_a = _parts_or_unpack(left) or _known_rank_parts(left)
+    parts_b = _parts_or_unpack(right) or _known_rank_parts(right)
+    pair = _contracted_pair(parts_a[0], parts_b[0]) if parts_a is not None and parts_b is not None else None
+    known = pair is not None and isinstance(pair[0], int) and isinstance(pair[1], int)
+    return _matmul_inner(*pair)[1] if pair is not None and known else None
+
+
 def _names_contracted(x: int | Type, y: int | Type) -> bool:
     """Whether a contracted pair is a `[numty-names]` report (issue 326).
 
@@ -400,6 +409,9 @@ def _solve_matmul(ctx: FunctionContext | MethodContext, left: Type, right: Type)
         return _mixed_result(_matmul_promoted(ctx, dims, dtype_a, dtype_b), left, right)
     parts_a, parts_b = _contraction_parts(left, right)
     if parts_a is None or parts_b is None:
+        clash = _partly_known_clash(left, right)
+        if clash is not None:
+            ctx.api.fail(clash, ctx.context, code=NUMTY_SHAPE)
         return ctx.default_return_type
     (dims_a, dtype_a), (dims_b, dtype_b) = parts_a, parts_b
     before = _message_count(ctx)
@@ -898,7 +910,7 @@ def _matmul_reports(ctx: FunctionSigContext, left: Type, right: Type) -> bool:
         parts = _ndarray_parts(tp)
         if (parts is not None and not parts[0]) or _scalar_key(tp) is not None:
             return True
-    if _union_contraction_verdict(left, right, "matmul") is not None:
+    if _partly_known_clash(left, right) is not None or _union_contraction_verdict(left, right, "matmul") is not None:
         return True
     parts_a, parts_b = _operand_parts(left, right)
     return parts_a is not None and parts_b is not None and _matmul_names_report(ctx, parts_a[0], parts_b[0])

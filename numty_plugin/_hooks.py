@@ -52,7 +52,7 @@ from ._callbind import (
 from ._builders import _display_list_dtype, _guard_mixed, _named_dtype
 from ._joins import _JOIN_SIGNATURES, c_getitem_hook, grid_getitem_hook, join_signature_hook, r_getitem_hook
 from ._matmul import (
-    _contraction_parts, _matmul_names_report, _matmul_result, matmul_hook,
+    _contraction_parts, _matmul_names_report, _matmul_result, _partly_known_clash, matmul_hook,
     contraction_signature_hook, dot_method_hook, matmul_method_hook, rmatmul_method_hook,
     imatmul_method_hook,
 )
@@ -1907,7 +1907,7 @@ def _matmul_signature_hook(ctx: MethodSigContext) -> FunctionLike:
                 return sig.copy_modified(
                     arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types]
                 )
-            if _scalar_key(tp) is not None:
+            if _scalar_key(tp) is not None or _partly_known_clash(left_tp, right_tp) is not None:
                 return sig.copy_modified(
                     arg_types=[AnyType(TypeOfAny.explicit) for _ in sig.arg_types]
                 )
