@@ -43,7 +43,9 @@ byte-identical, and with no flags the file comes back unchanged.
     display distributes per-name where the lazy forms join. Anything
     else (filters, non-display iterables, `map`,
     items that are not bare names, elts that do not mention the loop
-    variable or that shadow / await / yield it) is left alone. Mapped
+    variable or that shadow / await / yield it, that bind the name of an
+    item, or that read the loop variable later, as a lambda does) is
+    left alone. Mapped
     comprehensions over a literal display of bare names also unroll
     per item: `(f(v) for v in (p1, p2))` -> `(f(p1), f(p2))` (and the
     listcomp / `tuple(...)` twins), which is value-identical when the
@@ -64,12 +66,16 @@ byte-identical, and with no flags the file comes back unchanged.
 Rewrites are spliced into the original text: only the rewritten
 expressions change, so comments (including the `# type: ignore` notes
 numty needs), blank lines and formatting stay byte-identical, and with
-no flags the file comes back unchanged.
+no flags the file comes back unchanged. An expression with a comment
+inside that the rewrite would drop is left alone and reported.
 """
 
 import argparse
 import ast
+import bisect
+import io
 import sys
+import tokenize
 
 from _numty_source import Edit, Source, numpy_alias, run_cli, splice
 
@@ -555,6 +561,27 @@ def _is_type_alias_ann(node: ast.expr) -> bool:
     return isinstance(node, ast.Name) and node.id == "TypeAlias"
 
 
+def _comments(source: Source) -> list[tuple[int, str]]:
+    """Each comment of the source with its offset."""
+    tokens = tokenize.generate_tokens(io.StringIO(source.text, newline="").readline)
+    return [
+        (source.starts[token.start[0] - 1] + token.start[1], token.string)
+        for token in tokens
+        if token.type == tokenize.COMMENT
+    ]
+
+
+def _drops_comment(comments: list[tuple[int, str]], edit: Edit) -> bool:
+    """Whether a comment in the text that ``edit`` replaces is not in the new text."""
+    start, end, new = edit
+    for at, comment in comments:
+        if start <= at < end:
+            if comment not in new:
+                return True
+            new = new.replace(comment, "", 1)
+    return False
+
+
 def _self_op_edits(
     tree: ast.Module, source: Source, np_alias: str
 ) -> tuple[list[Edit], list[str]]:
@@ -568,6 +595,7 @@ def _self_op_edits(
     ndarray subclass either may let in overrides them.
     """
     names = _ArrayNames(tree)
+    comments = _comments(source)
     edits: list[Edit] = []
     warnings: list[str] = []
     for node, scope in names.sites:
@@ -607,6 +635,9 @@ def _self_op_edits(
         ufunc = _SELF_OP_UFUNCS[type(node.op)]
         start, end = source.span(node)
         new = f"{np_alias}.{ufunc}({name}, {name})"
+        if _drops_comment(comments, (start, end, new)):
+            warnings.append(f"line {node.lineno}: self-ops skipped: a comment inside the expression")
+            continue
         edits.append((start, end, new))
         warnings.append(f"line {node.lineno}: self-ops rewrote to {new}{trusted}")
     return edits, warnings
@@ -706,6 +737,53 @@ def _elt_binds_target(elt: ast.expr, target: str) -> bool:
     return False
 
 
+# They read all of a generator before they return.
+_CONSUMERS = frozenset({
+    "all", "any", "dict", "frozenset", "list", "max", "min", "set", "sorted", "sum", "tuple",
+})
+
+
+def _loads(node: ast.AST, target: str) -> bool:
+    return any(
+        isinstance(sub, ast.Name) and sub.id == target and isinstance(sub.ctx, ast.Load)
+        for sub in ast.walk(node)
+    )
+
+
+def _elt_binds_item(elt: ast.expr, items: set[str]) -> bool:
+    """Whether a scope inside `elt` binds the name of an item, which would then mean something else there."""
+    return any(
+        (isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id in items)
+        or (isinstance(sub, ast.arg) and sub.arg in items)
+        for sub in ast.walk(elt)
+    )
+
+
+def _elt_reads_text_or_later(elt: ast.expr, target: str) -> bool:
+    """Whether `elt` reads `target` after the comprehension went on, or has its name in a string.
+
+    A lambda, and a generator that is not consumed at once, see the last
+    value of the loop variable. ``f"{v=}"`` prints the name.
+    """
+    consumed = {
+        id(sub.args[0])
+        for sub in ast.walk(elt)
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in _CONSUMERS and sub.args
+    }
+    texts = tuple(getattr(ast, name) for name in ("JoinedStr", "TemplateStr") if hasattr(ast, name))
+    for sub in ast.walk(elt):
+        if isinstance(sub, ast.Lambda):
+            if _loads(sub.body, target):
+                return True
+        elif isinstance(sub, ast.GeneratorExp) and id(sub) not in consumed:
+            first, *others = sub.generators  # the iterable of the first `for` is read at once
+            if any(_loads(part, target) for part in (sub.elt, *first.ifs, *others)):
+                return True
+        elif isinstance(sub, texts) and _loads(sub, target):
+            return True
+    return False
+
+
 def _subst_elt(elt: ast.expr, target: str, item_text: str, source: Source) -> str:
     """`elt` source with every load of `target` replaced by `item_text`."""
     elt_start, elt_end = source.span(elt)
@@ -737,7 +815,9 @@ def _unroll_comp(
     literal tuple/list display whose items are all bare Names (side
     effect free, so evaluating the display up front versus interleaved
     with `f` is unobservable), and an element that loads the target at
-    least once without binding / awaiting / yielding it. Unpacking
+    least once without binding / awaiting / yielding it, does not bind
+    the name of an item, and does not keep the loop variable for later
+    (`lambda: v`) or as text (`f"{v=}"`). Unpacking
     consumes the iterable fully in order, so the eager display calls
     `f` the same number of times in the same order.
     """
@@ -767,7 +847,9 @@ def _unroll_comp(
     ]
     if not loads:
         return None
-    if _elt_binds_target(elt, target):
+    if _elt_binds_target(elt, target) or _elt_reads_text_or_later(elt, target):
+        return None
+    if _elt_binds_item(elt, {item.id for item in disp.elts if isinstance(item, ast.Name)}):
         return None
     expanded = [
         _subst_elt(elt, target, source.segment(item), source)
@@ -797,25 +879,41 @@ def _mapped_replacement(node: ast.expr, source: Source) -> str | None:
     return None
 
 
-def _unpack_display_edits(tree: ast.Module, source: Source) -> list[Edit]:
+def _unpack_display_edits(tree: ast.Module, source: Source) -> tuple[list[Edit], list[str]]:
     """Normalize unpack sources to literal displays (see _identity_display)."""
+    comments = _comments(source)
     edits: list[Edit] = []
+    warnings: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign):
             continue
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Tuple):
             continue
         found = _identity_display(node.value)
-        if found is not None:
-            start, end = source.span(node.value)
-            edits.append((start, end, _display_text(source, *found)))
-            continue
-        replacement = _mapped_replacement(node.value, source)
+        replacement = (
+            _mapped_replacement(node.value, source)
+            if found is None
+            else _display_text(source, *found)
+        )
         if replacement is None:
             continue
-        start, end = source.span(node.value)
-        edits.append((start, end, replacement))
-    return edits
+        edit = (*source.span(node.value), replacement)
+        if _drops_comment(comments, edit):
+            warnings.append(f"line {node.value.lineno}: unpack-displays skipped: a comment inside the expression")
+        else:
+            edits.append(edit)
+    return edits, warnings
+
+
+def _own_line(source: Source, stmt: ast.stmt) -> int | None:
+    """The offset of the line on which ``stmt`` starts, decorators included. None when other code is on it."""
+    at = source.span(stmt)[0]
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.decorator_list:
+        at = source.text.rindex("@", 0, source.span(stmt.decorator_list[0])[0])
+    line = bisect.bisect_right(source.starts, at) - 1
+    start = source.starts[line]
+    joined = line > 0 and source.lines[line - 1].rstrip("\r\n").endswith("\\")
+    return None if joined or source.text[start:at].strip() else start
 
 
 def _guard_edits(
@@ -868,12 +966,14 @@ def _guard_edits(
         if not fn.body:
             continue
         first = fn.body[0]
-        if first.lineno == fn.lineno:
+        insert_at = _own_line(source, first)
+        if insert_at is None:
             warnings.append(
                 f"line {fg.lineno}: {label} skipped for {fg.qualname}: "
                 "single-line function body"
             )
             continue
+        indent = source.lines[first.lineno - 1][: first.col_offset]
         has_docstring = (
             isinstance(first, ast.Expr)
             and isinstance(first.value, ast.Constant)
@@ -882,13 +982,13 @@ def _guard_edits(
         if has_docstring:
             if len(fn.body) < 2:
                 continue
-            target_stmt = fn.body[1]
+            if _own_line(source, fn.body[1]) is None:
+                warnings.append(
+                    f"line {fg.lineno}: {label} skipped for {fg.qualname}: "
+                    "a statement on the line of the docstring"
+                )
+                continue
             insert_at = source.starts[first.end_lineno or first.lineno]
-        else:
-            target_stmt = first
-            insert_at = source.starts[target_stmt.lineno - 1]
-        line_text = source.lines[target_stmt.lineno - 1]
-        indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
         step_indent = "\t" if "\t" in indent else "    "
         msg = (
             f"shape guard (no_copy) failed: {fg.guard_str}"
@@ -951,7 +1051,9 @@ def codemod_source(
             out = splice(out, edits)
     if unpack_displays:
         tree = ast.parse(out)
-        out = splice(out, _unpack_display_edits(tree, Source(out)))
+        edits, skipped = _unpack_display_edits(tree, Source(out))
+        warnings.extend(skipped)
+        out = splice(out, edits)
     if repairs:  # before the guards, which hold the repaired calls
         edits, repair_warnings = _repair_edits(out)
         warnings.extend(repair_warnings)

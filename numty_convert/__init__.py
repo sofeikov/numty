@@ -45,6 +45,7 @@ import builtins
 import io
 import keyword
 import re
+import symtable
 import sys
 import tokenize
 import unicodedata
@@ -263,7 +264,7 @@ class _Converter:
         # an emitted TypeVar name would be rebound by our decl (or vice
         # versa), and a binding of a jaxtyping head means the annotation
         # never was jaxtyping at runtime -- both bail out verbatim.
-        self.assigned = _module_shadows(tree)
+        self.assigned = _module_shadows(tree) | _read_from_elsewhere(tree, source.text)
         self.numpy_alias = numpy_alias(tree)
         self.single_ids: dict[str, str | None] = {}
         self.variadic_ids: dict[str, str | None] = {}
@@ -807,6 +808,33 @@ def _module_shadows(tree: ast.Module) -> set[str]:
 
     visit(tree)
     return shadows
+
+
+def _read_from_elsewhere(tree: ast.Module, text: str) -> set[str]:
+    """Module names that a declaration would replace although no statement at module level binds them.
+
+    A function can bind one with ``global N``. With ``from config import *``
+    each name that the module reads and does not bind can come from there.
+    """
+    star = any(
+        isinstance(stmt, ast.ImportFrom) and stmt.module != "jaxtyping" and stmt.names[0].name == "*"
+        for stmt in ast.walk(tree)
+    )
+    if not star and not any(isinstance(node, ast.Global) for node in ast.walk(tree)):
+        return set()
+    top = symtable.symtable(text, "<module>", "exec")
+    bound = {symbol.get_name() for symbol in top.get_symbols() if symbol.is_assigned() or symbol.is_imported()}
+    found: set[str] = set()
+    tables = [top]
+    while tables:
+        table = tables.pop()
+        tables.extend(table.get_children())
+        for symbol in table.get_symbols():
+            if symbol.is_declared_global() and symbol.is_assigned():
+                found.add(symbol.get_name())
+            elif star and symbol.is_referenced() and (table is top or symbol.is_global()):
+                found.add(symbol.get_name())
+    return found - bound - HEADS
 
 
 def _used_names(tree: ast.Module) -> set[str]:

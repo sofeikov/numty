@@ -69,7 +69,8 @@ The tool reads the changed function again. It keeps an edit only when the functi
 - **The function fits already.**
 - **More than one edit would do.** The tool prints them all, unless one comes first in this order: a changed argument, an added call, another axis for a reduction. So `keepdims=True` is taken before `[..., None]` on the sum, and both before another axis, because another axis sums other numbers. Of two edits, as few as possible are added calls.
 - **An added call would change what a reduction runs over.** `x.swapaxes(0, 1)` at the top of a function changes what `mean(axis=0)` averages two lines down, and the shape does not show it.
-- **The edit would mix the values of two axes.** The tool follows each axis from the parameters to the edit. `x.ravel()` of an `(N, M)` is N rows of M, so it is not reshaped to `(M, N)`. An annotation counts as well: `H*D` is H rows of D. An axis that `concatenate`, indexing or another step not followed made is moved whole and never split.
+- **The edit would mix the values of two axes.** The tool follows each axis from the parameters to the edit. `x.ravel()` of an `(N, M)` is N rows of M, so it is not reshaped to `(M, N)`. An annotation counts as well: `H*D` is H rows of D. So with `x: F64["H*T"]` and `m: F64["T H"]`, the `m` in `x * m` is not reshaped to `(T*H,)`. An axis that `concatenate`, indexing or another step not followed made is moved whole and never split.
+- **A PyTorch `view` would then raise.** `y.transpose(1, 2)` is not contiguous, so it is not put in front of a later `.view(...)`. With `.reshape(...)` it is.
 - **The edit has no exact place in the source**, or needs a size that no parameter gives. The tool prints the edit.
 - **Something in the function is not known**: a parameter without an annotation, a call to another function of yours, an axis held in a variable, a `mlx.core` function (methods and operators of MLX arrays are read).
 - **The function is not straight-line code.** Assignments to names, `assert`, `if ...: raise` and one `return` at the end are read. Loops, other branches and `y /= z` are not.
@@ -79,7 +80,7 @@ The tool reads the changed function again. It keeps an edit only when the functi
 - **A shape has `*Batch`, `...` or a plain `int`.** Only named and literal sizes are used.
 - **A shape has more than eight axes or factors**: `(N*N*M*M*D, N*N*M*M*D)` has ten. The search would take too long.
 
-The tool says nothing about a function in the last seven groups, nor when an edit would mix values or none is found.
+The tool says nothing about a function in the last seven groups, nor when an edit would mix values or break a `view`, or none is found.
 
 ## What is proven
 
