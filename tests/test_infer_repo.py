@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -769,3 +770,80 @@ def test_a_method_that_gets_one_row_of_what_the_caller_gives() -> None:
     )
     out = infer_source(src, default_dtype="F32").source_out
     assert "def one(x):" in out and "def two(x: F32[d]) -> F32[d]:" in out
+
+
+def test_the_ranks_that_a_function_passes_on(tmp_path: Path) -> None:
+    """`report` gives `unit` what it gets itself: arrays with one axis and with two. `run` gives `double` a matrix."""
+    lib = (
+        "import numpy as np\n\ndef unit(v):\n    return v / v.max()\n\ndef double(v):\n    return v * 2\n\n"
+        "class Scaler:\n    def scale(self, v):\n        return v - v.min()\n\n"
+        "    def run(self, v):\n        return self.scale(v)\n"
+    )
+    app = (
+        "import numpy as np\nimport lib\nfrom lib import Scaler, double, unit as u\n\n"
+        "def report(x):\n    return u(np.abs(x)) * 100\n\n"
+        "def run(x):\n    return double(v=x)\n\n"
+        "report(np.ones(4))\nreport(np.ones((5, 2)))\nu(np.ones((5, 2)))\nrun(np.ones((5, 2)))\n"
+        "Scaler().run(np.ones(4))\nScaler().run(np.ones((5, 2)))\nScaler().scale(np.ones((5, 2)))\n"
+    )
+    _write_tree(tmp_path, {"lib.py": lib, "app.py": app})
+    res = infer_repo([tmp_path], verify=True)
+    assert res.verified is True, res.verify_diagnostics
+    out = res.files[(tmp_path / "lib.py").resolve()].source_out
+    assert "def unit(v):" in out and "def scale(self, v):" in out and "def run(self, v):" in out
+    assert 'def double(v: F64["n m"]) -> F64["n m"]:' in out
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("return f(x)", 'x: F64["n m"]) -> F64["n m"]'),
+    ("return f((x - x.mean(axis=0)) / np.linalg.norm(x) * SCALE)", 'x: F64["n m"]) -> F64["n m"]'),
+    ("x = np.asarray(x) * s\n    return f(x)", 'x: F64["n m"]) -> F64["n m"]'),
+    # The rank that `f` gets is not known.
+    ("return f(x[:, None] - x[:, None, :])", "x)"),
+    ("return f(x * W)", "x)"),
+    ("return f(np.clip(x, W, None))", "x)"),
+    ("x = x * W\n    return f(x)", "x)"),
+    ("x -= W[0]\n    return f(x)", "x)"),
+])
+def test_what_a_function_passes_on_without_mypy(body: str, expected: str) -> None:
+    src = (
+        "import numpy as np\n\nW = np.ones((2, 4, 3))\nSCALE = 2.0\n\ndef f(x):\n    return x * 2\n\n"
+        f"def g(x, s: float):\n    {body}\n\ng(np.ones((4, 3)), 0.5)\n"
+    )
+    exec(src, {})
+    assert f"def f({expected}:" in infer_source(src, default_dtype="F64").source_out
+
+
+@pytest.mark.parametrize("value, returns", [
+    # `z` is an array with axes that are not known.
+    ("x @ w", False), ("x[:, None]", False), ("x * w.sum(axis=0)", False), ("np.array(rows)", False),
+    ("np.tanh(x @ w)", False), ("(x @ w).T", False), ("h", False), ("load()[None]", False),
+    # A number, or something that counts as one.
+    ("x.sum()", True), ("x.shape[0]", True), ("2.0", True), ("x.max() / len(x)", True), ("cfg.scale", True),
+])
+@pytest.mark.parametrize("through", ["", "\ndef g(z, b):\n    return f(z, b)\n"])
+def test_a_computed_array_is_no_number_for_the_function_that_gets_it(value: str, returns: bool, through: str) -> None:
+    src = (
+        "import types\nimport numpy as np\n\ndef load():\n    return np.ones(2)\n\n"
+        f"def f(z, b):\n    return z + b\n{through}\n"
+        f"def layer(x, w, b, rows, cfg):\n    h = x @ w\n    return {'g' if through else 'f'}({value}, b)\n\n"
+        "cfg = types.SimpleNamespace(scale=2.0)\n"
+        "out = layer(np.ones((2, 2)), np.ones((2, 2)), np.ones(2), [[1.0, 2.0]] * 3, cfg)\n"
+    )
+    scope: dict[str, Any] = {}
+    exec(src, scope)
+    assert (scope["out"].shape == (2,)) == returns
+    assert f"def f(z, b: F64[n]){' -> F64[n]' if returns else ''}:" in infer_source(src).source_out
+
+
+@pytest.mark.parametrize("body, head", [
+    ("return f(x)", "U8"), ("x = x / 255\n    return f(x)", None), ("x = x.astype(np.float32)\n    return f(x)", None),
+    ("if x.max() > 1:\n        x = x / 255\n    return f(x)", None), ("y = f(x)\n    x = x / 255\n    return y", "U8"),
+])
+def test_the_type_of_an_array_that_gets_another_value_before_it_is_passed_on(body: str, head: str | None) -> None:
+    src = (
+        f"import numpy as np\n\ndef f(x):\n    return x - x.min()\n\ndef g(x):\n    {body}\n\n"
+        "g(np.zeros((4, 5), dtype=np.uint8))\n"
+    )
+    found = next(fn for fn in infer_source(src).functions if fn.name == "f").params
+    assert (found["x"].head if found else None) == head

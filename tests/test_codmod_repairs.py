@@ -188,6 +188,13 @@ def _function(signature: str, *body: str) -> str:
         ('x: F64["N M"], y: F64["K M"]) -> F64["M N+K"]', ["return np.concatenate([x, y]).ravel()"]),
         # Declared `D` rows of `H`.
         ('x: F64["B H T D"]) -> F64["B T D*H"]', ["return x * 2"]),
+        # The other operand has `H` rows of `T`, and a reshape of `m` gives `T` rows of `H`.
+        ('x: F64["H*T"], m: F64["T H"]) -> F64["H*T"]', ["return x * m"]),
+        ('x: F64["H*T"], m: F64["T H"]) -> F64["H*T"]', ["z = np.exp(m)", "return x * z"]),
+        ('x: F64["B T H D"], y: F64["B T D*H"]) -> F64["B T D*H"]', ["return x + y"]),
+        ('x: F64["H*T"], m: F64["T H"]) -> F64["2 H*T"]', ["return np.stack([x, m])"]),
+        ('x: F64["K H*T"], m: F64["T H"]) -> F64["K"]', ["return x @ m"]),
+        ('x: F64["T H"], w: F64["H*T K"]) -> F64["K"]', ["return x @ w"]),
         # Right for the arrays that pass a guard not read here.
         ('a: F64["N K"], b: F64["K N"]) -> F64["N K"]', ["assert a.shape == b.shape", "return a + b"]),
         ('a: F64["N K"], b: F64["K N"]) -> F64["N K"]', ["if a.shape != b.shape:", "    raise E", "return a + b"]),
@@ -271,6 +278,12 @@ def test_printed_and_not_made(signature: str, body: list[str], note: str) -> Non
             ["m = x.mean(axis=(2, 3))", "return m - x.max(axis=(1, 2))"],
             ("(1, 2)", "(2, 3)"),
         ),
+        # The operands have one order.
+        ('x: F64["T*H"], m: F64["T H"]) -> F64["T*H"]', ["return x * m"], ("* m", "* m.reshape((x.shape[0],))")),
+        ('x: F64["K T*H"], m: F64["T H"]) -> F64["K"]', ["return x @ m"], ("@ m", "@ m.reshape((x.shape[1],))")),
+        # A call at the `return` keeps the sums. Another axis sums other numbers.
+        ('a: F64["N N"]) -> F64["N 1"]', ["return a.sum(axis=0, keepdims=True)"], ("True)", "True).swapaxes(0, 1)")),
+        ('a: F64["N M"]) -> F64["N 1"]', ["return a.sum(axis=0, keepdims=True)"], ("axis=0", "axis=1")),
         # Nothing else fits here.
         ('x: F64["B T D"]) -> F64["D"]', ["return x.mean(axis=1)"], ("axis=1", "axis=(0, 1)")),
         # A `swapaxes` on x would fit as well, and average over D.
@@ -553,6 +566,57 @@ def test_torch_words(tmp_path: Path) -> None:
         [sys.executable, str(path)], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT)}
     )
     assert run.stdout == "torch.Size([2, 3]) torch.Size([2, 4]) torch.Size([2, 4, 5, 3])\n", run.stderr
+
+
+@pytest.mark.parametrize(
+    ("last", "repaired"),
+    [("z.view", False), ("z.reshape", True), ("z.contiguous().view", True), ("z.clone().view", False)],
+)
+def test_no_transpose_before_a_view(last: str, repaired: bool) -> None:
+    src = (
+        "import torch\nfrom numty.torch import F32\n\n\n"
+        'def f(x: F32["B N M"], y: F32["B M N"]) -> F32["B N*M"]:\n'
+        "    z = y - x\n"
+        f"    return {last}(x.shape[0], -1)\n"
+    )
+    out, notes = _repaired(src)
+    assert out == (src.replace("y - x", "y.transpose(1, 2) - x") if repaired else src)
+    assert len(notes) == repaired
+
+
+@pytest.mark.parametrize(
+    ("value", "repaired"),
+    [
+        ("x[:, :, 4:].transpose(1, 2) / 255.0", False),
+        ("x[:, :, 4:]", False),
+        ("x[:, :, 4:] / 255.0", True),
+    ],
+)
+def test_a_view_that_was_there_before(value: str, repaired: bool) -> None:
+    src = (
+        "import torch\nfrom numty.torch import F64\n\n\n"
+        'def f(x: F64["B N 8"], w: F64["K N*4"]) -> F64["B K"]:\n'
+        f"    h = {value}\n"
+        "    v = h.view(x.shape[0], x.shape[1] * 4)\n"
+        "    return v @ w\n"
+    )
+    out, _ = _repaired(src)
+    assert (out == src.replace("@ w", "@ w.transpose(0, 1)")) is repaired
+    assert (out == src) is not repaired
+
+
+@pytest.mark.parametrize(("function", "repaired"), [("softmax", True), ("relu", False)])
+def test_a_view_of_a_new_tensor(function: str, repaired: bool) -> None:
+    """`softmax` gives a contiguous tensor for a transposed one, and `relu` does not."""
+    src = (
+        "import torch\nfrom numty.torch import F64\n\n\n"
+        'def f(x: F64["B D N"], w: F64["K D"]) -> F64["B*N K"]:\n'
+        f"    h = torch.{function}(x.transpose(1, 2){', dim=-1' if repaired else ''})\n"
+        "    v = h.view(x.shape[0] * x.shape[2], x.shape[1])\n"
+        "    return v @ w\n"
+    )
+    out, _ = _repaired(src)
+    assert out == (src.replace("@ w", "@ w.transpose(0, 1)") if repaired else src)
 
 
 def test_an_axis_the_array_does_not_have() -> None:

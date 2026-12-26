@@ -427,3 +427,53 @@ def test_names_of_a_star_import(whole_repo: bool, tmp_path: Path, monkeypatch: p
 def test_names_of_a_star_import_of_numty() -> None:
     src = "from numty import *\n\ndef f(x):\n    (batch,) = x.shape\n    return x * 1\n\ndef g(y: F64[hid]): ...\n"
     assert "def f(x: F64[batch]) -> F64[batch]:" in infer_source(src, default_dtype="F64").source_out
+
+
+def test_names_of_a_module_with_a_star_import_of_this_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A size gets no name that the importers have: the star import would put a ``TypeVar`` in its place."""
+    body = "(x, y):\n    assert x.ndim == 1\n    assert y.ndim == 1\n    return x[:, None] * y\n"
+    (tmp_path / "star_ops.py").write_text(f"def outer{body}")
+    (tmp_path / "star_middle.py").write_text("m = 5\nfrom star_ops import *\n")
+    (tmp_path / "star_listed.py").write_text(f"__all__ = ['row']\n\ndef row{body}")
+    app = "n = 9\nfrom star_middle import *\nfrom star_listed import *\ntotal = n + m\n"
+    (tmp_path / "star_app.py").write_text(app)
+    res = infer_repo([tmp_path], default_dtype="F64", harvest=False)
+    dims = {path.stem: fn.params["x"].dims + fn.params["y"].dims for path, r in res.files.items() for fn in r.functions}
+    assert not {"n", "m"} & set(dims["star_ops"])
+    assert dims["star_listed"] == ("n", "m")  # `__all__` keeps them in
+    for path, result in res.files.items():
+        path.write_text(result.source_out)
+    monkeypatch.syspath_prepend(tmp_path)
+    scope: dict[str, Any] = {}
+    exec(app, scope)
+    assert scope["total"] == 14
+
+
+@pytest.mark.parametrize("own, expected", [
+    ("F64 = np.float64", 'x: _numty.F64["n m"]) -> _numty.F64["n m"]'),
+    ("from numty.torch import F64", 'x: _numty.F64["n m"]) -> _numty.F64["n m"]'),
+    ("from numty import F64", 'x: F64["n m"]) -> F64["n m"]'),
+    ("F32 = np.float32", 'x: F64["n m"]) -> F64["n m"]'),
+])
+def test_heads_in_a_module_with_a_star_import_of_this_one(
+    own: str, expected: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The star import of an importer would put the ``F64`` of ``numty`` in the place of its own."""
+    if "torch" in own:
+        pytest.importorskip("torch")
+    (tmp_path / "head_ops.py").write_text("def twice(x):\n    n, m = x.shape\n    return x * 2\n")
+    name = "F32" if "F32" in own else "F64"
+    app = f"import numpy as np\n{own}\nbefore = {name}\nfrom head_ops import *\nsame = before is {name}\n"
+    (tmp_path / "head_app.py").write_text(app)
+    res = infer_repo([tmp_path], default_dtype="F64", verify=True)
+    assert res.verified is True, res.verify_diagnostics
+    out = res.files[(tmp_path / "head_ops.py").resolve()].source_out
+    assert f"def twice({expected}:" in out
+    (tmp_path / "head_ops.py").write_text(out)
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, "head_ops", raising=False)
+    scope: dict[str, Any] = {}
+    exec(app, scope)
+    assert scope["same"] is True

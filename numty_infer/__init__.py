@@ -24,10 +24,12 @@ from ._chains import (
     collect_same_file_callsites,
     is_refinable_array_annotation,
     lower_function,
+    pass_on,
 )
 from ._cli import main as main, verify_source as verify_source
 from ._dialects import LibAliases, aliases_of_module
 from ._emit import class_names, module_non_typevar_names, splice_inferred, unified_diff
+from ._harvest import calls_between
 from ._ir import (
     PRELUDE_DIMS as PRELUDE_DIMS,
     VALID_DTYPES as VALID_DTYPES,
@@ -41,6 +43,7 @@ from ._layers import (
     mlx_nn_names_of_module,
     module_int_constants,
     nn_aliases_of_module,
+    replaced_layers,
 )
 from ._repo import (
     RepoInferResult as RepoInferResult,
@@ -64,6 +67,7 @@ def _is_nn_module_class(cls: ast.ClassDef) -> bool:
 def _iter_functions(
     tree: ast.Module,
     aliases: LibAliases,
+    replaced: Mapping[str, Set[str]],
 ) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, bool, bool, dict[str, LayerSpec]]]:
     """Top-level functions and direct methods of top-level classes.
 
@@ -78,7 +82,8 @@ def _iter_functions(
             found.append((stmt, stmt.name, False, False, {}))
         elif isinstance(stmt, ast.ClassDef):
             nn_mod = _is_nn_module_class(stmt)
-            layers = extract_class_layers(stmt, aliases, nn_alias, nn_direct, mod_consts, mlx_nn)
+            others = replaced.get("", frozenset()) | replaced.get(stmt.name, frozenset())
+            layers = extract_class_layers(stmt, aliases, nn_alias, nn_direct, mod_consts, mlx_nn, others)
             for member in stmt.body:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     found.append((member, f"{stmt.name}.{member.name}", True, nn_mod, layers))
@@ -95,6 +100,8 @@ def infer_source(
     refine: bool = False,
     skip_functions: set[str] | None = None,
     star_names: Mapping[int, Set[str]] | None = None,
+    replaced: Mapping[str, Set[str]] | None = None,
+    star_importers: Set[str] = frozenset(),
 ) -> InferResult:
     """Infer shape annotations for functions in ``src``.
 
@@ -111,6 +118,10 @@ def infer_source(
             by per-function ``--rollback``).
         star_names: The names that ``from module import *`` binds, by the line
             of the import, where they are known.
+        replaced: The layers that code in any file replaces, see
+            `replaced_layers`. Without it, only this file is read.
+        star_importers: The names of the modules that import all of this one.
+            A size gets none of them, and no head that is there as ``numty.F64``.
 
     Returns:
         ``InferResult`` holding the rewritten source, unified diff,
@@ -128,7 +139,8 @@ def infer_source(
             stmt.names = [ast.alias(name) for name in sorted((star_names or {})[stmt.lineno])]
     aliases = aliases_of_module(tree)
     local_callsites = collect_same_file_callsites(tree, aliases)
-    forbidden = module_non_typevar_names(tree)
+    pass_on(local_callsites, calls_between(tree, aliases, str, {}))
+    forbidden = module_non_typevar_names(tree) | star_importers
     in_classes = class_names(tree)
     skipped = skip_functions or set()
     scopes = {stmt.name: stmt.body for stmt in tree.body if isinstance(stmt, ast.ClassDef)}
@@ -148,7 +160,9 @@ def infer_source(
     functions: list[InferredFunction] = []
     warnings: list[str] = []
 
-    for fn, qualname, is_method, is_nn_mod, class_layers in _iter_functions(tree, aliases):
+    for fn, qualname, is_method, is_nn_mod, class_layers in _iter_functions(
+        tree, aliases, replaced_layers([tree]) if replaced is None else replaced
+    ):
         if qualname in skipped:
             continue
         if (decorator := mapped_by(fn, scopes.get(qualname.rpartition(".")[0], tree.body))) is not None:
@@ -214,7 +228,7 @@ def infer_source(
         if inferred.has_edits:
             inferred_pairs.append((fn, inferred))
 
-    out, emit_warnings = splice_inferred(src, tree, inferred_pairs, refine=refine)
+    out, emit_warnings = splice_inferred(src, tree, inferred_pairs, refine=refine, star_importers=star_importers)
     warnings.extend(emit_warnings)
     diff = unified_diff(src, out, filename=filename)
     return InferResult(source_out=out, diff=diff, functions=functions, warnings=warnings)

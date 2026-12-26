@@ -6,7 +6,9 @@ value the lowering did not follow can hold an array, so it is not one.
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Container, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+
+from shaperules.cases import Condition
 
 from ._bindings import bound_names, default_values, in_scope, value_bindings
 from ._dialects import LibAliases, attr_of_dotted, dtype_from_expr
@@ -204,6 +206,15 @@ def module_numbers(tree: ast.Module, aliases: LibAliases) -> Mapping[str, str]:
     return {name: kind for name, kind in found.items() if kind is not None}
 
 
+def annotated_numbers(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, aliases: LibAliases
+) -> Iterator[tuple[str, str | None]]:
+    """The parameters of ``fn`` with the kind of number that their annotation states, None for another parameter."""
+    types = dict(aliases.number_types)
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+        yield arg.arg, _type_kind(arg.annotation, types, aliases)
+
+
 def number_types(tree: ast.Module) -> Mapping[str, str | None]:
     """What number the module-level names stand for as a type: ``N = TypeVar("N", bound=int)``.
 
@@ -236,6 +247,7 @@ class Numbers:
         self.aliases = aliases
         args = fn.args
         self.kinds: dict[str, str] = {}
+        self.tests: dict[str, Condition] = {}  # what a name with the result of a test says about the sizes
         self.unknown = {arg.arg for arg in (args.vararg, args.kwarg) if arg is not None}
         types: dict[str, str | None] = dict(aliases.number_types)
         for param in getattr(fn, "type_params", ()):
@@ -259,12 +271,13 @@ class Numbers:
         """The same names, for a block that other statements do not follow."""
         new = object.__new__(Numbers)
         new.aliases, new.local = self.aliases, self.local
-        new.kinds, new.unknown = dict(self.kinds), set(self.unknown)
+        new.kinds, new.unknown, new.tests = dict(self.kinds), set(self.unknown), dict(self.tests)
         return new
 
     def bind(self, name: str, kind: str | None) -> None:
         """``name`` now holds a number of the given kind, or something not known."""
         self.kinds.pop(name, None)
+        self.tests.pop(name, None)
         self.unknown.discard(name)
         if kind is None:
             self.unknown.add(name)

@@ -3,18 +3,21 @@ from __future__ import annotations
 
 import ast
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from _numty_source import read_source
 
 from ._bindings import module_functions
-from ._chains import ObservedArray
+from ._chains import ObservedArray, PassedOn, pass_on
 from ._dialects import LibAliases, aliases_of_module
-from ._harvest import MypyDiagnostic, harvest_repo, verify_repo
+from ._emit import heads_of_others, module_non_typevar_names
+from ._harvest import MypyDiagnostic, calls_between, harvest_repo, verify_repo
 from ._ir import InferResult
+from ._layers import replaced_layers
 from ._stubs import SourceModule, render_stub
 
 _SKIP_DIRS = frozenset({
@@ -152,9 +155,9 @@ def _merge_callsites(
         bucket = acc.setdefault(key, {})
         for pname, items in params.items():
             existing = bucket.setdefault(pname, [])
-            seen = {(o.rank, o.dtype, o.shape, o.library, o.kind) for o in existing}
+            seen = {(o.rank, o.dtype, o.shape, o.library, o.kind, o.beside) for o in existing}
             for item in items:
-                sig = (item.rank, item.dtype, item.shape, item.library, item.kind)
+                sig = (item.rank, item.dtype, item.shape, item.library, item.kind, item.beside)
                 if sig not in seen:
                     existing.append(item)
                     seen.add(sig)
@@ -177,14 +180,49 @@ def _packages_of(paths: Iterable[Path]) -> set[Path]:
     return found
 
 
+def _names_of_star_importers(modules: Mapping[str, SourceModule]) -> dict[str, set[str]]:
+    """For each module, the names that the modules with ``from it import *`` have from elsewhere.
+
+    A name added to the module would take their place. ``numty.F64`` says that the name ``F64`` is another one.
+    """
+    found: dict[str, set[str]] = {name: set() for name in modules}
+    names = {
+        name: module_non_typevar_names(module.tree) | heads_of_others(module.tree) for name, module in modules.items()
+    }
+    stars = {
+        name: {
+            source for star in module.stars
+            if (source := module.source_of(star)) in modules and "__all__" not in modules[source].bound
+        }
+        for name, module in modules.items()
+    }
+    changed = True
+    while changed:  # the names of an importer's importer too
+        changed = False
+        for name, sources in stars.items():
+            for source in sources:
+                others = {other for more in sources - {source} for other in names[more]}
+                new = (names[name] | others | found[name]) - names[source] - found[source]
+                found[source] |= new
+                changed = changed or bool(new)
+    return found
+
+
 def _resolve_repo_callees(
     originals: dict[Path, str],
     repo_root: Path,
-) -> dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]]:
-    """Resolve ``from mod import fn [as alias]`` across repo files for chain inlining."""
+) -> tuple[
+    dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]],
+    dict[tuple[Path, str], list[PassedOn]],
+]:
+    """Resolve ``from mod import fn [as alias]`` across repo files for chain inlining.
+
+    Also gives the calls in which a function passes its own arguments on to another one.
+    """
     # Map dotted module name (e.g. "layers", "pkg.layers") -> {func_name: (ast_node, aliases)}
     mod_funcs: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]] = {}
     trees: dict[Path, ast.Module] = {}
+    places: dict[int, tuple[Path, str]] = {}  # the file and the name of each function
     for p, text in originals.items():
         try:
             tree = ast.parse(text)
@@ -192,9 +230,12 @@ def _resolve_repo_callees(
             continue
         trees[p] = tree
         mod_aliases = aliases_of_module(tree)
-        mod_funcs[_module_name(p, repo_root)] = {name: (fn, mod_aliases) for name, fn in module_functions(tree).items()}
+        functions = module_functions(tree)
+        mod_funcs[_module_name(p, repo_root)] = {name: (fn, mod_aliases) for name, fn in functions.items()}
+        places.update((id(fn), (p, name)) for name, fn in functions.items())
 
     per_file: dict[Path, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, LibAliases]]] = {}
+    passed: dict[tuple[Path, str], list[PassedOn]] = {}
     for p, tree in trees.items():
         rel = p.resolve().relative_to(repo_root.resolve())
         pkg_parts = list(rel.parent.parts)
@@ -214,7 +255,13 @@ def _resolve_repo_callees(
                         if alias.name in mod_funcs[target_mod]:
                             resolved[alias.asname or alias.name] = mod_funcs[target_mod][alias.name]
         per_file[p] = resolved
-    return per_file
+        imported = {name: (places[id(fn)], fn) for name, (fn, _) in resolved.items()}
+        passed.update(calls_between(tree, aliases_of_module(tree), partial(_place, p), imported))
+    return per_file, passed
+
+
+def _place(path: Path, qualname: str) -> tuple[Path, str]:
+    return path, qualname
 
 
 def infer_repo(
@@ -255,12 +302,14 @@ def infer_repo(
 
     current: dict[Path, str] = dict(originals)
     accumulated: dict[tuple[Path, str], dict[str, list[ObservedArray]]] = {}
-    callees_by_file = _resolve_repo_callees(originals, repo_root)
+    callees_by_file, passed = _resolve_repo_callees(originals, repo_root)
     modules: dict[str, SourceModule] = {}
     module_of = {p: _module_name(p, repo_root) for p in py_files}
     for p, name in module_of.items():
         modules[name] = SourceModule(ast.parse(originals[p]), name, p.name == "__init__.py", modules)
     star_names = {p: modules[name].names_of_stars() for p, name in module_of.items()}
+    replaced = replaced_layers(module.tree for module in modules.values())
+    importers = _names_of_star_importers(modules)
     results: dict[Path, InferResult] = {}
     rounds_run = 0
 
@@ -269,6 +318,7 @@ def infer_repo(
         if harvest:
             obs = harvest_repo(current, repo_root=repo_root)
             _merge_callsites(accumulated, obs)
+            pass_on(accumulated, passed)
 
         next_sources: dict[Path, str] = {}
         next_results: dict[Path, InferResult] = {}
@@ -286,6 +336,8 @@ def infer_repo(
                 callee_defs=callees_by_file.get(p),
                 refine=refine,
                 star_names=star_names[p],
+                replaced=replaced,
+                star_importers=importers[module_of[p]],
             )
             next_results[p] = res
             next_sources[p] = res.source_out
@@ -339,6 +391,8 @@ def infer_repo(
                         refine=refine,
                         skip_functions=skip_q,
                         star_names=star_names[p],
+                        replaced=replaced,
+                        star_importers=importers[module_of[p]],
                     )
                     res_map[p] = r
                     srcs[p] = r.source_out

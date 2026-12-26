@@ -12,7 +12,7 @@ import io
 import keyword
 import symtable
 import tokenize
-from collections.abc import Container, Iterable
+from collections.abc import Container, Iterable, Set
 
 from _numty_source import Edit, Source, import_insert_position, imported_names, splice
 
@@ -125,13 +125,22 @@ def _def_header_colon_offset(fn: ast.FunctionDef | ast.AsyncFunctionDef, source:
     return None
 
 
-def qualified_libraries(inferred: Iterable[InferredFunction], tree: ast.Module) -> tuple[str, dict[str, str]]:
+def heads_of_others(tree: ast.Module) -> set[str]:
+    """``numty.F64`` for each head ``F64`` of a library's module that is something else in ``tree``."""
+    modules = LIBRARY_IMPORT_MODULE.values()
+    return {f"{module}.{head}" for module in modules for head in names_of_others(tree, {module}) & VALID_DTYPES}
+
+
+def qualified_libraries(
+    inferred: Iterable[InferredFunction], tree: ast.Module, star_importers: Set[str] = frozenset()
+) -> tuple[str, dict[str, str]]:
     """The library whose ready-made dims are imported, and the module alias of each library with qualified heads.
 
     Two libraries in one file can need the same head (`numty.F32` and
     `numty.jax.F32`), so the heads of the others are `_numty_jax.F32`. A
     library is also qualified when the file has its own name for one of
-    the heads: `F64 = np.float64`.
+    the heads: `F64 = np.float64`. So it is when a module that imports all
+    of this one has such a name, as `heads_of_others` says in ``star_importers``.
     """
     heads: dict[str, set[str]] = {}
     for inf in inferred:
@@ -139,10 +148,12 @@ def qualified_libraries(inferred: Iterable[InferredFunction], tree: ast.Module) 
         heads.setdefault(inf.library, set()).update(spec.head for spec in specs)
     primary = "numpy" if "numpy" in heads else min(heads)
     in_classes = set().union(*class_names(tree).values())
+    taken = {*star_importers, *heads_of_others(tree)}
     return primary, {
         lib: "_" + LIBRARY_IMPORT_MODULE[lib].replace(".", "_")
         for lib in sorted(heads)
-        if lib != primary or heads[lib] & (in_classes | names_of_others(tree, {LIBRARY_IMPORT_MODULE[lib]}))
+        if lib != primary
+        or any(head in in_classes or f"{LIBRARY_IMPORT_MODULE[lib]}.{head}" in taken for head in heads[lib])
     }
 
 
@@ -152,6 +163,7 @@ def splice_inferred(
     inferred_pairs: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, InferredFunction]],
     *,
     refine: bool = False,
+    star_importers: Set[str] = frozenset(),
 ) -> tuple[str, list[str]]:
     """Splice all inferred signatures and required imports into ``src``."""
     active = [(fn, inf) for fn, inf in inferred_pairs if inf.has_edits]
@@ -169,7 +181,7 @@ def splice_inferred(
     forbidden = module_non_typevar_names(tree)
     in_classes = class_names(tree)
 
-    primary_lib, qualify_mods = qualified_libraries([inf for _, inf in active], tree)
+    primary_lib, qualify_mods = qualified_libraries([inf for _, inf in active], tree, star_importers)
 
     def render_spec(spec_fmt: str, lib: str) -> str:
         prefix = qualify_mods.get(lib)

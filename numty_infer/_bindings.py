@@ -171,21 +171,21 @@ def _own_parts(stmt: ast.stmt) -> list[ast.AST]:
 def _evaluated(node: ast.AST) -> Iterator[ast.AST]:
     """``node`` and each expression in it that runs whenever it runs: not both sides of ``a if c else b``."""
     yield node
-    parts: Iterable[ast.AST]
-    if isinstance(node, ast.IfExp):
-        parts = [node.test]
-    elif isinstance(node, ast.BoolOp):
-        parts = node.values[:1]
-    elif isinstance(node, ast.Compare):
-        parts = [node.left, node.comparators[0]]
-    elif isinstance(node, _COMPREHENSIONS):
-        parts = [node.generators[0].iter]
-    elif isinstance(node, ast.Lambda):
-        parts = []
-    else:
-        parts = ast.iter_child_nodes(node)
-    for part in parts:
+    for part in evaluated_parts(node):
         yield from _evaluated(part)
+
+
+def evaluated_parts(node: ast.AST) -> list[ast.AST]:
+    """The expressions directly in ``node`` that run whenever it runs."""
+    if isinstance(node, ast.IfExp):
+        return [node.test]
+    if isinstance(node, ast.BoolOp):
+        return list(node.values[:1])
+    if isinstance(node, ast.Compare):
+        return [node.left, node.comparators[0]]
+    if isinstance(node, _COMPREHENSIONS):
+        return [node.generators[0].iter]
+    return [] if isinstance(node, ast.Lambda) else list(ast.iter_child_nodes(node))
 
 
 def literal_items(value: ast.AST) -> list[ast.expr] | None:

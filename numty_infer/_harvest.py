@@ -14,11 +14,14 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, TypeVar
 
-from ._chains import NOT_ARRAYS, ObservedArray
+from ._bindings import keeps_calls, module_functions
+from ._chains import NOT_ARRAYS, ObservedArray, PassedOn, calls_passed_on, of_one_call
+from ._dialects import LibAliases
 
 _MYPY_ERR_RE = re.compile(r"^(.+?):(\d+): (error|note): (.*)$")
 
@@ -49,6 +52,32 @@ def _qualname_by_line(src: str) -> dict[int, str]:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     mapping[member.lineno] = f"{stmt.name}.{member.name}"
     return mapping
+
+
+def calls_between(
+    tree: ast.Module,
+    aliases: LibAliases,
+    key: Callable[[str], _K],
+    imported: Mapping[str, tuple[_K, ast.FunctionDef | ast.AsyncFunctionDef]],
+) -> dict[_K, list[PassedOn]]:
+    """The calls that the functions and methods in ``tree`` pass their own arguments on to, by ``key(qualname)``."""
+    functions = {name: (key(name), fn) for name, fn in module_functions(tree).items()}
+    bodies: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, dict[str, Any]]] = [
+        (name, fn, {**imported, **functions}) for name, (_, fn) in functions.items()
+    ]
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ClassDef):
+            methods = {
+                member.name: member for member in stmt.body
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and keeps_calls(member)
+            }
+            own = {f"self.{name}": (key(f"{stmt.name}.{name}"), fn) for name, fn in methods.items()}
+            bodies += [(f"{stmt.name}.{name}", fn, {**imported, **functions, **own}) for name, fn in methods.items()]
+    found = {key(name): calls_passed_on(fn, aliases, callees) for name, fn, callees in bodies}
+    return {caller: calls for caller, calls in found.items() if calls}
+
+
+_K = TypeVar("_K")
 
 
 def _materialize_shadow(
@@ -169,11 +198,11 @@ def harvest_repo(
             args = rec.get("args")
             if not isinstance(args, dict):
                 continue
-            bucket = harvested.setdefault((orig, qualname), {})
+            given: dict[str, ObservedArray] = {}
             for pname, desc in args.items():
                 lib = desc.get("lib") if isinstance(desc, dict) else None
                 if lib in NOT_ARRAYS:
-                    bucket.setdefault(pname, []).append(ObservedArray(rank=0, kind=lib))
+                    given[pname] = ObservedArray(rank=0, kind=lib)
                     continue
                 if not isinstance(desc, dict) or lib not in ("numpy", "jax", "torch", "mlx", "array-api-strict"):
                     continue
@@ -185,14 +214,15 @@ def harvest_repo(
                 shape: tuple[int | None, ...] | None = None
                 if isinstance(shape_raw, list):
                     shape = tuple(d if isinstance(d, int) else None for d in shape_raw)
-                bucket.setdefault(pname, []).append(
-                    ObservedArray(
-                        rank=rank,
-                        dtype=dtype if isinstance(dtype, str) else None,
-                        shape=shape,
-                        library=lib,
-                    )
+                given[pname] = ObservedArray(
+                    rank=rank,
+                    dtype=dtype if isinstance(dtype, str) else None,
+                    shape=shape,
+                    library=lib,
                 )
+            bucket = harvested.setdefault((orig, qualname), {})
+            for pname, obs in of_one_call(given).items():
+                bucket.setdefault(pname, []).append(obs)
         return harvested
 
 
