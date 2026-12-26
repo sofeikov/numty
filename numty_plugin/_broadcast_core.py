@@ -43,8 +43,8 @@ def _never_equal_pair(sizes: tuple[object, ...]) -> bool:
     return _sd.unequal(a, b)
 
 
-from ._forms import _forms_provably_ne
-from ._guards import _asked, _one_there, _site_facts
+from ._forms import _extreme_of, _forms_provably_ne
+from ._guards import _asked, _equal_there, _one_there, _site_facts
 from ._joint import _broadcast_conflict
 from ._bindings import _same_operand
 from ._repairs import _message_count, _operand_exprs, _repair_note
@@ -224,6 +224,8 @@ def _doubtful_axis(
         return one
     if _one_value(ctx, x, y):
         return x
+    if _equal_there(x, y, _site_facts()):
+        return y if _is_extreme(x) else x  # after `if n < m: raise ...`, `min(M, N)` is `M`
     shown = listing if listing is not None else f"{_dims_str(a)} vs {_dims_str(b)}"
     where = f"broadcast at trailing axis {k} (shapes {shown})"
     _report_names(ctx, x, y, where)
@@ -264,6 +266,13 @@ def _side_at_one(ctx: FunctionContext | MethodContext | None, x: int | Type, y: 
     if _one_there(y, facts):
         return x
     return None
+
+
+def _is_extreme(size: int | Type) -> bool:
+    """Whether a size is or holds a `max` or a `min`."""
+    from numty_plugin import _resolve_dim
+    form = _resolve_dim(size)
+    return form is not None and any(_extreme_of(name) is not None for name in _sf.names(form))
 
 
 def _run_place(shape: Sequence[int | Type], run: Run) -> int | None:

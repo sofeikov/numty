@@ -61,9 +61,11 @@ def test_a_size_test_settles_a_max_and_a_min() -> None:
     # `min(M, N)` after `if n < m: raise` was two different sizes against `M`.
     result = run_mypy(FIXTURES / "size_facts_extremes.py")
     errors = _errors_by_line(result)
-    marked = _marked("size_facts_extremes.py")
-    assert sorted(errors) == sorted(marked), result.stdout
-    assert all(len(messages) == 1 and "[numty-names]" in messages[0] for messages in errors.values()), result.stdout
+    marked = re.findall(r"# E: (\S+)", (FIXTURES / "size_facts_extremes.py").read_text())
+    assert [found[0].rsplit("[")[-1][:-1].removeprefix("numty-") for _, found in sorted(errors.items())] == marked, (
+        result.stdout
+    )
+    assert sorted(errors) == sorted(_marked("size_facts_extremes.py")), result.stdout
     assert _run_fixture("size_facts_extremes.py") == ["ok"]
 
 

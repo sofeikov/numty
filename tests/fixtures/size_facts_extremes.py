@@ -52,6 +52,18 @@ def of_three(x: F64[N], y: F64[M], z: F64[K]) -> None:
             np.zeros(max(n, m, k)) + x
 
 
+def returned(a: F64[N, M], x: F64[N], y: F64[M]) -> tuple[F64[M], F64[M], F64[N]]:
+    assert a.shape[0] >= a.shape[1]
+    s = np.linalg.svd(a, compute_uv=False)
+    scaled = s * y
+    return scaled, y / s, x + np.zeros(max(len(x), len(y)))
+
+
+def returned_other(a: F64[N, M], y: F64[M]) -> F64[N]:
+    assert a.shape[0] >= a.shape[1]
+    return np.linalg.svd(a, compute_uv=False) * y  # E: return-value
+
+
 if __name__ == "__main__":
     for shape in ((6, 3), (5, 5), (1, 0), (4, 1)):
         a = np.random.default_rng(0).random(shape)
@@ -59,5 +71,6 @@ if __name__ == "__main__":
         least_squares(a, np.ones(n))
         np.zeros(min(n, m)) + np.ones(m), np.zeros(max(n, m)) + np.ones(n)
         solved(a, np.ones(m))
+        assert [item.shape for item in returned(a + 1.0, np.ones(n), np.ones(m))] == [(m,), (m,), (n,)]
     np.linalg.qr(np.ones((3, 6)))[0] @ np.ones(3)
     print("ok")
