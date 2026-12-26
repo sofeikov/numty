@@ -24,8 +24,11 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any, NamedTuple
 
+from mypy.checker import TypeChecker
+from mypy.checkmember import analyze_member_access
 from mypy.nodes import (
     ARG_NAMED, ARG_POS, CallExpr, Expression, Import, ImportAll, ImportBase, ImportFrom, IndexExpr, IntExpr,
     ListExpr, MemberExpr, OpExpr, RefExpr, TupleExpr, TypeInfo,
@@ -38,9 +41,10 @@ from mypy.types import (
 )
 
 from ._errors import NUMTY_SHAPE, _swallowed
+from ._forms import _is_unknown_fullname
 from ._library import (
-    DTYPES, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_DTYPE_NAMES, TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME,
-    file_imports,
+    DTYPES, NDARRAY_FULLNAME, TORCH_BASE_FULLNAME, TORCH_BASE_PARAMETER_FULLNAME, TORCH_DTYPE_NAMES,
+    TORCH_PARAMETER_FULLNAME, TORCH_TENSOR_FULLNAME, file_imports,
 )
 from ._library import torch_mode
 from ._types import (
@@ -54,7 +58,8 @@ from ._reshape import (
     _construct_dtype, _dtype_fullname, _dtype_kind_size, _is_none_type, _is_numpy_scalar, _is_plain_int, _movable_parts,
 )
 from ._sequences import ndim_attribute_hook, size_attribute_hook
-from ._jax import TORCH, TORCH_MODULE, _carrier, as_jax, unknown_array, widened
+from ._jax import MAPS, TORCH, TORCH_MODULE, _carrier, as_jax, mapped_function_hook, unknown_array
+from ._jax import unknown_parameter, widened
 
 __all__ = [
     "TORCH_CARRIER_METHOD", "TORCH_HEAD_DTYPES", "TORCH_MODULE", "TORCH_TENSOR_NAMES", "TorchRouter",
@@ -291,6 +296,39 @@ def _guard_products(*wanted: int) -> Callable[[FunctionContext], bool]:
     return lambda ctx: _guard_one_dtype(ctx) or (bool(wanted) and ranks(ctx))
 
 
+def _guard_bmm(ctx: FunctionContext) -> bool:
+    """`bmm`: one matrix per batch entry, so the batch sizes are equal, where `matmul` broadcasts them."""
+    if _guard_products(3, 3)(ctx):
+        return True
+    x, y = (parts[0] for group in ctx.arg_types for tp in group if (parts := _parts_or_unpack(tp)))
+    if x[0] == y[0] or 1 not in (x[0], y[0]):
+        return False
+    if isinstance(x[0], int) and isinstance(y[0], int):
+        ctx.api.fail(
+            f"bmm batch sizes disagree: {x[0]} vs {y[0]} (shapes {_dims_str(x)} vs {_dims_str(y)})",
+            ctx.context, code=NUMTY_SHAPE,
+        )
+    return True
+
+
+def _one_batch(ctx: FunctionContext, made: Type) -> Type:
+    """The result of `bmm` with a known batch size, where `matmul` of two names gives an unknown one.
+
+    torch refuses two sizes that are not equal, so the result has both: a
+    literal before a name, and the first operand's before the second's.
+    """
+    parts = _parts_or_unpack(made)
+    if parts is None or _known_size(parts[0][0]):
+        return made
+    batches = [found[0][0] for group in ctx.arg_types for tp in group if (found := _parts_or_unpack(tp))]
+    known = sorted(filter(_known_size, batches), key=lambda dim: not isinstance(dim, int))
+    return _tensor(ctx, [known[0], *parts[0][1:]], parts[1]) if known else made
+
+
+def _known_size(dim: int | Type) -> bool:
+    return isinstance(dim, int) or (isinstance(dim, TypeVarType) and not _is_unknown_fullname(dim.fullname))
+
+
 # torch's categories of element type: an operand of a lower one never widens the result.
 _KIND = {
     "bool": "b0", "uint8": "i1", "int8": "i1", "int16": "i1", "int32": "i1", "int64": "i1", "float16": "f2",
@@ -372,7 +410,7 @@ TWINS: dict[str, Twin] = {
     # Products.
     "matmul": Twin("ufunc:matmul", rename=(("other", "x2"),), guard=_guard_products()),
     "mm": Twin("ufunc:matmul", rename=(("mat2", "x2"),), guard=_guard_products(2, 2)),
-    "bmm": Twin("ufunc:matmul", rename=(("mat2", "x2"),), guard=_guard_products(3, 3)),
+    "bmm": Twin("ufunc:matmul", rename=(("mat2", "x2"),), guard=_guard_bmm),
     "mv": Twin("ufunc:matmul", rename=(("vec", "x2"),), guard=_guard_products(2, 1)),
     "dot": Twin("dot", rename=(("tensor", "b"), ("other", "b")), guard=_guard_products(1, 1)),
     "inner": Twin("inner", rename=(("other", "b"),), guard=_guard_products()),
@@ -472,9 +510,10 @@ TORCH_INPLACE_OPERATORS = frozenset({
 
 # Methods that return a tensor of the receiver's shape and dtype.
 _KEEPS = frozenset({
-    "clone", "detach", "contiguous", "cpu", "cuda", "pin_memory", "requires_grad_", "nan_to_num", "share_memory_",
-    "detach_", "conj", "resolve_conj", "resolve_neg",
+    "clone", "detach", "contiguous", "cpu", "cuda", "pin_memory", "nan_to_num", "conj", "resolve_conj", "resolve_neg",
 })
+# Methods that change what is not in the type, and return the receiver.
+_KEEPS_ITSELF = frozenset({"requires_grad_", "share_memory_", "detach_"})
 # In-place methods (`x.add_(y)`) return `x` as it was, except these, which
 # change its shape where it stands. The type of `x` cannot follow that.
 _INPLACE_RESHAPES = frozenset({
@@ -584,9 +623,15 @@ def _actuals(ctx: FunctionContext | MethodContext) -> dict[str, list[_Actual]] |
     """The arguments by torch's formal, None for a call with `*args` or `**kwargs`.
 
     The receiver of a method is the formal `input`, as the function of
-    the same name calls it.
+    the same name calls it. mypy leaves out a keyword the stubs do not
+    name (`axis=1`, which torch reads as `dim=1`): None for that call
+    too, or the solver would take the default.
     """
     bound: dict[str, list[_Actual]] = {}
+    written = ctx.context.arg_names if isinstance(ctx.context, CallExpr) else []
+    given = {name for names in ctx.arg_names for name in names}
+    if any(name is not None and name not in given for name in written):
+        return None
     if isinstance(ctx, MethodContext):
         call = ctx.context
         callee = call.callee if isinstance(call, CallExpr) else None
@@ -894,15 +939,32 @@ def _in_torch_words(ctx: FunctionContext | MethodContext, before: tuple[int, ...
                 info.message = torch + info.message[len(numpy):]
 
 
+def _of_tensors(ctx: Any) -> Any:
+    """The call or attribute with each `nn.Parameter` it is given read as a tensor of its shape and dtype."""
+
+    def tensor(tp: Type) -> Type:
+        given = get_proper_type(tp)
+        if not isinstance(given, Instance) or given.type.fullname != TORCH_PARAMETER_FULLNAME:
+            return tp
+        return _carrier(ctx.api, given.args[0], given.args[1], TORCH) or tp
+
+    if not isinstance(ctx, AttributeContext):
+        ctx = ctx._replace(arg_types=[[tensor(tp) for tp in group] for group in ctx.arg_types])
+    return ctx if isinstance(ctx, FunctionContext) else ctx._replace(type=tensor(ctx.type))
+
+
 def solved(
     solve: Callable[[Any], Type | None],
     *,
     bail: Callable[..., Type] = unknown_hook,
+    in_place: bool = False,
 ) -> Callable[..., Type]:
     """A hook of a torch name: `solve` run in torch mode, outside torch's own files.
 
     `solve` returns the type torch returns, or None where it has no
-    answer.
+    answer. torch makes a tensor of an `nn.Parameter`, so `solve` reads
+    one as a tensor, except for a method that works `in_place` and
+    returns the parameter itself.
     """
 
     def hook(ctx: Any) -> Type:
@@ -910,7 +972,7 @@ def solved(
             return _default(ctx)
         with torch_mode():
             try:
-                result = solve(ctx)
+                result = solve(ctx if in_place else _of_tensors(ctx))
             except Exception:
                 _swallowed(ctx, "torch_hook")
                 result = None
@@ -996,8 +1058,15 @@ def _expand(twin: Callable[..., Type | None]) -> Callable[..., Type | None]:
     return solve
 
 
-def _keep(ctx: MethodContext) -> Type | None:
-    """The receiver's own type: the method returns a tensor of its shape and dtype."""
+def _unknown_receiver(ctx: MethodContext) -> Type:
+    """The answer of a method that returns its receiver and that no solver answers: `p *= 2` is a parameter still."""
+    receiver = get_proper_type(ctx.type)
+    parameter = isinstance(receiver, Instance) and receiver.type.fullname == TORCH_PARAMETER_FULLNAME
+    return (unknown_parameter(ctx.api) if parameter else None) or unknown_hook(ctx)
+
+
+def _keep(ctx: MethodContext | AttributeContext) -> Type | None:
+    """`x.clone()`, `x.data`: a tensor of the receiver's shape and dtype."""
     return ctx.type if _is_tensor(ctx.type) else None
 
 
@@ -1443,6 +1512,8 @@ class TorchRouter:
             if result is call.default_return_type:
                 return None
             made = as_torch(ctx, result, call)
+            if short == "bmm":
+                return _one_batch(call, made)
             if twin.numpy == "einsum":
                 return _float_only(made)
             if twin.numpy.startswith("ufunc:") or twin.numpy in ("where", "clip"):
@@ -1497,6 +1568,8 @@ class TorchRouter:
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
         """The hook of a torch function: a solver's, else the stubs' type made to fit a head."""
+        if fullname in MAPS:
+            return partial(mapped_function_hook, flavor=TORCH)
         for prefix in TORCH_FUNCTIONS:
             if fullname.startswith(prefix):
                 short = fullname[len(prefix):]
@@ -1531,10 +1604,12 @@ class TorchRouter:
         if short in TORCH_UNARY_OPERATORS:
             ufunc = self._ufunc_hook(TORCH_UNARY_OPERATORS[short])
             return torch_widen_hook if ufunc is None else solved(self._unary_operator(ufunc))
-        if short in _KEEPS:
-            return solved(_keep)
+        if short in _KEEPS or short in _KEEPS_ITSELF:
+            return solved(_keep, in_place=short in _KEEPS_ITSELF)
         if short in TORCH_INPLACE_OPERATORS or (short.endswith("_") and not short.endswith("__")):
-            return unknown_hook if short in _INPLACE_RESHAPES else solved(self._inplace(short))
+            if short in _INPLACE_RESHAPES:
+                return _unknown_receiver
+            return solved(self._inplace(short), bail=_unknown_receiver, in_place=True)
         if short in _CASTS:
             return solved(_cast(_CASTS[short]))
         own = _METHODS.get(short)
@@ -1597,7 +1672,7 @@ class TorchRouter:
             if plain is None:
                 bare = not any(ctx.arg_types) or _float_kept(ctx.type) is not None
                 return ctx.type if bare else None
-            made = plain(ctx)
+            made = plain(_of_tensors(ctx))
             if made is None or _parts_or_unpack(made) is None:
                 # The plain operation is not solved: an int or bool `x` may not hold its result.
                 return ctx.type if _float_kept(ctx.type) is not None else None
@@ -1666,9 +1741,20 @@ class TorchRouter:
             checker = getattr(ctx.api, "expr_checker", None)
             if not isinstance(call, CallExpr) or checker is None:
                 return None
-            # `layer(x)` runs `layer.forward(x)`: checked as that call, hooks included.
-            result = checker.check_method_call_by_name(
-                "forward", get_proper_type(ctx.type), call.args, call.arg_kinds, call
+            # `layer(x)` runs `layer.forward(x)`: checked as that call, hooks included. mypy's
+            # `check_method_call_by_name` does this too, but takes no names of keyword arguments.
+            layer = get_proper_type(ctx.type)
+            bound = analyze_member_access(
+                "forward", layer, call, is_lvalue=False, is_super=False, is_operator=True,
+                original_type=layer, chk=checker.chk,
+            )
+            name = checker.method_fullname(layer, "forward")
+            method = checker.transform_callee_type(
+                name, bound, call.args, call.arg_kinds, call, call.arg_names,
+                object_type=None if name is None else layer,
+            )
+            result = checker.check_call(
+                method, call.args, call.arg_kinds, call, call.arg_names, callable_name=name, object_type=layer
             )[0]
             return widened(ctx.api, result, flavor=TORCH)
 
@@ -1723,6 +1809,7 @@ _WRAPPED: dict[str, Callable[[Callable[..., Type | None]], Callable[..., Type | 
 
 # The names a user writes the tensor type by.
 TORCH_TENSOR_NAMES = frozenset({TORCH_BASE_FULLNAME, "torch.Tensor"})
+TORCH_PARAMETER_NAMES = frozenset({TORCH_BASE_PARAMETER_FULLNAME, "torch.nn.Parameter"})
 
 
 def torch_annotation_hook(ctx: Any) -> Type:
@@ -1735,28 +1822,59 @@ def torch_annotation_hook(ctx: Any) -> Type:
     torch (the file then depends on `numty.torch`,
     `get_additional_deps`), and not in torch's own modules, where
     `Tensor` is the class itself.
-
-    A parameter of a method that overrides one of a base class keeps the
-    plain class: the subclass would otherwise take less than its base
-    does (`log_prob(self, value: Tensor)` of a `Distribution`), which
-    mypy reports.
     """
     analyzer = ctx.api
     semanal = getattr(analyzer, "api", None)
     plain = analyzer.named_type(TORCH_BASE_FULLNAME, [], ctx.context.line, ctx.context.column)
-    if ctx.type.args or not file_imports(semanal, imports_torch) or _overrides(semanal):
+    if ctx.type.args or not file_imports(semanal, imports_torch):
         return plain
     made = unknown_array(semanal, TORCH)
     return plain if made is None else made
 
 
-def _overrides(semanal: Any) -> bool:
-    """Whether the function being analyzed is a method some base class has under the same name."""
-    info = getattr(semanal, "type", None)
-    stack = getattr(semanal, "function_stack", None)
-    if not isinstance(info, TypeInfo) or not stack:
-        return False
-    name = stack[-1].name
-    if name in ("__init__", "__new__", "__init_subclass__", "__post_init__", "forward"):
-        return False
-    return any(name in base.names for base in info.mro[1:] if base.fullname != "builtins.object")
+def parameter_annotation_hook(ctx: Any) -> Type:
+    """`torch.nn.Parameter` written in an annotation: `numty.torch.Parameter[Any, Any]`, as `torch.Tensor` is read."""
+    analyzer = ctx.api
+    semanal = getattr(analyzer, "api", None)
+    plain = analyzer.named_type(TORCH_BASE_PARAMETER_FULLNAME, [], ctx.context.line, ctx.context.column)
+    if ctx.type.args or not file_imports(semanal, imports_torch):
+        return plain
+    return unknown_parameter(semanal) or plain
+
+
+def tested_parameter_hook(ctx: FunctionContext) -> Type:
+    """`isinstance(w, nn.Parameter)`: a tensor that passes the test goes where `nn.Parameter` is declared.
+
+    mypy narrows `w` to a class of its own, a subclass of numty's `Tensor`
+    and of torch's `Parameter`. The annotation is numty's `Parameter`,
+    which that class does not have as a base. It is told to fit, with the
+    shape and the dtype that `w` has.
+    """
+    tested = ctx.args[1][0] if len(ctx.args) == 2 and ctx.args[1] else None
+    checker = ctx.api
+    if not isinstance(checker, TypeChecker) or not any(_is_parameter_class(expr) for expr in _tested(tested)):
+        return ctx.default_return_type
+    value = get_proper_type(ctx.arg_types[0][0])
+    plain = checker.named_type(TORCH_BASE_PARAMETER_FULLNAME)
+    for member in value.items if isinstance(value, UnionType) else [value]:
+        tensor = get_proper_type(member)
+        if not isinstance(tensor, Instance) or tensor.type.fullname != TORCH_TENSOR_FULLNAME:
+            continue
+        both = checker.intersect_instances((tensor, plain), [])
+        made = _carrier(checker, *tensor.args, flavor=TORCH._replace(array=TORCH_PARAMETER_FULLNAME))
+        if both is not None and made is not None and both.type.is_intersection:
+            both.type._promote = [made]
+    return ctx.default_return_type
+
+
+def _tested(expr: Expression | None) -> list[Expression]:
+    """The classes that the second argument of `isinstance` writes: `A`, `(A, B)` or `A | B`."""
+    if isinstance(expr, TupleExpr):
+        return [one for item in expr.items for one in _tested(item)]
+    if isinstance(expr, OpExpr) and expr.op == "|":
+        return _tested(expr.left) + _tested(expr.right)
+    return [expr] if expr is not None else []
+
+
+def _is_parameter_class(expr: Expression) -> bool:
+    return isinstance(expr, RefExpr) and getattr(expr.node, "fullname", None) == TORCH_BASE_PARAMETER_FULLNAME

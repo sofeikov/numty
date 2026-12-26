@@ -42,7 +42,9 @@ if TYPE_CHECKING:
     from ._array_api import ArrayAPI, ArrayMembers
 
     _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
-    _DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
+    # No bound: the dtypes of a float32 and an int64 array join to `object`. With a bound of `np.dtype`
+    # mypy would then join the two arrays to `object` too.
+    _DTypeT_co = TypeVar("_DTypeT_co", default=np.dtype[Any], covariant=True)
 
     # The element types of torch and MLX, by what `np.dtype` does not have.
     class _TorchDtype(Protocol):

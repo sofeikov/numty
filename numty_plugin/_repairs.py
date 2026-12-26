@@ -21,7 +21,7 @@ from mypy.errors import ErrorInfo
 from mypy.nodes import (
     CallExpr, ComparisonExpr, Expression, FuncItem, ListExpr, MemberExpr, MypyFile, NameExpr, OpExpr, TupleExpr, Var,
 )
-from mypy.plugin import FunctionContext, MethodContext
+from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import Instance, Type, UnionType, UnpackType, get_proper_type
 
 from ._bindings import _walk_nodes
@@ -62,7 +62,7 @@ def _newest_report(ctx: FunctionContext | MethodContext, before: tuple[int, ...]
     return None
 
 
-def _operand_exprs(ctx: FunctionContext | MethodContext) -> list[Expression] | None:
+def _operand_exprs(ctx: FunctionContext | MethodContext | FunctionSigContext) -> list[Expression] | None:
     """The two operands of the operator or the call being checked, as written."""
     context = ctx.context
     if isinstance(context, OpExpr):

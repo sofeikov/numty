@@ -37,7 +37,10 @@ from ._mlx import (
 )
 from ._reshape import _construct_dtype, _dtype_fullname, _is_none_type
 from ._spatial import spatial_out_dim
-from ._torch_layers import _axis_of, _bool_type_arg, _carrier_args, _check_axis_dim, _dim_type_arg, _named_arg
+from ._torch_layers import (
+    _axis_of, _bool_type_arg, _carrier_args, _check_axis_dim, _dim_type_arg, _named_arg, one_binding_hook,
+    one_of_layers_hook,
+)
 from ._types import _dim_str, _dim_value, _dims_provably_ne, _dims_str, _parts_or_unpack
 
 __all__ = ["MLX_CARRIER_PREFIX", "MlxLayerRouter"]
@@ -541,7 +544,7 @@ def attention_call_hook(ctx: MethodContext) -> Type:
 def sequential_init_hook(ctx: FunctionContext) -> Type:
     """`nn.Sequential(l1, l2, ...)`: `numty.mlx.Sequential[L1, L2, ...]`, the layers' own types in order."""
     layers = [get_proper_type(tp) for group in ctx.arg_types for tp in group]
-    if any(not isinstance(layer, Instance) for layer in layers):
+    if not layers or any(not isinstance(layer, Instance) for layer in layers):
         return ctx.default_return_type
     made = _mlx_layer(ctx.api, "Sequential", list(layers))
     return ctx.default_return_type if made is None else made
@@ -700,6 +703,8 @@ def layer_param_hook(declaring: str, param: str) -> Callable[[AttributeContext],
                     ctx.context, code=NUMTY_VALUE,
                 )
                 return AnyType(TypeOfAny.from_error)
+            if isinstance(proper_flag, AnyType):
+                return widen_hook(ctx)  # one of two layers, with and without it
             if not (isinstance(proper_flag, LiteralType) and proper_flag.value is True):
                 unknown_flag = True
         dtype = _construct_dtype(cast("FunctionContext", ctx), "numpy.float32")
@@ -757,26 +762,34 @@ def layer_call_hook(fullname: str) -> Callable[[MethodContext], Type] | None:
     return None
 
 
+def layer_init_hook(fullname: str) -> Callable[[FunctionContext], Type] | None:
+    """The hook of the constructor of an `mlx.nn` layer numty reads; else None."""
+    if fullname == _MLX_NN_LINEAR:
+        return linear_init_hook
+    if fullname == _MLX_NN_SEQUENTIAL:
+        return sequential_init_hook
+    if fullname in _MLX_NN_RECURRENT:
+        return recurrent_init_hook(_MLX_NN_RECURRENT[fullname])
+    if fullname == _MLX_NN_ATTENTION:
+        return attention_init_hook
+    if fullname in _MLX_NN_POOLS:
+        return _pool_init(fullname.rpartition(".")[2], _MLX_NN_POOLS[fullname])
+    if fullname in _MLX_NN_CONVS:
+        return _conv_init(fullname.rpartition(".")[2], _MLX_NN_CONVS[fullname])
+    if fullname == _MLX_NN_EMBEDDING:
+        return embedding_init_hook
+    if fullname in _MLX_NN_NORMS:
+        return norm_init_hook(_MLX_NN_NORMS[fullname])
+    return None
+
+
 class MlxLayerRouter(MlxRouter):
     """`MlxRouter` extended with stateful `mlx.nn` layer carriers."""
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
-        if fullname == _MLX_NN_LINEAR:
-            return linear_init_hook
-        if fullname == _MLX_NN_SEQUENTIAL:
-            return sequential_init_hook
-        if fullname in _MLX_NN_RECURRENT:
-            return recurrent_init_hook(_MLX_NN_RECURRENT[fullname])
-        if fullname == _MLX_NN_ATTENTION:
-            return attention_init_hook
-        if fullname in _MLX_NN_POOLS:
-            return _pool_init(fullname.rpartition(".")[2], _MLX_NN_POOLS[fullname])
-        if fullname in _MLX_NN_CONVS:
-            return _conv_init(fullname.rpartition(".")[2], _MLX_NN_CONVS[fullname])
-        if fullname == _MLX_NN_EMBEDDING:
-            return embedding_init_hook
-        if fullname in _MLX_NN_NORMS:
-            return norm_init_hook(_MLX_NN_NORMS[fullname])
+        constructor = layer_init_hook(fullname)
+        if constructor is not None:
+            return one_binding_hook(constructor, holds_layers=fullname == _MLX_NN_SEQUENTIAL)
         if fullname.startswith(_MLX_ACTIVATIONS) and fullname[len(_MLX_ACTIVATIONS):] in MLX_NN_FUNCTIONS:
             return mlx_hook(activation_hook)
         return super().function(fullname)
@@ -784,7 +797,7 @@ class MlxLayerRouter(MlxRouter):
     def method(self, fullname: str) -> Callable[..., Type] | None:
         layer = layer_call_hook(fullname)
         if layer is not None:
-            return layer
+            return one_of_layers_hook(layer, lambda name: layer_call_hook(name + ".__call__"))
         if fullname.startswith(_MLX_ACTIVATIONS) and fullname.endswith(".__call__"):
             return widen_hook
         if fullname.startswith(MLX_CARRIER_PREFIX) and not fullname.startswith(MLX_CARRIER_METHOD):

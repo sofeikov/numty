@@ -32,7 +32,9 @@ from numty import (  # noqa: F401
 )
 
 _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
-_DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
+# No bound: the dtypes of a float32 and an int64 array join to `object`. With a bound of `np.dtype`
+# mypy would then join the two arrays to `object` too.
+_DTypeT_co = TypeVar("_DTypeT_co", default=np.dtype[Any], covariant=True)
 
 if TYPE_CHECKING:
     from jax._src.basearray import _IndexUpdateHelper, _IndexUpdateRef
@@ -54,7 +56,10 @@ if TYPE_CHECKING:
         def __getitem__(self, index: Any) -> _AtRef[_ShapeT_co, _DTypeT_co]: ...
 
     class _AtRef(_IndexUpdateRef, Generic[_ShapeT_co, _DTypeT_co]):
-        """`x.at[index]`: `set`, `add` and the rest return an array like `x`."""
+        """`x.at[index]`: `set`, `add` and the rest return an array like `x`.
+
+        `divide` is a true division: the plugin gives a float dtype for an integer or bool `x`.
+        """
 
         def set(self, *args: Any, **kwargs: Any) -> Array[_ShapeT_co, _DTypeT_co]: ...
         def add(self, *args: Any, **kwargs: Any) -> Array[_ShapeT_co, _DTypeT_co]: ...

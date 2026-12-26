@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from functools import partial
 from typing import Any, cast
 
 from mypy.nodes import Import, ImportAll, ImportBase, ImportFrom, IntExpr, ListExpr, StrExpr, TupleExpr, UnaryExpr
@@ -36,8 +37,8 @@ from ._broadcast import _ufunc_types
 from ._dtypes import _promote_strong
 from ._errors import NUMTY_SHAPE
 from ._jax import (
-    JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, MLX, _carrier, activation_hook, flavored_hook, random_hook, unknown_array,
-    widened,
+    JAX_ATTRIBUTES, JAX_UFUNC_FUNCTIONS, MAPS, MLX, _carrier, activation_hook, flavored_hook, mapped_function_hook,
+    random_hook, unknown_array, widened,
 )
 from ._jax import MLX_MODULE as MLX_MODULE
 from ._library import LIB, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NDARRAY_FULLNAME, file_imports, mlx_mode
@@ -326,6 +327,20 @@ def _scalar_dtype_name(tp: Type) -> str | None:
         "builtins.float": "numpy.float32",
         "builtins.complex": "numpy.complex64",
     }.get(proper.type.fullname)
+
+
+def _round_hook(numpy: Callable[..., Type]) -> Callable[..., Type]:
+    """`mx.round(x)`, `x.round()`: a bool array comes back as it is, where NumPy answers float16."""
+
+    def solved(ctx: FunctionContext | MethodContext) -> Type:
+        types = [ctx.type] if isinstance(ctx, MethodContext) else [tp for group in ctx.arg_types for tp in group]
+        given = types[0] if types else None
+        parts = None if given is None else _parts_or_unpack(given)
+        if given is not None and parts is not None and _dtype_fullname(parts[1]) in ("numpy.bool", "numpy.bool_"):
+            return given
+        return numpy(ctx)
+
+    return solved
 
 
 def _full_hook(numpy: Callable[..., Type]) -> Callable[..., Type]:
@@ -890,6 +905,8 @@ class MlxRouter:
             hook = _full_hook(hook)
         elif short in _ARG_RENAMES:
             hook = _rename_args(hook, _ARG_RENAMES[short])
+        elif short == "round":
+            hook = _round_hook(hook)
         solved = mlx_hook(constructor_hook(hook) if short in _CONSTRUCTORS else hook)
         if short == "einsum":
             return _einsum_guard(solved)
@@ -899,6 +916,8 @@ class MlxRouter:
         """The hook of an `mlx.core` function: a solver's, else the stubs' type made to fit a head."""
         if fullname in _MLX_OWN_FUNCTIONS:
             return _MLX_OWN_FUNCTIONS[fullname]
+        if fullname in MAPS:
+            return partial(mapped_function_hook, flavor=MLX)
         if fullname == MLX_CORE + "split":
             return split_hook(self._numpy("split"))
         return self._solver(fullname) or widen_hook
@@ -917,7 +936,8 @@ class MlxRouter:
         if short == "flatten":
             return _flatten_hook(self._method_hook("numpy.ndarray.flatten"))
         if short in MLX_METHODS:
-            solved = mlx_hook(self._method_hook("numpy.ndarray." + short), bail=erase_hook)
+            hook = self._method_hook("numpy.ndarray." + short)
+            solved = mlx_hook(_round_hook(hook) if hook is not None and short == "round" else hook, bail=erase_hook)
             return _product_guard(_PRODUCTS[short], solved) if short in _PRODUCTS else solved
         return erase_hook
 

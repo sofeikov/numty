@@ -7,6 +7,7 @@ stubs, warning (once) naming any that is missing.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -158,3 +159,33 @@ def test_supported_env_warns_nothing(tmp_path: Path) -> None:
     assert "untested mypy version" not in out, out
     assert "untested numpy version" not in out, out
     assert "missing from the loaded numpy stubs" not in out, out
+
+
+def test_heads_without_numpy_are_any(tmp_path: Path) -> None:
+    """mypy finds numty but not numpy: the import is the report, and mypy goes on to the end."""
+    shutil.copytree(ROOT / "numty", tmp_path / "lib" / "numty")
+    src = tmp_path / "vendored.py"
+    src.write_text(
+        "from typing import Any\n"
+        "import numpy as np\n"
+        "from numty import Arr, F64, I64, Index\n"
+        "from numty.jax import F32\n"
+        "def lin(x: F64['n d'], w: F64['d k']) -> F64['n k']:\n"
+        "    return x @ w\n"
+        "def at(i: Index['n k'], a: Arr[Any, 3], b: F32['n d']) -> int:\n"
+        "    return ''\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "mypy", "--no-site-packages", "--cache-dir", str(tmp_path / "cache"), str(src)],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT), "MYPYPATH": str(tmp_path / "lib")},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    own = [line.split("vendored.py:", 1)[1] for line in result.stdout.splitlines() if "vendored.py:" in line]
+    errors = [line for line in own if " error: " in line]
+    assert len(errors) == 2, result.stdout + result.stderr
+    assert errors[0].startswith("2:") and "[import-not-found]" in errors[0]
+    assert errors[1].startswith("8:") and "[return-value]" in errors[1]

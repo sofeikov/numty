@@ -182,6 +182,71 @@ def test_annotated_functions_and_jit(tmp_path: Path) -> None:
     assert errors[55][0].endswith("[arg-type]"), result.stdout
 
 
+def test_functions_under_vmap_scan_and_a_decorated_jit(tmp_path: Path) -> None:
+    # `jax.vmap(f)` and the step of `jax.lax.scan` see one row of a stack,
+    # and JAX's stubs write one type for both. `jit` over another
+    # decorator jits what that one returns.
+    unknown = f"{A}[Any, Any]"
+    result = _mypy(FIXTURES / "transforms.py", tmp_path)
+    assert _reveals(result) == {
+        76: f'"{unknown}"',
+        77: f'"tuple[{unknown}, {unknown}]"',
+        78: f'"{unknown}"',
+        79: f'"{unknown}"',
+        80: '"Any"',
+        81: f'"tuple[{A}[{_shape(6)}, {F32}], float]"',
+        82: _arr(F32, 6),
+        87: _arr(F32, 3),
+        88: f'"{unknown}"',
+        89: f'"tuple[{A}[{_shape(3)}, {F32}], {unknown}]"',
+        90: f'"tuple[{A}[tuple[Any], {F32}], Any]"',
+        # Only the `R` has a parameter left that says what it is.
+        113: f'"tuple[Any, {A}[{_shape(5, 3)}, {F32}]]"',
+        114: _arr(F32, 5, 3),
+    }, result.stdout
+    errors = _errors(result)
+    assert sorted(errors) == [83, 84, 91, 115], result.stdout
+    assert errors[83] == [
+        "call-site shape conflict for 'N': 6 (argument 'a', axis 0) vs 5 (argument 'b', axis 0)  [numty-callsite]"
+    ]
+    assert errors[84] == ['Too many arguments for "total"  [call-arg]']
+    assert errors[115] == ['Too many arguments for "first"  [call-arg]']
+    # The carry of a scan has one shape.
+    assert errors[91][0].startswith('Argument 1 to "scan" has incompatible type'), result.stdout
+
+
+def test_jax_functions_as_values(tmp_path: Path) -> None:
+    # A function of JAX that is a value keeps the return type of the stubs, the plain class.
+    result = _mypy(FIXTURES / "as_values.py", tmp_path)
+    assert _reveals(result) == {19: f'"{A}[Any, Any]"'}, result.stdout
+    errors = _errors(result)
+    assert sorted(errors) == [33], result.stdout
+    assert errors[33][0].startswith('Argument 1 to "same" has incompatible type'), result.stdout
+
+
+def test_a_decorated_jit_read_from_the_cache(tmp_path: Path) -> None:
+    (tmp_path / "lib.py").write_text((FIXTURES / "transforms.py").read_text().partition("x = jnp.ones")[0])
+    caller = tmp_path / "caller.py"
+    lines = [
+        "import jax.numpy as jnp",
+        "from lib import double, norms, slope",
+        "norms(jnp.ones((5, 3)))[4]",
+        "slope(jnp.ones(3))[2]",
+        "reveal_type(double(jnp.ones(3)))",
+    ]
+    for extra in ([], ["reveal_type(norms(jnp.ones((5, 3))))"]):
+        caller.write_text("\n".join([*lines, *extra]) + "\n")
+        result = subprocess.run(
+            [sys.executable, "-m", "mypy", "--config-file", str(ROOT / "mypy.ini"), "--cache-dir", "cache",
+             "caller.py"],
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=600,
+        )
+        assert _errors(result) == {}, result.stdout
+        reveals = _reveals(result)
+        assert reveals[5] == f'"tuple[{A}[{_shape(3)}, {F32}], float]"', result.stdout
+    assert reveals[6] == f'"{A}[Any, Any]"', result.stdout
+
+
 def test_numpy_and_jax_in_one_file(tmp_path: Path) -> None:
     # Each call is answered by its own library's rules: float64 and a
     # numpy scalar for NumPy, float32 and an array of no axes for JAX.
@@ -351,6 +416,21 @@ def test_sizes_and_dtypes_read_from_another_array(tmp_path: Path) -> None:
     assert none.repeat(2, total_repeat_length=5).shape == (0,)
     assert jnp.repeat(x, 2, axis=0, total_repeat_length=8).shape == (8, 3)
     assert jnp.tensordot(h, h.T, 1, preferred_element_type=h.dtype).dtype == jnp.float16
+
+
+def test_arrays_of_two_dtypes_in_one_dict(tmp_path: Path) -> None:
+    """An item of a dict of a float32 and a uint8 array is an array of an unknown dtype."""
+    path = tmp_path / "batch.py"
+    path.write_text(
+        "import jax.numpy as jnp\n"
+        "batch = {'x': jnp.zeros((8, 28)), 'mask': jnp.ones((8, 28), dtype=jnp.uint8)}\n"
+        "print(batch['x'].sum())\n"
+        "reveal_type(batch['x'])\n"
+        "batch['x'] @ jnp.zeros((27, 2))\n"
+    )
+    result = _mypy(path, tmp_path / "cache")
+    assert _reveals(result) == {4: _arr("Any", 8, 28)}, result.stdout
+    assert set(_errors(result)) == {5}, result.stdout
 
 
 def test_x64_mode(tmp_path: Path) -> None:
@@ -613,3 +693,87 @@ def test_python_numbers_by_value(tmp_path: Path) -> None:
     run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip().splitlines() == ["ok OverflowError TypeError OverflowError", "int32 int32"]
+
+
+def test_results_numpy_gives_otherwise(tmp_path: Path) -> None:
+    path = FIXTURES / "results.py"
+    result = _mypy(path, tmp_path)
+    assert _reveals(result) == {
+        19: f'"list[{_arr(F32, 5, 7)[1:-1]}]"', 20: _arr(F32, 5, 7), 21: _arr(F32, 5, 7),
+        22: _arr(F32, 3), 23: _arr(I32.replace("_32Bit", "_8Bit"), 3), 24: _arr(F32.replace("_32Bit", "_16Bit"), 3),
+    }, result.stdout
+    assert list(_errors(result)) == [28, 32], result.stdout
+    env = {key: value for key, value in os.environ.items() if key != "JAX_ENABLE_X64"}
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "list 3 float32 float32"
+
+
+def test_weakly_typed_arrays(tmp_path: Path) -> None:
+    # The dtype of `jnp.where(q, 1.0, 0.0)` is float32 alone. With a
+    # float16 array the result is float16, and numty claims no dtype.
+    path = FIXTURES / "weak.py"
+    result = _mypy(path, tmp_path)
+    assert _reveals(result) == {
+        44: _arr(F32, 3), 45: _arr("Any", 3), 46: _arr(F32, 3), 47: _arr(F32, 3), 48: _arr(BOOL, 3),
+    }, result.stdout
+    errors = _errors(result)
+    assert list(errors) == [27, 31, 35, 39], result.stdout
+    assert all("[return-value]" in errors[line][0] for line in (27, 31, 35)), result.stdout
+    assert "[numty-broadcast]" in errors[39][0], result.stdout
+    env = {key: value for key, value in os.environ.items() if key != "JAX_ENABLE_X64"}
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.split() == "float16 float16 uint8 float32 float32 float32 float32".split()
+
+
+def _prints(path: Path) -> list[str]:
+    env = {key: value for key, value in os.environ.items() if key != "JAX_ENABLE_X64"}
+    run = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=300, env=env)
+    assert run.returncode == 0, run.stderr
+    return run.stdout.strip().splitlines()
+
+
+def test_number_of_arrays_from_gradient(tmp_path: Path) -> None:
+    # The type of the list says nothing of its length, so a list that grew has an unknown one.
+    path = FIXTURES / "gradient_count.py"
+    result = _mypy(path, tmp_path)
+    stacked = _arr(F32, 2, 3, 4)
+    assert _reveals(result) == {
+        56: stacked, 57: stacked, 58: _arr(F32, 3, 4, 2), 59: _arr(F32, 3, 8), 60: stacked,
+        61: _arr(F32, "?U@61", 3, 4), 62: _arr(F32, "?U@62", 3, 4), 63: _arr(F32, "?U@63", 3, 4),
+    }, result.stdout
+    assert _errors(result) == {
+        31: ["broadcast shapes disagree at trailing axis 0: 2 vs 3 (shapes (n, m, 2) vs (n, m, 3))  "
+             "[numty-broadcast]"],
+        35: ["cannot unpack the 2 arrays of gradient into 3 names  [numty-shape]"],
+        39: ["index 2 is out of range: gradient returned 2 arrays  [numty-shape]"],
+    }, result.stdout
+    assert _prints(path) == [
+        "(4, 5) (2, 4, 5) (2, 4, 5)", "3 3 3", "(3, 4, 2) (3, 8)", "TypeError", "ValueError", "IndexError",
+    ]
+
+
+def test_shapes_after_a_weakly_typed_array(tmp_path: Path) -> None:
+    path = FIXTURES / "weak_shapes.py"
+    result = _mypy(path, tmp_path)
+    f16 = F32.replace("_32Bit", "_16Bit")
+    pair = ", ".join(_arr(dtype, 3, 3)[1:-1] for dtype in (F32, f16))
+    assert _reveals(result) == {
+        58: _arr("Any", 3), 59: _arr("Any"), 60: _arr("Any", 2, 2), 61: _arr("Any", 3), 62: _arr("Any", 2),
+        63: _arr("Any", 3, 2), 64: _arr("Any", 2, 3), 65: _arr(I32, 3), 66: _arr(F32, 3), 67: f'"tuple[{pair}]"',
+    }, result.stdout
+    errors = _errors(result)
+    assert list(errors) == [40, 44, 48, 52], result.stdout
+    assert "[numty-names]" in errors[40][0], result.stdout
+    assert all("[return-value]" in errors[line][0] for line in (44, 48, 52)), result.stdout
+    assert "Literal[1]], Any]" in errors[44][0], result.stdout
+    assert _prints(path) == [
+        "float16 float16 uint8", "float16 int32 float16", "(2, 1) int32", "float32", "ValueError",
+    ]
+
+
+def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
+    result = _mypy(FIXTURES / "union_one_source.py", tmp_path)
+    assert list(_errors(result)) == [20], result.stdout
+    assert _reveals(result) == {17: f'"{_arr(F32, "D-1", "D-1")[1:-1]} | {_arr(F32, "D", "D")[1:-1]}"'}, result.stdout

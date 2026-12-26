@@ -37,16 +37,20 @@ from numty import (  # noqa: F401
 )
 
 _ShapeT_co = TypeVar("_ShapeT_co", bound=tuple[Any, ...], default=tuple[Any, ...], covariant=True)
-_DTypeT_co = TypeVar("_DTypeT_co", bound=np.dtype[Any], default=np.dtype[Any], covariant=True)
-_InT = TypeVar("_InT", bound=int, default=Any)
-_OutT = TypeVar("_OutT", bound=int, default=Any)
-_BiasT = TypeVar("_BiasT", bound=bool, default=Any)
-_StartT = TypeVar("_StartT", bound=int, default=Any)
-_EndT = TypeVar("_EndT", bound=int, default=Any)
-_DimT = TypeVar("_DimT", bound=int, default=Any)
-_GroupsT = TypeVar("_GroupsT", bound=int, default=Any)
-_SpecT = TypeVar("_SpecT", default=Any)
-_CeilT = TypeVar("_CeilT", bound=bool, default=Any)
+# No bound: the dtypes of a float32 and an int64 array join to `object`. With a bound of `np.dtype`
+# mypy would then join the two arrays to `object` too.
+_DTypeT_co = TypeVar("_DTypeT_co", default=np.dtype[Any], covariant=True)
+# Covariant: a list of two `Linear` layers of other sizes is a list of `Linear`, not of `object`.
+_InT_co = TypeVar("_InT_co", bound=int, default=Any, covariant=True)
+_OutT_co = TypeVar("_OutT_co", bound=int, default=Any, covariant=True)
+_BiasT_co = TypeVar("_BiasT_co", bound=bool, default=Any, covariant=True)
+_WeightT_co = TypeVar("_WeightT_co", bound=bool, default=Any, covariant=True)
+_StartT_co = TypeVar("_StartT_co", bound=int, default=Any, covariant=True)
+_EndT_co = TypeVar("_EndT_co", bound=int, default=Any, covariant=True)
+_DimT_co = TypeVar("_DimT_co", bound=int, default=Any, covariant=True)
+_GroupsT_co = TypeVar("_GroupsT_co", bound=int, default=Any, covariant=True)
+_SpecT_co = TypeVar("_SpecT_co", default=Any, covariant=True)
+_CeilT_co = TypeVar("_CeilT_co", bound=bool, default=Any, covariant=True)
 _LayersTs = TypeVarTuple("_LayersTs")
 
 if TYPE_CHECKING:
@@ -76,7 +80,7 @@ if TYPE_CHECKING:
     class Parameter(Tensor[_ShapeT_co, _DTypeT_co], torch.nn.Parameter):
         """A `torch.nn.Parameter` whose type holds its shape and dtype."""
 
-    class Linear(torch.nn.Linear, Generic[_InT, _OutT, _DTypeT_co, _BiasT]):
+    class Linear(torch.nn.Linear, Generic[_InT_co, _OutT_co, _DTypeT_co, _BiasT_co]):
         """A `torch.nn.Linear` whose type holds its feature sizes, dtype, and bias flag.
 
         `Linear[Literal[784], Literal[128], np.dtype[np.float32], Literal[True]]`
@@ -85,52 +89,52 @@ if TYPE_CHECKING:
         check statically.
         """
 
-    class Embedding(torch.nn.Embedding, Generic[_InT, _OutT, _DTypeT_co]):
+    class Embedding(torch.nn.Embedding, Generic[_InT_co, _OutT_co, _DTypeT_co]):
         """A `torch.nn.Embedding` whose type holds `(num_embeddings, embedding_dim, dtype)`."""
 
-    class LayerNorm(torch.nn.LayerNorm, Generic[_ShapeT_co, _DTypeT_co]):
-        """A `torch.nn.LayerNorm` whose type holds `(normalized_shape, dtype)`."""
+    class LayerNorm(torch.nn.LayerNorm, Generic[_ShapeT_co, _DTypeT_co, _WeightT_co, _BiasT_co]):
+        """A `torch.nn.LayerNorm` whose type holds `(normalized_shape, dtype, has a weight, has a bias)`."""
 
-    class BatchNorm1d(torch.nn.BatchNorm1d, Generic[_InT, _DTypeT_co]):
-        """A `torch.nn.BatchNorm1d` whose type holds `(num_features, dtype)`."""
+    class BatchNorm1d(torch.nn.BatchNorm1d, Generic[_InT_co, _DTypeT_co, _WeightT_co]):
+        """A `torch.nn.BatchNorm1d` whose type holds `(num_features, dtype, affine)`."""
 
-    class BatchNorm2d(torch.nn.BatchNorm2d, Generic[_InT, _DTypeT_co]):
-        """A `torch.nn.BatchNorm2d` whose type holds `(num_features, dtype)`."""
+    class BatchNorm2d(torch.nn.BatchNorm2d, Generic[_InT_co, _DTypeT_co, _WeightT_co]):
+        """A `torch.nn.BatchNorm2d` whose type holds `(num_features, dtype, affine)`."""
 
-    class BatchNorm3d(torch.nn.BatchNorm3d, Generic[_InT, _DTypeT_co]):
-        """A `torch.nn.BatchNorm3d` whose type holds `(num_features, dtype)`."""
+    class BatchNorm3d(torch.nn.BatchNorm3d, Generic[_InT_co, _DTypeT_co, _WeightT_co]):
+        """A `torch.nn.BatchNorm3d` whose type holds `(num_features, dtype, affine)`."""
 
-    class GroupNorm(torch.nn.GroupNorm, Generic[_GroupsT, _InT, _DTypeT_co]):
-        """A `torch.nn.GroupNorm` whose type holds `(num_groups, num_channels, dtype)`."""
+    class GroupNorm(torch.nn.GroupNorm, Generic[_GroupsT_co, _InT_co, _DTypeT_co, _WeightT_co]):
+        """A `torch.nn.GroupNorm` whose type holds `(num_groups, num_channels, dtype, affine)`."""
 
-    class Flatten(torch.nn.Flatten, Generic[_StartT, _EndT]):
+    class Flatten(torch.nn.Flatten, Generic[_StartT_co, _EndT_co]):
         """A `torch.nn.Flatten` whose type holds `(start_dim, end_dim)`."""
 
-    class Softmax(torch.nn.Softmax, Generic[_DimT]):
+    class Softmax(torch.nn.Softmax, Generic[_DimT_co]):
         """A `torch.nn.Softmax` whose type holds `dim`."""
 
-    class LogSoftmax(torch.nn.LogSoftmax, Generic[_DimT]):
+    class LogSoftmax(torch.nn.LogSoftmax, Generic[_DimT_co]):
         """A `torch.nn.LogSoftmax` whose type holds `dim`."""
 
-    class Conv1d(torch.nn.Conv1d, Generic[_InT, _OutT, _SpecT, _GroupsT, _DTypeT_co, _BiasT]):
+    class Conv1d(torch.nn.Conv1d, Generic[_InT_co, _OutT_co, _SpecT_co, _GroupsT_co, _DTypeT_co, _BiasT_co]):
         """A `torch.nn.Conv1d` whose type holds `(in_c, out_c, spatial_spec, groups, dtype, bias)`."""
 
-    class Conv2d(torch.nn.Conv2d, Generic[_InT, _OutT, _SpecT, _GroupsT, _DTypeT_co, _BiasT]):
+    class Conv2d(torch.nn.Conv2d, Generic[_InT_co, _OutT_co, _SpecT_co, _GroupsT_co, _DTypeT_co, _BiasT_co]):
         """A `torch.nn.Conv2d` whose type holds `(in_c, out_c, spatial_spec, groups, dtype, bias)`."""
 
-    class Conv3d(torch.nn.Conv3d, Generic[_InT, _OutT, _SpecT, _GroupsT, _DTypeT_co, _BiasT]):
+    class Conv3d(torch.nn.Conv3d, Generic[_InT_co, _OutT_co, _SpecT_co, _GroupsT_co, _DTypeT_co, _BiasT_co]):
         """A `torch.nn.Conv3d` whose type holds `(in_c, out_c, spatial_spec, groups, dtype, bias)`."""
 
-    class MaxPool1d(torch.nn.MaxPool1d, Generic[_SpecT, _CeilT]):
+    class MaxPool1d(torch.nn.MaxPool1d, Generic[_SpecT_co, _CeilT_co]):
         """A `torch.nn.MaxPool1d` whose type holds `(spatial_spec, ceil_mode)`."""
 
-    class MaxPool2d(torch.nn.MaxPool2d, Generic[_SpecT, _CeilT]):
+    class MaxPool2d(torch.nn.MaxPool2d, Generic[_SpecT_co, _CeilT_co]):
         """A `torch.nn.MaxPool2d` whose type holds `(spatial_spec, ceil_mode)`."""
 
-    class AvgPool1d(torch.nn.AvgPool1d, Generic[_SpecT, _CeilT]):
+    class AvgPool1d(torch.nn.AvgPool1d, Generic[_SpecT_co, _CeilT_co]):
         """A `torch.nn.AvgPool1d` whose type holds `(spatial_spec, ceil_mode)`."""
 
-    class AvgPool2d(torch.nn.AvgPool2d, Generic[_SpecT, _CeilT]):
+    class AvgPool2d(torch.nn.AvgPool2d, Generic[_SpecT_co, _CeilT_co]):
         """A `torch.nn.AvgPool2d` whose type holds `(spatial_spec, ceil_mode)`."""
 
     class AdaptiveAvgPool2d(torch.nn.AdaptiveAvgPool2d, Generic[_ShapeT_co]):

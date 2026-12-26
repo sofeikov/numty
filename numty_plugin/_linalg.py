@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from shaperules import forms as _sf
 
+from ._unknowns import fallback_any
 from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _past_overload_trial, _swallowed
 from ._forms import _extreme_of, _form_has_unknown
 from ._dtypes import (
@@ -50,7 +51,7 @@ from mypy.types import (
 
 def _linalg_tuple(ctx: FunctionContext | MethodContext, items: list[Type]) -> Type:
     fallback = ctx.api.named_generic_type(
-        TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit)]
+        TUPLE_FULLNAME, [fallback_any()]
     )
     return TupleType(items, fallback)
 

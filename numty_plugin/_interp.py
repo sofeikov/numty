@@ -14,6 +14,7 @@ from mypy.plugin import FunctionContext
 from mypy.types import AnyType, Instance, LiteralType, TupleType, Type, TypeOfAny, TypeVarType, get_proper_type
 
 from ._dtypes import _integers_as_float
+from ._unknowns import fallback_any
 from ._errors import NUMTY_SHAPE, _past_overload_trial
 from ._types import (
     _dim_add_const, _dim_eq, _dim_str, _dims_provably_ne, _fold_int, _has_unpack, _int_value, _ndarray_parts,
@@ -289,7 +290,7 @@ def _histogram(ctx: FunctionContext, op: str) -> Type:
         counts_dtype = _construct_dtype(ctx, "numpy.int64")
     if counts_dtype is None:
         counts_dtype = any_dtype
-    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+    fallback = ctx.api.named_generic_type("builtins.tuple", [fallback_any()])
     return TupleType(
         [_ndarray_type(ctx, [n_counts], counts_dtype), _ndarray_type(ctx, [n_edges], edges_dtype)], fallback
     )
@@ -552,7 +553,7 @@ def histogram2d_function_hook(ctx: FunctionContext) -> Type:
     if len(sizes) != 2:
         return ctx.default_return_type
     edges = [_ndarray_type(ctx, [_dim_add_const(ctx, "histogram2d", i + 1, n, 1)], dtype) for i, n in enumerate(sizes)]
-    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+    fallback = ctx.api.named_generic_type("builtins.tuple", [fallback_any()])
     return TupleType([_ndarray_type(ctx, sizes, float64), *edges], fallback)
 
 
@@ -619,5 +620,5 @@ def histogramdd_function_hook(ctx: FunctionContext) -> Type:
     else:
         edge = ctx.api.named_generic_type("builtins.int", [])
     edges = ctx.api.named_generic_type("builtins.list", [_ndarray_type(ctx, [edge], dtype)])
-    fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.explicit)])
+    fallback = ctx.api.named_generic_type("builtins.tuple", [fallback_any()])
     return TupleType([_ndarray_type(ctx, sizes, float64), edges], fallback)

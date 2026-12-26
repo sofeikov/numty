@@ -300,6 +300,7 @@ def library_cases() -> list[tuple[str, str]]:
             f"jnp.cumsum(jnp.ones((), dtype=jnp.{dtype}), axis=0)", f"jnp.zeros((), dtype=jnp.{dtype}).argsort()",
             f"jnp.fft.fft({vector})", f"jnp.fft.rfft({wide})", f"jnp.fft.irfft({wide})", f"jnp.fft.ifft2({wide})",
             f"{wide}[[0, 1]]", f"{wide}[jnp.array([0, 1])]", f"{wide}[0, :, 5]", f"{wide}.at[0].set(1)",
+            f"{wide}.at[0].divide(2)", f"jnp.gradient({wide}, axis=(0, 1))[1]",
             f"{wide}.T", f"{wide}.mT", f"{wide}.real", f"{wide}.imag", f"{wide}.conj()", f"{wide}.copy()",
             f"{wide} @ {vector}", f"{vector} @ {wide}", f"{wide} + np.ones((4, 3))", f"{wide} * 2.5", f"{wide} + 1j",
             f"jnp.where({wide} > 0, {wide}, 0)", f"jnp.einsum('bij,j->bi', {wide}, {vector})",
@@ -327,6 +328,14 @@ def library_cases() -> list[tuple[str, str]]:
             f"jnp.einsum('ij,jk->ik', {square}, {square}, preferred_element_type=jnp.float32)",
             f"jnp.convolve({vector}, {vector}, preferred_element_type=jnp.float32)",
             f"jnp.correlate({vector}, {vector}, preferred_element_type=jnp.float32)",
+            # Arrays JAX types weakly: they give way to the dtype of the other one.
+            f"{vector} * jnp.where({vector} > 0, 1.0, 0.0)", f"jnp.where({vector} > 0, 1, 0) + {vector}",
+            f"jnp.asarray(2.0) * {vector}", f"jnp.full((3,), 2) + {vector}", f"{vector} / jnp.sqrt(2.0)",
+            f"jnp.maximum(-jnp.full((1,), 0.5), {vector})", f"({vector} + 1.5) * jnp.ones((3,), dtype=jnp.float16)",
+            f"({vector} * 2) * jnp.ones((3,), dtype=jnp.int8)", f"jnp.stack([jnp.full((3,), 0.5), {vector}])",
+            f"jnp.dot(jnp.full((3,), 0.5), {vector})", f"{vector} * jnp.array([1.0, 2.0, 3.0])",
+            f"jnp.clip({vector}, 0.5, 1.5) * jnp.ones((3,), dtype=jnp.float16)",
+            f"jnp.full((3, 3), 0.5)[0] * {vector}", f"jnp.full((3,), {vector}[0]) * {vector}",
         ):
             cases.append((expr, "library"))
     for expr in (

@@ -14,15 +14,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from mypy.nodes import Expression, ListExpr, TupleExpr, TypeInfo
+from mypy.nodes import CallExpr, Expression, ListExpr, MemberExpr, TupleExpr, TypeInfo
 from mypy.plugin import AttributeContext, FunctionContext, MethodContext
 from mypy.types import (
     AnyType, Instance, LiteralType, NoneType, TupleType, Type, TypeOfAny, TypeVarType, UnionType, UnpackType,
     get_proper_type,
 )
 
-from ._errors import NUMTY_AXIS, NUMTY_NAMES, NUMTY_SHAPE, NUMTY_VALUE
-from ._jax import TORCH, TORCH_MODULE, _carrier
+from ._bindings import OTHER_BIAS, OTHER_DTYPE, OTHER_LAYER, SAME_LAYER, other_layer
+from ._errors import NUMTY_AXIS, NUMTY_NAMES, NUMTY_SHAPE, NUMTY_VALUE, _quiet_type
+from ._jax import TORCH, TORCH_MODULE, _carrier, unknown_parameter
 from ._reshape import _construct_dtype, _dtype_fullname, _fold_bool, _is_none_type, _known_rank_parts
 from ._spatial import spatial_out_dim
 from ._torch import (
@@ -101,6 +102,9 @@ def _named_arg(
         if formal == name and i < len(ctx.arg_types) and ctx.arg_types[i]:
             expr = ctx.args[i][0] if i < len(ctx.args) and ctx.args[i] else None
             return ctx.arg_types[i][0], expr
+    for names, types, exprs in zip(ctx.arg_names, ctx.arg_types, ctx.args):
+        if name in names:  # `layer(input=x)`: `__call__` of the stubs takes `**kwargs`
+            return types[names.index(name)], exprs[names.index(name)]
     if pos is not None and pos < len(ctx.arg_types) and ctx.arg_types[pos]:
         expr = ctx.args[pos][0] if pos < len(ctx.args) and ctx.args[pos] else None
         return ctx.arg_types[pos][0], expr
@@ -321,6 +325,20 @@ def _linear_call(ctx: MethodContext) -> Type | None:
     return _apply_unary_tensor(ctx, apply)
 
 
+def _is_false(flag_tp: Type) -> bool:
+    flag = get_proper_type(flag_tp)
+    return isinstance(flag, LiteralType) and flag.value is False
+
+
+def _if_made(flag_tp: Type, tensor: Type | None) -> Type | None:
+    """The `.weight` or `.bias` of a norm layer: `None` when the constructor's flag is False.
+
+    With a flag of unknown value it is `tensor`, as the stubs say: code
+    that reads it knows the flag.
+    """
+    return NoneType() if _is_false(flag_tp) else tensor
+
+
 def _linear_weight(ctx: AttributeContext) -> Type | None:
     args = _carrier_args(ctx.type, TORCH_LINEAR_FULLNAME, 4)
     if args is None:
@@ -334,30 +352,26 @@ def _linear_bias(ctx: AttributeContext) -> Type | None:
     if args is None:
         return None
     _, out_tp, layer_dt, bias_tp = args
-    proper_bias = get_proper_type(bias_tp)
-    if isinstance(proper_bias, LiteralType) and proper_bias.value is False:
+    if _is_false(bias_tp):
         return NoneType()
+    proper_bias = get_proper_type(bias_tp)
     tensor = _make_torch_tensor(ctx, [_axis_of(out_tp)], layer_dt)
     if tensor is None:
         return None
-    if isinstance(proper_bias, LiteralType) and proper_bias.value is True:
-        return tensor
+    if isinstance(proper_bias, AnyType) or isinstance(proper_bias, LiteralType) and proper_bias.value is True:
+        return tensor  # `Any` for one of two layers (see `one_binding_hook`): code that reads it knows which
     return UnionType([tensor, NoneType()])
 
 
 def _parameter_init(ctx: FunctionContext) -> Type | None:
     """`nn.Parameter(data=...)` -> `numty.torch.Parameter[Shape, DType]` preserving data's shape & dtype."""
     given = _named_arg(ctx, "data", 0)
-    if given is None or _is_none_type(given[0]):
-        return _torch_carrier(
-            ctx.api, "Parameter", [AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form)]
-        )
-    proper = get_proper_type(given[0])
-    if isinstance(proper, Instance) and _is_tensor(proper) and len(proper.args) == 2:
-        return _torch_carrier(ctx.api, "Parameter", [proper.args[0], proper.args[1]])
-    return _torch_carrier(
-        ctx.api, "Parameter", [AnyType(TypeOfAny.special_form), AnyType(TypeOfAny.special_form)]
-    )
+    proper = None if given is None else get_proper_type(given[0])
+    if not isinstance(proper, Instance) or not _is_tensor(proper) or len(proper.args) != 2 or (
+        other_layer(ctx, makes_type=True) != SAME_LAYER
+    ):
+        return unknown_parameter(ctx.api)  # one of the parameters that a name gets may have another shape
+    return _torch_carrier(ctx.api, "Parameter", [proper.args[0], proper.args[1]])
 
 
 # ---------------------------------------------------------------------------
@@ -470,14 +484,18 @@ def _layernorm_init(ctx: FunctionContext) -> Type | None:
         return None
     if shape_tp is None:
         shape_tp = AnyType(TypeOfAny.special_form)
-    return _torch_carrier(ctx.api, "LayerNorm", [shape_tp, dtype_tp])
+    affine_tp = _bool_type_arg(ctx, _named_arg(ctx, "elementwise_affine", 2), default=True)
+    bias_tp = _bool_type_arg(ctx, _named_arg(ctx, "bias", 3), default=True)
+    if _is_false(affine_tp):
+        bias_tp = affine_tp
+    return _torch_carrier(ctx.api, "LayerNorm", [shape_tp, dtype_tp, affine_tp, bias_tp])
 
 
 def _layernorm_call(ctx: MethodContext) -> Type | None:
-    args = _carrier_args(ctx.type, TORCH_LAYERNORM_FULLNAME, 2)
+    args = _carrier_args(ctx.type, TORCH_LAYERNORM_FULLNAME, 4)
     if args is None:
         return None
-    norm_shape_tp, layer_dt = args
+    norm_shape_tp, layer_dt, _, _ = args
     proper_norm = get_proper_type(norm_shape_tp)
     norm_items = list(proper_norm.items) if isinstance(proper_norm, TupleType) else None
 
@@ -513,15 +531,17 @@ def _layernorm_call(ctx: MethodContext) -> Type | None:
     return _apply_unary_tensor(ctx, apply)
 
 
-def _layernorm_param(ctx: AttributeContext) -> Type | None:
-    args = _carrier_args(ctx.type, TORCH_LAYERNORM_FULLNAME, 2)
-    if args is None:
-        return None
-    norm_shape_tp, layer_dt = args
-    proper_norm = get_proper_type(norm_shape_tp)
-    if not isinstance(proper_norm, TupleType):
-        return None
-    return _carrier(ctx.api, proper_norm, layer_dt, TORCH)
+def _layernorm_param(name: str) -> Callable[[AttributeContext], Type | None]:
+    def attr(ctx: AttributeContext) -> Type | None:
+        args = _carrier_args(ctx.type, TORCH_LAYERNORM_FULLNAME, 4)
+        if args is None:
+            return None
+        norm_shape_tp, layer_dt, affine_tp, bias_tp = args
+        proper_norm = get_proper_type(norm_shape_tp)
+        made = _carrier(ctx.api, proper_norm, layer_dt, TORCH) if isinstance(proper_norm, TupleType) else None
+        return _if_made(affine_tp if name == "weight" else bias_tp, made)
+
+    return attr
 
 
 # ---------------------------------------------------------------------------
@@ -539,17 +559,18 @@ def _batchnorm_init(carrier_name: str) -> Callable[[FunctionContext], Type | Non
         dtype_tp = _layer_dtype(ctx, _named_arg(ctx, "dtype"), allow_complex=False)
         if dtype_tp is None:
             return None
-        return _torch_carrier(ctx.api, carrier_name, [c_tp, dtype_tp])
+        affine_tp = _bool_type_arg(ctx, _named_arg(ctx, "affine", 3), default=True)
+        return _torch_carrier(ctx.api, carrier_name, [c_tp, dtype_tp, affine_tp])
 
     return init
 
 
 def _batchnorm_call(carrier_name: str, fullname: str, ranks: tuple[int, ...]) -> Callable[[MethodContext], Type | None]:
     def call(ctx: MethodContext) -> Type | None:
-        args = _carrier_args(ctx.type, fullname, 2)
+        args = _carrier_args(ctx.type, fullname, 3)
         if args is None:
             return None
-        c_tp, layer_dt = args
+        c_tp, layer_dt, _ = args
 
         def apply(x_tp: Type) -> Type | None:
             if not _is_tensor(x_tp):
@@ -584,11 +605,11 @@ def _batchnorm_call(carrier_name: str, fullname: str, ranks: tuple[int, ...]) ->
 
 def _batchnorm_param(fullname: str) -> Callable[[AttributeContext], Type | None]:
     def attr(ctx: AttributeContext) -> Type | None:
-        args = _carrier_args(ctx.type, fullname, 2)
+        args = _carrier_args(ctx.type, fullname, 3)
         if args is None:
             return None
-        c_tp, layer_dt = args
-        return _make_torch_tensor(ctx, [_axis_of(c_tp)], layer_dt)
+        c_tp, layer_dt, affine_tp = args
+        return _if_made(affine_tp, _make_torch_tensor(ctx, [_axis_of(c_tp)], layer_dt))
 
     return attr
 
@@ -596,9 +617,9 @@ def _batchnorm_param(fullname: str) -> Callable[[AttributeContext], Type | None]
 def _normbase_param(ctx: AttributeContext) -> Type | None:
     """`.weight` / `.bias` declared on `torch.nn.modules.batchnorm._NormBase`."""
     for full in (TORCH_BN1D_FULLNAME, TORCH_BN2D_FULLNAME, TORCH_BN3D_FULLNAME):
-        args = _carrier_args(ctx.type, full, 2)
+        args = _carrier_args(ctx.type, full, 3)
         if args is not None:
-            return _make_torch_tensor(ctx, [_axis_of(args[0])], args[1])
+            return _if_made(args[2], _make_torch_tensor(ctx, [_axis_of(args[0])], args[1]))
     return None
 
 
@@ -623,14 +644,15 @@ def _groupnorm_init(ctx: FunctionContext) -> Type | None:
     dtype_tp = _layer_dtype(ctx, _named_arg(ctx, "dtype"), allow_complex=False)
     if dtype_tp is None:
         return None
-    return _torch_carrier(ctx.api, "GroupNorm", [g_tp, c_tp, dtype_tp])
+    affine_tp = _bool_type_arg(ctx, _named_arg(ctx, "affine", 3), default=True)
+    return _torch_carrier(ctx.api, "GroupNorm", [g_tp, c_tp, dtype_tp, affine_tp])
 
 
 def _groupnorm_call(ctx: MethodContext) -> Type | None:
-    args = _carrier_args(ctx.type, TORCH_GROUPNORM_FULLNAME, 3)
+    args = _carrier_args(ctx.type, TORCH_GROUPNORM_FULLNAME, 4)
     if args is None:
         return None
-    _, c_tp, layer_dt = args
+    _, c_tp, layer_dt, _ = args
 
     def apply(x_tp: Type) -> Type | None:
         if not _is_tensor(x_tp):
@@ -661,11 +683,11 @@ def _groupnorm_call(ctx: MethodContext) -> Type | None:
 
 
 def _groupnorm_param(ctx: AttributeContext) -> Type | None:
-    args = _carrier_args(ctx.type, TORCH_GROUPNORM_FULLNAME, 3)
+    args = _carrier_args(ctx.type, TORCH_GROUPNORM_FULLNAME, 4)
     if args is None:
         return None
-    _, c_tp, layer_dt = args
-    return _make_torch_tensor(ctx, [_axis_of(c_tp)], layer_dt)
+    _, c_tp, layer_dt, affine_tp = args
+    return _if_made(affine_tp, _make_torch_tensor(ctx, [_axis_of(c_tp)], layer_dt))
 
 
 # ---------------------------------------------------------------------------
@@ -1248,8 +1270,8 @@ def _adaptive_avgpool2d_call(ctx: MethodContext) -> Type | None:
 def _sequential_init(ctx: FunctionContext) -> Type | None:
     """`nn.Sequential(l1, l2, ...)` -> `numty.torch.Sequential[T1, T2, ...]`."""
     # Only positional `*args` modules; OrderedDict form falls back cleanly.
-    if not ctx.arg_types:
-        return _torch_carrier(ctx.api, "Sequential", [])
+    if not any(ctx.arg_types):
+        return None  # code that makes an empty one fills it, sometimes in another function
     layers: list[Type] = []
     for group in ctx.arg_types:
         for tp in group:
@@ -1284,6 +1306,17 @@ def _apply_layer_step(ctx: MethodContext, layer_tp: Type, x_tp: Type) -> Type | 
     return caller(sub_ctx)
 
 
+_RETURNS_CHANGED = frozenset({"append", "extend", "insert", "__iadd__", "__imul__"})
+
+
+def _changed_sequential(ctx: MethodContext) -> Type | None:
+    """`net.append(l)`: `net` with other layers, so the `torch.nn.Sequential` of the stubs."""
+    result = get_proper_type(ctx.default_return_type)
+    if not isinstance(result, Instance) or result.type.fullname != TORCH_SEQUENTIAL_FULLNAME:
+        return None
+    return result.type.bases[0]
+
+
 def _sequential_call(ctx: MethodContext) -> Type | None:
     proper = get_proper_type(ctx.type)
     if not isinstance(proper, Instance) or proper.type.fullname != TORCH_SEQUENTIAL_FULLNAME:
@@ -1300,6 +1333,127 @@ def _sequential_call(ctx: MethodContext) -> Type | None:
         return cur
 
     return _apply_unary_tensor(ctx, apply)
+
+
+# ---------------------------------------------------------------------------
+# A cast of the parameters
+# ---------------------------------------------------------------------------
+
+_CASTS = {"half": "numpy.float16", "float": "numpy.float32", "double": "numpy.float64"}
+
+
+def _with_any_bias(tp: Type) -> Type:
+    """The type of a torch or MLX layer that says nothing of its bias."""
+    layer = get_proper_type(tp)
+    if not isinstance(layer, Instance) or "_BiasT_co" not in layer.type.type_vars:
+        return tp
+    return layer.copy_modified(args=[
+        AnyType(TypeOfAny.special_form) if name == "_BiasT_co" else arg
+        for name, arg in zip(layer.type.type_vars, layer.args)
+    ])
+
+
+def _recast(tp: Type, dtype: Type) -> Type:
+    """The type of a layer with its dtype replaced, and those of the layers a `Sequential` holds."""
+    layer = get_proper_type(tp)
+    if not isinstance(layer, Instance) or not layer.type.fullname.startswith(TORCH_CARRIER_PREFIX):
+        return tp
+    if layer.type.fullname == TORCH_SEQUENTIAL_FULLNAME:
+        return layer.copy_modified(args=[_recast(arg, dtype) for arg in layer.args])
+    names = layer.type.type_vars
+    return layer.copy_modified(args=[
+        dtype if name == "_DTypeT_co" else arg for name, arg in zip(names, layer.args)
+    ]) if len(names) == len(layer.args) else tp
+
+
+def _layer_cast(name: str) -> Callable[[MethodContext], Type | None]:
+    """`layer.half()`, `double`, `float`, and `to`, `type`, `bfloat16`, whose dtype is unknown."""
+
+    def cast(ctx: MethodContext) -> Type | None:
+        given = [get_proper_type(tp) for group in ctx.arg_types for tp in group]
+        if name == "to" and all(
+            isinstance(tp, NoneType)
+            or isinstance(fallback := tp.fallback if isinstance(tp, LiteralType) else tp, Instance)
+            and fallback.type.fullname in ("builtins.str", "builtins.bool", "builtins.int", "torch._C.device")
+            for tp in given
+        ):
+            return None  # moved to a device
+        dtype = _construct_dtype(ctx, _CASTS[name]) if name in _CASTS else None
+        return _recast(ctx.type, AnyType(TypeOfAny.special_form) if dtype is None else dtype)
+
+    return cast
+
+
+# ---------------------------------------------------------------------------
+# A layer that is one of several, or that changes
+# ---------------------------------------------------------------------------
+
+
+def one_binding_hook(constructor: Callable[..., Type], *, holds_layers: bool = False) -> Callable[..., Type]:
+    """The hook of a layer's constructor: its carrier, or the plain class for a layer that is replaced or changed.
+
+    A layer that a cast replaces (`net = net.half()`) keeps its sizes,
+    and so does one that another of the same sizes replaces, with or
+    without a bias.
+    """
+
+    def hook(ctx: FunctionContext) -> Type:
+        made = constructor(ctx)
+        plain = ctx.default_return_type
+        other = SAME_LAYER if made is plain else other_layer(ctx, holds_layers=holds_layers)
+        if other & OTHER_LAYER:
+            return plain
+        if other & OTHER_BIAS:
+            made = _with_any_bias(made)
+        return _recast(made, AnyType(TypeOfAny.special_form)) if other & OTHER_DTYPE else made
+
+    return hook
+
+
+def _layers_called(ctx: MethodContext) -> list[Type]:
+    """The members of the union that `layer` of `layer(x)` is, else the one layer."""
+    call = ctx.context
+    callee = call.callee if isinstance(call, CallExpr) else None
+    if isinstance(callee, MemberExpr) and callee.name == "forward":
+        callee = callee.expr
+    layer = None if callee is None else get_proper_type(_quiet_type(ctx, callee))
+    if not isinstance(layer, UnionType):
+        return [ctx.type]
+    return [item for item in layer.items if not isinstance(get_proper_type(item), NoneType)]  # mypy reports a None
+
+
+def one_of_layers_hook(
+    call: Callable[[MethodContext], Type], other_call: Callable[[str], Callable[[MethodContext], Type] | None]
+) -> Callable[[MethodContext], Type]:
+    """The hook of `layer(x)` for a `layer` that can be a union: `for layer in (self.fc1, self.fc2): x = layer(x)`.
+
+    mypy asks once per member, for each shape `x` can have, but one
+    layer meets one shape. A mismatch is reported when no layer takes
+    any of the shapes. When some do, the answer is not known.
+    """
+
+    def fits(ctx: MethodContext, layer: Type, x: Type) -> bool:
+        proper = get_proper_type(layer)
+        hook = other_call(proper.type.fullname) if isinstance(proper, Instance) else None
+        if hook is None:
+            return True
+        with ctx.api.msg.filter_errors(save_filtered_errors=True) as found:
+            hook(ctx._replace(type=proper, arg_types=[[x], *ctx.arg_types[1:]]))
+        return not found.has_new_errors()
+
+    def hook(ctx: MethodContext) -> Type:
+        layers = _layers_called(ctx)
+        if len(layers) < 2 or len(ctx.arg_types) == 0 or len(ctx.arg_types[0]) != 1:
+            return call(ctx)
+        given = get_proper_type(ctx.arg_types[0][0])
+        shapes = given.items if isinstance(given, UnionType) else [given]
+        taken = {fits(ctx, layer, x) for layer in layers for x in shapes}
+        if taken != {True, False}:
+            return call(ctx)
+        unknown = AnyType(TypeOfAny.special_form)
+        return call(ctx._replace(arg_types=[[unknown], *ctx.arg_types[1:]]))
+
+    return hook
 
 
 # ---------------------------------------------------------------------------
@@ -1356,8 +1510,8 @@ _WEIGHT_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
     TORCH_LINEAR_FULLNAME: _linear_weight,
     _TORCH_NN_EMBEDDING: _embedding_weight,
     TORCH_EMBEDDING_FULLNAME: _embedding_weight,
-    _TORCH_NN_LAYERNORM: _layernorm_param,
-    TORCH_LAYERNORM_FULLNAME: _layernorm_param,
+    _TORCH_NN_LAYERNORM: _layernorm_param("weight"),
+    TORCH_LAYERNORM_FULLNAME: _layernorm_param("weight"),
     _TORCH_NN_BN1D: _batchnorm_param(TORCH_BN1D_FULLNAME),
     TORCH_BN1D_FULLNAME: _batchnorm_param(TORCH_BN1D_FULLNAME),
     _TORCH_NN_BN2D: _batchnorm_param(TORCH_BN2D_FULLNAME),
@@ -1379,8 +1533,8 @@ _WEIGHT_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
 _BIAS_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
     _TORCH_NN_LINEAR: _linear_bias,
     TORCH_LINEAR_FULLNAME: _linear_bias,
-    _TORCH_NN_LAYERNORM: _layernorm_param,
-    TORCH_LAYERNORM_FULLNAME: _layernorm_param,
+    _TORCH_NN_LAYERNORM: _layernorm_param("bias"),
+    TORCH_LAYERNORM_FULLNAME: _layernorm_param("bias"),
     _TORCH_NN_BN1D: _batchnorm_param(TORCH_BN1D_FULLNAME),
     TORCH_BN1D_FULLNAME: _batchnorm_param(TORCH_BN1D_FULLNAME),
     _TORCH_NN_BN2D: _batchnorm_param(TORCH_BN2D_FULLNAME),
@@ -1400,21 +1554,32 @@ _BIAS_ATTRS: dict[str, Callable[[AttributeContext], Type | None]] = {
 }
 
 
+def _call_hook(layer: str) -> Callable[[MethodContext], Type] | None:
+    """The hook of `layer(x)` for a carrier of this full name; else None."""
+    caller = _CALLERS.get(layer)
+    return None if caller is None else solved(caller)
+
+
 class TorchLayerRouter(TorchRouter):
     """`TorchRouter` extended with stateful `torch.nn` layer carriers."""
 
     def function(self, fullname: str) -> Callable[..., Type] | None:
         ctor = _CONSTRUCTORS.get(fullname)
         if ctor is not None:
-            return solved(ctor, bail=_default)
+            hook = solved(ctor, bail=_default)
+            return hook if ctor is _parameter_init else one_binding_hook(hook, holds_layers=ctor is _sequential_init)
         return super().function(fullname)
 
     def method(self, fullname: str) -> Callable[..., Type] | None:
         owner, _, attr = fullname.rpartition(".")
         if attr in ("__call__", "forward"):
-            caller = _CALLERS.get(owner)
+            caller = _call_hook(owner)
             if caller is not None:
-                return solved(caller)
+                return one_of_layers_hook(caller, _call_hook)
+        if owner in _CALLERS and (attr in _CASTS or attr in ("to", "type", "bfloat16")):
+            return solved(_layer_cast(attr), bail=_default)
+        if owner == TORCH_SEQUENTIAL_FULLNAME and attr in _RETURNS_CHANGED:
+            return solved(_changed_sequential, bail=_default)
         return super().method(fullname)
 
     def attribute(self, fullname: str) -> Callable[..., Type] | None:

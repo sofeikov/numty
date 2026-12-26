@@ -10,7 +10,11 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from ._library import LIB
-from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _past_overload_trial, _swallowed
+from ._errors import (
+    NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_NAMES, NUMTY_SHAPE, _object_expr, _past_overload_trial, _swallowed,
+    _whole_object_type,
+)
+from ._sources import _one_source
 from ._types import (
     INT_FULLNAME, _differ_as, _dim_eq, _dim_str, _dims_provably_ne, _distribute_solve, _fold_int,
     _has_unpack, _int_value, _named_sizes_differ, _names_enabled, _ndarray_parts, _ndarray_type,
@@ -22,7 +26,8 @@ from ._heads import (
 )
 import ast
 
-from ._returns import _module_ast
+from ._returns import _return_sites_of
+from ._guards import _never_above, _site_facts
 from ._casts import _report_cast
 from ._index_sources import (
     _FromEnd, _is_size_bound, _product_slice, _sliced_size, _strided_count, _symbolic_slice,
@@ -40,8 +45,8 @@ from ._rules import Dim, Known, Refusal, Refused, Run, Unknown, _sr
 from shaperules import IntArray, Mask
 from shaperules.indexing import IndexItem
 from ._reshape import (
-    _all_positionals, _check_axis, _dims_str, _formal_pair, _is_none_type, _is_plain_int, _known_rank_parts,
-    _movable_parts, _normalize_axis, _normalize_axis_0d, _parse_axis_arg, _scalar_key,
+    _all_positionals, _check_axis, _dims_str, _dtype_fullname, _formal_pair, _is_none_type, _is_plain_int,
+    _known_rank_parts, _movable_parts, _normalize_axis, _normalize_axis_0d, _parse_axis_arg, _scalar_key,
 )
 from ._reductions import (
     _enum_member_value, _final_slice_call, _flatten_total_dim, _fold_index_bound,
@@ -54,6 +59,7 @@ if TYPE_CHECKING:
     
 
 # Runtime-only (bodies check isinstance / read arg kinds).
+from mypy.subtypes import is_same_type
 from mypy.nodes import (
     ARG_POS, AssignmentExpr, CallExpr, ConditionalExpr, EllipsisExpr, Expression, IndexExpr, IntExpr, ListExpr,
     MemberExpr, NameExpr, SliceExpr, StarExpr, TupleExpr, UnaryExpr, Var,
@@ -792,6 +798,11 @@ def take_method_hook(ctx: MethodContext) -> Type:
     return _take_solve(ctx, ctx.type, pairs[0])
 
 
+def _index_kind(dtype: Type) -> str | None:
+    """`_dtype_base` of an index array. torch reads a uint8 tensor as a mask, where NumPy reads positions."""
+    return "b" if LIB.torch and _dtype_fullname(dtype) == "numpy.uint8" else _dtype_base(dtype)
+
+
 def _parse_index_item(
     ctx: FunctionContext | MethodContext, tp: Type, expr: Expression | None
 ) -> tuple | None:
@@ -834,7 +845,7 @@ def _parse_index_item(
         # Masks/fancy indices there keep the dtype instead of Any.
         movable = _movable_parts(tp)
         if movable is not None:
-            kind = _dtype_base(movable[1])
+            kind = _index_kind(movable[1])
             if kind is None:
                 return None
             if kind in ("i", "u"):
@@ -843,7 +854,7 @@ def _parse_index_item(
                 return ("mask", list(movable[0]))
             return ("badindex",)
     if part is not None:
-        kind = _dtype_base(part[1])
+        kind = _index_kind(part[1])
         if kind is None:
             return None
         if kind in ("i", "u"):
@@ -1099,7 +1110,12 @@ def _check_index_positions(
     members = _union_members(tp)
     if members is not None:
         # An index assigned in both branches of an `if`: each member has
-        # its own record (issue 319). The first report is enough.
+        # its own record (issue 319). The first report is enough. Members of
+        # the array and of the index that one variable decides pair index-wise.
+        owners = _union_members(_whole_object_type(ctx)) or []
+        exprs = [one for one in (_object_expr(ctx), expr) if one is not None]
+        if len(owners) == len(members) and len(exprs) == 2 and _one_source(ctx, exprs, len(members)):
+            members = [m for owner, m in zip(owners, members) if is_same_type(owner, ctx.type)] or members
         for member in members:
             if _check_index_positions(ctx, (member, expr), size, axis, dims):
                 return True
@@ -1165,6 +1181,9 @@ def _check_index_positions(
             code=NUMTY_AXIS if certain else NUMTY_NAMES,
         )
         return True
+    if _never_above(recorded, size, _site_facts()):
+        # Every position below N is inside an axis of 2*N or N+M.
+        return False
     _report_names(
         ctx,
         recorded,
@@ -1250,6 +1269,8 @@ def _slice_length(
         sliced = _sliced_size(ctx, axis, size, begin, end, stride)
         if sliced is not None:
             return sliced
+        if shared is None and isinstance(get_proper_type(size), AnyType):
+            return size  # a part of a size nothing is known of fits what the size fits
     return _fresh_unknown(ctx, "slice", axis) if shared is None else shared
 
 
@@ -1336,6 +1357,11 @@ def _may_be_empty(block: Sequence[int | Type], arrays: Sequence[Sequence[int | T
     )
 
 
+def _needs_one(items: Sequence[tuple]) -> bool:
+    """Whether a mask of no axes selects one entry or the key raises: no 0 broadcasts with an index array of 2."""
+    return any(item[0] == "fancy" and item[1] and isinstance(item[1][-1], int) and item[1][-1] > 1 for item in items)
+
+
 def _solve_getitem(
     ctx: MethodContext,
     dims: list[int | Type],
@@ -1378,7 +1404,9 @@ def _solve_getitem(
     pos_failed = False
     for n, item in enumerate(items):
         at = axes[n] if axes is not None else None
-        if item[0] == "mask" and item[1]:
+        if item[0] == "mask" and not item[1] and _needs_one(items):
+            counts[n] = 1
+        elif item[0] == "mask":
             listed = _true_count(pairs[n][1])
             counts[n] = listed if listed is not None else _mask_count_for(ctx, pairs[n][1], at or 0)
         if item[0] == "fancy" and fixed and at is not None:
@@ -1419,7 +1447,7 @@ def _solve_getitem(
             elif kind == "fancy":
                 key.append(IntArray(tuple(_rule_size(d, held) for d in (block if block is not None else item[1]))))
             elif kind == "mask":
-                count = _rule_size(counts[n], held) if item[1] else 1
+                count = _rule_size(counts[n], held)
                 if isinstance(count, Run):
                     return ctx.default_return_type
                 key.append(Mask(tuple(_rule_size(d, held) for d in item[1]), count))
@@ -1523,15 +1551,13 @@ def iter_method_hook(ctx: MethodContext) -> Type:
         return default
 
 
-def _unpack_target_count(ctx: MethodContext) -> int | None:
+def _unpack_target_count(ctx: FunctionContext | MethodContext) -> int | None:
     """The number of names `a, b, c = <this value>` unpacks into, else None (no star, plain tuple target)."""
     tree = getattr(ctx.api, "tree", None)
-    mod = _module_ast(getattr(tree, "path", None) or "")
-    if mod is None:
-        return None
+    sites = _return_sites_of(getattr(tree, "path", None) or "", ctx.context.line)
     where = (ctx.context.line, ctx.context.column)
-    for node in ast.walk(mod):
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+    for node, _ in sites[1] if sites is not None else []:
+        if len(node.targets) != 1:
             continue
         if (node.value.lineno, node.value.col_offset) != where:
             continue
@@ -1565,10 +1591,20 @@ def ufunc_at_method_hook(ctx: MethodContext) -> Type:
     target, so index errors are reported.
     """
     pairs = _all_positionals(ctx)
-    if len(pairs) == 2:
-        _getitem_types(ctx, pairs[0][0], pairs[1])
-    elif len(pairs) == 3:
-        _check_write(ctx, pairs[0][0], pairs[1], pairs[2])
+    if len(pairs) not in (2, 3):
+        return ctx.default_return_type
+    target, index = pairs[0][0], pairs[1]
+    # A union index pairs index-wise with a union target of the same variable.
+    exprs = [expr for _, expr in pairs[:2] if expr is not None]
+    members = _union_members(target)
+    paired = members is not None and len(exprs) == 2 and _one_source(ctx, exprs, len(members)) and _distribute_solve(
+        [target, index[0]], lambda t, i: _getitem_types(ctx, t, (i, index[1]))
+    )
+    if not paired:
+        if len(pairs) == 2:
+            _getitem_types(ctx, target, index)
+        else:
+            _check_write(ctx, target, index, pairs[2])
     return ctx.default_return_type
 
 

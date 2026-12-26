@@ -35,17 +35,24 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 from mypy.argmap import map_actuals_to_formals
-from mypy.nodes import Expression, FuncItem, ListExpr, MypyFile, RefExpr, TupleExpr, TypeInfo, Var
+from mypy.expandtype import expand_type
+from mypy.nodes import (
+    Decorator, Expression, FuncDef, FuncItem, ListExpr, MypyFile, RefExpr, TupleExpr, TypeInfo, Var,
+)
 from mypy.plugin import AttributeContext, FunctionContext, FunctionSigContext, MethodContext, MethodSigContext
 from mypy.plugins.functools import partial_call_callback, partial_new_callback
 from mypy.types import (
-    AnyType, CallableType, FunctionLike, Instance, TupleType, Type, TypeAliasType, TypeOfAny, UnionType,
-    get_proper_type,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, TupleType, Type, TypeAliasType, TypeOfAny, TypeVarId,
+    TypeVarType, UnionType, get_proper_type,
 )
 
 from ._array_api import ArrayApiRouter, _is_object, named_item
+from ._callsite import without_never
 from ._errors import _quiet_type
-from ._jax import ARRAY_API_MODULE
+from ._exprs import _EXPR_PREFIX, _form_names, _iter_tvarlikes
+from ._jax import (
+    ARRAY_API_MODULE, JAX_JIT, JAX_SCAN, MAPS, jitted_function, library_value_hook, mapped_function, scan_signature,
+)
 from ._library import (
     JAX_ARRAY_FULLNAME, JAX_BASE_FULLNAME, MLX_ARRAY_FULLNAME, MLX_BASE_FULLNAME, NAMESPACE_FULLNAME,
     NDARRAY_FULLNAME, STRICT_ARRAY_FULLNAME, STRICT_BASE_FULLNAME, TORCH_BASE_FULLNAME, TORCH_PARAMETER_FULLNAME,
@@ -257,13 +264,52 @@ def _applied(sig: Type, ctx: FunctionContext | MethodContext, first: int) -> Cal
     return None if changed is function else changed
 
 
+# Marks a `partial(jax.vmap, in_axes=...)` or a `partial(jax.jit, ...)` with the name of the function.
+_OF = "__numty_partial_of"
+
+
+def _open_formulas(function: CallableType, held: Expression, ctx: FunctionContext) -> CallableType:
+    """`function` with each size that is a formula over its own names (`F64["m 2*k"]`) written as `Any`.
+
+    The hook that solves formulas runs for a call by name. mypy applies
+    a partial itself, and a formula is one fixed size to it, which no
+    argument fits.
+    """
+    node = held.node if isinstance(held, RefExpr) else None
+    func = node.func if isinstance(node, Decorator) else node or function.definition
+    # A function at the top of a module has no name of a class or of a function around it.
+    at_top = (
+        isinstance(func, FuncDef) and not func.info
+        and func.fullname.rpartition(".")[0] in getattr(ctx.api, "modules", ())
+    )
+    names = {v.fullname for v in function.variables}
+    if isinstance(func, FuncDef) and func.info:
+        names |= {v.fullname for v in func.info.defn.type_vars}
+    env: dict[TypeVarId, Type] = {
+        tv.id: AnyType(TypeOfAny.special_form)
+        for part in (*function.arg_types, function.ret_type)
+        for tv in _iter_tvarlikes(part)
+        if tv.fullname.startswith(_EXPR_PREFIX) and (at_top or names & _form_names(tv))
+    }
+    # A name only the formulas mention is solved by nothing now.
+    kept = {tv.id for tp in function.arg_types for tv in _iter_tvarlikes(tp)}
+    loose = [v for v in function.variables if env and isinstance(v, TypeVarType) and v.id not in kept]
+    env.update({v.id: AnyType(TypeOfAny.special_form) for v in loose})
+    return expand_type(function, env) if env else function
+
+
 def partial_hook(ctx: FunctionContext) -> Type:
     """`partial(norms, np)`: the function in NumPy's arrays, for mypy to apply."""
-    if ctx.arg_types and len(ctx.arg_types[0]) == 1:
-        changed = _applied(ctx.arg_types[0][0], ctx, 1)
-        if changed is not None:
-            ctx = ctx._replace(arg_types=[[changed], *ctx.arg_types[1:]])
-    return partial_new_callback(ctx)
+    held = ctx.args[0][0] if ctx.args and len(ctx.args[0]) == 1 else None
+    name = held.fullname if isinstance(held, RefExpr) else None
+    if held is not None and isinstance(taken := get_proper_type(ctx.arg_types[0][0]), CallableType):
+        opened = scan_signature(taken) if name == JAX_SCAN else _open_formulas(taken, held, ctx)
+        if opened is not taken:
+            ctx = ctx._replace(arg_types=[[opened], *ctx.arg_types[1:]])
+    made = partial_new_callback(ctx)
+    if name is not None and (name in MAPS or name == JAX_JIT) and isinstance(made, Instance):
+        return made.copy_with_extra_attr(_OF, LiteralType(name, ctx.api.named_generic_type("builtins.str", [])))
+    return made
 
 
 def partial_call_hook(ctx: MethodContext) -> Type:
@@ -277,7 +323,14 @@ def partial_call_hook(ctx: MethodContext) -> Type:
             receiver = ctx.type.copy_modified()
             receiver.extra_attrs = attrs
             ctx = ctx._replace(type=receiver)
-    return partial_call_callback(ctx)
+    made = without_never(partial_call_callback(ctx))
+    of = get_proper_type(held.attrs[_OF]) if held is not None and _OF in held.attrs else None
+    name = of.value if isinstance(of, LiteralType) else None
+    if name == JAX_JIT:
+        return jitted_function(ctx, get_proper_type(made))
+    if isinstance(name, str) and name in MAPS:
+        return mapped_function(ctx.api, made, MAPS[name])
+    return library_value_hook(ctx._replace(default_return_type=made), hook=None)
 
 
 def field_hook(hook: Callable[..., Type] | None) -> Callable[[AttributeContext], Type]:

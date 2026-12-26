@@ -520,6 +520,14 @@ def pair(x: F32["B N"]) -> F32["B N"]:
 
 def positional(x: F32["B N"]) -> F32["B N"]:
     return x / x.sum(1, True)
+
+
+def batched(x: F32["B N D"], w: F32["B K D"]) -> F32["B N K"]:
+    return torch.bmm(x, w)
+
+
+def one_matrix(x: F32["B N D"], w: F32["K D"]) -> F32["B N K"]:
+    return torch.bmm(x, w)
 '''
 
 
@@ -529,8 +537,9 @@ def test_torch_words(tmp_path: Path) -> None:
         TORCH.replace("e.sum(dim=-1)", "e.sum(dim=-1, keepdim=True)")
         .replace("F.relu(x) @ w", "F.relu(x) @ w.transpose(0, 1)")
         .replace("x.permute(0, 2, 1, 3)", "x.permute(0, 2, 3, 1)")
+        .replace("torch.bmm(x, w)", "torch.bmm(x, w.transpose(1, 2))", 1)
     )
-    assert len(notes) == 3
+    assert len(notes) == 4
     if importlib.util.find_spec("torch") is None:
         return
     path = tmp_path / "repairs_torch.py"

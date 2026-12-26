@@ -11,8 +11,12 @@ from typing import Any
 import pytest
 from mypy import api
 
+import numty_plugin._bindings as bindings
 import numty_plugin._hooks as hooks
+import numty_plugin._matmul as matmul
 import numty_plugin._memo as memo
+import numty_plugin._returns as returns
+import numty_plugin._unions as unions
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -74,6 +78,75 @@ def test_a_chain_costs_a_few_calls_for_each_level(
         assert "Revealed type is" in out and "error" not in out, out
         found.append(calls)
     assert 0 < found[1] < 12 * found[0], found
+
+
+LONG = {
+    "module": "mask{i} = x > {i}\nkept{i} = y[mask{i}]\n",
+    "function": "    mask{i} = x > {i}\n    kept{i} = y[mask{i}]\n",
+    "functions": "def sums{i}(x: F64[50], y: F64[50, 3]) -> F64[3]:\n    kept = y[x > {i}]\n    return kept.sum(0)\n\n",
+}
+
+
+@pytest.mark.parametrize("kind", list(LONG))
+def test_a_statement_is_not_read_again_for_each_array(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file five times as long has about five times the work, not twenty-five times."""
+    calls = 0
+
+    def counted(real: Any) -> Any:
+        def call(*args: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            return real(*args)
+
+        return call
+
+    monkeypatch.setattr(bindings, "_nested_bodies", counted(bindings._nested_bodies))
+    monkeypatch.setattr(returns, "_bound_names", counted(returns._bound_names))
+    monkeypatch.setattr(returns, "_return_positions_with_len", counted(returns._return_positions_with_len))
+    head = "import numpy as np\n\nfrom numty import F64\n\nx: F64[50] = np.zeros(50)\ny = np.zeros((50, 3))\n"
+    head += "\n\ndef long(x: F64[50], y: F64[50, 3]) -> None:\n" if kind == "function" else ""
+    found = []
+    for size in (1, 20, 100):  # the first one also reads numpy
+        calls = 0
+        path = tmp_path / f"long{size}.py"
+        path.write_text(head + "".join(LONG[kind].format(i=i) for i in range(size)))
+        assert "Success" in _mypy(path, tmp_path / "cache")
+        found.append(calls)
+    assert 0 < found[2] < 8 * found[1], found
+
+
+NESTED = """\
+import numpy as np
+
+from numty import F64
+
+
+def product(a: F64["n n"], b: F64["n n"], c: F64["n m"]) -> F64["n m"]:
+    return {0}
+"""
+
+
+def test_nested_dot_calls_are_solved_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """mypy checks a nested call for each overload of each call around it; the answer for it is kept."""
+    calls = 0
+    real = matmul._solve_dot
+
+    def counted(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return real(*args)
+
+    monkeypatch.setattr(matmul, "_solve_dot", counted)
+    path = tmp_path / "nested.py"
+    path.write_text(NESTED.replace("{0}", "np.dot(np.dot(np.dot(a, b), b), c)"))
+    out = _mypy(path, tmp_path / "cache")
+    assert "Success" in out, out
+    assert 3 <= calls <= 9, calls
+    path.write_text(NESTED.replace("{0}", "np.dot(np.dot(np.dot(a, c), b), c)"))
+    out = _mypy(path, tmp_path / "cache")
+    assert out.count("error:") == 1 and ":7: error:" in out and "matmul inner dimensions" in out, out
 
 
 NARROWED = '''\
@@ -202,3 +275,35 @@ def test_the_types_are_those_of_a_run_that_keeps_nothing(tmp_path: Path) -> None
     anew = _mypy(path, tmp_path / "anew", "--allow-redefinition", "--disable-expression-cache")
     assert kept == anew
     assert hooks.expression_type is memo.expression_type
+
+
+NEVILLE = '''\
+from typing import TypeVar
+
+from numty import F64
+
+N = TypeVar("N", bound=int)
+
+
+def neville(x: F64[N], y: F64[N], t: float) -> float:
+    p = y
+    for k in range(1, len(x)):
+        p = ((t - x[k:]) * p[:-1] + (x[:-k] - t) * p[1:]) / (x[:-k] - x[k:])
+    return float(p[0])
+'''
+
+
+def test_a_pair_of_members_is_asked_once_in_a_statement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    real = unions._find_shape_clash
+
+    def counted(left: Any, right: Any, matmul: bool) -> str | None:
+        asked.append(f"{left} {right}")
+        return real(left, right, matmul)
+
+    monkeypatch.setattr(unions, "_find_shape_clash", counted)
+    path = tmp_path / "neville.py"
+    path.write_text(NEVILLE)
+    assert "Success" in _mypy(path, tmp_path / "cache", "--allow-redefinition")
+    # The statement is checked a few times, in each pass over the loop.
+    assert 0 < len(asked) < 8 * len(set(asked)), (len(asked), len(set(asked)))

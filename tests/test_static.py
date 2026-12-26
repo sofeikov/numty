@@ -760,6 +760,22 @@ def test_bad_index_callsite() -> None:
     assert errors[31][0].endswith("[numty-names]"), on.stdout
 
 
+def test_index_positions_fit_a_longer_axis() -> None:
+    # A position below N is inside an axis of 2*N, N+M or max(N, M), and
+    # `Index[P, N]` at a call means the size the other arguments give P:
+    # each was reported as a different size.
+    result = run_mypy(FIXTURES / "index_longer_axis.py")
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [53, 54, 55, 56, 57, 58, 65, 73, 78, 82, 83, 84], result.stdout
+    for line, found in errors.items():
+        assert len(found) == 1 and ("numty-axis" if line in (82, 83) else "numty-names") in found[0], result.stdout
+    assert "index positions on argument 'rows': B and A are different names" in errors[73][0], result.stdout
+    assert "index positions on argument 'rows': P and N are different names" in errors[78][0], result.stdout
+    assert "positions on N run past the axis of size N-1" in errors[82][0], result.stdout
+    assert "positions on N+1 run past the axis of size N" in errors[83][0], result.stdout
+    assert _run_fixture("index_longer_axis.py") == ["ok", "IndexError"]
+
+
 def test_bad_index_pos() -> None:
     # Issues #285/#286/#287: recorded positions on one size used on
     # another. A certain overrun (`arange(5)` on a size-3 axis) errors by
@@ -1118,6 +1134,22 @@ def test_tile_reads_a_named_repeat_count() -> None:
     }, result.stdout
 
 
+def test_tile_reps_of_unknown_length_give_no_size() -> None:
+    # A list, an array or a `tuple[int, ...]` was read as one count, so
+    # every axis but the last kept its size.
+    result = run_mypy(FIXTURES / "tile_reps_unknown_length.py")
+    assert reveals_by_line(result) == {
+        **dict.fromkeys((16, 17, 18, 21), f'"{_ND}[Any, Any]"'),
+        25: f'"{_ND}[tuple[N, ?U@25], {_F64}]"',
+        26: f'"{_ND}[tuple[N, ?U@26], {_F64}]"',
+        27: f'"{_ND}[tuple[N, max(N, 2)*M], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [28], result.stdout
+    assert "index 3 is out of range for axis 0 with size 2" in errors[28][0], result.stdout
+    assert _run_fixture("tile_reps_unknown_length.py") == ["(14, 20) (14, 5) (7, 35)", "IndexError"]
+
+
 def test_einsum_literal_one_label_broadcasts_against_a_size() -> None:
     # Issue 413: a label that is 1 on one operand (`row[np.newaxis, ...]`)
     # and a name on another broadcasts, as two literals already did. The
@@ -1182,6 +1214,22 @@ def test_pad_adds_a_named_width() -> None:
     errors = _errors_by_line(result)
     assert "[return-value]" in errors[19][0], result.stdout
     assert _run_fixture("pad_named_width.py") == ["(5,) (2, 7)"]
+
+
+def test_the_shape_of_an_array_of_unknown_rank_has_unknown_length() -> None:
+    # `np.pad(img, r)` with `r: int` and `np.transpose(img, perm)` were
+    # arrays of an Any that mypy's overload check does not see, so
+    # `np.zeros(b.shape)` was 1-D and `rng.normal(size=b.shape)` a float.
+    result = run_mypy(FIXTURES / "shape_of_unknown_array.py")
+    assert reveals_by_line(result) == {
+        15: f'"{_ND}[tuple[Any, Any], {_F64}]"',
+        43: '"tuple[Any, ...]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [54, 55], result.stdout
+    assert "too many indices for 1 dimensions (got 2, " in errors[54][0], result.stdout
+    assert "too many indices for 2 dimensions (got 3, " in errors[55][0], result.stdout
+    assert _run_fixture("shape_of_unknown_array.py") == ["(9, 10) (5, 6) (5, 6) (6, 5)", "IndexError"]
 
 
 def test_einsum_reads_an_operand_with_an_int_axis() -> None:
@@ -2250,6 +2298,19 @@ def test_inplace_grow_does_not_fit() -> None:
         "in-place result (batch, features) does not fit target (features,)"
         in errors[2]
     ), result.stdout
+
+
+def test_inplace_matmul_does_not_fit() -> None:
+    # `a @= b` raises unless the product has the shape of `a`.
+    result = run_mypy(FIXTURES / "bad_inplace_matmul.py")
+    errors = [line.partition(".py:")[2] for line in result.stdout.splitlines() if ": error:" in line]
+    assert errors == [
+        "10: error: in-place result (3, 2) does not fit target (3, 4)  [numty-shape]",
+        "14: error: in-place result (k, n, m) does not fit target (n, m)  [numty-shape]",
+        "18: error: in-place result (5, 3, 4) does not fit target (1, 3, 4)  [numty-shape]",
+        "22: error: matmul inner dimensions disagree: 4 vs 5  [numty-shape]",
+    ], result.stdout
+    assert _run_fixture("bad_inplace_matmul.py") == ["raises"] * 4 + ["ok"]
 
 
 def test_setitem_ok_stays_clean() -> None:
@@ -4972,18 +5033,61 @@ def test_trim_zeros_gives_each_trimmed_axis_an_unknown() -> None:
     assert _run_fixture("trim_zeros_shape.py") == ["(1, 2) (3, 2) int16"]
 
 
+def test_an_axis_move_numty_cannot_read_gives_no_size() -> None:
+    # moveaxis, rollaxis, `.transpose(perm)` and `.swapaxes(ax, 0)` kept
+    # the stubs' answer, the input's own shape, as an exact claim. The
+    # rank stays; equal sizes are the same in any order.
+    result = run_mypy(FIXTURES / "axes_unread.py")
+    unknown = f'"{_ND}[tuple[Any, Any], {_F64}]"'
+    assert reveals_by_line(result) == {
+        **dict.fromkeys((22, 23, 24, 25, 26, 27), unknown),
+        28: f'"{_ND}[tuple[N, N], {_F64}]"',
+        29: f'"{_ND}[tuple[Any, ...], {_F64}]"',
+        39: f'"{_ND}[tuple[M, K], {_F64}] | {_ND}[tuple[M, N], {_F64}]"',
+        40: f'"{_ND}[tuple[M, K], {_F64}] | {_ND}[tuple[M, N], {_F64}]"',
+        42: f'"{_ND}[tuple[K, N, M], {_F64}]"',
+        43: f'"{_ND}[tuple[K, N, M], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [47, 48, 49], result.stdout
+    assert "too many indices for 2 dimensions (got 3, " in errors[47][0], result.stdout
+    assert "matmul inner dimensions disagree: 2 vs 5" in errors[48][0], result.stdout
+    assert "moveaxis source axis 3 is out of range for " in errors[49][0], result.stdout
+    assert _run_fixture("axes_unread.py") == ["(3, 4, 6)", "(5, 7, 2)", "IndexError"]
+
+
+def test_append_reads_index_arrays_and_an_unread_axis() -> None:
+    # np.arange and np.argsort give the platform's `int`, whose dtype has
+    # no width to promote by: np.append kept the shape of its first array.
+    result = run_mypy(FIXTURES / "append_index_arrays.py")
+    intp = "numpy.dtype[numpy.signedinteger[numpy._typing._nbit_base._32Bit | numpy._typing._nbit_base._64Bit]]"
+    assert reveals_by_line(result) == {
+        16: f'"{_ND}[tuple[2*N], {intp}]"',
+        17: f'"{_ND}[tuple[2*N], {intp}]"',
+        18: f'"{_ND}[tuple[M+N], {_F64}]"',
+        19: f'"{_ND}[tuple[2*N], numpy.dtype[numpy.str_]]"',
+        20: f'"{_ND}[tuple[2*N], {_F64}]"',
+        21: f'"{_ND}[tuple[Any, Any], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [25, 26], result.stdout
+    assert "broadcast shapes disagree at trailing axis 0: 6 vs 3" in errors[25][0], result.stdout
+    assert "index 6 is out of range for axis 0 with size 6" in errors[26][0], result.stdout
+    assert _run_fixture("append_index_arrays.py") == ["(6,)", "(8,) (9,) (8,) (8, 3)", "ValueError"]
+
+
 def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     # np.unstack was `tuple[Any, ...]` for numty arrays. Each item drops
     # the axis; a literal size gives a tuple of that many, so unpacking
     # it into the wrong count is mypy's own error. An axis out of range
     # keeps the stubs' answer and is an error, as numpy raises for it.
+    # An entry of a vector is a scalar, as `w[0]` is: it was a 0-d array.
     result = run_mypy(FIXTURES / "unstack_shape.py")
-    f32_0d = f"{_ND}[tuple[()], numpy.dtype[numpy.floating[numpy._typing._nbit_base._32Bit]]]"
     row3 = f"{_ND}[tuple[Literal[3]], {_F64}]"
     assert reveals_by_line(result) == {
         14: f'"tuple[{_ND}[tuple[K], {_F64}], ...]"',
         15: f'"tuple[{_ND}[tuple[N], {_F64}], ...]"',
-        16: f'"tuple[{f32_0d}, ...]"',
+        16: '"tuple[numpy.floating[numpy._typing._nbit_base._32Bit], ...]"',
         17: f'"tuple[{row3}, {row3}]"',
         19: f'"{row3}"',
         21: f'"{_ND}[tuple[K], {_F64}]"',
@@ -4993,7 +5097,50 @@ def test_unstack_gives_one_array_per_entry_of_its_axis() -> None:
     assert sorted(errors) == [22, 23] and len(errors[22]) == len(errors[23]) == 1, result.stdout
     assert errors[22][0].endswith("Too many values to unpack (2 expected, 3 provided)  [misc]"), result.stdout
     assert "unstack axis 2 is out of range for 2 dimensions (shape (N, K))" in errors[23][0], result.stdout
-    assert _run_fixture("unstack_shape.py") == ["3 (2,)"]
+    assert _run_fixture("unstack_shape.py") == ["3 (2,)", "float32 2.0", "[2, 'aa']"]
+
+
+def test_builders_read_a_max_as_one_size() -> None:
+    # mypy types `max(len(x), 3)` as `N | Literal[3]`: np.zeros gave one
+    # array for each, and refused `max(k, -1)` for the -1 of the union.
+    result = run_mypy(FIXTURES / "builders_extreme_sizes.py")
+    clipped, rows = f'"{_ND}[tuple[K], {_F64}]"', f'"{_ND}[tuple[K, Literal[2]], {_F64}]"'
+    assert reveals_by_line(result) == {
+        26: clipped,
+        27: rows,
+        28: clipped,
+        29: rows,
+        34: f'"{_ND}[tuple[N, Literal[3]], {_F64}] | {_ND}[tuple[Literal[0], Literal[3]], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [38, 39, 40], result.stdout
+    assert "negative dimensions are not allowed (shape (-1,))" in errors[38][0], result.stdout
+    assert "negative dimensions are not allowed (shape (-1, 2))" in errors[39][0], result.stdout
+    assert "tuple[max(N, 3)]" in errors[40][0], result.stdout
+    assert _run_fixture("builders_extreme_sizes.py") == [
+        "(3,) (0,) (1, 2) (0,)", "(3,) (1,) (1, 2) (1,)", "(5,) (3,) (5, 2) (5,)", "ValueError",
+    ]
+
+
+def test_a_shape_keeps_its_sizes_after_an_equality_test() -> None:
+    # mypy narrows both sides of `x.shape == y.shape` to what they have in
+    # common, `Never` for two names, and `x.shape[-1]` to y's size. The
+    # result has x's names or y's, as the return declares.
+    result = run_mypy(FIXTURES / "shape_after_equal_test.py")
+    assert reveals_by_line(result) == {
+        83: '"tuple[N, K]"',
+        84: f'"{_ND}[tuple[M, N], {_F64}]"',
+        88: '"tuple[N] | tuple[K]"',
+        94: '"tuple[N, Literal[3]?]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [78, 99, 100], result.stdout
+    assert "[return-value]" in errors[78][0] and "tuple[K]" in errors[78][0], result.stdout
+    assert "broadcast at trailing axis 0 (shapes (N,) vs (M+2,))" in errors[99][0], result.stdout
+    assert "[dict-item]" in errors[100][0], result.stdout
+    assert _run_fixture("shape_after_equal_test.py") == [
+        "0.0 (2, 3) (2,)", "(2, 3) (2,) 2 (2, 3)", "0.0 (5, 3) (5,)", "(5, 3) (5,) 5 (5, 3)",
+    ]
 
 
 def test_unstack_reports_input_numpy_refuses() -> None:
@@ -6423,6 +6570,35 @@ def test_r_and_c_read_a_slice_as_its_range() -> None:
     errors = _errors_by_line(result)
     assert sorted(errors) == [23] and "N+3 vs N" in errors[23][0], errors
     assert _run_fixture("r_slice.py") == ["(7,) int64 (5,) (5,) float64 (9,) (1,) (4,) (3, 2) complex128"]
+
+
+def test_r_and_c_read_a_python_number_as_weak() -> None:
+    # A Python number was promoted as an int64 or float64 array, so
+    # `np.r_[0.0, x]` of a float32 `x` was refused at a float32 return.
+    result = run_mypy(FIXTURES / "r_weak_numbers.py")
+    base = "numpy._typing._nbit_base"
+    f32 = f"numpy.dtype[numpy.floating[{base}._32Bit]]"
+    i64 = f"numpy.dtype[numpy.signedinteger[{base}._64Bit]]"
+    assert reveals_by_line(result) == {
+        21: f'"{_ND}[tuple[N+1], {f32}]"',
+        22: f'"{_ND}[tuple[N+4], {f32}]"',
+        23: f'"{_ND}[tuple[N+2], numpy.dtype[numpy.signedinteger[{base}._32Bit]]]"',
+        24: f'"{_ND}[tuple[N+1], numpy.dtype[numpy.signedinteger[{base}._8Bit]]]"',
+        25: f'"{_ND}[tuple[N+2], numpy.dtype[numpy.unsignedinteger[{base}._8Bit]]]"',
+        26: f'"{_ND}[tuple[Literal[1], Literal[2]], {f32}]"',
+        31: f'"{_ND}[tuple[N+1], {_F64}]"',
+        32: f'"{_ND}[tuple[N+1], {_F64}]"',
+        33: f'"{_ND}[tuple[N+3], {i64}]"',
+        34: '"Any"',
+        35: f'"{_ND}[tuple[Literal[2]], {_F64}]"',
+        36: f'"{_ND}[tuple[N+1], {_F64}]"',
+    }, result.stdout
+    errors = _errors_by_line(result)
+    assert sorted(errors) == [40] and "[return-value]" in errors[40][0], errors
+    assert _run_fixture("r_weak_numbers.py") == [
+        "float32 int32 float32 float32", "int32 int8 uint8 float32", "float64 float64 int64 float64",
+        "float64 float64 float64",
+    ]
 
 
 def test_polynomial_series_evaluators_give_coefficient_columns_then_x() -> None:
@@ -13503,3 +13679,128 @@ def test_dmypy_drops_the_index_positions_of_an_edited_line(tmp_path: Path) -> No
         assert f"edited.py:6: error: {overrun}" in again and declared in again, again
     finally:
         subprocess.run([*base, "stop"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+
+
+SOURCE_READERS = '''\
+from typing import TypeVar
+
+import numpy as np
+
+from numty import F64
+
+N = TypeVar("N", bound=int)
+K = TypeVar("K", bound=int)
+
+
+def positive(x: F64[N]) -> F64[K]:
+    kept = x[x > 0]
+    return kept
+
+
+def wrong(n: int) -> F64[N, N]:
+    return np.zeros((n, n + 1))
+
+
+print(positive(np.array([2.0, -3.0, 4.0])).shape, wrong(2).shape)
+'''
+
+
+@pytest.mark.parametrize("how", ["bom", "latin", "shadow", "command"])
+def test_the_source_is_read_as_mypy_reads_it(how: str, tmp_path: Path) -> None:
+    """A byte order mark, an encoding cookie, `--shadow-file` and `-c`: the rules that read the source work."""
+    path = tmp_path / "case.py"
+    args, first = [str(path)], 1
+    if how == "bom":
+        path.write_bytes(b"\xef\xbb\xbf" + SOURCE_READERS.encode())
+    elif how == "latin":
+        path.write_bytes(b"# -*- coding: latin-1 -*-  caf\xe9\n" + SOURCE_READERS.encode())
+        first = 2
+    elif how == "shadow":
+        path.write_text("import numty\n")
+        (tmp_path / "edited.py").write_text(SOURCE_READERS)
+        args = ["--shadow-file", str(path), str(tmp_path / "edited.py"), str(path)]
+    else:
+        args = ["-c", SOURCE_READERS]
+    done = subprocess.run(
+        [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), *args],
+        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    errors = [line for line in done.stdout.splitlines() if ": error:" in line]
+    assert len(errors) == 1 and f":{16 + first}: error:" in errors[0], done.stdout + done.stderr
+    assert "[numty-shape]" in errors[0], done.stdout
+    if how in ("bom", "latin"):
+        ran = subprocess.run(
+            [sys.executable, str(path)], cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)},
+            capture_output=True, text=True, timeout=60,
+        )
+        assert ran.stdout == "(2,) (2, 3)\n", ran.stderr
+
+
+TWO_PASSES = '''\
+from typing import TypeVar
+
+import numpy as np
+
+from numty import F64, Bool
+
+N = TypeVar("N", bound=int)
+
+
+def gaps(x: F64[N], masks: list[Bool[N]]) -> None:
+    last = None
+    for mask in masks:
+        kept = x[np.asarray(mask)]
+        if last is not None:
+            reveal_type(last + kept)
+            reveal_type(kept + kept)
+        last = kept
+
+
+def wrong(n: int) -> F64[N, N]:
+    return np.zeros((n, n + 1))
+'''
+
+
+@pytest.mark.parametrize("how", ["-c ", "-c", "--command=", "--comm="])
+def test_the_program_of_each_command_flag_is_read(how: str, tmp_path: Path) -> None:
+    """Two passes of a loop select two numbers of items, however the program is given to mypy."""
+    args = ["-c", TWO_PASSES] if how == "-c " else [how + TWO_PASSES]
+    done = subprocess.run(
+        [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), *args],
+        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+    )
+    sizes = [line.split("ndarray[tuple[")[1].split("]")[0] for line in done.stdout.splitlines() if "Revealed" in line]
+    assert len(sizes) == 2 and sizes[0] == "?U@15", done.stdout + done.stderr
+    assert sizes[1] != sizes[0], done.stdout
+    errors = [line for line in done.stdout.splitlines() if ": error:" in line]
+    assert how == "--comm=" or (len(errors) == 1 and ":21: error:" in errors[0]), done.stdout
+
+
+def test_shapes_hold_no_any() -> None:
+    """The fallback of a shape is no Any that the author wrote: the strict flags leave valid operators alone."""
+    result = run_mypy(FIXTURES / "strict_any.py", flags=("--disallow-any-expr", "--disallow-any-explicit"))
+    errors = [line.split(":", 2)[1:] for line in result.stdout.splitlines() if ": error:" in line]
+    assert [int(line) for line, _ in errors] == [23, 23], result.stdout
+    assert "matmul inner dimensions" in errors[0][1] and 'Expression has type "Any"' in errors[1][1], result.stdout
+
+
+@pytest.mark.parametrize("flag", ["disallow_any_explicit", "disallow_any_expr"])
+def test_strict_flag_of_another_module(flag: str, tmp_path: Path) -> None:
+    """mypy still sees an Any in the arrays, so a call numty does not solve has no claim, with a warm cache too."""
+    name = "strict_neighbour.py"
+    (tmp_path / "core.py").write_text("SIZE = 1\n")
+    shutil.copy(FIXTURES / name, tmp_path / name)
+    config = tmp_path / "mypy.ini"
+    plain = "[mypy]\nplugins = numty_plugin\n"
+    runs = [plain, f"{plain}[mypy-core]\n{flag} = True\n"]
+    runs += [f"{plain}{flag} = True\n"] if flag == "disallow_any_explicit" else []
+    for text in runs:
+        config.write_text(text)
+        done = subprocess.run(
+            [sys.executable, "-m", "mypy", "--config-file", str(config), "--cache-dir", str(tmp_path / flag),
+             name, "core.py"],
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+        )
+        errors = [line.split(":", 3)[1::2] for line in done.stdout.splitlines() if ": error:" in line]
+        assert [int(line) for line, _ in errors] == [29, 29], done.stdout
+        assert errors[0][1].startswith(" matmul inner dimensions"), done.stdout

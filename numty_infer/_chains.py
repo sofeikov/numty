@@ -1464,6 +1464,19 @@ def lower_function(
                 return step_dtypes[val.to]
         return None
 
+    def lower_product(name: str, left: Any, right: Any) -> Ref | None:
+        """`dot`, `inner`, `outer`, `matmul`, or torch's `mm` and `bmm`, None when those two refuse the operands."""
+        head = promote_two(dtype_of(left), dtype_of(right))
+        if name in ("mm", "bmm"):
+            sizes = [None if axes is None else tuple(axes) for axes in map(sizes_of_ref, (left, right))]
+            equal = equal_batches(name, *sizes)
+            if equal is None:
+                return None
+            for step in equal:
+                add_step(step)
+            name = "matmul"
+        return add_step(Step(name, left, right), head)
+
     def axes_of(node: ast.AST) -> Sequence[Any] | None:
         """The sizes of the array that the name ``node`` holds now, None when they are not known."""
         return sizes_of_ref(env.get(node.id)) if isinstance(node, ast.Name) else None
@@ -2060,8 +2073,7 @@ def lower_function(
             if m in ("dot", "matmul", "mm", "bmm") and call.args:
                 other = lower_expr(call.args[0])
                 if other is not None:
-                    op_name = "dot" if m == "dot" else "matmul"
-                    return add_step(Step(op_name, recv, other), promote_two(dt, dtype_of(other)))
+                    return lower_product(m, recv, other)
             return None
 
         # 2a''. `nn.relu(x)` and the other `mlx.nn` activation functions
@@ -2137,8 +2149,7 @@ def lower_function(
             if torch_fn in ("matmul", "mm", "bmm", "dot", "inner", "outer") and len(call.args) >= 2:
                 a, b = lower_expr(call.args[0]), lower_expr(call.args[1])
                 if a is not None and b is not None:
-                    op_name = "matmul" if torch_fn in ("matmul", "mm", "bmm") else torch_fn
-                    return add_step(Step(op_name, a, b), promote_two(dtype_of(a), dtype_of(b)))
+                    return lower_product(torch_fn, a, b)
                 return None
             if (
                 torch_fn in ("cat", "concat", "concatenate", "stack", "vstack", "hstack", "dstack", "column_stack")
@@ -2832,6 +2843,20 @@ def lower_function(
 
 
 _UNRESOLVED = object()
+
+
+def equal_batches(name: str, left: sr.Shape | None, right: sr.Shape | None) -> list[Step] | None:
+    """The step that states the equal batch sizes `torch.bmm` needs, None when `mm` or `bmm` refuses the shapes.
+
+    `matmul` broadcasts the batch sizes. A `concatenate` of two arrays of
+    sizes ``(batch, 1)`` on axis 1 takes equal ones only.
+    """
+    rank = 2 if name == "mm" else 3
+    if left is None or right is None or len(left) != rank or len(right) != rank:
+        return None
+    if name == "mm" or left[0] == right[0]:
+        return []
+    return [Step("concatenate", [(left[0], 1), (right[0], 1)], axis=1)]
 
 
 def _step_shape(chain: Chain, library: str, facts: sr.Facts) -> sr.Shape | None:

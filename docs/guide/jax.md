@@ -91,7 +91,7 @@ The heads are `F32`, `F16`, `F64`, `I32`, `I16`, `I8`, `I64`, `U8`, `U16`, `U32`
 
 ### Code that already says `jax.Array`
 
-In a file that imports JAX, the annotation `jax.Array` is read as `numty.jax.Array[Any, Any]`: an array of which nothing is known. So a function declared `-> jax.Array` can pass its result to one declared `x: F32["n d"]`, and the other way round, with no error. A `jax.numpy` call numty has no solver for returns the same type, as an unsolved NumPy call returns `ndarray[Any, Any]`.
+In a file that imports JAX, the annotation `jax.Array` is read as `numty.jax.Array[Any, Any]`: an array of which nothing is known. So a function declared `-> jax.Array` can pass its result to one declared `x: F32["n d"]`, and the other way round, with no error. A `jax.numpy` call numty has no solver for returns the same type, as an unsolved NumPy call returns `ndarray[Any, Any]`. A function of JAX given as a value, such as `jnp.tanh` where `Callable[[jax.Array], jax.Array]` is declared, returns such an array too.
 
 To infer `numty.jax` heads automatically on an existing JAX codebase (or upgrade bare `jax.Array` annotations with `--refine`), see [Inferring annotations](infer.md) and [Inferring a whole repo](../examples/infer-repo.md).
 
@@ -129,13 +129,13 @@ Each name below is solved by the hook of the NumPy function of the same name, ru
 - **Shape:** `reshape`, `ravel`, `transpose`, `swapaxes`, `moveaxis`, `rollaxis`, `squeeze`, `expand_dims`, `broadcast_to`, `broadcast_arrays`, `flip`, `fliplr`, `flipud`, `roll`, `rot90`, `tile`, `repeat`, `pad`, `atleast_1d`/`2d`/`3d`, `matrix_transpose`, `permute_dims`.
 - **Joins and splits:** `concatenate`, `concat`, `stack`, `vstack`, `hstack`, `dstack`, `column_stack`, `block`, `unstack`, `split`, `array_split`, `hsplit`, `vsplit`, `dsplit`, `delete`.
 - **Products:** `@`, `matmul`, `dot`, `inner`, `outer`, `tensordot`, `einsum`, `kron`, `vdot`, `cross`, `convolve`, `correlate`.
-- **Reductions:** `sum`, `prod`, `mean`, `std`, `var`, `max`, `min`, `ptp`, `all`, `any`, `argmax`, `argmin`, `argsort`, `sort`, `cumsum`, `cumprod`, `average`, `median`, the `nan` forms, `count_nonzero`, `diff`, `trace`, `gradient`, `trapezoid`, `cov`, `corrcoef`.
+- **Reductions:** `sum`, `prod`, `mean`, `std`, `var`, `max`, `min`, `ptp`, `all`, `any`, `argmax`, `argmin`, `argsort`, `sort`, `cumsum`, `cumprod`, `average`, `median`, the `nan` forms, `count_nonzero`, `diff`, `trace`, `gradient`, `trapezoid`, `cov`, `corrcoef`. The list `gradient` returns for two axes or more has a known length in the function that made it, unless that function changes the list or gives it a second name.
 - **Elementwise:** every ufunc JAX has (`add`, `exp`, `maximum`, ..., called as functions or through operators), `where`, `clip`, `round`, `real`, `imag`, `angle`, `isclose`, `nan_to_num`, `sinc`.
 - **Indexing and search:** `x[...]`, `take`, `take_along_axis`, `diag`, `diagonal`, `tril`, `triu`, `searchsorted`, `nonzero`, `argwhere`, `isin`, `unique`, `digitize`.
 - **`jnp.linalg`:** `solve`, `inv`, `det`, `slogdet`, `norm`, `cholesky`, `qr`, `svd`, `eig`, `eigh`, `eigvals`, `eigvalsh`, `lstsq`, `pinv`, `matrix_power`, `matrix_rank`, `multi_dot`, `cond`.
 - **`jnp.fft`:** `fft`, `ifft`, `rfft`, `irfft` and their `2` and `n` forms, `fftshift`, `ifftshift`.
 - **Arguments only JAX has:** `preferred_element_type` of the products, `promote_integers` of `sum` and `prod`, the `dtype` of `argsort`, and `total_repeat_length` of `repeat` (a literal or a size: `2 * n` gives `2*N`).
-- **Array methods and attributes:** the operators, `reshape`, `ravel`, `flatten`, `transpose`, `swapaxes`, `squeeze`, `astype`, `repeat`, the reductions, `dot`, `clip`, `round`, `take`, `diagonal`, `trace`, `shape`, `size`, `ndim`, `T`, `mT`, and `x.at[i].set(v)` and the other `.at` updates, which keep `x`'s shape and dtype.
+- **Array methods and attributes:** the operators, `reshape`, `ravel`, `flatten`, `transpose`, `swapaxes`, `squeeze`, `astype`, `repeat`, the reductions, `dot`, `clip`, `round`, `take`, `diagonal`, `trace`, `shape`, `size`, `ndim`, `T`, `mT`, and `x.at[i].set(v)` and the other `.at` updates, which keep `x`'s shape and dtype. `divide` gives a float array for an integer or bool `x`.
 - **`jax.random`:** `normal`, `uniform`, `cauchy`, `exponential`, `gumbel`, `laplace`, `logistic` return floats of the `shape` they are given.
 - **`jax.nn`:** `relu`, `relu6`, `sigmoid`, `softplus`, `silu`, `swish`, `mish`, `log_sigmoid`, `selu`, `gelu`, `elu`, `celu`, `leaky_relu`, `soft_sign`, `hard_sigmoid`, `hard_silu`, `hard_swish`, `hard_tanh`, `sparse_plus`, `softmax`, `log_softmax`, `squareplus` return a float array with the shape and dtype it had.
 
@@ -143,9 +143,10 @@ Each name below is solved by the hook of the NumPy function of the same name, ru
 
 Anything not listed returns `numty.jax.Array[Any, Any]` or the type of JAX's stubs, and nothing is reported about it:
 
-- `jax.grad`, `jax.vmap`, `jax.value_and_grad` and the other transformations return a plain callable, so the result of `jax.grad(loss)(w)` is `Any`. `jax.jit` is the one transformation seen through.
-- `jax.lax`, `jax.scipy`, and the `jax.random` and `jax.nn` functions outside the lists above.
+- `jax.grad`, `jax.value_and_grad` and the other transformations return a plain callable, so the result of `jax.grad(loss)(w)` is `Any`. `jax.vmap(f)` takes arrays of any shape, and its results are arrays of unknown shape. `jax.jit` is the one transformation seen through.
+- `jax.lax`, `jax.scipy`, and the `jax.random` and `jax.nn` functions outside the lists above. Of `jax.lax.scan`, the carry keeps its shape, the row the step takes is `Any`, and the stacked outputs have no shape.
 - Pytrees: a dict or tuple of arrays keeps the type mypy gives it.
+- The dtype of an array JAX types weakly, next to an array whose dtype wins over it. `jnp.where(q, 1.0, 0.0)`, `jnp.sqrt(2.0)` and `counts + 0.5` are float32 on their own, and `h * jnp.where(q, 1.0, 0.0)` is float16 for a float16 `h`. The result of such a call, and of a call on that result, has its shape and no dtype.
 - A NumPy array on the left of a JAX one (`np_array + jax_array`) is typed by NumPy's stubs, as `Any`. `jax_array + np_array` is solved.
 - Some calls JAX and NumPy answer differently and shaperules does not decide are left unanswered rather than guessed: `clip` or `divmod` of a complex array, a power with a bool array, `convolve` or `correlate` of integer arrays (JAX returns floats), `cross` of bool arrays (JAX raises), `percentile` and `quantile`, `append` and `insert`, and in 64-bit mode `jnp.linalg`, `jnp.fft`, `angle` and `gradient` of an integer array.
 - `F64` in the default 32-bit mode names a dtype JAX does not make there: `jnp.mean` of an `F64["n d"]` parameter is float32, and a return declared `F64["n"]` is an `[return-value]` error.

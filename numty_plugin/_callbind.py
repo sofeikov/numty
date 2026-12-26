@@ -8,25 +8,28 @@ function-local facade import is used only for a monkeypatch seam
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import cast
 
+from mypy.checker import TypeChecker
 from mypy.expandtype import expand_type
 from mypy.maptype import map_instance_to_supertype
 from mypy.subtypes import is_same_type, is_subtype
 from mypy.nodes import (
-    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, CallExpr, Expression, IntExpr, ListExpr, StarExpr,
-    TupleExpr,
+    ARG_NAMED, ARG_NAMED_OPT, ARG_OPT, ARG_POS, ARG_STAR, CallExpr, Expression, IntExpr, LambdaExpr,
+    ListExpr, StarExpr, TupleExpr,
 )
 from mypy.plugin import FunctionSigContext, MethodSigContext
 from mypy.typeops import get_all_type_vars
 from mypy.types import (
-    AnyType, CallableType, FunctionLike, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType, TypeOfAny,
-    TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, NoneType, TupleType, Type, TypeAliasType,
+    TypeOfAny, TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType,
+    get_proper_type,
 )
 
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_CALLSITE, _swallowed
 from ._memo import expression_type
-from ._unknowns import _fresh_own_size
+from ._unknowns import _fresh_own_size, fallback_any, has_own_parameters, parameter_names
 from shaperules import forms as _sf
 from ._forms import _as_name, _joined, _names, _substitute
 from shaperules.forms import PolyForm
@@ -36,6 +39,7 @@ from ._exprs import (
     _EXPR_PREFIX, _expr_constituents, _expr_forms, _expr_id, _expr_str, _form_names, _form_of, _iter_tvarlikes,
     _lookup_ns, _normalize_ns, _ns_of_ctx, _seen_vars, _short_var, _signature_names,
 )
+from ._container_sizes import handed_sizes, sizes_in_containers
 from ._types import (
     INT_FULLNAME, NDARRAY_FULLNAME, TUPLE_FULLNAME, _dim_value, _free_unpack, _has_unknown_shape, _is_int_tuple,
     _optional_members, _parts_or_unpack, _union_members,
@@ -54,12 +58,10 @@ def _formal_name(sig: CallableType, i: int) -> str:
     if name:
         return name
     try:
-        arguments = list(getattr(sig.definition, "arguments", None) or [])
-        offset = len(arguments) - len(sig.arg_names)
-        if offset >= 0 and 0 <= i + offset < len(arguments):
-            found = arguments[i + offset].variable.name
-            if found:
-                return found
+        names = parameter_names(sig.definition) if has_own_parameters(sig) else []
+        offset = len(names) - len(sig.arg_names)
+        if offset >= 0 and 0 <= i + offset < len(names) and names[i + offset]:
+            return names[i + offset]
     except Exception:
         _swallowed(None, "_formal_name")
     # A `Callable[[...], ...]` value names none of its parameters:
@@ -511,6 +513,7 @@ def _callsite_formula_return(
         sig = fresh
         formals = _shape_tvar_formals(sig)
         bindings = _callsite_expr_bindings(sig, formals, ctx)
+        sig = _sizes_of_chained_lambdas(sig, bindings, ctx)
         sig = _union_formula_formals(sig, bindings, ctx)
         new_ret = _substitute_return_exprs(sig, bindings, ctx)
         if new_ret is not None:
@@ -632,6 +635,75 @@ def _union_formula_formals(
     return sig.copy_modified(arg_types=new_args, variables=[v for v in sig.variables if v.id not in solved])
 
 
+def _sizes_of_chained_lambdas(
+    sig: CallableType, bindings: dict[str, int | Type | PolyForm], ctx: FunctionSigContext | MethodSigContext
+) -> CallableType:
+    """`sig` with the sizes its arrays bind in the caller's terms, for a lambda that takes what another returns.
+
+    `pipe(x, lambda z: z[1:], lambda z: z[1:])`, with `x: F64[A]`,
+    `Callable[[F64[A]], F64[B]]` and `Callable[[F64[B]], F64[C]]`. mypy
+    types the lambdas while `A` and `B` are not solved, so `B` was `A-1`
+    and `C` was `B-1`: sizes of their own, in which nothing puts the
+    caller's. The lambdas are read here one after the other, each with
+    the sizes that are known by then. A size this cannot read is `Any`,
+    or left to mypy where another argument (`xs: list[F64[A]]`) gives it.
+    """
+    lambdas: list[tuple[CallableType, LambdaExpr]] = []
+    given_there: set[TypeVarId] = set()
+    for formal, actuals in zip(sig.arg_types, ctx.args):
+        proper = get_proper_type(formal)
+        if isinstance(proper, CallableType) and len(actuals) == 1 and isinstance(actuals[0], LambdaExpr):
+            lambdas.append((proper, actuals[0]))
+        elif actuals:
+            given_there.update(tv.id for tv in get_all_type_vars(formal))
+    taken = {tv.id for formal, _ in lambdas for tp in formal.arg_types for tv in get_all_type_vars(tp)}
+    linked = taken & {tv.id for formal, _ in lambdas for tv in get_all_type_vars(formal.ret_type)}
+    own = {v.id: v for v in sig.variables if isinstance(v, TypeVarType) and _is_int_bound(v)}
+    if not linked & own.keys():
+        return sig
+    env: dict[TypeVarId, Type] = {}
+    for ident in taken & own.keys():
+        if own[ident].fullname in bindings:
+            size = _substitute_size(sig, own[ident], bindings, ctx, frozenset())
+            if size is not None:
+                env[ident] = size
+    for _ in lambdas:
+        for formal, given in lambdas:
+            wanted = {tv.id for tv in get_all_type_vars(formal.ret_type)} & linked - env.keys()
+            known = [expand_type(tp, env) for tp in formal.arg_types]
+            if wanted and not any(tv.id in own for tp in known for tv in get_all_type_vars(tp)):
+                env.update(_returned_sizes(formal, given, known, wanted, ctx))
+    env.update({ident: AnyType(TypeOfAny.special_form) for ident in linked & own.keys() - env.keys() - given_there})
+    return sig.copy_modified(
+        arg_types=[expand_type(tp, env) for tp in sig.arg_types],
+        ret_type=expand_type(sig.ret_type, env),
+        variables=[v for v in sig.variables if v.id not in env],
+    )
+
+
+def _returned_sizes(
+    formal: CallableType, given: LambdaExpr, params: list[Type], wanted: set[TypeVarId],
+    ctx: FunctionSigContext | MethodSigContext,
+) -> dict[TypeVarId, Type]:
+    """What the lambda `given` returns for each size of `wanted` in the return of `formal`, for these parameters."""
+    checker = cast(TypeChecker, ctx.api)
+    context = formal.copy_modified(arg_types=params, ret_type=AnyType(TypeOfAny.special_form))
+    deferred = checker.current_node_deferred
+    with checker.msg.filter_errors(), checker.local_type_map:
+        made = get_proper_type(checker.get_expression_type(given, context))
+    checker.current_node_deferred = deferred
+    declared = _parts_or_unpack(formal.ret_type)
+    found = _parts_or_unpack(made.ret_type) if isinstance(made, CallableType) else None
+    if declared is None or found is None or len(declared[0]) != len(found[0]):
+        return {}
+    whole = ctx.api.named_generic_type(INT_FULLNAME, [])
+    return {
+        dim.id: LiteralType(size, whole) if isinstance(size, int) else size
+        for dim, size in zip(declared[0], found[0])
+        if isinstance(dim, TypeVarType) and dim.id in wanted and isinstance(size, (int, TypeVarType))
+    }
+
+
 def _loose_bindings(
     sig: CallableType, bindings: dict[str, int | Type | PolyForm], ctx: FunctionSigContext | MethodSigContext
 ) -> dict[str, Type]:
@@ -742,17 +814,19 @@ def _enclosing_names(sig: CallableType, ctx: FunctionSigContext | MethodSigConte
     return _signature_names(scope, func) if func is not None else set()
 
 
-def outer_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
+def outer_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext, value: bool = False) -> set[str]:
     """The sizes that only the return of a local function names and a function around it binds, by fullname.
 
     `def resid(b: F64[D]) -> F64[N]` inside `fit(x: F64[N, D])`: its `N`
     is the `N` of `fit`, one size for every call. A name that a
-    parameter mentions takes its size from the argument.
+    parameter mentions takes its size from the argument. With `value`
+    (a parameter `f: Callable[[F64[D]], F64[N]]`) the `D` is the caller's
+    too, where the call gives it a named size.
     """
     owner = getattr(sig.definition, "fullname", None)
     stack = getattr(getattr(ctx.api, "scope", None), "stack", None) or []
     around = {getattr(item, "fullname", None) for item in stack[1:]} - {owner}
-    if not around or not _is_local(sig, ctx):
+    if not around or not value and not _is_local(sig, ctx):
         return set()
     solved = {name for tp in sig.arg_types for tv in _iter_tvarlikes(tp) for name in (tv.fullname, *_form_names(tv))}
     outer: set[str] = set()
@@ -764,8 +838,19 @@ def outer_sizes(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -
             formulas.append(tv)
         elif _normalize_ns(tv.id.namespace) in around:
             outer.add(tv.fullname)
+    if value and outer:
+        outer |= handed_sizes(sig, ctx)
     bound = outer | (_enclosing_names(sig, ctx) - solved - {v.fullname for v in sig.variables})
     return outer | {tv.fullname for tv in formulas if _form_names(tv) <= bound}
+
+
+def without_shadowed(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> CallableType:
+    """A local function's `sig` without a variable that no type of it has: its `N` is that of the function around it."""
+    if not _is_local(sig, ctx):
+        return sig
+    used = {tv.id: tv.fullname for tp in [*sig.arg_types, sig.ret_type] for tv in get_all_type_vars(tp)}
+    kept = [v for v in sig.variables if v.id in used or v.fullname not in used.values()]
+    return sig if len(kept) == len(sig.variables) else sig.copy_modified(variables=kept)
 
 
 def _callers_names(sig: CallableType, ctx: FunctionSigContext | MethodSigContext) -> set[str]:
@@ -956,6 +1041,8 @@ def _callsite_expr_bindings(
             or not isinstance(tvar, TypeVarType)
             or tvar.id not in own_ids
             or tvar.fullname in bindings
+            # `Stack[T]` given 1 is a `Stack[int]`: `T` is no size.
+            or not _is_int_bound(tvar)
         ):
             continue
         try:
@@ -965,6 +1052,10 @@ def _callsite_expr_bindings(
             continue
         if isinstance(size, (int, TypeVarType)) and not isinstance(size, bool):
             bindings[tvar.fullname] = size
+    try:
+        bindings.update(sizes_in_containers(sig, bindings, ctx))
+    except Exception:
+        _swallowed(ctx, "_callsite_expr_bindings")
     # A formula of more than one name binds the last one left, once the
     # rest are bound (issue 582): `C*D` given 12 with `C` bound to 3 is
     # `3*D`, so `D` is 4, and given `C*D` with `C` bound to `C` it is
@@ -1113,7 +1204,7 @@ def _subst_nt_formula_item(
             if replaced:
                 has_any = any(isinstance(get_proper_type(d), AnyType) for d in new_dims)
                 fb = (
-                    ctx.api.named_generic_type(TUPLE_FULLNAME, [AnyType(TypeOfAny.explicit) if has_any else int_tp])
+                    ctx.api.named_generic_type(TUPLE_FULLNAME, [fallback_any() if has_any else int_tp])
                 )
                 target = proper.copy_modified(args=[shape.copy_modified(items=new_dims, fallback=fb), proper.args[1]])
     try:
@@ -1451,6 +1542,14 @@ def _substitute_return_exprs(
                     new_items, proper_ret.partial_fallback,
                     line=proper_ret.line, column=proper_ret.column,
                 )
+        if isinstance(proper_ret, TypedDictType):
+            given = _nt_int_bindings(sig, bindings, ctx)
+            put = {
+                key: _subst_nt_formula_item(sig, item, bindings, given, ctx, _seen) or item
+                for key, item in proper_ret.items.items()
+            }
+            changed_d = any(put[key] is not item for key, item in proper_ret.items.items())
+            return proper_ret.copy_modified(item_types=list(put.values())) if changed_d else None
         if isinstance(proper_ret, UnionType):
             # Optional[X] / X | Y: substitute each member, keep Nones.
             members = list(proper_ret.items)
@@ -1610,7 +1709,16 @@ def _substitute_return_exprs(
             obj_by_fullname.setdefault(_f, _v)
     for (_n, _f), _v in _seen_vars.items():
         obj_by_fullname.setdefault(_f, _v)
-    for index, d in enumerate(rdims):
+    # One unknown for each size that the whole return names: the arrays of
+    # `tuple[F64["N+1"], F64["M+1"]]` have two.
+    whole = getattr(ctx.default_signature, "ret_type", sig.ret_type)
+    sizes = [tv.fullname for tv in _iter_tvarlikes(whole)]
+
+    def unknown(dim: TypeVarType) -> TypeVarType:
+        at = sizes.index(dim.fullname) if dim.fullname in sizes else len(sizes)
+        return _fresh_unknown(ctx, "callsite-return", at)
+
+    for d in rdims:
         try:
             if isinstance(d, int):
                 new_dims.append(d)
@@ -1639,7 +1747,7 @@ def _substitute_return_exprs(
                     elif d.fullname in in_formula:
                         # A formal names it inside a formula the call
                         # could not solve (`2*N` given an odd size).
-                        new_dims.append(_fresh_unknown(ctx, "callsite-return", index))
+                        new_dims.append(unknown(d))
                         changed = True
                     else:
                         # A name of the return alone: one size per call
@@ -1682,7 +1790,7 @@ def _substitute_return_exprs(
                 if d.fullname in inferred:
                     new_dims.append(d)
                 else:
-                    new_dims.append(_fresh_unknown(ctx, "callsite-return", index))
+                    new_dims.append(unknown(d))
                     changed = True
                 continue
             values: dict[str, int | PolyForm] = {}
@@ -1693,7 +1801,7 @@ def _substitute_return_exprs(
                     values[cfull] = fb
             if len(values) < len(_names(form_r)):
                 # A name bound to something that is no size.
-                new_dims.append(_fresh_unknown(ctx, "callsite-return", index))
+                new_dims.append(unknown(d))
                 changed = True
                 continue
             new_form = _joined(_substitute(form_r, values))
@@ -1707,7 +1815,7 @@ def _substitute_return_exprs(
                 # Single var: the caller's object, or nothing.
                 obj = obj_by_fullname.get(only_full)
                 if obj is None:
-                    obj = _fresh_unknown(ctx, "callsite-return", index)
+                    obj = unknown(d)
                 new_dims.append(obj)
                 changed = True
                 continue

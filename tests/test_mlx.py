@@ -95,6 +95,7 @@ EXPRESSIONS = [
     "a[0]", "a[1:3]", "a[:, 0]", "a[None]", "a[..., 1]", "a[-1]", "a[0, 1]", "c[:, 1:, ::2]", "a[[99]]",
     # Elementwise others.
     "mx.where(m, a, 0.0)", "mx.clip(a, 0, 1)", "mx.round(a)", "mx.isclose(a, a)", "a.astype(mx.int32)",
+    "mx.round(k)", "mx.round(m)", "m.round()",
     "k.astype(mx.float16)", "mx.tril(a)", "mx.diagonal(mx.zeros((3, 3)))", "mx.take(a, mx.array([0, 2]), axis=0)",
     "mx.outer(v, v)", "mx.inner(a, v)", "mx.tensordot(a, b, 1)", "mx.einsum('ij->ji', k)",
     "mx.einsum('ij,ij->ij', k, k)", "mx.einsum('ij,jk->ik', a, k.T)",
@@ -335,6 +336,42 @@ def test_recurrent_no_bias_is_none(tmp_path: Path) -> None:
     assert reveals == {2: '"None"', 3: '"None"', 4: '"None"'}, reveals
 
 
+def test_layers_that_are_replaced_or_changed(tmp_path: Path) -> None:
+    """A layer that is bound twice, a `Sequential` that is changed, and a layer that is one of two."""
+    path = FIXTURES / "replaced_layers.py"
+    result = _mypy(tmp_path / "cache", path)
+    assert [line for line in result.stdout.splitlines() if ": error: " in line] == [
+        f"{path.relative_to(ROOT)}:{line}: error: Linear expects last dimension {size}, got 5 (shape (b, 5))"
+        "  [numty-shape]" for line, size in ((40, 4), (42, 4), (42, 16), (52, 4), (53, 4))
+    ], result.stdout
+    run = subprocess.run(
+        [sys.executable, str(path)], env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True,
+        timeout=300,
+    )
+    assert run.stdout == "(3, 2) (2, 3) (2, 4)\n", run.stdout + run.stderr
+
+
+def test_arrays_and_layers_in_containers(tmp_path: Path) -> None:
+    """A list variable of arrays goes to MLX, and an item of a dict of two dtypes or two layers is used."""
+    path = tmp_path / "containers.py"
+    text = (
+        "import mlx.core as mx\n"
+        "import mlx.nn as nn\n"
+        "rows = [mx.zeros((2, 3)) for _ in range(3)]\n"
+        "assert mx.concatenate(rows).shape == (6, 3) and mx.stack(rows).shape == (3, 2, 3)\n"
+        "batch = {'x': mx.zeros((8, 28)), 'mask': mx.ones((8,), dtype=mx.uint8)}\n"
+        "assert batch['x'].sum().shape == ()\n"
+        "layers = [nn.Linear(4, 4), nn.Linear(4, 5)]\n"
+        "assert layers[1](mx.zeros((2, 4))).shape == (2, 5)\n"
+    )
+    exec(text, {})  # noqa: S102 - the clean part runs
+    path.write_text(text + "mx.stack([1, 2])\nlayers[1](mx.zeros((2, 3)))\n")
+    result = _mypy(tmp_path / "cache", path)
+    errors = _by_line(result.stdout, ": error: ")
+    assert set(errors) == {9, 10}, result.stdout
+    assert errors[10] == "Linear expects last dimension 4, got 3 (shape (2, 3))  [numty-shape]", result.stdout
+
+
 def test_builtins_and_reveal_guard(tmp_path: Path) -> None:
     """`len`, `abs` and `reveal_guard` work on `numty.mlx.Array`."""
     path = tmp_path / "builtins_guard.py"
@@ -427,6 +464,25 @@ def test_documented_examples(tmp_path: Path, name: str) -> None:
             assert f":{line}: error: {message}" in text, (page, message)
 
 
+def test_a_function_under_vmap(tmp_path: Path) -> None:
+    """`mx.vmap(f)` takes a stack of what `f` takes, so neither has a shape."""
+    result = _mypy(tmp_path / "cache", FIXTURES / "transforms.py")
+    unknown = 'Revealed type is "numty.mlx.Array[Any, Any]"'
+    assert _by_line(result.stdout, ": note: ") == {18: unknown, 19: unknown}, result.stdout
+    assert _by_line(result.stdout, ": error: ") == {20: "Too many arguments  [call-arg]"}, result.stdout
+
+
+def test_mlx_functions_as_values(tmp_path: Path) -> None:
+    """A function of MLX that is a value keeps the return type of the stubs, the plain class."""
+    result = _mypy(tmp_path / "cache", FIXTURES / "as_values.py")
+    assert _by_line(result.stdout, ": note: ") == {
+        19: 'Revealed type is "numty.mlx.Array[Any, Any]"'
+    }, result.stdout
+    errors = _by_line(result.stdout, ": error: ")
+    assert sorted(errors) == [33], result.stdout
+    assert errors[33].startswith('Argument 1 to "same" has incompatible type'), result.stdout
+
+
 def test_runtime_heads() -> None:
     """At runtime a head matches the MLX arrays of its dtype, and neither it nor `Array` builds one."""
     from numty.mlx import F32, I32, Array, Floating, Integer
@@ -513,3 +569,10 @@ def f(x: mx.array) -> None:
     monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
     result = _mypy(tmp_path / "cache", path)
     assert "error" not in result.stdout and "numty.mlx.Array[Any, Any]" in result.stdout, result.stdout
+
+
+def test_members_of_one_union_variable_pair(tmp_path: Path) -> None:
+    result = _mypy(tmp_path, FIXTURES / "union_one_source.py")
+    assert list(_by_line(result.stdout, "error: ")) == [19], result.stdout
+    revealed = _by_line(result.stdout, "Revealed type is ")[17]
+    assert "[D-1, D-1]" in revealed and "[D, D]" in revealed and "D-1, D]" not in revealed, result.stdout

@@ -7,29 +7,33 @@ tests/test_layout.py, _LAYERS).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence, Set
-from functools import partial
+from functools import partial, wraps
+from typing import Any
 
+from mypy.constraints import SUPERTYPE_OF, infer_constraints
 from mypy.expandtype import expand_type, expand_type_by_instance
-from mypy.maptype import class_derivation_paths
-from mypy.nodes import Decorator, FuncDef, NameExpr, OverloadedFuncDef, TypeInfo, Var
+from mypy.maptype import class_derivation_paths, map_instance_to_supertype
+from mypy.nodes import ARG_STAR2, CallExpr, Decorator, FuncDef, NameExpr, OverloadedFuncDef, TypeInfo, Var
 from mypy.plugin import AttributeContext, FunctionSigContext, MethodSigContext
-from mypy.typeops import make_simplified_union
+from mypy.typeops import get_all_type_vars, make_simplified_union
 from mypy.types import (
-    AnyType, CallableType, Instance, LiteralType, ProperType, TupleType, Type, TypeAliasType, TypeOfAny, TypeVarId,
-    TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType, get_proper_type,
+    AnyType, CallableType, FunctionLike, Instance, LiteralType, ProperType, TupleType, Type, TypeAliasType, TypeOfAny,
+    TypeVarId, TypeVarLikeType, TypeVarTupleType, TypeVarType, TypedDictType, UnionType, UnpackType, get_proper_type,
 )
+from mypy.typevars import fill_typevars
 from shaperules import forms as _sf
 from ._forms import _as_name, _names, _substitute
 from shaperules.forms import PolyForm
 
-from ._callbind import _is_plain_int, _parts_with_int, _strip_optional
-from ._errors import NUMTY_ANNOTATION, _swallowed
+from ._bindings import value_of_attribute_set_again
+from ._callbind import _is_int_bound, _is_plain_int, _parts_with_int, _strip_optional
+from ._errors import NUMTY_ANNOTATION, _quiet_type, _swallowed
 from ._exprs import (
     _EXPR_PREFIX, _LATE_PREFIXES, _form_names, _form_of, _iter_tvarlikes, _materialize_dim, _normalize_ns, _ns_of_ctx,
     _resolve_dim,
 )
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_single_site_fullname, _is_unknown_fullname
-from ._library import is_array_class as _is_array_class
+from ._library import _CARRIERS, _JOINED_SCALARS, is_array_class as _is_array_class
 from ._memo import expression_type
 from ._returns import _holder_key
 from ._types import INT_FULLNAME, _dim_value, _parts_or_unpack
@@ -321,10 +325,7 @@ def fields_with_args(tp: Type, inside: frozenset[TypeInfo] = frozenset()) -> Typ
         return tp
     whole = held.type.tuple_type if isinstance(proper, TupleType) else held.type.typeddict_type
     sizes = _args_by_name(held.type.defn.type_vars, held.args) or {}
-    put = {
-        name for name, arg in sizes.items()
-        if not (isinstance(size := get_proper_type(arg), TypeVarType) and size.fullname == name)
-    }
+    put = _renamed(sizes)
     if whole is None or not put:
         return tp
     fields = _parts(whole)
@@ -335,6 +336,26 @@ def fields_with_args(tp: Type, inside: frozenset[TypeInfo] = frozenset()) -> Typ
         new is not old for new, old in zip(items, _parts(proper))
     )
     return _with_parts(proper, items) if changed else tp
+
+
+def alias_with_args(tp: Type) -> Type:
+    """An `Edges[K]` with unknown sizes for the formulas over `A` in `type Edges[A] = tuple[F64[A], F64["A+1"]]`.
+
+    mypy puts an argument in for a plain name only: see `fields_with_args`.
+    """
+    if not isinstance(tp, TypeAliasType) or tp.alias is None:
+        return tp
+    sizes = _args_by_name(tp.alias.alias_tvars, tp.args) or {}
+    put = _renamed(sizes)
+    return _with_unknown(get_proper_type(tp), put) if put else tp
+
+
+def _renamed(sizes: dict[str, Type]) -> set[str]:
+    """The names whose argument is not the name itself."""
+    return {
+        name for name, arg in sizes.items()
+        if not (isinstance(size := get_proper_type(arg), TypeVarType) and size.fullname == name)
+    }
 
 
 def _fields_class(proper: ProperType) -> Instance | None:
@@ -614,6 +635,12 @@ def _receiver_holder(ctx: AttributeContext) -> tuple[str, str] | None:
     return None
 
 
+def _is_size_or_dtype(tv: TypeVarType) -> bool:
+    """Whether a type variable may stand in an array type: bound to `int` or to a numpy scalar type."""
+    bounds = [get_proper_type(tp) for tp in tv.values or [tv.upper_bound]]
+    return _is_int_bound(tv) or all(isinstance(tp, Instance) and tp.type.has_base("numpy.generic") for tp in bounds)
+
+
 def _own_sizes_unknown(ctx: AttributeContext, default: Type, name: str) -> Type:
     """A property's type with the sizes only its getter names made unknown (issue 276)."""
     try:
@@ -637,7 +664,7 @@ def _own_sizes_unknown(ctx: AttributeContext, default: Type, name: str) -> Type:
                 continue
             classes.add(inst.type.fullname)
             for index, v in enumerate(getter.variables):
-                if isinstance(v, TypeVarType):
+                if isinstance(v, TypeVarType) and _is_size_or_dtype(v):
                     own.setdefault(v.fullname, index)
         if not own:
             return default
@@ -687,7 +714,7 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type, attr_name: str) -> Type
         env: dict[TypeVarId, Type] = {}
         idx = 0
         for tv in _iter_tvarlikes(tp):
-            if not isinstance(tv, TypeVarType) or tv.id in env:
+            if not isinstance(tv, TypeVarType) or tv.id in env or not _is_size_or_dtype(tv):
                 continue
             if tv.fullname.startswith(_EXPR_PREFIX):
                 continue
@@ -740,7 +767,7 @@ def _isolate_attr_leaks(ctx: AttributeContext, tp: Type, attr_name: str) -> Type
         return tp
 
 
-def _put_in(ctx: AttributeContext, receiver: Type, declarer: str, name: str, default: Type) -> Type:
+def _put_in(ctx: _MemberContext, receiver: Type, declarer: str, name: str, default: Type) -> Type:
     """The type of the member `name`, with the class arguments of `receiver` or `Any` in its formulas.
 
     `declarer` is the class whose member it is. `super().d`, and mypy's
@@ -771,6 +798,121 @@ def _put_in(ctx: AttributeContext, receiver: Type, declarer: str, name: str, def
         if tv.fullname.startswith(_EXPR_PREFIX) and _form_names(tv) & own
     }
     return expand_type(default, env) if env else default
+
+
+def replace_signature_hook(ctx: FunctionSigContext, hook: Callable[[FunctionSigContext], FunctionLike]) -> FunctionLike:
+    """`dataclasses.replace(p, d=d)` as mypy checks it, with the class arguments of `p` in the formulas.
+
+    A call that gives every field that has a size may change that size:
+    `replace(d, x=d.x[mask], y=d.y[mask])` of a `Data[N, D]` is a
+    `Data[Any, D]`. A size that is no argument of the class (`F64["n d"]`
+    in a class that is not generic) is unknown, as it is to the
+    constructor.
+    """
+    sig = hook(ctx)
+    try:
+        if not isinstance(sig, CallableType):
+            return sig
+        receiver = get_proper_type(sig.arg_types[0])
+        base = get_proper_type(receiver.upper_bound) if isinstance(receiver, TypeVarType) else receiver
+        new = _sizes_set_again(ctx, sig, base) if isinstance(base, Instance) else {}
+        unknown = AnyType(TypeOfAny.special_form)
+        words = [
+            _own_words(base, name) if name is not None and isinstance(base, Instance) else {} for name in sig.arg_names
+        ]
+        if any(words):
+            sig = sig.copy_modified(arg_types=[
+                expand_type(tp, dict.fromkeys(ids, unknown)) for ids, tp in zip(words, sig.arg_types)
+            ])
+        if not new and not any(_has_expr_var(tp) for tp in sig.arg_types[1:]):
+            return sig
+        given = base
+        ret = sig.ret_type
+        if new and isinstance(base, Instance):
+            given = base.copy_modified(args=[new.get(i, arg) for i, arg in enumerate(base.args)])
+            if ret is sig.arg_types[0] and base is receiver:
+                ret = base.copy_modified(args=[unknown if i in new else arg for i, arg in enumerate(base.args)])
+        fields: list[Type] = []
+        for name, tp, ids in zip(sig.arg_names[1:], sig.arg_types[1:], words[1:]):
+            if name is None or not isinstance(given, Instance) or given.type.get(name) is None:
+                fields.append(unknown if new else _with_unknown(tp))
+                continue
+            declared = _field_type(given, name) if new else None
+            if declared is not None:
+                declared = expand_type(declared, dict.fromkeys(ids, unknown))
+            fields.append(_put_in(ctx, given, given.type.fullname, name, tp if declared is None else declared))
+        return sig.copy_modified(arg_types=[sig.arg_types[0], *fields], ret_type=ret)
+    except Exception:
+        _swallowed(ctx, "replace_signature_hook")
+        return sig
+
+
+def _field_type(owner: Instance, name: str) -> Type | None:
+    """The declared type of a field, with the class arguments of `owner` in it."""
+    sym = owner.type.get(name)
+    node = sym.node if sym is not None else None
+    if not isinstance(node, Var) or node.type is None or not node.info:
+        return None
+    return expand_type_by_instance(node.type, map_instance_to_supertype(owner, node.info))
+
+
+def _own_words(owner: Instance, name: str) -> set[TypeVarId]:
+    """The sizes in the annotation of a field that are no arguments of its class, with the formulas over them."""
+    sym = owner.type.get(name)
+    node = sym.node if sym is not None else None
+    if not isinstance(node, Var) or node.type is None or not node.info:
+        return set()
+    args = {tv.id for tv in node.info.defn.type_vars}
+    names = {tv.fullname for tv in node.info.defn.type_vars}
+    return {tv.id for tv in _iter_tvarlikes(node.type) if tv.id not in args and (
+        not tv.fullname.startswith(_EXPR_PREFIX) or not _form_names(tv) <= names
+    )}
+
+
+def _names_of(tv: TypeVarLikeType) -> set[str]:
+    return {tv.fullname, *_form_names(tv)}
+
+
+def _sizes_set_again(ctx: FunctionSigContext, sig: CallableType, base: Instance) -> dict[int, Type]:
+    """What a `replace` gives for each size of the class that no field it keeps has, by the place of the size.
+
+    A size that the new fields do not agree on is left out, so that
+    mypy reports the one that does not fit the object. A field that is
+    kept and may be `None` says nothing.
+    """
+    call = ctx.context
+    own = fill_typevars(base.type)
+    if not isinstance(call, CallExpr) or not isinstance(own, Instance):
+        return {}
+    exprs = dict(zip(call.arg_names, call.args))
+    starred = ARG_STAR2 in call.arg_kinds
+    found: dict[TypeVarId, list[Type]] = {}
+    kept: set[str] = set()
+    for name in sig.arg_names[1:]:
+        declared = _field_type(own, name) if name is not None else None
+        if declared is None:
+            continue
+        if name in exprs:
+            actual = _quiet_type(ctx, exprs[name])
+            for constraint in infer_constraints(declared, actual, SUPERTYPE_OF):
+                found.setdefault(constraint.type_var, []).append(constraint.target)
+        elif not starred and _strip_optional(declared) is declared:
+            kept.update(*map(_names_of, get_all_type_vars(declared)))
+    new: dict[int, Type] = {}
+    for i, (tv, old) in enumerate(zip(base.type.defn.type_vars, base.args)):
+        if not isinstance(tv, TypeVarType) or not _is_int_bound(tv) or tv.fullname in kept or _dim_value(old) is None:
+            continue
+        sizes = [_dim_value(target) for target in found.get(tv.id, ())]
+        if sizes and all(size == _dim_value(old) for size in sizes):
+            continue
+        if not sizes or any(
+            size is None or isinstance(size, TypeVarType) and any(map(_is_unknown_fullname, _names_of(size)))
+            for size in sizes
+        ):
+            new[i] = AnyType(TypeOfAny.special_form)
+        elif all(size == sizes[0] for size in sizes):
+            new[i] = found[tv.id][0]
+    return new
 
 
 def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
@@ -804,3 +946,82 @@ def substituted_attribute_hook(ctx: AttributeContext, fullname: str) -> Type:
     except Exception:
         _swallowed(ctx, "substituted_attribute_hook")
     return _isolate_attr_leaks(ctx, _own_sizes_unknown(ctx, default, name), name)
+
+
+def _with_int_sizes(ctx: Any, tp: Type) -> Type:
+    """`tp` with `int` for its unknown sizes and for an axis of size 0."""
+    size = ctx.api.named_generic_type(INT_FULLNAME, [])
+    env: dict[TypeVarId, Type] = {
+        tv.id: size for tv in _iter_tvarlikes(tp)
+        if isinstance(tv, TypeVarType) and any(_is_unknown_fullname(name) for name in _form_names(tv))
+    }
+
+    def without_empty(part: Type) -> Type:
+        proper = get_proper_type(part)
+        if isinstance(proper, TupleType):
+            return proper.copy_modified(items=[without_empty(item) for item in proper.items])
+        parts = _parts_or_unpack(part) or _parts_with_int(part)
+        if parts is None or 0 not in parts[0] or not isinstance(proper, Instance):
+            return part
+        shape = get_proper_type(proper.args[0])
+        assert isinstance(shape, TupleType)
+        items = [size if dim == 0 else item for dim, item in zip(parts[0], shape.items)]
+        return proper.copy_modified(args=[shape.copy_modified(items=items), proper.args[1]])
+
+    return without_empty(expand_type(tp, env) if env else tp)
+
+
+def _joined_item(ctx: Any, found: Type) -> Type | None:
+    """The type asked for, where that is one mypy made of JAX, torch or MLX arrays of several dtypes, else None.
+
+    `batch = {"x": torch.zeros(2, 5), "y": torch.zeros(2, dtype=torch.int64)}`
+    has the item type `Tensor[..., object]`, which no array is. Another
+    array put there (`batch = {"x": torch.zeros(4, 5), ...}`) fits.
+    """
+    proper = get_proper_type(found)
+    if not isinstance(proper, Instance) or len(proper.args) != 2 or proper.type.fullname not in _CARRIERS:
+        return None
+    stack = getattr(getattr(ctx.api, "expr_checker", None), "type_context", None)
+    wanted = get_proper_type(stack[-1]) if stack and stack[-1] is not None else None
+    if not isinstance(wanted, Instance) or wanted.type is not proper.type or len(wanted.args) != 2:
+        return None
+    shape, dtype = get_proper_type(wanted.args[0]), get_proper_type(wanted.args[1])
+    if not isinstance(dtype, Instance):
+        return None
+    # float32 and int32 have a common base, `dtype[number[_32Bit]]`. A shape of any length says that mypy joined it.
+    scalar = get_proper_type(dtype.args[0]) if dtype.args and isinstance(shape, Instance) else None
+    number = isinstance(scalar, Instance) and scalar.type.fullname in _JOINED_SCALARS
+    return wanted if number or dtype.type.fullname == "builtins.object" else None
+
+
+def open_attributes(getter: Callable[[Any, str], Callable[[Any], Type] | None]) -> Callable[[Any, str], Any]:
+    """A plugin's `get_..._hook`, whose hooks give no size of its own to an attribute that is set again.
+
+    And no size to an array that goes among arrays of several dtypes (`_joined_item`).
+
+    mypy types an attribute from its first value. `self.sel = x[x > 0]`
+    had the count of that line, and `self.rows = np.zeros((0, 3))` the
+    size 0, so another method could not set it to another selection or
+    to a longer array.
+    """
+
+    @wraps(getter)
+    def get(plugin: Any, fullname: str) -> Callable[[Any], Type] | None:
+        hook = getter(plugin, fullname)
+        if hook is None:
+            return None
+
+        def run(ctx: Any) -> Type:
+            found = hook(ctx)
+            try:
+                item = _joined_item(ctx, found)
+                if item is not None:
+                    return item
+                return _with_int_sizes(ctx, found) if value_of_attribute_set_again(ctx, ctx.context) else found
+            except Exception:
+                _swallowed(ctx, "open_attributes")
+                return found
+
+        return run
+
+    return get
