@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from mypy.nodes import Decorator, FuncDef, OverloadedFuncDef, TypeInfo
-from mypy.types import Instance, LiteralType, NoneType, TupleType, Type, UnionType, get_proper_type
+from mypy.types import Instance, LiteralType, NoneType, TupleType, Type, UnionType, UnpackType, get_proper_type
 
 from ._errors import _swallowed
 from ._library import (
@@ -23,10 +23,9 @@ from ._library import (
     STRICT_ARRAY_FULLNAME,
     TORCH_PARAMETER_FULLNAME,
     TORCH_TENSOR_FULLNAME,
-    both_arrays_mode,
 )
 from ._reshape import _dtype_fullname
-from ._types import _ndarray_parts
+from ._types import _dim_value
 
 if TYPE_CHECKING:
     from mypy.plugin import FunctionContext, MethodContext, Plugin
@@ -131,17 +130,16 @@ def _describe_array(tp: Type) -> dict[str, Any] | None:
         lib = "array-api-strict"
     else:
         return None
-    with both_arrays_mode():
-        parts = _ndarray_parts(proper)
-    if parts is None:
+    shape = get_proper_type(proper.args[0]) if len(proper.args) == 2 else None
+    if not isinstance(shape, TupleType) or any(isinstance(item, UnpackType) for item in shape.items):
         return None
-    dims, dtype = parts
-    shape = [d if isinstance(d, int) else None for d in dims]
+    # A size can be no more than `int`: the rank is known all the same.
+    dims = [_dim_value(item) for item in shape.items]
     return {
         "lib": lib,
         "rank": len(dims),
-        "dtype": _dtype_head(dtype),
-        "shape": shape,
+        "dtype": _dtype_head(proper.args[1]),
+        "shape": [d if isinstance(d, int) else None for d in dims],
     }
 
 
