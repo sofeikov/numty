@@ -461,6 +461,8 @@ def test_heads_in_a_module_with_a_star_import_of_this_one(
     own: str, expected: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The star import of an importer would put the ``F64`` of ``numty`` in the place of its own."""
+    if "torch" in own:
+        pytest.importorskip("torch")
     (tmp_path / "head_ops.py").write_text("def twice(x):\n    n, m = x.shape\n    return x * 2\n")
     name = "F32" if "F32" in own else "F64"
     app = f"import numpy as np\n{own}\nbefore = {name}\nfrom head_ops import *\nsame = before is {name}\n"
