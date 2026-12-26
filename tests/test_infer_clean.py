@@ -159,6 +159,12 @@ _NUMPY = {
         (_ones((2, 3), (3, 4)),),
         'x: F64["n m"], w: F64["k p"])',
     ),
+    "a_branch_that_logs_both": Case(
+        "def log(*values):\n    pass\n\n\n"
+        "def f(x, w):\n    if x[0, 0] > 1:\n        log(x, w)\n    return x.sum(axis=0), w.sum(axis=0)",
+        (_ones((2, 3), (2, 3)),),
+        'x: F64["n m"], w: F64["k p"])',
+    ),
     # The parts of a returned tuple run in each call, and so does the argument of `float`.
     "pair": Case(
         "def f(y, t0):\n    z = y * 2.0\n    return z, np.where(y > 0, y, t0)",
@@ -234,6 +240,58 @@ _NUMPY = {
         (_ones((3, 5), (3,)),),
         'x: F64["int n"], y: F64[k])',
         _ones((3,), (3,)),
+    ),
+    # A call shows that two sizes differ, and says nothing of two that are equal.
+    "distances": Case(
+        "def f(x, y):\n    n, d = x.shape\n    m, e = y.shape\n    out = np.zeros((n, m))\n    for i in range(n):\n"
+        "        for j in range(m):\n            out[i, j] = ((x[i] - y[j]) ** 2).sum()\n    return out",
+        (_ones((5, 3), (7, 3)),),
+        'x: F64["n d"], y: F64["m int"]) -> F64["n m"]',
+        _ones((5, 3), (7, 3, 1)),
+    ),
+    # But not when the call does not run the part, when an axis has size 1, or after `x[1:]`.
+    "a_branch_that_a_call_does_not_run": Case(
+        "def f(x, w, scale):\n    if scale:\n        x = x * w[:, None]\n    return x.sum()",
+        ("f(np.ones((4, 3)), np.ones(4), True)", "f(np.ones((4, 3)), np.ones(5), False)"),
+        'x: F64["n m"], w: F64[int], scale)',
+    ),
+    "a_branch_for_the_calls_that_give_it": Case(
+        "def f(p, y=None):\n    if y is not None:\n        p = p[y, :]\n    return p.sum()",
+        ("f(np.ones((4, 3)), np.zeros(6, dtype=np.int64))", "f(np.ones((4, 3)))"),
+        'p: F64["n m"], y: I64[k] | None = None)',
+    ),
+    "a_mask_of_one_column": Case(
+        "def f(x, mask):\n    for _ in range(2):\n        x = x * mask\n    return x.sum()",
+        (_ones((4, 3), (4, 1)),),
+        'x: F64["n m"], mask: F64["int int"])',
+    ),
+    "steps_in_a_loop": Case(
+        "def f(y, dt):\n    total = 0.0\n    for _ in range(2):\n        total = total + (y[1:] * dt).sum()\n"
+        "    return total",
+        (_ones((5,), (4,)),),
+        "y: F64[n], dt: F64[int])",
+    ),
+    # Two axes of one array.
+    "a_sum_with_the_transpose_in_a_loop": Case(
+        "def f(a):\n    for _ in range(2):\n        a = (a + a.T) / 2\n    return a.sum()",
+        (_ones((3, 3)),),
+        'a: F64["int int"])',
+    ),
+    "gram_matrix_in_a_loop": Case(
+        "def f(x, w):\n    for _ in range(2):\n        w = w - x.T @ (x @ w)\n        g = np.linalg.inv(x.T @ x)\n"
+        "    return g.sum() + w.sum()",
+        ("f(np.eye(4, 3), np.ones(3))",),
+        'x: F64["n m"], w: F64[int])',
+    ),
+    "rows_by_the_number_of_columns": Case(
+        "def f(a):\n    return a[np.arange(a.shape[1])].sum(), a.sum(axis=0)",
+        (_ones((3, 3)),),
+        'a: F64["int int"])',
+    ),
+    "a_size_that_the_body_states": Case(
+        "def f(x, shift):\n    if shift:\n        x = x + np.eye(3)\n    return x.sum()",
+        ("f(np.ones((3, 3)), True)", "f(np.ones((3, 3)), False)"),
+        'x: F64["int int"], shift)',
     ),
     # `f` gets what `g` gets, and `g` gets arrays of one and of two axes.
     "called_through_another_function": Case(

@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 import itertools
 import keyword
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Iterable, Iterator, Mapping, Set
 from dataclasses import replace
 from typing import Any
 
@@ -18,6 +18,7 @@ from ._bindings import default_values
 from ._chains import FunctionChain
 from ._guards import parse_param_annotation
 from ._ir import UNKNOWN_DTYPE, ArraySpec, InferredFunction, is_int_token
+from ._together import not_told_apart
 
 # Default clean short names when the function body did not unpack `.shape`.
 _FALLBACK_NAMES = (
@@ -169,7 +170,10 @@ def _choose_canonical_names(
             elif stated is not None:
                 solved_dims[m] = stated
 
-    solved_dims.update(dict.fromkeys(_not_told_apart(fc, classes, find, solved_dims), sr.ANY))
+    unsure = not_told_apart(
+        fc.together, fc.param_axis_names, fc.seen_calls, fc.preferred_names, classes.values(), solved_dims
+    )
+    solved_dims.update(dict.fromkeys(unsure, sr.ANY))
 
     used: set[str] = set(forbidden) | set(keyword.kwlist) | {"int"}
     used |= {name for size in declared.values() if isinstance(size, PolyForm) for name in sr.forms.names(size)}
@@ -212,42 +216,6 @@ def _choose_canonical_names(
     # A size solved from another axis, `y__0 == 2*x__0`, is written with that axis's own size.
     sizes = {**{axis: size for axis, size in solved_dims.items() if isinstance(size, AnyDim)}, **declared}
     return rename, {axis: _with_sizes(size, sizes) for axis, size in solved_dims.items()}
-
-
-def _not_told_apart(
-    fc: FunctionChain, classes: Mapping[str, list[str]], class_of: Callable[[str], str], solved: Mapping[str, Dim]
-) -> Iterator[str]:
-    """The axes that can need the size of an axis of another parameter, in an operation that was not followed.
-
-    ``p[np.arange(len(y)), y]`` takes a ``y`` as long as ``p``. Two names say that the sizes differ, so
-    ``y`` gets ``int``, unless a call shows that they do differ. When the function has a name for the size
-    of ``y``, ``p`` gets ``int``.
-    """
-    first = {name: axis for axis, name in reversed(fc.preferred_names.items())}  # the first axis of each name
-
-    def is_named(axis: str) -> bool:
-        return any(m in solved or first.get(fc.preferred_names.get(m, "")) == m for m in classes[class_of(axis)])
-
-    for group in fc.unread:
-        earlier: set[str] = set()
-        for param in group:
-            own = [axis for axis in fc.param_axis_names[param] if class_of(axis) not in earlier]
-            for axis in own if earlier else ():
-                if isinstance(solved.get(axis), AnyDim):
-                    continue  # `_unsure_axes` gave it `int`
-                if not is_named(axis):
-                    if not any(
-                        axis in call and all(call.get(other, call[axis]) != call[axis] for other in earlier)
-                        for call in fc.seen_calls
-                    ):
-                        yield from classes[class_of(axis)]
-                    continue
-                for other in earlier:
-                    if not is_named(other) and not any(
-                        axis in call and other in call and call[other] != call[axis] for call in fc.seen_calls
-                    ):
-                        yield from classes[other]
-            earlier.update(map(class_of, own))
 
 
 def _cases(condition: Condition, facts: sr.Facts) -> Iterator[sr.Facts]:
@@ -477,28 +445,6 @@ def _axes_of_size_one(
         needed = [axes for path in paths if (axes := _small_axes(path.when, call, seen)) is not None]
         ones.update(axis for axis in min(needed, key=len, default=()) if call.get(axis) == 1)
     return ones
-
-
-def _unsure_axes(fc: FunctionChain, parts: GuardParts, returned: Sequence[Any] | None) -> set[str]:
-    """The axes that a part of the body that was not followed can make equal to another one.
-
-    A name of its own would say that the size differs. A name that the body
-    states stays, and so do the sizes of the result when one parameter gives them.
-    """
-    tied = {axis for group in parts.same for axis in group} | set(parts.solved) | set(fc.preferred_names)
-    for size in parts.solved.values():
-        tied.update(sr.forms.names(size) if isinstance(size, PolyForm) else ())
-    stated: dict[object, list[str]] = {}
-    for axis in itertools.chain(*fc.param_axis_names.values()):
-        stated.setdefault(fc.facts.simplify(axis), []).append(axis)  # `assert x.shape == y.shape`
-    tied.update(axis for axes in stated.values() if len(axes) > 1 for axis in axes)
-    kept = {
-        name for size in returned or () if isinstance(size, (str, PolyForm))
-        for name in ([size] if isinstance(size, str) else sr.forms.names(size))
-    }
-    if len({name.rpartition("__")[0] for name in kept}) == 1:
-        tied |= kept
-    return {axis for name in fc.loose for axis in fc.param_axis_names[name]} - tied
 
 
 # Steps that give an array with no axes for an array, and a number for a NumPy number.
@@ -765,9 +711,6 @@ def solve_function(
         complete = not fc.incomplete_reasons
         return_shape = None
         several = False
-
-    unsure = dict.fromkeys(_unsure_axes(fc, parts, return_shape), sr.ANY)
-    parts = _replace_parts(parts, parts.same, {**parts.solved, **unsure})
 
     declared = _declared_sizes(fc, existing_annotated_params)
     rename, solved_dims = _choose_canonical_names(
