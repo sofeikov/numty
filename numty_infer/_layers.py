@@ -10,7 +10,7 @@ import ast
 from collections.abc import Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass, field
 
-from ._bindings import bound_names
+from ._bindings import bindings, bound_names, value_bindings
 from ._dialects import LibAliases, attr_of_dotted, is_dotted_attr, stated_head
 
 
@@ -433,6 +433,20 @@ def _parse_layer_call(
 _CHANGES_LAYER = frozenset({
     "append", "insert", "extend", "pop", "add_module", "register_module", "register_parameter", "__setitem__", "update",
 })
+_NAMES_LAYER = frozenset({"add_module", "register_module", "register_parameter"})  # `self.add_module("fc", layer)`
+
+# Modules whose functions and classes give no layer.
+_NO_LAYERS = frozenset({
+    "argparse", "datetime", "json", "logging", "math", "numpy", "os", "pathlib", "re", "tempfile", "time", "types",
+    "uuid",
+})
+_PLAIN_BUILTINS = frozenset({"bool", "float", "format", "int", "len", "open", "repr", "round", "str"})
+_TENSOR_MAKERS = frozenset({
+    "arange", "as_tensor", "empty", "eye", "from_numpy", "full", "linspace", "ones", "rand", "randint", "randn",
+    "tensor", "zeros",
+})
+# Methods of arrays and of parsers. An `nn.Module` has none of them.
+_PLAIN_METHODS = frozenset({"item", "numpy", "parse_args", "tolist"})
 
 
 def _changed(node: ast.AST) -> Iterator[tuple[ast.expr, str, list[str]]]:
@@ -440,20 +454,38 @@ def _changed(node: ast.AST) -> Iterator[tuple[ast.expr, str, list[str]]]:
 
     ``self.net[0] = layer`` changes ``net`` of ``self``.
     """
-    # `self.fc.weight.data *= 0.1` keeps the shape.
-    in_place = {id(sub.target) for sub in ast.walk(node) if isinstance(sub, ast.AugAssign)}
+    # `self.fc.weight.data *= 0.1` keeps the shape, and so does `self.fc.weight.data = self.fc.weight.data * 0.1`.
+    in_place = {id(sub.target) for sub in ast.walk(node) if isinstance(sub, ast.AugAssign)} | {
+        id(target) for sub in ast.walk(node) if isinstance(sub, ast.Assign) for target in sub.targets
+        if _is_scaled(sub.value, ast.unparse(target))
+    }
     for sub in ast.walk(node):
         if isinstance(sub, (ast.Attribute, ast.Subscript)) and isinstance(sub.ctx, (ast.Store, ast.Del)):
             if id(sub) not in in_place and not _keeps_layer(sub):
                 yield sub, *_place(sub)
         elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in _CHANGES_LAYER:
             name, attributes = _place(sub.func.value)
-            added = [_text(sub.args[0])] if sub.args else []  # `self.add_module("fc", layer)`
-            yield sub, name, attributes + added
+            yield sub, name, attributes + ([_text(sub.args[0])] if sub.args and sub.func.attr in _NAMES_LAYER else [])
         elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "setattr":
             if len(sub.args) == 3:
                 name, attributes = _place(sub.args[0])
                 yield sub, name, [*attributes, _text(sub.args[1])]
+
+
+def _is_scaled(value: ast.expr, target: str) -> bool:
+    """Whether ``value`` is ``target`` with other numbers in it, ``target * 0.1`` or ``target.clamp(-1, 1)``."""
+    if isinstance(value, ast.BinOp) and not isinstance(value.op, ast.MatMult):
+        sides = [value.left, value.right]
+        others = [side for side in sides if not _is_scaled(side, target)]
+        return len(others) < 2 and all(_is_literal(side) for side in others)
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and not value.keywords:
+        same = value.func.attr in ("clamp", "clip", "clone", "detach", "mul", "div")
+        return same and all(map(_is_literal, value.args)) and _is_scaled(value.func.value, target)
+    return isinstance(value, ast.Attribute) and ast.unparse(value) == target
+
+
+def _is_literal(node: ast.expr) -> bool:
+    return isinstance(node.operand if isinstance(node, ast.UnaryOp) else node, ast.Constant)
 
 
 def _place(node: ast.expr) -> tuple[str, list[str]]:
@@ -480,33 +512,157 @@ def replaced_layers(trees: Iterable[ast.Module]) -> dict[str, set[str]]:
     found: dict[str, set[str]] = {"": set()}
     bases: dict[str, set[str]] = {}
     in_class: dict[str, set[str]] = {}
+    members: dict[str, set[str]] = {}
+    trees = list(trees)
     for tree in trees:
-        # `config.head = 4` sets no layer.
-        plain = {
-            id(target) for sub in ast.walk(tree) if isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Constant)
-            for target in sub.targets
-        }
-        for node, name, attributes in _changed(tree):
-            if id(node) not in plain:
-                found[""].update(attributes[1:] if name == "self" else attributes)
         for cls in ast.walk(tree):
             if isinstance(cls, ast.ClassDef):
                 names = {ast.unparse(base).rsplit(".", 1)[-1] for base in cls.bases}
                 bases.setdefault(cls.name, set()).update(names)
                 in_class.setdefault(cls.name, set()).update(_set_on_self(cls))
+                members.setdefault(cls.name, set()).update(in_class[cls.name], map(_name_of_def, cls.body))
+    for tree in trees:
+        values = _Values(tree, bases, members)
+        given = {
+            id(target): sub.value for sub in ast.walk(tree) if isinstance(sub, ast.Assign) for target in sub.targets
+        }
+        for node, name, attributes in _changed(tree):
+            if not values.set_no_layer(node, given.get(id(node)), name, attributes):
+                found[""].update(attributes[1:] if name == "self" else attributes)
     for name, attributes in in_class.items():
-        above, todo = {name}, set(bases[name])
-        while todo - above:
-            above.add(base := (todo - above).pop())
-            todo |= bases.get(base, set())
-        for base in above - {name}:
+        for base in _above(name, bases) - {name}:
             found.setdefault(base, set()).update(attributes)
     return found
+
+
+class _Values:
+    """Which values in one module are no layer for sure.
+
+    ``bases`` are the bases of each class in the repository, ``members`` its methods and what it sets on ``self``.
+    """
+
+    def __init__(self, tree: ast.Module, bases: Mapping[str, Set[str]], members: Mapping[str, Set[str]]) -> None:
+        self.bases, self.members = bases, members
+        self.values: dict[str, list[ast.expr | None]] = {}
+        # What an imported name or a class stands for: `pathlib.Path`.
+        self.stands_for: dict[str, list[str]] = {}
+        for sub in ast.walk(tree):
+            pairs: list[tuple[str, ast.expr | None]] = []
+            if isinstance(sub, ast.arg):
+                pairs = [(sub.arg, None)]
+            elif isinstance(sub, ast.comprehension):
+                pairs = [(part.id, None) for part in ast.walk(sub.target) if isinstance(part, ast.Name)]
+            elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                module = f"{sub.module}." if isinstance(sub, ast.ImportFrom) else ""
+                for alias in sub.names:
+                    whole = alias.name if alias.asname or module else alias.name.split(".")[0]
+                    self.stands_for.setdefault(alias.asname or whole, []).append(module + whole)
+            elif isinstance(sub, ast.ClassDef):
+                self.stands_for.setdefault(sub.name, []).append(sub.name)
+            if isinstance(sub, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                pairs += [pair for stmt in sub.body for pair in value_bindings(stmt)]
+                pairs += [
+                    (name, None) for stmt in sub.body for name, part in bindings(stmt)
+                    if isinstance(part, (ast.Import, ast.ImportFrom))
+                ]
+            for name, value in pairs:
+                self.values.setdefault(name, []).append(value)
+
+    def set_no_layer(self, node: ast.AST, value: ast.expr | None, name: str, attributes: list[str]) -> bool:
+        """Whether ``node``, a place of `_changed`, gives no layer another one: ``args.out = Path(args.out)``."""
+        if name != "self" and len(attributes) == 1 and self.is_plain(ast.Name(name)):
+            classes = [self.called(value.func) for value in self.values[name] if isinstance(value, ast.Call)]
+            if not any(cls and attributes[0] in self.members_of(cls) for cls in classes):
+                return True  # `args` has no layers
+        if not isinstance(node, ast.Call):
+            # An array as a weight can have another size.
+            return value is not None and attributes[-1:] not in (["weight"], ["data"]) and self.is_plain(value)
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "pop":
+            return False
+        given = [*node.args, *(kw.value for kw in node.keywords)]
+        return bool(given) and all(map(self.is_plain, given))  # `log.out.append(1.0)`
+
+    def is_plain(self, node: ast.expr, seen: Set[str] = frozenset()) -> bool:
+        """Whether ``node`` is no layer, no function and nothing that holds one."""
+        if isinstance(node, (ast.Constant, ast.JoinedStr, ast.Compare, ast.UnaryOp)):
+            return True
+        if isinstance(node, ast.BinOp):
+            sides = (node.left, node.right)
+            return all(self.is_plain(side, seen) for side in sides) or any(
+                isinstance(side, ast.Constant) and not isinstance(side.value, int) for side in sides
+            )  # `nn.Sequential(...) * 2` is a layer
+        if isinstance(node, (ast.Tuple, ast.List)):
+            return all(self.is_plain(part, seen) for part in node.elts)
+        if isinstance(node, ast.Name):
+            values = self.values.get(node.id, [])
+            return bool(values) and (node.id in seen or all(
+                value is not None and self.is_plain(value, seen | {node.id}) for value in values
+            ))
+        if not isinstance(node, ast.Call):
+            return False
+        called = self.called(node.func)
+        if called is None:
+            if isinstance(node.func, ast.Name):  # `net(x)` for a `net = Net()`
+                makers = self.values.get(node.func.id, [])
+                return bool(makers) and all(
+                    isinstance(maker, ast.Call) and self.is_module(self.called(maker.func)) for maker in makers
+                )
+            return isinstance(node.func, ast.Attribute) and node.func.attr in _PLAIN_METHODS
+        root, _, last = called.partition(".")
+        return (
+            root in _NO_LAYERS or (root == "torch" and last in _TENSOR_MAKERS)
+            or called.startswith("torch.nn.functional.")
+            or (called in _PLAIN_BUILTINS and called not in self.bases) or self.is_plain_class(called)
+        )
+
+    def called(self, func: ast.expr) -> str | None:
+        """The function or the class that ``func`` is: ``pathlib.Path``, None for a method and a variable."""
+        parts: list[str] = []
+        while isinstance(func, ast.Attribute):
+            parts.insert(0, func.attr)
+            func = func.value
+        if not isinstance(func, ast.Name):
+            return None
+        bound, stands_for = self.values.get(func.id, []), self.stands_for.get(func.id, [])
+        if not bound:
+            return func.id if not parts else None
+        # A name that has another value somewhere is a variable.
+        same = len(stands_for) == len(bound) and len(set(stands_for)) == 1
+        return ".".join([stands_for[0], *parts]) if same else None
+
+    def is_module(self, called: str | None) -> bool:
+        """Whether ``called`` is a class of layers."""
+        return called is not None and "Module" in _above(called.rsplit(".", 1)[-1], self.bases)
+
+    def is_plain_class(self, called: str) -> bool:
+        """Whether ``called`` is a class whose objects no code can call: ``class Result: ...``."""
+        name = called.rsplit(".", 1)[-1]
+        known = name in self.bases and _above(name, self.bases) <= self.bases.keys() | {"object", "NamedTuple"}
+        return known and "__call__" not in self.members_of(called)
+
+    def members_of(self, called: str) -> set[str]:
+        above = _above(called.rsplit(".", 1)[-1], self.bases)
+        return {member for name in above for member in self.members.get(name, ())}
+
+
+def _name_of_def(stmt: ast.stmt) -> str:
+    return stmt.name if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""
+
+
+def _above(name: str, bases: Mapping[str, Set[str]]) -> set[str]:
+    """The names of a class and of all its bases."""
+    above, todo = {name}, set(bases.get(name, ()))
+    while todo - above:
+        above.add(base := (todo - above).pop())
+        todo |= bases.get(base, set())
+    return above
 
 
 def _keeps_layer(target: ast.Attribute | ast.Subscript) -> bool:
     """Whether a store to ``target`` changes values or flags of a layer, and not its sizes."""
     if isinstance(target, ast.Attribute):
+        if target.attr == "data" and isinstance(target.value, ast.Attribute) and target.value.attr == "bias":
+            target = target.value
         return target.attr in ("requires_grad", "bias", "training", "grad") and not (
             isinstance(target.value, ast.Name) and target.value.id == "self"
         )
