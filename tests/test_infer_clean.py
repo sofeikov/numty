@@ -148,6 +148,47 @@ _NUMPY = {
         "x: F64[int], y: F64[n])",
         "f(np.ones((2, 2)), np.ones(6))",
     ),
+    # Two arrays with no more than two items give nothing.
+    "slopes": Case(
+        "def f(y, x):\n    return (y[2:] - y[:-2]) / (x[2:] + x[:-2])",
+        (_ones((7,), (7,)),),
+        'y: F64[n], x: F64[n]) -> F64["n-2"]',
+        _ones((7,), (9,)),
+    ),
+    "inner_part": Case(
+        "def f(u, h):\n    return u[:, 1:-1] * h[1:-1] + np.diff(u, n=2, axis=1)",
+        (_ones((3, 7), (7,)), _ones((3, 2), (2,))),
+        'u: F64["n m"], h: F64[m]) -> F64["n m-2"]',
+        _ones((3, 7), (9,)),
+    ),
+    "inner_part_and_its_size": Case(
+        "def f(u, h):\n    return (u[2:] - 2 * u[1:-1] + u[:-2]) / h",
+        (_ones((9,), (7,)),),
+        'u: F64["n+2"], h: F64[n]) -> F64[n]',
+        _ones((9,), (9,)),
+    ),
+    "inner_part_of_three_items": Case(
+        "def f(y, x):\n    return y[2:] * x[2:]",
+        (_ones((7,), (3,)),),
+        "y: F64[n], x: F64[int])",
+    ),
+    "inner_parts_that_are_empty": Case(
+        "def f(y, x):\n    return y[2:] * x[2:]",
+        (_ones((1,), (0,)), _ones((7,), (7,))),
+        "y: F64[int], x: F64[int])",
+    ),
+    # `x` has one column, so the other two repeat it, and have one size.
+    "two_rows_that_meet_one_size": Case(
+        "def f(x, mu, s):\n    return ((x - mu) / s) ** 2 - np.log(s)",
+        (_ones((9, 1), (2,), (2,)),),
+        'x: F64["n int"], mu: F64[m], s: F64[m])',
+        _ones((9, 1), (2,), (3,)),
+    ),
+    "one_column_and_one_mean": Case(
+        "def f(x, mu, s):\n    return ((x - mu) / s) ** 2",
+        (_ones((9, 1), (1,), (2,)),),
+        'x: F64["n int"], mu: F64[int], s: F64[m])',
+    ),
     # `p[rows, y]` is not followed, and takes a `y` as long as `p`.
     "positions": Case(
         "def f(p, y):\n    return -np.log(p[np.arange(len(y)), y]).mean()",
@@ -322,6 +363,29 @@ _NUMPY = {
         ("f(np.ones((3, 3)), True)", "f(np.ones((3, 3)), False)"),
         'x: F64["int int"], shift)',
     ),
+    # Three numbers meet the last axis only, and the other array has the same one.
+    "three_numbers": Case(
+        "def f(a, b):\n    return ((a - b) * np.array([1.0, 2.0, 0.5])).sum()",
+        (_ones((7, 3), (7, 3)),),
+        'a: F64["n m"], b: F64["n m"])',
+        _ones((7, 3), (8, 3)),
+    ),
+    "weights_of_the_last_axis": Case(
+        "def f(x):\n    b, h, w, c = x.shape\n    return x @ np.array([0.3, 0.6, 0.1]) / np.ones(h)[:, None]",
+        (_ones((2, 4, 5, 3)),),
+        'x: F64["b h w c"])',
+        _ones((4, 3)),
+    ),
+    "one_row_for_each_position": Case(
+        "def f(p, y):\n    return ((p - np.eye(10)[y]) ** 2).sum()",
+        ("f(np.ones((4, 10)), np.zeros(4, dtype=np.int64))",),
+        'p: F64["n m"], y: I64[int])',
+    ),
+    "a_stack_of_square_arrays": Case(
+        "def f(a):\n    for _ in range(2):\n        a = a + np.array([[1.0, 0.0], [0.0, 1.0]])\n    return a.sum()",
+        (_ones((5, 2, 2)),),
+        'a: F64["n int int"])',
+    ),
     # The part that an assignment writes to needs sizes too.
     "assignment_to_a_mask": Case(
         "def f(x, mask):\n    out = x.copy()\n    out[mask] = 0.0\n    return out",
@@ -370,6 +434,32 @@ _NUMPY = {
         "def f(x):\n    return x / x.sum()\n\n\ndef g(x):\n    return f(x) * 100",
         ("g(np.ones(6))", "g(np.ones((2, 3)))", "f(np.ones((2, 3)))"),
         "x)",
+    ),
+    "called_with_a_local_name": Case(
+        "def f(x):\n    return x / x.sum()\n\n\ndef g(raw):\n    x = np.asarray(raw)\n    y = x * 2\n    return f(y)",
+        ("g(np.ones(4))", "g(np.ones((5, 2)))", "f(np.ones((5, 2)))"),
+        "x)",
+    ),
+    "called_with_one_rank": Case(
+        "def f(x):\n    return x / x.sum()\n\n\ndef g(raw):\n    x = np.asarray(raw)\n    return f(x)",
+        ("g(np.ones((4, 1)))", "g(np.ones((5, 2)))"),
+        'x: F64["n m"]) -> F64["n m"]',
+    ),
+    # `g` writes `F64[int]` for its array, whose rank is known.
+    "called_with_a_size_of_int": Case(
+        "def f(v):\n    return np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])\n\n\n"
+        "def g(v, t):\n    k = f(v / np.linalg.norm(v))\n    return np.eye(3) + t * k + (1 - t) * k @ k",
+        ("g(np.ones(3), 0.1)",),
+        "v: F64[n])",
+        "f(np.ones(()))",
+    ),
+    "called_in_a_loop": Case(
+        "def f(x, y, w):\n    return x.T @ (x @ w - y) / len(y)\n\n\n"
+        "def g(x, y):\n    w = np.zeros(x.shape[1])\n    for _ in range(3):\n"
+        "        w = w - 0.1 * f(x, y, w)\n    return w",
+        (_ones((6, 2), (6,)).replace("f(", "g("),),
+        'x: F64["n m"], y: F64[n], w: F64[m]) -> F64[m]',
+        _ones((6, 2), (5,), (2,)),
     ),
     "called_in_a_branch_of_another_function": Case(
         "def f(x):\n    return x / x.sum()\n\n\ndef g(x):\n    return f(x) if x.ndim == 2 else x",
@@ -434,7 +524,7 @@ def _check(cases: dict[str, Case], header: str, tmp_path: Path) -> None:
     out = run_mypy(*(tmp_path / f"{name}.py" for name in cases), flags=("--allow-redefinition",)).stdout
     for name, case in cases.items():
         wrong = found[name].count("\n") + 2
-        lines = {int(line) for line in re.findall(rf"{name}\.py:(\d+): error", out)}
+        lines = {int(line) for line in re.findall(rf"/{name}\.py:(\d+): error", out)}
         assert lines == (set() if case.wrong is None else {wrong}), out
 
 

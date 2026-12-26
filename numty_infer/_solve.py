@@ -502,6 +502,34 @@ def _branches(condition: Condition) -> list[tuple[Condition, ...]]:
     return found if len(found) <= _MAX_CASES else []
 
 
+def _is_limit(condition: Condition, least: bool) -> bool:
+    """Whether ``condition`` is ``x <= 1``, or ``x >= 2`` for the ``least`` size, for one axis ``x``."""
+    names = condition.names()
+    if not isinstance(condition, Compare) or condition.op == "==" or len(names) != 1:
+        return False
+    at = [condition.substitute({names[0]: size}) for size in (0, 10**9)]
+    return at == ([sr.cases.FALSE, sr.cases.TRUE] if least else [sr.cases.TRUE, sr.cases.FALSE])
+
+
+def _equal_in_each(branches: Iterable[tuple[Condition, ...]], axes: Iterable[str]) -> list[frozenset[str]]:
+    """The groups of ``axes`` that have one size in each of ``branches``.
+
+    ``(x == m and x == s) or (x == 1 and m == s)`` gives ``m`` and ``s``.
+    """
+    keys: dict[str, tuple[int, ...]] = dict.fromkeys(axes, ())
+    for branch in branches:
+        group = {axis: i for i, axis in enumerate(keys)}
+        for terms in (dict(diff.terms) for condition in branch if (diff := _difference(condition)) is not None):
+            names = [factors[0] for factors in terms if len(factors) == 1]
+            numbers = [group[str(name)] for name in names if name in group]
+            if len(numbers) == len(terms) == 2 and set(terms.values()) == {1, -1}:
+                new, old = numbers
+                group = {axis: new if number == old else number for axis, number in group.items()}
+        keys = {axis: (*key, group[axis]) for axis, key in keys.items()}
+    found = [frozenset(axis for axis in keys if keys[axis] == key) for key in dict.fromkeys(keys.values())]
+    return [group for group in found if len(group) > 1]
+
+
 def _with_extra_equalities(
     fc: FunctionChain, parts: GuardParts, ones: Set[str], seen: Mapping[str, Set[int]]
 ) -> GuardParts:
@@ -510,6 +538,8 @@ def _with_extra_equalities(
     ``np.diff(offsets)[:, None] + signal[:, 1:]`` gives ``o == 2 or o-1 == b``, where ``o == 2`` is the
     case ``o-1 == 1``. The equality gives ``o -> b+1``. For ``y[1:] + x[1:]`` it is ``x == 2 or y == 2 or
     x-1 == y-1``. When a call of the function needs ``o == 2``, the size of ``o`` is ``ANY``.
+    For ``y[2:] + x[2:]`` there is also ``x <= 1 and y <= 1``, where both parts are empty.
+    An equality that holds in each case is taken too.
     """
     order = [axis for name in fc.array_params for axis in fc.param_axis_names[name]]
     same, solved, other = list(parts.same), dict(parts.solved), []
@@ -518,17 +548,25 @@ def _with_extra_equalities(
         if not isinstance(clause, AnyOf):
             continue
         branches = [(branch, all_of(*branch).pins()) for branch in _branches(clause)]
+        if branches:
+            same += [group for group in _equal_in_each([branch for branch, _ in branches], order) if group not in same]
         pinned = {axis for _, pins in branches for axis in pins if axis in order}
-        kept = [branch for branch, pins in branches if not pins]
+        limits = [part for branch, _ in branches for part in branch if _is_limit(part, least=False)]
+        kept = [
+            branch for branch, pins in branches if not pins and not any(_is_limit(part, least=False) for part in branch)
+        ]
         if len(kept) != 1 or not pinned or pinned & (ones | set(solved)):
             continue
-        left = list(kept[0])
+        left = [part for part in kept[0] if not (limits and _is_limit(part, least=True))]
         for equality in kept[0]:
             if (diff := _difference(equality)) is None:
                 continue
             stretched = {
                 axis for call in fc.seen_calls if _refuses(equality, call, seen)
                 for _, pins in branches for axis, size in pins.items() if call.get(axis) == size
+            } | {
+                axis for call in fc.seen_calls if _refuses(equality, call, seen)
+                for part in limits for axis in part.names() if part.substitute(call) == sr.cases.TRUE
             }
             if stretched:
                 solved.update(dict.fromkeys(stretched, sr.ANY))
