@@ -121,7 +121,7 @@ def infer_source(
         replaced: The layers that code in any file replaces, see
             `replaced_layers`. Without it, only this file is read.
         star_importers: The names of the modules that import all of this one.
-            A size gets none of them.
+            A size gets none of them, and no head that is there as ``numty.F64``.
 
     Returns:
         ``InferResult`` holding the rewritten source, unified diff,
@@ -228,7 +228,7 @@ def infer_source(
         if inferred.has_edits:
             inferred_pairs.append((fn, inferred))
 
-    out, emit_warnings = splice_inferred(src, tree, inferred_pairs, refine=refine)
+    out, emit_warnings = splice_inferred(src, tree, inferred_pairs, refine=refine, star_importers=star_importers)
     warnings.extend(emit_warnings)
     diff = unified_diff(src, out, filename=filename)
     return InferResult(source_out=out, diff=diff, functions=functions, warnings=warnings)

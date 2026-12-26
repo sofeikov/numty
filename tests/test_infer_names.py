@@ -449,3 +449,29 @@ def test_names_of_a_module_with_a_star_import_of_this_one(
     scope: dict[str, Any] = {}
     exec(app, scope)
     assert scope["total"] == 14
+
+
+@pytest.mark.parametrize("own, expected", [
+    ("F64 = np.float64", 'x: _numty.F64["n m"]) -> _numty.F64["n m"]'),
+    ("from numty.torch import F64", 'x: _numty.F64["n m"]) -> _numty.F64["n m"]'),
+    ("from numty import F64", 'x: F64["n m"]) -> F64["n m"]'),
+    ("F32 = np.float32", 'x: F64["n m"]) -> F64["n m"]'),
+])
+def test_heads_in_a_module_with_a_star_import_of_this_one(
+    own: str, expected: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The star import of an importer would put the ``F64`` of ``numty`` in the place of its own."""
+    (tmp_path / "head_ops.py").write_text("def twice(x):\n    n, m = x.shape\n    return x * 2\n")
+    name = "F32" if "F32" in own else "F64"
+    app = f"import numpy as np\n{own}\nbefore = {name}\nfrom head_ops import *\nsame = before is {name}\n"
+    (tmp_path / "head_app.py").write_text(app)
+    res = infer_repo([tmp_path], default_dtype="F64", verify=True)
+    assert res.verified is True, res.verify_diagnostics
+    out = res.files[(tmp_path / "head_ops.py").resolve()].source_out
+    assert f"def twice({expected}:" in out
+    (tmp_path / "head_ops.py").write_text(out)
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, "head_ops", raising=False)
+    scope: dict[str, Any] = {}
+    exec(app, scope)
+    assert scope["same"] is True

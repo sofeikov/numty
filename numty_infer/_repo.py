@@ -14,7 +14,7 @@ from _numty_source import read_source
 from ._bindings import module_functions
 from ._chains import ObservedArray, PassedOn, pass_on
 from ._dialects import LibAliases, aliases_of_module
-from ._emit import module_non_typevar_names
+from ._emit import heads_of_others, module_non_typevar_names
 from ._harvest import MypyDiagnostic, calls_between, harvest_repo, verify_repo
 from ._ir import InferResult
 from ._layers import replaced_layers
@@ -183,10 +183,12 @@ def _packages_of(paths: Iterable[Path]) -> set[Path]:
 def _names_of_star_importers(modules: Mapping[str, SourceModule]) -> dict[str, set[str]]:
     """For each module, the names that the modules with ``from it import *`` have from elsewhere.
 
-    A name added to the module would take their place.
+    A name added to the module would take their place. ``numty.F64`` says that the name ``F64`` is another one.
     """
     found: dict[str, set[str]] = {name: set() for name in modules}
-    names = {name: module_non_typevar_names(module.tree) for name, module in modules.items()}
+    names = {
+        name: module_non_typevar_names(module.tree) | heads_of_others(module.tree) for name, module in modules.items()
+    }
     stars = {
         name: {
             source for star in module.stars
