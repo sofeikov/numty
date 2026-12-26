@@ -13735,3 +13735,25 @@ def test_shapes_hold_no_any() -> None:
     errors = [line.split(":", 2)[1:] for line in result.stdout.splitlines() if ": error:" in line]
     assert [int(line) for line, _ in errors] == [23, 23], result.stdout
     assert "matmul inner dimensions" in errors[0][1] and 'Expression has type "Any"' in errors[1][1], result.stdout
+
+
+@pytest.mark.parametrize("flag", ["disallow_any_explicit", "disallow_any_expr"])
+def test_strict_flag_of_another_module(flag: str, tmp_path: Path) -> None:
+    """mypy still sees an Any in the arrays, so a call numty does not solve has no claim, with a warm cache too."""
+    name = "strict_neighbour.py"
+    (tmp_path / "core.py").write_text("SIZE = 1\n")
+    shutil.copy(FIXTURES / name, tmp_path / name)
+    config = tmp_path / "mypy.ini"
+    plain = "[mypy]\nplugins = numty_plugin\n"
+    runs = [plain, f"{plain}[mypy-core]\n{flag} = True\n"]
+    runs += [f"{plain}{flag} = True\n"] if flag == "disallow_any_explicit" else []
+    for text in runs:
+        config.write_text(text)
+        done = subprocess.run(
+            [sys.executable, "-m", "mypy", "--config-file", str(config), "--cache-dir", str(tmp_path / flag),
+             name, "core.py"],
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
+        )
+        errors = [line.split(":", 3)[1::2] for line in done.stdout.splitlines() if ": error:" in line]
+        assert [int(line) for line, _ in errors] == [29, 29], done.stdout
+        assert errors[0][1].startswith(" matmul inner dimensions"), done.stdout
