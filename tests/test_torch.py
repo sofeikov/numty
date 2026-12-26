@@ -982,7 +982,7 @@ def test_tensors_and_layers_in_containers(tmp_path: Path) -> None:
         "broadcast shapes disagree at trailing axis 0: 4 vs 3 (shapes (4,) vs (3,))  [numty-broadcast]"
     ], result.stdout
     assert 'expected "list[Linear]"' in errors[83][0], result.stdout
-    assert _script(path)[-2:] == ["2 1", "2"]
+    assert _script(path)[-3:] == ["2 1", "2", "torch.Size([2, 5])"]
 
 
 def test_calls_torch_reads_in_its_own_way(tmp_path: Path) -> None:
