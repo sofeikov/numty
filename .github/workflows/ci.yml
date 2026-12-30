@@ -55,11 +55,11 @@ jobs:
         # red dogfood file fails the suite (issue #163).
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' --with scikit-learn pytest --durations=20 \
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest \
               tests/test_static.py tests/test_size_scopes.py tests/test_smt_proofs.py tests/test_found_rules.py \
               -k "not test_ok_fixtures_clean_under_allow_redefinition"
           else
-            uv run --with scikit-learn pytest --durations=20 \
+            uv run --with scikit-learn pytest \
               tests/test_static.py tests/test_size_scopes.py tests/test_smt_proofs.py tests/test_found_rules.py \
               -k "not test_ok_fixtures_clean_under_allow_redefinition"
           fi
@@ -81,10 +81,10 @@ jobs:
       - name: Run *_ok fixtures under allow-redefinition
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' --with scikit-learn pytest -n 0 --durations=10 \
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest -n 0 \
               tests/test_static.py -k "test_ok_fixtures_clean_under_allow_redefinition"
           else
-            uv run --with scikit-learn pytest -n 0 --durations=10 \
+            uv run --with scikit-learn pytest -n 0 \
               tests/test_static.py -k "test_ok_fixtures_clean_under_allow_redefinition"
           fi
 
@@ -105,9 +105,9 @@ jobs:
       - name: Run inference tests
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' --with scikit-learn pytest --durations=15 tests/test_infer*.py
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest tests/test_infer*.py
           else
-            uv run --with scikit-learn pytest --durations=15 tests/test_infer*.py
+            uv run --with scikit-learn pytest tests/test_infer*.py
           fi
 
   test-core-a:
@@ -127,10 +127,10 @@ jobs:
       - name: Run size_facts, dim_algebra, and packaging tests
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' pytest --durations=15 \
+            uv run --with 'numpy==2.5.*' pytest \
               tests/test_size_facts.py tests/test_dim_algebra.py tests/test_packaging.py
           else
-            uv run pytest --durations=15 \
+            uv run pytest \
               tests/test_size_facts.py tests/test_dim_algebra.py tests/test_packaging.py
           fi
 
@@ -151,10 +151,10 @@ jobs:
       - name: Run differential, incremental, memo, and report tests
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' pytest --durations=15 \
+            uv run --with 'numpy==2.5.*' pytest \
               tests/test_differential.py tests/test_incremental.py tests/test_memo.py tests/test_report.py
           else
-            uv run pytest --durations=15 \
+            uv run pytest \
               tests/test_differential.py tests/test_incremental.py tests/test_memo.py tests/test_report.py
           fi
 
@@ -175,7 +175,7 @@ jobs:
       - name: Run remaining core tests
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' --with scikit-learn pytest --durations=15 \
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest \
               --ignore=tests/test_static.py --ignore=tests/test_size_scopes.py \
               --ignore=tests/test_smt_proofs.py --ignore=tests/test_found_rules.py \
               --ignore-glob='tests/test_infer*.py' \
@@ -186,7 +186,7 @@ jobs:
               --ignore=tests/test_jax.py --ignore=tests/test_torch.py \
               --ignore=tests/test_mlx.py --ignore=tests/test_array_api.py
           else
-            uv run --with scikit-learn pytest --durations=15 \
+            uv run --with scikit-learn pytest \
               --ignore=tests/test_static.py --ignore=tests/test_size_scopes.py \
               --ignore=tests/test_smt_proofs.py --ignore=tests/test_found_rules.py \
               --ignore-glob='tests/test_infer*.py' \
@@ -214,7 +214,7 @@ jobs:
         with:
           enable-cache: true
       - name: Run the polars and numba fixtures
-        run: uv run --with polars --with numba pytest --durations=10 tests/test_static.py -k "polars_to_numpy or numba_dispatcher" -rs
+        run: uv run --with polars --with numba pytest tests/test_static.py -k "polars_to_numpy or numba_dispatcher" -rs
 
   test-jax-f32:
     # Optional like polars and numba: tests/test_jax.py skips without
@@ -231,7 +231,7 @@ jobs:
         with:
           enable-cache: true
       - name: Run the JAX f32 tests
-        run: uv run --with jax pytest --durations=15 tests/test_jax.py -k "not x64" -rs
+        run: uv run --with jax pytest tests/test_jax.py -k "not x64" -rs
 
   test-jax-x64:
     name: test jax (x64)
@@ -245,7 +245,7 @@ jobs:
         with:
           enable-cache: true
       - name: Run the JAX x64 tests
-        run: uv run --with jax pytest --durations=15 tests/test_jax.py -k "x64" -rs
+        run: uv run --with jax pytest tests/test_jax.py -k "x64" -rs
 
   test-torch:
     # The same for torch: tests/test_torch.py skips without it. The
@@ -263,7 +263,7 @@ jobs:
         with:
           enable-cache: true
       - name: Run the PyTorch tests
-        run: uv run --extra torch --with jax pytest --durations=15 tests/test_torch.py -rs
+        run: uv run --extra torch --with jax pytest tests/test_torch.py -rs
 
   test-mlx:
     # The same for MLX: tests/test_mlx.py skips without it. On Linux
@@ -280,7 +280,7 @@ jobs:
         with:
           enable-cache: true
       - name: Run the MLX tests
-        run: uv run --extra mlx pytest --durations=15 tests/test_mlx.py -rs
+        run: uv run --extra mlx pytest tests/test_mlx.py -rs
 
   test-array-api:
     # The same for the Array API standard: the tests that evaluate
@@ -298,4 +298,4 @@ jobs:
         with:
           enable-cache: true
       - name: Run the Array API tests
-        run: uv run --extra array-api-strict --extra torch --extra mlx --with jax pytest --durations=15 tests/test_array_api.py -rs
+        run: uv run --extra array-api-strict --extra torch --extra mlx --with jax pytest tests/test_array_api.py -rs
