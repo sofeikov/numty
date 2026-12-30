@@ -248,7 +248,7 @@ row(torch.ones(4, 3), torch.ones(1))
     res = infer_source(src)
     assert 'def grow(o: F32["n int"]) -> F32["n 5"]:' in res.source_out
     assert 'def row(x: F32["n m"], b: F32[int]) -> F32["n m"]:' in res.source_out
-    assert res.functions[0].guard_notes == ("o.shape[1] == 5 or o.shape[1] == 1",)
+    assert res.functions[0].guard_notes == ("o.shape[1] == 1 or o.shape[1] == 5",)
     pytest.importorskip("torch")
     ok, diagnostics = verify_source(res.source_out)
     assert ok, diagnostics

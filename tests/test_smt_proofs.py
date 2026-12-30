@@ -92,7 +92,7 @@ def f(x: F64["a b"], y: F64["c d"]):
         # A test that two sizes differ leaves the broadcast requiring at least one axis to be 1.
         (
             "assert x.shape[0] != x.shape[1]\n    return x + x.T",
-            "(a == 1 or b == 1) and (b == 1 or a == 1)",
+            "a == 1 or b == 1",
         ),
         # With both sizes above 1 too, the call never runs.
         (

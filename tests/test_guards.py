@@ -103,7 +103,7 @@ def split_project(x: F64["a b"], y: F64["c d"]):
     return r @ y
 """,
         func_name="split_project",
-        expected_guard="a >= 1 and b % 4 == 0 and c == b//4",
+        expected_guard="a >= 1 and c == b//4 and b % 4 == 0",
         pass_shapes=(
             ((2, 8), (2, 3)),
             ((1, 4), (1, 5)),
@@ -129,7 +129,7 @@ def reduce_pairs(x: F64["a b"], y: F64["c d"]):
     return s @ y + m[0] + np.sum(r, axis=(0, 1))[0]
 """,
         func_name="reduce_pairs",
-        expected_guard="a >= 1 and b >= 1 and a % 4 == 0 and b % 2 == 0 and c == b//2",
+        expected_guard="a >= 1 and b >= 1 and c == b//2 and a % 4 == 0 and b % 2 == 0",
         pass_shapes=(
             ((4, 6), (3, 2)),
             ((8, 2), (1, 5)),
@@ -215,7 +215,7 @@ def clip_rows(x: F64["a b"], lo: F64["c"]):
     return np.clip(x, lo, None)
 """,
         func_name="clip_rows",
-        expected_guard="b == 1 or c == 1 or b == c",
+        expected_guard="b == c or b == 1 or c == 1",
         pass_shapes=(
             ((2, 4), (4,)),
             ((2, 4), (1,)),
@@ -236,7 +236,7 @@ def top3(x: F64["a b"]):
     return np.partition(x, 2, axis=1)
 """,
         func_name="top3",
-        expected_guard="b >= 3 or a == 0 or b == 0",
+        expected_guard="a == 0 or b == 0 or b >= 3",
         pass_shapes=(
             ((2, 3),),
             ((0, 1),),
@@ -283,7 +283,7 @@ def flat_view(x: F64["a b"]):
     return x.T.reshape(-1)
 """,
         func_name="flat_view",
-        expected_guard="b <= 1 or a <= 1",
+        expected_guard="a <= 1 or b <= 1",
         pass_shapes=(
             ((0, 3),),
             ((3, 0),),
@@ -308,7 +308,7 @@ def ravel_view(x: F64["a b"]):
     return x.T.ravel()
 """,
         func_name="ravel_view",
-        expected_guard="b == 0 or a == 0 or a == 1 or b == 1",
+        expected_guard="a == 0 or a == 1 or b == 0 or b == 1",
         pass_shapes=(
             ((0, 4),),
             ((1, 5),),
@@ -434,7 +434,7 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         ("return x.shape == y.shape and (x == y).all()", "True", ""),
         ("if x.shape != y.shape:\n        return 0\n    return x + y", "True", ""),
         ("return x[0] if x.ndim == 1 else x", "True", ""),
-        ("return x[3] if x.size > 2 else 0.0", "m*n <= 2 or n == 0 or m == 0 or n >= 4", ""),
+        ("return x[3] if x.size > 2 else 0.0", "m*n <= 2 or m == 0 or n == 0 or n >= 4", ""),
         ("return x.max() if len(x) and x.sum() > 0 else 0.0", "m >= 1", "line 5: the test of `if` is not about sizes"),
         ("top = x.max() if len(x) else 0.0\n    return top", "True", "line 5: `x.max()` does not run at every call"),
         # `bool`, `any` and `all` in a test.
@@ -457,13 +457,13 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         ("z = (x, y)\n    return z[0]", "True", ""),
         ("z = (x, y)\n    return z[0][0]", "True", "line 6: the shape of `z[0]` is not known"),
         ("z, w = x, y\n    return z[0]", "n >= 1", ""),
-        ("return np.r_[x[0], y[0]]", "n >= 1 and k >= 1", "line 5: `np.r_[x[0], y[0]]`"),
+        ("return np.r_[x[0], y[0]]", "k >= 1 and n >= 1", "line 5: `np.r_[x[0], y[0]]`"),
         # A function defined in this one.
         ("def h():\n        return x @ y\n    return h()", "k == m", ""),
         ("h = lambda: x @ y\n    return h() + h().sum()", "k == m", ""),
         ("h = lambda: x @ y\n    x = x.T\n    return h()", "k == n", ""),
         ("if x.shape[1] == y.shape[0]:\n        h = lambda: x @ y\n        return h()", "True", ""),
-        ("h = lambda: x @ y\n    if x.shape[0] == 2:\n        return h()", "n != 2 or k == m", ""),
+        ("h = lambda: x @ y\n    if x.shape[0] == 2:\n        return h()", "k == m or n != 2", ""),
         ("def h(z=x @ y):\n        return z\n    return h()", "k == m", ""),
         ("h = lambda z=x @ y: z\n    return h()", "k == m", ""),
         ("def h():\n        return np.tanh(x)\n    return h() @ y", "k == m", ""),
@@ -491,13 +491,13 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         # Weights and masks.
         ("return np.average(x, axis=1, weights=y[0])", "k >= 1 and m == p and m >= 1", ""),
         ("return np.average(x, 1, y[0])", "k >= 1 and m == p and m >= 1", ""),
-        ("return np.average(x, weights=y)", "k == n and m == p and n >= 1 and m >= 1", ""),
+        ("return np.average(x, weights=y)", "k == n and m == p and m >= 1 and n >= 1", ""),
         ("return np.average(x, axis=(0, 1), weights=y)", "True", "line 5: np.average"),
         ("return np.sum(x, axis=1, where=y > 0)", "(k == n or k == 1) and (m == p or p == 1)", ""),
         ("return x.sum(axis=1, where=y[:, :, None] > 0)", "False", ""),
         (
             "return np.exp(x, where=y > 0)",
-            "(n == 1 or k == 1 or k == n) and (m == 1 or p == 1 or m == p)",
+            "(k == n or k == 1 or n == 1) and (m == p or m == 1 or p == 1)",
             "",
         ),
     ],
@@ -510,8 +510,8 @@ def test_every_expression_is_read(body: str, guard: str, why: str) -> None:
 @pytest.mark.parametrize(
     ("value", "guard", "why"),
     [
-        ("x.ravel(order='F')", "m == 0 or n == 0 or m == 1 or n == 1", ""),
-        ("np.ravel(x, 'F')", "m == 0 or n == 0 or m == 1 or n == 1", ""),
+        ("x.ravel(order='F')", "m == 0 or m == 1 or n == 0 or n == 1", ""),
+        ("np.ravel(x, 'F')", "m == 0 or m == 1 or n == 0 or n == 1", ""),
         ("x.reshape(-1, order='F')", "m <= 1 or n <= 1", ""),
         ("np.reshape(x, -1, order='F')", "m <= 1 or n <= 1", ""),
         ("x.T.ravel(order='F')", "True", ""),
@@ -612,7 +612,7 @@ def test_a_second_run_with_names_that_are_equal(value: str) -> None:
 def test_a_second_run_with_a_choice_of_sizes() -> None:
     src = (Path(__file__).parent / "fixtures" / "chained_block.py").read_text()
     once, _ = codemod_source(src, guards=True, no_copy=True)
-    assert "(batch == 0 or seq == 0) and seq >= 1" in once
+    assert "seq >= 1 and (batch == 0 or seq == 0)" in once
     assert codemod_source(once, guards=True, no_copy=True)[0] == once
 
 
@@ -848,7 +848,7 @@ def vector(a: F64["n m"], b: F64["m"]):
     found = {name: fg.guard_str for name, fg in guards.items() if fg is not None and fg.complete}
     assert found == {
         "matrix": "k == m and m == p",
-        "stack": "(k == m and b != 1 and (c == 1 or b == c)) or (k == m and b == 1 and c == 1)",
+        "stack": "(b == 1 and c == 1 and k == m) or (b != 1 and k == m and (b == c or c == 1))",
     }
     fg_torch = guard_for_source("import torch\n" + source.replace("numty import", "numty.torch import"), "matrix")
     assert fg_torch is not None and fg_torch.guard_str == "k == m"
@@ -935,7 +935,7 @@ def test_keywords_of_one_library() -> None:
     assert guard(mlx, "return x.flatten(0, 1) @ y") == ("k == 3", True)
     # `total_repeat_length` gives the size, and what the size is here is not read.
     jax = "import jax.numpy as jnp\nfrom numty.jax import F32"
-    assert guard(jax, "return jnp.repeat(y, 2, axis=1) @ x[0]") == ("n >= 1 and m == 2*p", True)
+    assert guard(jax, "return jnp.repeat(y, 2, axis=1) @ x[0]") == ("m == 2*p and n >= 1", True)
     assert not guard(jax, "return jnp.repeat(y, 2, axis=1, total_repeat_length=4) @ x[0]")[1]
     assert not guard(jax, "return y.repeat(2, axis=1, total_repeat_length=4) @ x[0]")[1]
 
@@ -988,8 +988,8 @@ reveal_guard(incomplete_fn)
 """
     res = _run_mypy(tmp_path, code, disable_names=True)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "note: guard for split_project: a >= 1 and b % 4 == 0 and c == b//4" in res.stdout
-    assert "note: guard (no_copy) for flat_view: b <= 1 or a <= 1" in res.stdout
+    assert "note: guard for split_project: a >= 1 and c == b//4 and b % 4 == 0" in res.stdout
+    assert "note: guard (no_copy) for flat_view: a <= 1 or b <= 1" in res.stdout
     assert "guard for flat_view:" not in res.stdout  # without no_copy, always true -> no note
     assert "always_ok" not in res.stdout             # always true -> no note
     assert "note: guard for incomplete_fn: a >= 1 (incomplete: line 28: np.linalg.solve)" in res.stdout
@@ -1187,4 +1187,4 @@ def f(xp: Namespace, x: F64["n k"], y: F64["n m"]) -> F64["n m"]:
     longer, same = guard_for_source(source.format(True), "f"), guard_for_source(source.format(False), "f")
     assert longer is not None and same is not None
     assert not longer.complete and longer.is_trivial
-    assert same.complete and same.guard_str == "k == 1 or m == 1 or k == m"
+    assert same.complete and same.guard_str == "k == m or k == 1 or m == 1"
