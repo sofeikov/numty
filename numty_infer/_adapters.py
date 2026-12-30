@@ -139,16 +139,6 @@ def contradicts(axes: Axes, written: Axes) -> bool:
     )
 
 
-def search_rules(library: str) -> Any:
-    """The rules to search a library's pipelines and repairs with.
-
-    For NumPy shaperules also proves whether each pipeline copies. With
-    products of three names that takes tens of seconds, and nothing here
-    reads the answer. JAX has the same shape rules for the view calls.
-    """
-    return sr.library("jax" if library == "numpy" else library)
-
-
 def choose_adapter(
     library: str, source: Sequence[Any], target: Sequence[Any], axes: Axes | None = None
 ) -> tuple[AdapterStep, ...] | None:
@@ -208,9 +198,8 @@ def _pipelines(library: str, source: Sizes, target: Sizes) -> list[tuple[Adapter
     if not equal(prod(start), prod(end)):
         return []
     try:
-        # The standard has the view calls as functions, with the shapes they have as methods elsewhere.
-        found = search_rules("jax" if library == "array-api-strict" else library).synthesize_adapter(
-            start, expect=end, max_candidates=_MOST_PIPELINES
+        found = sr.library(library).synthesize_adapter(
+            start, expect=end, max_candidates=_MOST_PIPELINES, prove_view=False
         )
     except (ValueError, UnsupportedArgument):
         return []
