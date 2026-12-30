@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import ast
 import os
-import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -313,153 +312,145 @@ def infer_repo(
     importers = _names_of_star_importers(modules)
     results: dict[Path, InferResult] = {}
     rounds_run = 0
-    cache_tmp = tempfile.TemporaryDirectory(prefix="numty-infer-cache-")
-    shared_cache = Path(cache_tmp.name) / "cache"
-    try:
-        for round_idx in range(1, max_rounds + 1):
-            rounds_run = round_idx
-            if harvest:
-                obs = harvest_repo(current, repo_root=repo_root, cache_dir=shared_cache)
-                _merge_callsites(accumulated, obs)
-                pass_on(accumulated, passed)
 
-            next_sources: dict[Path, str] = {}
-            next_results: dict[Path, InferResult] = {}
-            for p in py_files:
-                file_obs: dict[str, dict[str, list[ObservedArray]]] = {
-                    qname: params
-                    for (fp, qname), params in accumulated.items()
-                    if fp == p
-                }
-                res = infer_source(
-                    originals[p],
-                    default_dtype=default_dtype,
-                    filename=rel_label(p),
-                    external_callsites=file_obs,
-                    callee_defs=callees_by_file.get(p),
-                    refine=refine,
-                    star_names=star_names[p],
-                    replaced=replaced,
-                    star_importers=importers[module_of[p]],
-                )
-                next_results[p] = res
-                next_sources[p] = res.source_out
+    for round_idx in range(1, max_rounds + 1):
+        rounds_run = round_idx
+        if harvest:
+            obs = harvest_repo(current, repo_root=repo_root)
+            _merge_callsites(accumulated, obs)
+            pass_on(accumulated, passed)
 
-            results = next_results
-            if next_sources == current:
-                break
-            current = next_sources
+        next_sources: dict[Path, str] = {}
+        next_results: dict[Path, InferResult] = {}
+        for p in py_files:
+            file_obs: dict[str, dict[str, list[ObservedArray]]] = {
+                qname: params
+                for (fp, qname), params in accumulated.items()
+                if fp == p
+            }
+            res = infer_source(
+                originals[p],
+                default_dtype=default_dtype,
+                filename=rel_label(p),
+                external_callsites=file_obs,
+                callee_defs=callees_by_file.get(p),
+                refine=refine,
+                star_names=star_names[p],
+                replaced=replaced,
+                star_importers=importers[module_of[p]],
+            )
+            next_results[p] = res
+            next_sources[p] = res.source_out
 
-        verified: bool | None = None
-        verify_diags: list[MypyDiagnostic] = []
-        rolled_back: list[RolledBackFunction] = []
+        results = next_results
+        if next_sources == current:
+            break
+        current = next_sources
 
-        if (verify or rollback) and any(r.diff for r in results.values()):
-            _, base_diags, _ = verify_repo(originals, repo_root=repo_root, cache_dir=shared_cache)
-            _, cand_diags, _ = verify_repo(current, repo_root=repo_root, cache_dir=shared_cache)
-            new_errs = _new_errors(base_diags, cand_diags)
+    verified: bool | None = None
+    verify_diags: list[MypyDiagnostic] = []
+    rolled_back: list[RolledBackFunction] = []
 
-            if not new_errs:
-                verified = True
-            elif not rollback:
-                verified = False
-                verify_diags = new_errs
-            else:
-                # Per-function rollback: exclude only the inferred function(s) that
-                # introduced new mypy errors, keeping every verified function intact.
-                excluded: set[tuple[Path, str]] = set()
-                inferred_keys: list[tuple[Path, str]] = [
-                    (p, fn.qualname)
-                    for p in py_files
-                    for fn in results[p].functions
-                    if fn.has_edits
-                ]
+    if (verify or rollback) and any(r.diff for r in results.values()):
+        _, base_diags, _ = verify_repo(originals, repo_root=repo_root)
+        _, cand_diags, _ = verify_repo(current, repo_root=repo_root)
+        new_errs = _new_errors(base_diags, cand_diags)
 
-                def rebuild_with_exclusions(
-                    excl: set[tuple[Path, str]],
-                ) -> tuple[dict[Path, str], dict[Path, InferResult]]:
-                    srcs: dict[Path, str] = {}
-                    res_map: dict[Path, InferResult] = {}
-                    for p in py_files:
-                        file_obs = {
-                            qname: params
-                            for (fp, qname), params in accumulated.items()
-                            if fp == p
-                        }
-                        skip_q = {q for (fp, q) in excl if fp == p}
-                        r = infer_source(
-                            originals[p],
-                            default_dtype=default_dtype,
-                            filename=rel_label(p),
-                            external_callsites=file_obs,
-                            callee_defs=callees_by_file.get(p),
-                            refine=refine,
-                            skip_functions=skip_q,
-                            star_names=star_names[p],
-                            replaced=replaced,
-                            star_importers=importers[module_of[p]],
-                        )
-                        res_map[p] = r
-                        srcs[p] = r.source_out
-                    return srcs, res_map
+        if not new_errs:
+            verified = True
+        elif not rollback:
+            verified = False
+            verify_diags = new_errs
+        else:
+            # Per-function rollback: exclude only the inferred function(s) that
+            # introduced new mypy errors, keeping every verified function intact.
+            excluded: set[tuple[Path, str]] = set()
+            inferred_keys: list[tuple[Path, str]] = [
+                (p, fn.qualname)
+                for p in py_files
+                for fn in results[p].functions
+                if fn.has_edits
+            ]
 
-                # Iteratively identify and roll back offending inferred functions.
-                remaining_errs = new_errs
-                while remaining_errs and inferred_keys:
-                    # Prioritize functions whose body contains a new error, then all others.
-                    err_files = {d.rel_path for d in remaining_errs}
-                    spans_by_rel = {rel_label(p): _func_spans(current[p]) for p in py_files}
-                    prioritized: list[tuple[Path, str]] = []
-                    rest: list[tuple[Path, str]] = []
-                    for p, q in inferred_keys:
-                        if (p, q) in excluded:
-                            continue
-                        rl = rel_label(p)
-                        hit_body = any(
-                            d.rel_path == rl and lo <= d.line <= hi
-                            for d in remaining_errs
-                            for sq, lo, hi in spans_by_rel.get(rl, [])
-                            if sq == q
-                        )
-                        if hit_body or rl in err_files:
-                            prioritized.append((p, q))
-                        else:
-                            rest.append((p, q))
+            def rebuild_with_exclusions(excl: set[tuple[Path, str]]) -> tuple[dict[Path, str], dict[Path, InferResult]]:
+                srcs: dict[Path, str] = {}
+                res_map: dict[Path, InferResult] = {}
+                for p in py_files:
+                    file_obs = {
+                        qname: params
+                        for (fp, qname), params in accumulated.items()
+                        if fp == p
+                    }
+                    skip_q = {q for (fp, q) in excl if fp == p}
+                    r = infer_source(
+                        originals[p],
+                        default_dtype=default_dtype,
+                        filename=rel_label(p),
+                        external_callsites=file_obs,
+                        callee_defs=callees_by_file.get(p),
+                        refine=refine,
+                        skip_functions=skip_q,
+                        star_names=star_names[p],
+                        replaced=replaced,
+                        star_importers=importers[module_of[p]],
+                    )
+                    res_map[p] = r
+                    srcs[p] = r.source_out
+                return srcs, res_map
 
-                    dropped_one = False
-                    for p, q in prioritized + rest:
-                        trial_excl = excluded | {(p, q)}
-                        trial_srcs, trial_res = rebuild_with_exclusions(trial_excl)
-                        _, trial_diags, _ = verify_repo(
-                            trial_srcs, repo_root=repo_root, cache_dir=shared_cache
-                        )
-                        trial_new = _new_errors(base_diags, trial_diags)
-                        if len(trial_new) < len(remaining_errs):
-                            fixed = [
-                                d.raw for d in remaining_errs
-                                if _diag_key(d) not in {_diag_key(td) for td in trial_new}
-                            ]
-                            excluded = trial_excl
-                            current = trial_srcs
-                            results = trial_res
-                            remaining_errs = trial_new
-                            rolled_back.append(
-                                RolledBackFunction(
-                                    path=p,
-                                    rel_path=rel_label(p),
-                                    qualname=q,
-                                    diagnostics=tuple(fixed),
-                                )
+            # Iteratively identify and roll back offending inferred functions.
+            remaining_errs = new_errs
+            while remaining_errs and inferred_keys:
+                # Prioritize functions whose body contains a new error, then all others.
+                err_files = {d.rel_path for d in remaining_errs}
+                spans_by_rel = {rel_label(p): _func_spans(current[p]) for p in py_files}
+                prioritized: list[tuple[Path, str]] = []
+                rest: list[tuple[Path, str]] = []
+                for p, q in inferred_keys:
+                    if (p, q) in excluded:
+                        continue
+                    rl = rel_label(p)
+                    hit_body = any(
+                        d.rel_path == rl and lo <= d.line <= hi
+                        for d in remaining_errs
+                        for sq, lo, hi in spans_by_rel.get(rl, [])
+                        if sq == q
+                    )
+                    if hit_body or rl in err_files:
+                        prioritized.append((p, q))
+                    else:
+                        rest.append((p, q))
+
+                dropped_one = False
+                for p, q in prioritized + rest:
+                    trial_excl = excluded | {(p, q)}
+                    trial_srcs, trial_res = rebuild_with_exclusions(trial_excl)
+                    _, trial_diags, _ = verify_repo(trial_srcs, repo_root=repo_root)
+                    trial_new = _new_errors(base_diags, trial_diags)
+                    if len(trial_new) < len(remaining_errs):
+                        fixed = [
+                            d.raw for d in remaining_errs
+                            if _diag_key(d) not in {_diag_key(td) for td in trial_new}
+                        ]
+                        excluded = trial_excl
+                        current = trial_srcs
+                        results = trial_res
+                        remaining_errs = trial_new
+                        rolled_back.append(
+                            RolledBackFunction(
+                                path=p,
+                                rel_path=rel_label(p),
+                                qualname=q,
+                                diagnostics=tuple(fixed),
                             )
-                            dropped_one = True
-                            break
-                    if not dropped_one:
+                        )
+                        dropped_one = True
                         break
+                if not dropped_one:
+                    break
 
-                verified = not remaining_errs
-                verify_diags = remaining_errs
-    finally:
-        cache_tmp.cleanup()
+            verified = not remaining_errs
+            verify_diags = remaining_errs
 
     stubs: dict[Path, str] = {}
     for p in py_files:

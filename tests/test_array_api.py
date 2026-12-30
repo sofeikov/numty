@@ -44,6 +44,10 @@ def _array_api_seed() -> Path:
         imports.append("import array_api_strict")
     if importlib.util.find_spec("jax") is not None:
         imports.append("import jax\nimport jax.numpy as jnp\nfrom numty.jax import F32 as _JF32")
+    if importlib.util.find_spec("torch") is not None:
+        imports.append("import torch\nfrom torch import nn\nfrom numty.torch import F32 as _TF32")
+    if importlib.util.find_spec("mlx") is not None:
+        imports.append("import mlx.core as mx\nimport mlx.nn as nn\nfrom numty.mlx import F32 as _MF32")
     return get_seed_cache("array-api", imports=imports)
 
 # numty's heads by element type, and the shapes the expressions name by a letter.

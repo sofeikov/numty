@@ -8893,13 +8893,21 @@ def test_broadcast_operator_error_code() -> None:
 
 
 def test_no_numty_error_falls_back_to_misc() -> None:
-    # One run over every bad fixture: no diagnostic is left on the default
-    # misc code (none of the fixtures trips a mypy-core misc error).
-    result = run_mypy(*sorted(FIXTURES.glob("bad_*.py")))
-    assert result.returncode == 1, result.stdout
-    errors = [line for line in result.stdout.splitlines() if ": error:" in line]
-    assert errors, result.stdout
-    assert not [line for line in errors if line.endswith("[misc]")], result.stdout
+    # Check every bad fixture (served from the session batch): no
+    # diagnostic is left on the default misc code (none of the fixtures
+    # trips a mypy-core misc error).
+    bad_files = sorted(FIXTURES.glob("bad_*.py"))
+    assert bad_files, "no bad_* fixtures found"
+    errors: list[str] = []
+    any_failed = False
+    for path in bad_files:
+        result = run_mypy(path)
+        if result.returncode == 1:
+            any_failed = True
+        errors.extend(line for line in result.stdout.splitlines() if ": error:" in line)
+    assert any_failed, "expected at least one bad_* fixture to fail"
+    assert errors, "expected errors across bad_* fixtures"
+    assert not [line for line in errors if line.endswith("[misc]")], errors
 
 
 def test_bail_fixture_runs_cleanly() -> None:
@@ -9156,22 +9164,38 @@ def test_rebind_strict_fails() -> None:
 
 
 def test_ok_fixtures_clean_under_allow_redefinition() -> None:
-    # Issue #162: every *_ok fixture stays clean with the flag (one
-    # mypy run, not one subprocess per file).
+    # Issue #162: every *_ok fixture stays clean with the flag (sharded
+    # across parallel mypy processes, not one subprocess per file).
     ok_files = sorted(FIXTURES.glob("*_ok.py"))
     assert ok_files, "no *_ok fixtures found"
-    result = run_mypy(*ok_files, flags=("--allow-redefinition", *NAMES_OFF))
-    assert result.returncode == 0, result.stdout
+    off_flags = ("--allow-redefinition", *NAMES_OFF)
+    off_res = run_sharded_batch(
+        "static-ok-redef-names-off",
+        ok_files,
+        seed=get_seed_cache("static-ok-redef-names-off", flags=off_flags),
+        flags=off_flags,
+        cwd=ROOT,
+    )
+    bad_off = {name: out for name, (rc, out) in off_res.items() if rc != 0}
+    assert not bad_off, bad_off
     # With numty-names on (the default, issue 327) the only errors are
     # the names reports these fixtures pin for two different sizes that
     # meet on purpose (their tests check the names-off mode as well).
-    result = run_mypy(*ok_files, flags=("--allow-redefinition",))
+    on_flags = ("--allow-redefinition",)
+    on_res = run_sharded_batch(
+        "static-ok-redef",
+        ok_files,
+        seed=get_seed_cache("static-ok-redef", flags=on_flags),
+        flags=on_flags,
+        cwd=ROOT,
+    )
     names_lines: dict[str, list[int]] = {}
-    for line in result.stdout.splitlines():
-        if ": error:" in line:
-            assert line.endswith("[numty-names]"), result.stdout
-            path, number = line.split(":")[:2]
-            names_lines.setdefault(Path(path).name, []).append(int(number))
+    for name, (_, out) in on_res.items():
+        for line in out.splitlines():
+            if ": error:" in line:
+                assert line.endswith("[numty-names]"), out
+                number = line.split(":")[1]
+                names_lines.setdefault(name, []).append(int(number))
     assert names_lines == {
         "dot18_ok.py": [24],
         "index_clip_ok.py": [23, 28],
@@ -9179,7 +9203,7 @@ def test_ok_fixtures_clean_under_allow_redefinition() -> None:
         "mask_count_ok.py": [14],
         "own_size_offset_loop_ok.py": [17, 22, 24],
         "unknown_broadcast_ok.py": [34, 36, 37],
-    }, result.stdout
+    }, names_lines
 
 
 def test_sklearn_clean_under_allow_redefinition() -> None:
@@ -10690,6 +10714,7 @@ def _names_route_run(
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "gen.py").write_text(header + (FIXTURES / "names_opt_in.py").read_text())
     (tmp_path / "mypy.ini").write_text("[mypy]\nplugins = numty_plugin\n" + config)
+    ensure_seeded_dir(tmp_path / "cache", default_numpy_seed())
     result = subprocess.run(
         [sys.executable, "-m", "mypy", "--config-file", "mypy.ini",
          "--cache-dir", str(tmp_path / "cache"), *flags, "gen.py"],
@@ -10718,27 +10743,26 @@ def test_names_on_by_default_and_disable_restores_names_off(tmp_path: Path) -> N
     assert sorted(off) == [30] and len(off[30]) == 1 and off[30][0].endswith("[numty-broadcast]"), off
     # Every other way to turn it off is the same names-off mode: the
     # config file, a per-module section, and a `# mypy:` comment.
-    routes = {
-        "config": ("disable_error_code = numty-names\n", ""),
-        "per-module": ("[mypy-gen]\ndisable_error_code = numty-names\n", ""),
-        "inline": ("", '# mypy: disable-error-code="numty-names"\n'),
-    }
-    for name, (config, header) in routes.items():
-        assert _names_route_run(tmp_path / name, config, header) == off, name
     # A per-module section for another module leaves this one on, and an
     # enable beats a disable, as everywhere in mypy.
-    assert _names_route_run(tmp_path / "other", "[mypy-elsewhere]\ndisable_error_code = numty-names\n") == on
-    assert _names_route_run(
-        tmp_path / "both", "", flags=("--disable-error-code", "numty-names", "--enable-error-code", "numty-names")
-    ) == on
-    assert _names_route_run(
-        tmp_path / "module-on",
-        "disable_error_code = numty-names\n[mypy-gen]\nenable_error_code = numty-names\n",
-    ) == on
     # numty-names is not a sub-code of misc: disabling misc leaves it on
     # (and turns off line 30's [numty-broadcast], which is one).
+    from concurrent.futures import ThreadPoolExecutor
+
     names_only = {line: texts for line, texts in on.items() if line != 30}
-    assert _names_route_run(tmp_path / "misc", "disable_error_code = misc\n") == names_only
+    cases = [
+        ("config", "disable_error_code = numty-names\n", "", (), off),
+        ("per-module", "[mypy-gen]\ndisable_error_code = numty-names\n", "", (), off),
+        ("inline", "", '# mypy: disable-error-code="numty-names"\n', (), off),
+        ("other", "[mypy-elsewhere]\ndisable_error_code = numty-names\n", "", (), on),
+        ("both", "", "", ("--disable-error-code", "numty-names", "--enable-error-code", "numty-names"), on),
+        ("module-on", "disable_error_code = numty-names\n[mypy-gen]\nenable_error_code = numty-names\n", "", (), on),
+        ("misc", "disable_error_code = misc\n", "", (), names_only),
+    ]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda c: _names_route_run(tmp_path / c[0], c[1], c[2], c[3]), cases))
+    for (name, _, _, _, expected), got in zip(cases, results):
+        assert got == expected, name
 
 
 def test_index_overrun_certain_or_possible() -> None:

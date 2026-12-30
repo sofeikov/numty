@@ -609,7 +609,12 @@ def test_calls_only_jax_has(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert report.counts["agree: random"] >= 60, dict(report.counts)
 
 
-def test_numty_agrees_with_jax_in_x64_mode(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "args",
+    [["--library"], ["--seeds", "1", "--count", str(COUNT)]],
+    ids=["library", "seeds"],
+)
+def test_numty_agrees_with_jax_in_x64_mode(args: list[str], tmp_path: Path) -> None:
     # JAX reads JAX_ENABLE_X64 when it is imported, so this mode runs in
     # a process of its own.
     env = {
@@ -618,13 +623,12 @@ def test_numty_agrees_with_jax_in_x64_mode(tmp_path: Path) -> None:
         "JAX_ENABLE_X64": "1",
         "NUMTY_DIFF_SEED_CACHE": str(_jax_seed(x64=True)),
     }
-    for args in (["--library"], ["--seeds", "1", "--count", str(COUNT)]):
-        result = subprocess.run(
-            [sys.executable, "-m", "tests.jax_differential", *args, "--workdir", str(tmp_path)],
-            cwd=ROOT, env=env, capture_output=True, text=True, timeout=1200,
-        )
-        assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-2000:]
-        assert " 0 findings" in result.stdout, result.stdout[-2000:]
+    result = subprocess.run(
+        [sys.executable, "-m", "tests.jax_differential", *args, "--workdir", str(tmp_path)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=1200,
+    )
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-2000:]
+    assert " 0 findings" in result.stdout, result.stdout[-2000:]
 
 
 def test_generated_text_is_jax() -> None:

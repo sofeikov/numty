@@ -60,6 +60,28 @@ jobs:
             uv run --with scikit-learn pytest --durations=30 tests/test_static.py tests/test_size_scopes.py tests/test_smt_proofs.py tests/test_found_rules.py
           fi
 
+  test-infer:
+    strategy:
+      matrix:
+        numpy: ["minimum", "latest"]
+    name: test infer (numpy ${{ matrix.numpy }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run inference tests
+        run: |
+          if [ "${{ matrix.numpy }}" = "minimum" ]; then
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest --durations=20 tests/test_infer*.py
+          else
+            uv run --with scikit-learn pytest --durations=20 tests/test_infer*.py
+          fi
+
   test-core:
     strategy:
       matrix:
@@ -77,15 +99,17 @@ jobs:
       - name: Run core tests
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' --with scikit-learn pytest --durations=30 \
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest --durations=20 \
               --ignore=tests/test_static.py --ignore=tests/test_size_scopes.py \
               --ignore=tests/test_smt_proofs.py --ignore=tests/test_found_rules.py \
+              --ignore-glob='tests/test_infer*.py' \
               --ignore=tests/test_jax.py --ignore=tests/test_torch.py \
               --ignore=tests/test_mlx.py --ignore=tests/test_array_api.py
           else
-            uv run --with scikit-learn pytest --durations=30 \
+            uv run --with scikit-learn pytest --durations=20 \
               --ignore=tests/test_static.py --ignore=tests/test_size_scopes.py \
               --ignore=tests/test_smt_proofs.py --ignore=tests/test_found_rules.py \
+              --ignore-glob='tests/test_infer*.py' \
               --ignore=tests/test_jax.py --ignore=tests/test_torch.py \
               --ignore=tests/test_mlx.py --ignore=tests/test_array_api.py
           fi
@@ -106,13 +130,13 @@ jobs:
         with:
           enable-cache: true
       - name: Run the polars and numba fixtures
-        run: uv run --with polars --with numba pytest --durations=10 tests/test_static.py -k "polars_to_numpy or numba_dispatcher" -rs
+        run: uv run --with polars --with numba pytest -n 0 --durations=10 tests/test_static.py -k "polars_to_numpy or numba_dispatcher" -rs
 
-  test-jax:
+  test-jax-f32:
     # Optional like polars and numba: tests/test_jax.py skips without
     # JAX, so CI must have it. The file holds numty's answers for
     # `jax.numpy` code against what JAX itself returns.
-    name: test jax
+    name: test jax (f32)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,8 +146,22 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: Run the JAX tests
-        run: uv run --with jax pytest --durations=20 tests/test_jax.py -rs
+      - name: Run the JAX f32 tests
+        run: uv run --with jax pytest --durations=20 tests/test_jax.py -k "not x64" -rs
+
+  test-jax-x64:
+    name: test jax (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run the JAX x64 tests
+        run: uv run --with jax pytest --durations=20 tests/test_jax.py -k "x64" -rs
 
   test-torch:
     # The same for torch: tests/test_torch.py skips without it. The
@@ -162,8 +200,9 @@ jobs:
 
   test-array-api:
     # The same for the Array API standard: the tests that evaluate
-    # with array-api-strict skip without it. JAX is installed too,
-    # for the calls that pass its arrays to a portable function.
+    # with array-api-strict skip without it. JAX, torch and MLX are
+    # installed too, for the calls that pass their arrays to a portable
+    # function.
     name: test array api
     runs-on: ubuntu-latest
     steps:
@@ -175,4 +214,4 @@ jobs:
         with:
           enable-cache: true
       - name: Run the Array API tests
-        run: uv run --extra array-api-strict --with jax pytest --durations=20 tests/test_array_api.py -rs
+        run: uv run --extra array-api-strict --extra torch --extra mlx --with jax pytest --durations=20 tests/test_array_api.py -rs
