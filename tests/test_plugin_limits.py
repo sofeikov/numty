@@ -5,9 +5,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 from mypy.nodes import Block, ClassDef, IntExpr, OpExpr, PassStmt, SymbolTable, TypeInfo, UnaryExpr
-from mypy.types import AnyType, Instance, NoneType, TypeOfAny, UnionType
+from mypy.types import AnyType, Instance, NoneType, Type, TypeOfAny, UnionType
 from shaperules import forms as sf
 
 from numty_plugin import _dtypes, _einsum, _forms, _guards, _limits, _types
@@ -93,6 +94,7 @@ def test_fold_int_depth_and_magnitude_caps() -> None:
     pow64 = OpExpr("**", IntExpr(2), IntExpr(64))
     assert _types._fold_int(pow40) == 2**40
     assert _types._fold_int(pow64) == 2**64
+    assert _types._fold_int(OpExpr("**", IntExpr(10), IntExpr(30))) == 10**30
 
     # Giant intermediate/final results return None.
     assert _types._fold_int(OpExpr("*", pow64, IntExpr(2))) is None
@@ -114,11 +116,11 @@ def test_einsum_limits() -> None:
     assert len(long_eq) > _limits.MAX_EINSUM_SUBSCRIPTS
     assert _einsum._einsum_solve([[2]] * 131, long_eq, None) == (None, None)
 
-    many_ops = [[2]] * (_limits.MAX_OPERANDS + 1)
+    many_ops: list[list[int | Type]] = [[2]] * (_limits.MAX_OPERANDS + 1)
     many_eq = ",".join(["i"] * len(many_ops)) + "->i"
     assert _einsum._einsum_solve(many_ops, many_eq, None) == (None, None)
 
-    d33 = [2] * (_limits.MAX_RANK + 1)
+    d33: list[int | Type] = [2] * (_limits.MAX_RANK + 1)
     assert _einsum._einsum_solve([d33], "...->...", None) == (None, None)
 
     # Output rank > MAX_RANK (outer product of two 17-D vectors -> 34-D).
@@ -139,14 +141,15 @@ def test_caches_are_bounded() -> None:
     def sample(x: int) -> int:
         return x + 1
 
-    assert sample.cache_info().maxsize == _limits.CACHE_MAXSIZE  # type: ignore[attr-defined]
+    sample_any = cast(Any, sample)
+    assert sample_any.cache_info().maxsize == _limits.CACHE_MAXSIZE
     assert sample(1) == 2
-    assert sample.cache_info().currsize == 1  # type: ignore[attr-defined]
-    sample.cache_clear()  # type: ignore[attr-defined]
-    assert sample.cache_info().currsize == 0  # type: ignore[attr-defined]
+    assert sample_any.cache_info().currsize == 1
+    sample_any.cache_clear()
+    assert sample_any.cache_info().currsize == 0
 
     # Check a real library_cache-decorated function in _dtypes.
-    assert _dtypes._ufunc_arity.cache_info().maxsize == _limits.CACHE_MAXSIZE  # type: ignore[attr-defined]
+    assert cast(Any, _dtypes._ufunc_arity).cache_info().maxsize == _limits.CACHE_MAXSIZE
 
 
 def test_exceeds_func_stmts() -> None:

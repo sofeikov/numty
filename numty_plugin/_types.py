@@ -812,12 +812,9 @@ def _fold_int(expr: Expression, _depth: int = 0) -> int | None:
                 return left // right
             if expr.op == "%":
                 return left % right
-            res = (
-                left + right if expr.op == "+"
-                else left - right if expr.op == "-"
-                else left * right if expr.op == "*"
-                else left**right
-            )
+            if expr.op == "**":
+                return left**right
+            res = left + right if expr.op == "+" else left - right if expr.op == "-" else left * right
             return res if abs(res) <= _FOLD_INT_MAX else None
         except (ArithmeticError, ValueError):
             return None

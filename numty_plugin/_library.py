@@ -367,12 +367,12 @@ def canonical(name: str) -> str | None:
 
 def library_cache(function: Callable[_P, _R]) -> Callable[_P, _R]:
     """`functools.lru_cache`, with one bounded table per library."""
-    slots = tuple(lru_cache(maxsize=CACHE_MAXSIZE)(function) for _ in range(5))
+    slots: tuple[Any, ...] = tuple(lru_cache(maxsize=CACHE_MAXSIZE)(function) for _ in range(5))
 
     @wraps(function)
     def cached(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         return slots[LIB.key()](*args, **kwargs)
 
-    cached.cache_info = lambda: slots[LIB.key()].cache_info()  # type: ignore[attr-defined]
-    cached.cache_clear = lambda: [slot.cache_clear() for slot in slots]  # type: ignore[attr-defined]
+    setattr(cached, "cache_info", lambda: slots[LIB.key()].cache_info())
+    setattr(cached, "cache_clear", lambda: [slot.cache_clear() for slot in slots])
     return cached
