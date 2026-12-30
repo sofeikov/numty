@@ -10,22 +10,21 @@ from pathlib import Path
 
 import pytest
 
+from tests._mypy_cache import (
+    default_numpy_seed,
+    ensure_seeded_dir,
+    flags_digest,
+    get_seed_cache,
+    is_static_batch_enabled,
+    run_sharded_batch,
+    worker_cache,
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
-# A dedicated cache dir, cleared once per suite run: mypy does not reliably
-# invalidate plugin results across plugin edits, so never reuse the default
-# cache (or a previous run's) here. Within one run the plugin is fixed, so
-# incremental caching across fixtures stays fast.
-# Under pytest-xdist each worker gets its own cache dir (via
-# PYTEST_XDIST_WORKER) so parallel mypy runs do not thrash each other.
-_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
-CACHE = ROOT / (".mypy-test-cache" if not _WORKER else f".mypy-test-cache-{_WORKER}")
-
-# Session batch: one mypy run over every fixture serves all default-flag
-# single-file checks from memory. Per-file subprocesses cost ~0.1s of
-# startup each (≈20s for the suite); one batched run is ~2-3s cold and
-# ~0.08s warm. Flagged / multi-file runs still use subprocesses (with a
-# per-flag cache dir so option changes do not invalidate the default cache).
+# Session batch: one sharded mypy run per session across all xdist workers
+# serves all default-flag single-file fixture checks from memory. Flagged /
+# multi-file runs use per-worker caches seeded from the matching base cache.
 _BATCH_RESULTS: dict[str, tuple[int, str]] = {}
 _BATCH_READY = False
 
@@ -41,47 +40,14 @@ def _ensure_batch() -> None:
     files = sorted(path for path in FIXTURES.glob("*.py") if not path.name.startswith("_tmp_"))
     if not files:
         return
-    env = {**os.environ, "PYTHONPATH": str(ROOT)}
-    result = subprocess.run(
-        [sys.executable, "-m", "mypy", "--cache-dir", str(CACHE), *map(str, files)],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
+    _BATCH_RESULTS.update(
+        run_sharded_batch(
+            "static-default",
+            files,
+            seed=default_numpy_seed(),
+            cwd=ROOT,
+        )
     )
-    # mypy exits 0 or 1. Anything else is a crash or a killed process
-    # (out of memory on a small runner), and its output stops partway:
-    # the fixtures after that point would read as clean. Fail here, with
-    # the reason; the tests after this one run mypy per file.
-    assert result.returncode in (0, 1), (
-        f"batched mypy run exited with {result.returncode}\n"
-        f"{result.stdout[-2000:]}\n{result.stderr[-2000:]}"
-    )
-    per_file: dict[str, list[str]] = {f.name: [] for f in files}
-    for line in result.stdout.splitlines():
-        # mypy prints paths relative to cwd (tests/fixtures/<name>:...).
-        # Match by prefix to avoid false positives from message text.
-        for f in files:
-            if line.startswith(f"tests/fixtures/{f.name}:") or line.startswith(f"{f}:"):
-                per_file[f.name].append(line)
-                break
-            # Absolute-path fallback (cwd variations).
-            if line.startswith(f"{str(f)}:"):
-                per_file[f.name].append(line)
-                break
-    for f in files:
-        lines = per_file[f.name]
-        n_errors = sum(1 for line in lines if ": error:" in line)
-        if n_errors == 0:
-            stdout = ("".join(line + "\n" for line in lines)
-                      + "Success: no issues found in 1 source file\n")
-            _BATCH_RESULTS[f.name] = (0, stdout)
-        else:
-            stdout = ("".join(line + "\n" for line in lines)
-                      + f"Found {n_errors} error{'s' if n_errors != 1 else ''}"
-                        f" in 1 file (checked 1 source file)\n")
-            _BATCH_RESULTS[f.name] = (1, stdout)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -89,25 +55,17 @@ def _fresh_mypy_cache() -> Iterator[None]:
     global _BATCH_READY
     _BATCH_RESULTS.clear()
     _BATCH_READY = False
-    shutil.rmtree(CACHE, ignore_errors=True)
-    # Flag-specific caches (see run_mypy) live beside CACHE.
-    for extra in CACHE.parent.glob(CACHE.name + "-flags-*"):
-        shutil.rmtree(extra, ignore_errors=True)
     yield
-    shutil.rmtree(CACHE, ignore_errors=True)
-    for extra in CACHE.parent.glob(CACHE.name + "-flags-*"):
-        shutil.rmtree(extra, ignore_errors=True)
     _BATCH_RESULTS.clear()
     _BATCH_READY = False
 
 
 def _cache_for_flags(flags: tuple[str, ...]) -> Path:
     if not flags:
-        return CACHE
-    import hashlib
-
-    digest = hashlib.md5(" ".join(flags).encode()).hexdigest()[:12]
-    return CACHE.parent / f"{CACHE.name}-flags-{digest}"
+        return worker_cache("static-default", default_numpy_seed())
+    digest = flags_digest(flags)
+    seed = get_seed_cache(f"static-flags-{digest}", flags=flags)
+    return worker_cache(f"static-flags-{digest}", seed)
 
 
 # `numty-names` is on by default (issue 327). A test of the names-off
@@ -119,7 +77,7 @@ NAMES_OFF = ("--disable-error-code", "numty-names")
 def run_mypy(*paths: Path, flags: tuple[str, ...] = ()) -> "subprocess.CompletedProcess[str]":
     # Fast path: default-flag single-fixture checks are served from the
     # session batch (no new subprocess, no cache thrashing).
-    if not flags and len(paths) == 1:
+    if not flags and len(paths) == 1 and is_static_batch_enabled():
         try:
             single = Path(paths[0])
         except Exception:
@@ -134,9 +92,9 @@ def run_mypy(*paths: Path, flags: tuple[str, ...] = ()) -> "subprocess.Completed
                 )
     # PYTHONPATH (not MYPYPATH) is what lets mypy import the local plugin.
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
-    cache_dir = _cache_for_flags(flags)
+    cache_args = () if "--cache-dir" in flags else ("--cache-dir", str(_cache_for_flags(flags)))
     return subprocess.run(
-        [sys.executable, "-m", "mypy", "--cache-dir", str(cache_dir), *flags, *map(str, paths)],
+        [sys.executable, "-m", "mypy", *cache_args, *flags, *map(str, paths)],
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -11253,6 +11211,7 @@ def _run_mypy_env(
     env.pop("NUMTY_STRICT", None)
     if strict:
         env["NUMTY_STRICT"] = "1"
+    ensure_seeded_dir(cache, default_numpy_seed())
     return subprocess.run(
         [sys.executable, "-m", "mypy", "--cache-dir", str(cache), str(path)],
         cwd=ROOT,
@@ -11343,6 +11302,7 @@ def test_size_int_is_a_scalar_in_arithmetic(tmp_path: Path) -> None:
     }, ok.stdout
     assert _run_fixture("size_scalar_arith_ok.py") == ["(5, 3) (5, 3) (3, 3)", "float64 int64 float32"]
     # Under NUMTY_STRICT=1 the function body proves every step.
+    ensure_seeded_dir(tmp_path / "cache", default_numpy_seed())
     strict = subprocess.run(
         [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), str(fixture)],
         cwd=ROOT,
@@ -13723,6 +13683,7 @@ def test_the_source_is_read_as_mypy_reads_it(how: str, tmp_path: Path) -> None:
         args = ["--shadow-file", str(path), str(tmp_path / "edited.py"), str(path)]
     else:
         args = ["-c", SOURCE_READERS]
+    ensure_seeded_dir(tmp_path / "cache", default_numpy_seed())
     done = subprocess.run(
         [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), *args],
         cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,
@@ -13767,6 +13728,7 @@ def wrong(n: int) -> F64[N, N]:
 def test_the_program_of_each_command_flag_is_read(how: str, tmp_path: Path) -> None:
     """Two passes of a loop select two numbers of items, however the program is given to mypy."""
     args = ["-c", TWO_PASSES] if how == "-c " else [how + TWO_PASSES]
+    ensure_seeded_dir(tmp_path / "cache", default_numpy_seed())
     done = subprocess.run(
         [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), *args],
         cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=300,

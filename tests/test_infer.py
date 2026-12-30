@@ -7,7 +7,6 @@ code to verify that valid code checks clean and seeded bugs are caught.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,14 +14,15 @@ from pathlib import Path
 import pytest
 
 from numty_infer import infer_source, main, verify_source
+from tests._mypy_cache import INFER_CONFIG, get_seed_cache, worker_cache
 
 ROOT = Path(__file__).resolve().parent.parent
-_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
-CACHE = ROOT / (".mypy-infer-cache" if not _WORKER else f".mypy-infer-cache-{_WORKER}")
 
 
 def _verify(src: str, name: str = "sample.py") -> tuple[bool, str]:
-    return verify_source(src, filename=name, cache_dir=str(CACHE))
+    seed = get_seed_cache("infer-plain", config_text=INFER_CONFIG)
+    cache = worker_cache("infer", seed)
+    return verify_source(src, filename=name, cache_dir=str(cache))
 
 
 # ---------------------------------------------------------------------------

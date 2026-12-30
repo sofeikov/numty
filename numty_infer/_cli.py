@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -112,7 +113,13 @@ def verify_source(
             "[mypy]\nplugins = numty_plugin\nallow_redefinition = True\n",
             encoding="utf-8",
         )
-        cdir = cache_dir or str(tmp / "cache")
+        cdir = cache_dir
+        if cdir is None:
+            dest = tmp / "cache"
+            seed = os.environ.get("NUMTY_INFER_SEED_CACHE")
+            if seed and Path(seed).is_dir():
+                shutil.copytree(seed, dest, dirs_exist_ok=True)
+            cdir = str(dest)
         env = dict(os.environ)
         env.pop("NUMTY_DEBUG", None)
         env.pop("NUMTY_INFER_EXPORT", None)

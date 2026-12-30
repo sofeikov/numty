@@ -2,7 +2,12 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -26,7 +31,7 @@ jobs:
         # wrong attribute on TupleType, a string compared as an object).
         run: uv run ty check
 
-  test:
+  test-static:
     # Issue #164 step 2: hooks key on private numpy module paths, so the
     # oldest supported numpy (2.5, the `numpy>=2.5` floor) and the latest
     # release both run the suite. A stub rename that silently unhooks
@@ -34,7 +39,7 @@ jobs:
     strategy:
       matrix:
         numpy: ["minimum", "latest"]
-    name: test (numpy ${{ matrix.numpy }})
+    name: test static (numpy ${{ matrix.numpy }})
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,40 +49,130 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: Run tests (including sklearn dogfood)
+      - name: Run static fixture tests (including sklearn dogfood)
         # scikit-learn stays an optional local dep (tests importorskip
         # without it), but CI must exercise the sklearn fixtures so a
         # red dogfood file fails the suite (issue #163).
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' --with scikit-learn pytest
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest --durations=30 tests/test_static.py tests/test_size_scopes.py tests/test_smt_proofs.py tests/test_found_rules.py
           else
-            uv run --with scikit-learn pytest
+            uv run --with scikit-learn pytest --durations=30 tests/test_static.py tests/test_size_scopes.py tests/test_smt_proofs.py tests/test_found_rules.py
           fi
+
+  test-core:
+    strategy:
+      matrix:
+        numpy: ["minimum", "latest"]
+    name: test core (numpy ${{ matrix.numpy }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run core tests
+        run: |
+          if [ "${{ matrix.numpy }}" = "minimum" ]; then
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest --durations=30 \
+              --ignore=tests/test_static.py --ignore=tests/test_size_scopes.py \
+              --ignore=tests/test_smt_proofs.py --ignore=tests/test_found_rules.py \
+              --ignore=tests/test_jax.py --ignore=tests/test_torch.py \
+              --ignore=tests/test_mlx.py --ignore=tests/test_array_api.py
+          else
+            uv run --with scikit-learn pytest --durations=30 \
+              --ignore=tests/test_static.py --ignore=tests/test_size_scopes.py \
+              --ignore=tests/test_smt_proofs.py --ignore=tests/test_found_rules.py \
+              --ignore=tests/test_jax.py --ignore=tests/test_torch.py \
+              --ignore=tests/test_mlx.py --ignore=tests/test_array_api.py
+          fi
+
+  test-polars-numba:
+    # Optional like scikit-learn, and kept out of the numpy latest jobs:
+    # numba caps the numpy it accepts, so installing it there could move
+    # the "latest" numpy. These tests skip without the packages, so CI
+    # must have them (issues #272, #281).
+    name: test polars and numba
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the polars and numba fixtures
-        # Optional like scikit-learn, and kept out of the run above: numba
-        # caps the numpy it accepts, so installing it there could move
-        # the "latest" numpy of this matrix. These two tests skip
-        # without the packages, so CI must have them (issues #272, #281).
-        run: uv run --with polars --with numba pytest tests/test_static.py -k "polars_to_numpy or numba_dispatcher" -rs
+        run: uv run --with polars --with numba pytest --durations=10 tests/test_static.py -k "polars_to_numpy or numba_dispatcher" -rs
+
+  test-jax:
+    # Optional like polars and numba: tests/test_jax.py skips without
+    # JAX, so CI must have it. The file holds numty's answers for
+    # `jax.numpy` code against what JAX itself returns.
+    name: test jax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the JAX tests
-        # Optional like polars and numba: tests/test_jax.py skips without
-        # JAX, so CI must have it. The file holds numty's answers for
-        # `jax.numpy` code against what JAX itself returns.
-        run: uv run --with jax pytest tests/test_jax.py -rs
+        run: uv run --with jax pytest --durations=20 tests/test_jax.py -rs
+
+  test-torch:
+    # The same for torch: tests/test_torch.py skips without it. The
+    # `torch` extra takes the CPU wheel (pyproject.toml, tool.uv.sources).
+    # JAX is installed too, for the fixture that holds the three
+    # libraries in one file.
+    name: test torch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the PyTorch tests
-        # The same for torch: tests/test_torch.py skips without it. The
-        # `torch` extra takes the CPU wheel (pyproject.toml, tool.uv.sources).
-        # JAX is installed too, for the fixture that holds the three
-        # libraries in one file.
-        run: uv run --extra torch --with jax pytest tests/test_torch.py -rs
+        run: uv run --extra torch --with jax pytest --durations=20 tests/test_torch.py -rs
+
+  test-mlx:
+    # The same for MLX: tests/test_mlx.py skips without it. On Linux
+    # the `mlx` extra installs MLX's CPU build, the device shaperules
+    # measured MLX on.
+    name: test mlx
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the MLX tests
-        # The same for MLX: tests/test_mlx.py skips without it. On Linux
-        # the `mlx` extra installs MLX's CPU build, the device shaperules
-        # measured MLX on.
-        run: uv run --extra mlx pytest tests/test_mlx.py -rs
+        run: uv run --extra mlx pytest --durations=20 tests/test_mlx.py -rs
+
+  test-array-api:
+    # The same for the Array API standard: the tests that evaluate
+    # with array-api-strict skip without it. JAX is installed too,
+    # for the calls that pass its arrays to a portable function.
+    name: test array api
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the Array API tests
-        # The same for the Array API standard: the tests that evaluate
-        # with array-api-strict skip without it. JAX is installed too,
-        # for the calls that pass its arrays to a portable function.
-        run: uv run --extra array-api-strict --with jax pytest tests/test_array_api.py -rs
+        run: uv run --extra array-api-strict --with jax pytest --durations=20 tests/test_array_api.py -rs

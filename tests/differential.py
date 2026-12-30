@@ -2107,19 +2107,34 @@ def _internal_failures(
 
 
 def run_mypy(
-    source: str, workdir: Path, *, reuse_cache: bool = False
+    source: str,
+    workdir: Path,
+    *,
+    reuse_cache: bool = False,
+    allow_seed: bool = True,
 ) -> tuple[dict[int, str], dict[int, list[str]], str]:
     """Reveals and errors by line for `source`, plus the raw output.
 
     Cold by default: the cache is wiped first, so every call is
     independent of whatever a previous call in this workdir left
-    behind. `reuse_cache=True` keeps it (only for an immediate rerun
-    of the same `source`, e.g. the warm leg of a parity check).
+    behind. When `allow_seed=True` under pytest, a pre-warmed base
+    cache of stdlib/numpy/library stubs is copied in first to skip
+    repeatedly parsing them. `reuse_cache=True` keeps the cache (only
+    for an immediate rerun of the same `source`, e.g. the warm leg of
+    a parity check).
     """
     workdir.mkdir(parents=True, exist_ok=True)
     cache = workdir / "cache"
     if not reuse_cache:
         shutil.rmtree(cache, ignore_errors=True)
+        if allow_seed:
+            seed_env = os.environ.get("NUMTY_DIFF_SEED_CACHE")
+            if seed_env and Path(seed_env).is_dir():
+                shutil.copytree(seed_env, cache, dirs_exist_ok=True)
+            elif "PYTEST_CURRENT_TEST" in os.environ:
+                from tests._mypy_cache import default_numpy_seed, seed_cache_dir
+
+                seed_cache_dir(cache, default_numpy_seed())
     path = workdir / "cases.py"
     path.write_text(source, encoding="utf-8")
     (workdir / "mypy.ini").write_text("[mypy]\nplugins = numty_plugin\n", encoding="utf-8")
@@ -2169,7 +2184,7 @@ def check(
     output must match exactly before any case is judged against numpy.
     """
     source, lines = render(cases)
-    reveals, errors, raw = run_mypy(source, workdir)
+    reveals, errors, raw = run_mypy(source, workdir, allow_seed=not warm_parity)
     if "INTERNAL ERROR" in raw or "Traceback (most recent call last)" in raw:
         raise AssertionError("mypy crashed on generated cases:\n" + raw[-4000:])
     if warm_parity:

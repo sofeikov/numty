@@ -28,9 +28,46 @@ import pytest
 pytest.importorskip("jax")
 
 from tests import jax_differential as jd  # noqa: E402
+from tests._mypy_cache import ensure_seeded_dir, get_seed_cache, run_sharded_batch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "jax_fixtures"
+_JAX_BATCH: dict[str, tuple[int, str]] = {}
+_JAX_BATCH_READY = False
+
+
+def _jax_seed(*, x64: bool = False) -> Path:
+    key = "jax-x64" if x64 else "jax-f32"
+    env_extra = {"JAX_ENABLE_X64": "1"} if x64 else {"JAX_ENABLE_X64": ""}
+    return get_seed_cache(
+        key,
+        imports=(
+            "import numpy as np",
+            "import jax",
+            "import jax.numpy as jnp",
+            "from numty.jax import F32",
+        ),
+        env_extra=env_extra,
+    )
+
+
+def _ensure_jax_batch() -> None:
+    global _JAX_BATCH_READY
+    if _JAX_BATCH_READY:
+        return
+    _JAX_BATCH_READY = True
+    files = sorted(p for p in FIXTURES.glob("*.py") if not p.name.startswith("_tmp_"))
+    if files:
+        _JAX_BATCH.update(
+            run_sharded_batch(
+                "jax-fixtures-f32",
+                files,
+                seed=_jax_seed(x64=False),
+                env_extra={"JAX_ENABLE_X64": ""},
+                cwd=ROOT,
+            )
+        )
+
 
 _NBIT = "numpy._typing._nbit_base."
 A = "numty.jax.Array"
@@ -52,7 +89,15 @@ def _arr(dtype: str, *dims: object) -> str:
     return f'"{A}[{_shape(*dims)}, {dtype}]"'
 
 
-def _mypy(path: Path, cache: Path, *, x64: bool = False) -> "subprocess.CompletedProcess[str]":
+def _mypy(
+    path: Path, cache: Path, *, x64: bool = False, use_batch: bool = True
+) -> "subprocess.CompletedProcess[str]":
+    if use_batch and not x64 and path.parent == FIXTURES and path.suffix == ".py":
+        _ensure_jax_batch()
+        hit = _JAX_BATCH.get(path.name)
+        if hit is not None:
+            return subprocess.CompletedProcess(args=[], returncode=hit[0], stdout=hit[1], stderr="")
+    ensure_seeded_dir(cache, _jax_seed(x64=x64))
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     env.pop("JAX_ENABLE_X64", None)
     if x64:
@@ -449,17 +494,17 @@ def test_x64_is_part_of_the_cache_key(tmp_path: Path) -> None:
     # One cache directory, the mode switched between runs: the second run
     # must not serve the first one's float32.
     fixture = FIXTURES / "mixed.py"
-    assert _reveals(_mypy(fixture, tmp_path))[11] == _arr(F32, 2, 3)
-    assert _reveals(_mypy(fixture, tmp_path, x64=True))[11] == _arr(F64, 2, 3)
-    assert _reveals(_mypy(fixture, tmp_path))[11] == _arr(F32, 2, 3)
+    assert _reveals(_mypy(fixture, tmp_path, use_batch=False))[11] == _arr(F32, 2, 3)
+    assert _reveals(_mypy(fixture, tmp_path, x64=True, use_batch=False))[11] == _arr(F64, 2, 3)
+    assert _reveals(_mypy(fixture, tmp_path, use_batch=False))[11] == _arr(F32, 2, 3)
 
 
 @pytest.mark.parametrize("name", ["arrays.py", "functions.py", "mixed.py"])
 def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     # `numty.jax.Array` is in the types of a file that never imports
     # numty.jax; the plugin adds the dependency so the cache can load it.
-    cold = _mypy(FIXTURES / name, tmp_path)
-    warm = _mypy(FIXTURES / name, tmp_path)
+    cold = _mypy(FIXTURES / name, tmp_path, use_batch=False)
+    warm = _mypy(FIXTURES / name, tmp_path, use_batch=False)
     assert "INTERNAL ERROR" not in cold.stdout + cold.stderr + warm.stdout + warm.stderr
     assert warm.stdout == cold.stdout
 
@@ -538,7 +583,8 @@ COUNT = int(os.environ.get("NUMTY_JAX_COUNT", "300"))
 
 
 @pytest.mark.parametrize("seed", _seeds())
-def test_numty_agrees_with_jax(seed: int, tmp_path: Path) -> None:
+def test_numty_agrees_with_jax(seed: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NUMTY_DIFF_SEED_CACHE", str(_jax_seed(x64=False)))
     cases = jd.jax_cases(seed, COUNT)
     report = jd.check(cases, tmp_path)
     assert not report.findings, (
@@ -551,9 +597,10 @@ def test_numty_agrees_with_jax(seed: int, tmp_path: Path) -> None:
     assert report.counts["error, both"] >= len(cases) // 20, dict(report.counts)
 
 
-def test_calls_only_jax_has(tmp_path: Path) -> None:
+def test_calls_only_jax_has(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # jax.nn, jax.random, the jitted functions of jnp.linalg, and the
     # calls JAX takes otherwise than NumPy.
+    monkeypatch.setenv("NUMTY_DIFF_SEED_CACHE", str(_jax_seed(x64=False)))
     cases = jd.library_cases()
     report = jd.check(cases, tmp_path)
     assert not report.findings, "\n".join(str(f) for f in report.findings)
@@ -565,7 +612,12 @@ def test_calls_only_jax_has(tmp_path: Path) -> None:
 def test_numty_agrees_with_jax_in_x64_mode(tmp_path: Path) -> None:
     # JAX reads JAX_ENABLE_X64 when it is imported, so this mode runs in
     # a process of its own.
-    env = {**os.environ, "PYTHONPATH": str(ROOT), "JAX_ENABLE_X64": "1"}
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT),
+        "JAX_ENABLE_X64": "1",
+        "NUMTY_DIFF_SEED_CACHE": str(_jax_seed(x64=True)),
+    }
     for args in (["--library"], ["--seeds", "1", "--count", str(COUNT)]):
         result = subprocess.run(
             [sys.executable, "-m", "tests.jax_differential", *args, "--workdir", str(tmp_path)],

@@ -14,7 +14,6 @@ from __future__ import annotations
 import ast
 import importlib.util
 import itertools
-import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -28,13 +27,26 @@ import shaperules as sr
 from numty import reveal_guard
 from numty_codmod import codemod_source
 from numty_infer._guards import guard_for_source
+from tests._mypy_cache import get_seed_cache, worker_cache
 
 ROOT = Path(__file__).resolve().parent.parent
-_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
-CACHE = ROOT / (".mypy-guards-cache" if not _WORKER else f".mypy-guards-cache-{_WORKER}")
 
 HAS_JAX = importlib.util.find_spec("jax") is not None
 HAS_TORCH = importlib.util.find_spec("torch") is not None
+
+
+def _guards_cache(disable_names: bool) -> Path:
+    cfg = "[mypy]\nplugins = numty_plugin\nallow_redefinition = True\n"
+    key = "guards-nonames" if disable_names else "guards"
+    if disable_names:
+        cfg += "disable_error_code = numty-names\n"
+    imports = ["import numpy as np", "from numty import F64"]
+    if HAS_TORCH:
+        imports.append("import torch\nfrom numty.torch import F32 as _TF32")
+    if HAS_JAX:
+        imports.append("import jax\nimport jax.numpy as jnp\nfrom numty.jax import F32 as _JF32")
+    seed = get_seed_cache(key, imports=imports, config_text=cfg)
+    return worker_cache(key, seed)
 
 
 def _run_mypy(tmp_path: Path, code: str, *, disable_names: bool = False) -> subprocess.CompletedProcess[str]:
@@ -45,6 +57,7 @@ def _run_mypy(tmp_path: Path, code: str, *, disable_names: bool = False) -> subp
     if disable_names:
         lines.append("disable_error_code = numty-names")
     cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cache = _guards_cache(disable_names)
     return subprocess.run(
         [
             sys.executable,
@@ -53,7 +66,7 @@ def _run_mypy(tmp_path: Path, code: str, *, disable_names: bool = False) -> subp
             "--config-file",
             str(cfg),
             "--cache-dir",
-            str(CACHE),
+            str(cache),
             "--no-error-summary",
             str(target),
         ],

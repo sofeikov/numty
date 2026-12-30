@@ -27,8 +27,42 @@ mx = pytest.importorskip("mlx.core")
 # the one with float64.
 mx.set_default_device(mx.cpu)
 
+from tests._mypy_cache import ensure_seeded_dir, get_seed_cache, run_sharded_batch  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "mlx_fixtures"
+_MLX_BATCH: dict[str, tuple[int, str]] = {}
+_MLX_BATCH_READY = False
+
+
+def _mlx_seed() -> Path:
+    return get_seed_cache(
+        "mlx",
+        imports=(
+            "import numpy as np",
+            "import mlx.core as mx",
+            "import mlx.nn as nn",
+            "from numty.mlx import F32",
+        ),
+    )
+
+
+def _ensure_mlx_batch() -> None:
+    global _MLX_BATCH_READY
+    if _MLX_BATCH_READY:
+        return
+    _MLX_BATCH_READY = True
+    files = sorted(p for p in FIXTURES.glob("*.py") if not p.name.startswith("_tmp_"))
+    if files:
+        _MLX_BATCH.update(
+            run_sharded_batch(
+                "mlx-fixtures",
+                files,
+                seed=_mlx_seed(),
+                cwd=ROOT,
+                hide_error_context=True,
+            )
+        )
 
 # The arrays every expression may name.
 PRELUDE = """\
@@ -194,7 +228,15 @@ def _numty_type(revealed: str) -> tuple[tuple[int, ...] | None, str | None]:
     return shape, f"{_KINDS[kind.group(1)]}{bits}"
 
 
-def _mypy(cache: Path, *paths: Path) -> "subprocess.CompletedProcess[str]":
+def _mypy(cache: Path, *paths: Path, use_batch: bool = True) -> "subprocess.CompletedProcess[str]":
+    if use_batch and len(paths) == 1:
+        single = paths[0]
+        if single.parent == FIXTURES and single.suffix == ".py":
+            _ensure_mlx_batch()
+            hit = _MLX_BATCH.get(single.name)
+            if hit is not None:
+                return subprocess.CompletedProcess(args=[], returncode=hit[0], stdout=hit[1], stderr="")
+    ensure_seeded_dir(cache, _mlx_seed())
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     return subprocess.run(
         [sys.executable, "-m", "mypy", "--cache-dir", str(cache), "--hide-error-context", *map(str, paths)],

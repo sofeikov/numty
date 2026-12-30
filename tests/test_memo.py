@@ -17,6 +17,7 @@ import numty_plugin._matmul as matmul
 import numty_plugin._memo as memo
 import numty_plugin._returns as returns
 import numty_plugin._unions as unions
+from tests._mypy_cache import default_numpy_seed, ensure_seeded_dir, flags_digest, get_seed_cache
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -36,6 +37,12 @@ def f(x: F64["n d"], y: F64["n d"], w: F64["d d"], c: bool) -> None:
 
 
 def _mypy(path: Path, cache: Path, *flags: str) -> str:
+    seed = (
+        get_seed_cache(f"memo-{flags_digest(flags)}", flags=flags)
+        if flags
+        else default_numpy_seed()
+    )
+    ensure_seeded_dir(cache, seed)
     out, err, _ = api.run([str(path), "--config-file", str(ROOT / "mypy.ini"), "--cache-dir", str(cache), *flags])
     assert not err, err
     return out.replace(str(path), "case.py")
