@@ -65,11 +65,10 @@ from shaperules import dims as _sd
 from shaperules import forms as _sf
 from shaperules.cases import compare
 from shaperules.forms import Floor, PolyForm
-from ._forms import _as_name, _names, _substitute
-
 from ._errors import _swallowed
-from ._forms import _extreme_of, _extreme_positive, _form_has_unknown
+from ._forms import _as_name, _extreme_of, _extreme_positive, _form_has_unknown, _names, _substitute
 from ._library import is_array_class as _is_array_class
+from ._limits import CACHE_MAXSIZE, MAX_FUNC_STMTS, MAX_SITE_TESTS
 from ._unknowns import _module_ast
 
 if TYPE_CHECKING:
@@ -731,6 +730,20 @@ def _site_facts() -> Facts:
     return _HERE.facts
 
 
+def _exceeds_func_stmts(body: Block) -> bool:
+    """Whether `body` (excluding nested scopes) has more than `MAX_FUNC_STMTS` statements."""
+    count = 0
+    todo: list[Block] = [body]
+    while todo:
+        for node in todo.pop().body:
+            count += 1
+            if count > MAX_FUNC_STMTS:
+                return True
+            if not isinstance(node, _MYPY_SCOPES):
+                todo.extend(_blocks_of(node))
+    return False
+
+
 def _read_facts(ctx: _Ctx) -> Facts:
     """The facts of the tests that hold at `ctx`.
 
@@ -743,7 +756,7 @@ def _read_facts(ctx: _Ctx) -> Facts:
     scope_stack = getattr(getattr(ctx.api, "scope", None), "current_function", None)
     body = getattr(scope_stack() if callable(scope_stack) else None, "body", None)
     lookup = getattr(ctx.api, "lookup_type_or_none", None)
-    if not isinstance(body, Block) or not callable(lookup):
+    if not isinstance(body, Block) or not callable(lookup) or _exceeds_func_stmts(body):
         return _NO_FACTS
     at = (ctx.context.line, ctx.context.column)
     pairs: list[_Pair] = []
@@ -754,6 +767,11 @@ def _read_facts(ctx: _Ctx) -> Facts:
         reader = _Reader(lookup, body, site.scope, _start(test.node if test.operand is None else test.operand), at)
         for left, op, right in _comparisons(cond, test.holds):
             pairs.extend(_pairs(reader, left, op, right))
+            if len(pairs) >= MAX_SITE_TESTS:
+                pairs = pairs[:MAX_SITE_TESTS]
+                break
+        if len(pairs) >= MAX_SITE_TESTS:
+            break
     facts = _NO_FACTS
     # A size that stops at 0 is read again when the other tests are known: `r.shape == y.shape and len(y) > 0`.
     for pair in (*pairs, *(pair for pair in pairs if pair.left.stops or pair.right.stops)):
@@ -824,7 +842,7 @@ def _pairs(reader: _Reader, left: Expression, op: str, right: Expression | int) 
 
 
 # Each place in a function repeats the tests of the place before it.
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=CACHE_MAXSIZE)
 def _with_pair(facts: Facts, a: _Size, op: str, b: _Size) -> Facts:
     """`facts` and `a op b`, where the comparison is one that facts can state.
 
@@ -911,7 +929,7 @@ def _plain_bindings(body: Block, chain: _Chain, scope: _Scope) -> list[Expressio
     target, a tuple target, a walrus and any other store make it none.
     """
     name = chain[0]
-    if name in scope.params:
+    if name in scope.params or _exceeds_func_stmts(body):
         return []
     count = sum(1 for stored, _ in scope.stores if stored == chain)
     values: list[Expression] = []

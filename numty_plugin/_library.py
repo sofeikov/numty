@@ -29,13 +29,15 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from functools import wraps
+from functools import lru_cache, wraps
 from typing import Any, ParamSpec, TypeVar
 
 import shaperules as _shaperules
 from shaperules import dtypes as _numpy_dtypes
 from shaperules.outcome import Unknown as _Unknown
 from shaperules.outcome import UnsupportedArgument as _UnsupportedArgument
+
+from ._limits import CACHE_MAXSIZE
 
 NDARRAY_FULLNAME = "numpy.ndarray"
 # The class a JAX array's shape and dtype ride on (numty/jax.py), and the
@@ -364,17 +366,13 @@ def canonical(name: str) -> str | None:
 
 
 def library_cache(function: Callable[_P, _R]) -> Callable[_P, _R]:
-    """`functools.cache`, with one table per library."""
-    tables: tuple[dict[Any, _R], ...] = ({}, {}, {}, {}, {})
+    """`functools.lru_cache`, with one bounded table per library."""
+    slots = tuple(lru_cache(maxsize=CACHE_MAXSIZE)(function) for _ in range(5))
 
     @wraps(function)
     def cached(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        table = tables[LIB.key()]
-        key = (args, tuple(sorted(kwargs.items()))) if kwargs else args
-        try:
-            return table[key]
-        except KeyError:
-            result = table[key] = function(*args, **kwargs)
-            return result
+        return slots[LIB.key()](*args, **kwargs)
 
+    cached.cache_info = lambda: slots[LIB.key()].cache_info()  # type: ignore[attr-defined]
+    cached.cache_clear = lambda: [slot.cache_clear() for slot in slots]  # type: ignore[attr-defined]
     return cached

@@ -24,6 +24,7 @@ from mypy.types import (
 from ._bindings import OTHER_BIAS, OTHER_DTYPE, OTHER_LAYER, SAME_LAYER, other_layer
 from ._errors import NUMTY_AXIS, NUMTY_NAMES, NUMTY_SHAPE, NUMTY_VALUE, _quiet_type
 from ._jax import TORCH, TORCH_MODULE, _carrier, unknown_parameter
+from ._limits import MAX_LAYER_PARAM, MAX_SEQUENTIAL_LAYERS
 from ._reshape import _construct_dtype, _dtype_fullname, _fold_bool, _is_none_type, _known_rank_parts
 from ._spatial import spatial_out_dim
 from ._torch import (
@@ -158,6 +159,7 @@ def _dim_type_arg(
     index: int,
     allow_negative: bool = False,
     min_value: int = 0,
+    max_value: int | None = None,
 ) -> tuple[Type, bool]:
     """Read a layer size or axis argument into a carrier type arg (`Literal[n]`, `TypeVar`, or `int`)."""
     int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
@@ -172,6 +174,8 @@ def _dim_type_arg(
         elif isinstance(folded, TypeVarType):
             return folded, True
     if val is not None:
+        if max_value is not None and val > max_value:
+            return int_inst, False
         if not allow_negative and val < min_value:
             kind = "positive" if min_value == 1 else "non-negative"
             ctx.api.fail(f"{layer} {label} must be {kind}, got {val}", ctx.context, code=NUMTY_VALUE)
@@ -833,6 +837,7 @@ def _ntuple_int_arg(
     layer: str,
     label: str,
     min_value: int = 1,
+    max_value: int | None = None,
     allow_str_pad: bool = False,
 ) -> tuple[TupleType | None, bool]:
     """Read an int or N-tuple spatial hyperparameter into a fixed-length `TupleType`."""
@@ -860,7 +865,7 @@ def _ntuple_int_arg(
         for i, elt in enumerate(expr.items):
             elt_tp = (lookup(elt) if lookup is not None else None) or AnyType(TypeOfAny.special_form)
             d_tp, ok = _dim_type_arg(
-                ctx, (elt_tp, elt), layer=layer, label=label, index=i, min_value=min_value
+                ctx, (elt_tp, elt), layer=layer, label=label, index=i, min_value=min_value, max_value=max_value
             )
             if not ok:
                 return None, False
@@ -872,12 +877,14 @@ def _ntuple_int_arg(
             return None, True
         items = []
         for i, item in enumerate(proper.items):
-            d_tp, ok = _dim_type_arg(ctx, (item, None), layer=layer, label=label, index=i, min_value=min_value)
+            d_tp, ok = _dim_type_arg(
+                ctx, (item, None), layer=layer, label=label, index=i, min_value=min_value, max_value=max_value
+            )
             if not ok:
                 return None, False
             items.append(d_tp)
         return TupleType(items, fallback=fallback), True
-    d_tp, ok = _dim_type_arg(ctx, pair, layer=layer, label=label, index=0, min_value=min_value)
+    d_tp, ok = _dim_type_arg(ctx, pair, layer=layer, label=label, index=0, min_value=min_value, max_value=max_value)
     if not ok:
         return None, False
     return TupleType([d_tp] * ndim, fallback=fallback), True
@@ -917,17 +924,20 @@ def _conv_init(carrier_name: str, ndim: int) -> Callable[[FunctionContext], Type
             ctx, _named_arg(ctx, "out_channels", 1), layer=carrier_name, label="out_channels", index=1, min_value=1
         )
         k_tup, ok_k = _ntuple_int_arg(
-            ctx, _named_arg(ctx, "kernel_size", 2), ndim, default=None, layer=carrier_name, label="kernel_size"
+            ctx, _named_arg(ctx, "kernel_size", 2), ndim, default=None, layer=carrier_name, label="kernel_size",
+            max_value=MAX_LAYER_PARAM,
         )
         s_tup, ok_s = _ntuple_int_arg(
-            ctx, _named_arg(ctx, "stride", 3), ndim, default=1, layer=carrier_name, label="stride"
+            ctx, _named_arg(ctx, "stride", 3), ndim, default=1, layer=carrier_name, label="stride",
+            max_value=MAX_LAYER_PARAM,
         )
         p_tup, ok_p = _ntuple_int_arg(
             ctx, _named_arg(ctx, "padding", 4), ndim, default=0, layer=carrier_name, label="padding",
-            min_value=0, allow_str_pad=True,
+            min_value=0, max_value=MAX_LAYER_PARAM, allow_str_pad=True,
         )
         d_tup, ok_d = _ntuple_int_arg(
-            ctx, _named_arg(ctx, "dilation", 5), ndim, default=1, layer=carrier_name, label="dilation"
+            ctx, _named_arg(ctx, "dilation", 5), ndim, default=1, layer=carrier_name, label="dilation",
+            max_value=MAX_LAYER_PARAM,
         )
         g_pair = _named_arg(ctx, "groups", 6)
         int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
@@ -935,7 +945,9 @@ def _conv_init(carrier_name: str, ndim: int) -> Callable[[FunctionContext], Type
             g_tp: Type = LiteralType(1, fallback=int_inst)
             ok_g = True
         else:
-            g_tp, ok_g = _dim_type_arg(ctx, g_pair, layer=carrier_name, label="groups", index=6, min_value=1)
+            g_tp, ok_g = _dim_type_arg(
+                ctx, g_pair, layer=carrier_name, label="groups", index=6, min_value=1, max_value=MAX_LAYER_PARAM
+            )
         if not (ok_in and ok_out and ok_k and ok_s and ok_p and ok_d and ok_g):
             return None
         g_val = _int_value(g_tp)
@@ -1091,21 +1103,24 @@ def _pool_init(carrier_name: str, ndim: int, *, has_dilation: bool) -> Callable[
                 if not (isinstance(ret_b, LiteralType) and ret_b.value is False):
                     return None  # return_indices=True returns a 2-tuple; leave to stubs
         k_tup, ok_k = _ntuple_int_arg(
-            ctx, _named_arg(ctx, "kernel_size", 0), ndim, default=None, layer=carrier_name, label="kernel_size"
+            ctx, _named_arg(ctx, "kernel_size", 0), ndim, default=None, layer=carrier_name, label="kernel_size",
+            max_value=MAX_LAYER_PARAM,
         )
         s_pair = _named_arg(ctx, "stride", 1)
         if s_pair is None or _is_none_type(s_pair[0]):
             s_tup, ok_s = k_tup, True  # PyTorch default: stride == kernel_size
         else:
             s_tup, ok_s = _ntuple_int_arg(
-                ctx, s_pair, ndim, default=None, layer=carrier_name, label="stride"
+                ctx, s_pair, ndim, default=None, layer=carrier_name, label="stride", max_value=MAX_LAYER_PARAM
             )
         p_tup, ok_p = _ntuple_int_arg(
-            ctx, _named_arg(ctx, "padding", 2), ndim, default=0, layer=carrier_name, label="padding", min_value=0
+            ctx, _named_arg(ctx, "padding", 2), ndim, default=0, layer=carrier_name, label="padding",
+            min_value=0, max_value=MAX_LAYER_PARAM,
         )
         if has_dilation:
             d_tup, ok_d = _ntuple_int_arg(
-                ctx, _named_arg(ctx, "dilation", 3), ndim, default=1, layer=carrier_name, label="dilation"
+                ctx, _named_arg(ctx, "dilation", 3), ndim, default=1, layer=carrier_name, label="dilation",
+                max_value=MAX_LAYER_PARAM,
             )
         else:
             int_inst = ctx.api.named_generic_type(INT_FULLNAME, [])
@@ -1201,7 +1216,8 @@ def _adaptive_avgpool2d_init(ctx: FunctionContext) -> Type | None:
                 items.append(NoneType())
             else:
                 d_tp, ok = _dim_type_arg(
-                    ctx, (elt_tp, elt), layer="AdaptiveAvgPool2d", label="output_size", index=i, min_value=1
+                    ctx, (elt_tp, elt), layer="AdaptiveAvgPool2d", label="output_size", index=i,
+                    min_value=1, max_value=MAX_LAYER_PARAM,
                 )
                 if not ok:
                     return None
@@ -1215,13 +1231,16 @@ def _adaptive_avgpool2d_init(ctx: FunctionContext) -> Type | None:
                 items.append(NoneType())
             else:
                 d_tp, ok = _dim_type_arg(
-                    ctx, (item, None), layer="AdaptiveAvgPool2d", label="output_size", index=i, min_value=1
+                    ctx, (item, None), layer="AdaptiveAvgPool2d", label="output_size", index=i,
+                    min_value=1, max_value=MAX_LAYER_PARAM,
                 )
                 if not ok:
                     return None
                 items.append(d_tp)
         return _torch_carrier(ctx.api, "AdaptiveAvgPool2d", [TupleType(items, fallback=fallback)])
-    d_tp, ok = _dim_type_arg(ctx, pair, layer="AdaptiveAvgPool2d", label="output_size", index=0, min_value=1)
+    d_tp, ok = _dim_type_arg(
+        ctx, pair, layer="AdaptiveAvgPool2d", label="output_size", index=0, min_value=1, max_value=MAX_LAYER_PARAM
+    )
     if not ok:
         return None
     return _torch_carrier(ctx.api, "AdaptiveAvgPool2d", [TupleType([d_tp, d_tp], fallback=fallback)])
@@ -1281,6 +1300,8 @@ def _sequential_init(ctx: FunctionContext) -> Type | None:
             ):
                 return None
             layers.append(proper)
+            if len(layers) > MAX_SEQUENTIAL_LAYERS:
+                return None
     return _torch_carrier(ctx.api, "Sequential", layers)
 
 

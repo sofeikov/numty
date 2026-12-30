@@ -18,6 +18,7 @@ from shaperules.cases import compare
 
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _quiet_type, _split_types, _swallowed
 from ._forms import _form_has_unknown, _forms_provably_ne, _is_unknown_fullname
+from ._limits import MAX_RANK
 from ._memo import expression_type
 from ._unknowns import _is_one_size_unknown, _is_same_unknown
 from ._exprs import _expr_str
@@ -549,8 +550,6 @@ _SUMMED = frozenset({"dot-core", "inner-core", "vecdot-core", "tensordot-size"})
 # The kinds of its refusals that are about the axes named: an axis out of
 # range, a repeated one, two lists of different lengths.
 _AXES = frozenset({"axis-out-of-range", "tensordot-axes"})
-# The most axes shaperules accepts in one shape.
-_MAX_NDIM = 32
 
 
 def _fail_product_axes(
@@ -588,11 +587,11 @@ def _never_in_range(a: list[int | Type], b: list[int | Type], axes: Any) -> Refu
         tuple(
             size
             for d in dims
-            for size in (("n",) * max(0, _MAX_NDIM - (len(dims) - 1)) if isinstance(d, UnpackType) else ("n",))
+            for size in (("n",) * max(0, MAX_RANK - (len(dims) - 1)) if isinstance(d, UnpackType) else ("n",))
         )
         for dims in (a, b)
     ]
-    if any(len(shape) > _MAX_NDIM for shape in alike):
+    if any(len(shape) > MAX_RANK for shape in alike):
         return None
     answer = _sr.tensordot(*alike, axes)
     if isinstance(answer, Refused) and answer.refusal.kind == "axis-out-of-range":

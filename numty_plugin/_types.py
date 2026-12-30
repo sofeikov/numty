@@ -28,21 +28,20 @@ if TYPE_CHECKING:
 
 from ._errors import NUMTY_NAMES, NUMTY_SHAPE, _code_enabled, _swallowed
 from shaperules import forms as _sf
-from ._forms import _ANY_TIME, _as_name, _at_any_time, _extreme, _masks_in, _names, _one_mask, _substitute
 from shaperules.forms import PolyForm
-
 from ._forms import (
-    _DYNAMIC_MARK, _form_has_clash, _form_has_site_unknown, _form_has_unknown, _forms_never_equal, _forms_provably_eq,
-    _forms_provably_ne, _is_rewritten_fullname, _is_unknown_fullname, _linear_coeffs,
+    _ANY_TIME, _DYNAMIC_MARK, _as_name, _at_any_time, _extreme, _form_has_clash, _form_has_site_unknown,
+    _form_has_unknown, _forms_never_equal, _forms_provably_eq, _forms_provably_ne, _is_rewritten_fullname,
+    _is_unknown_fullname, _linear_coeffs, _masks_in, _names, _one_mask, _substitute,
 )
+from ._limits import MAX_FOLD_DEPTH, MAX_UNION_MEMBERS
 from ._memo import expression_type
 from ._rules import Dim, Run, _compared, _run
 from ._exprs import (
     _expr_constituents, _expr_str, _expr_var, _form_of, _normalize_ns, _ns_of_ctx, _seen_vars,
 )
 from ._bindings import _mask_var_key, _single_rvalue_of
-from ._library import NDARRAY_FULLNAME  # noqa: F401 (its importers take it from here)
-from ._library import LIB, is_array_class as _is_array_class
+from ._library import LIB, NDARRAY_FULLNAME, is_array_class as _is_array_class  # noqa: F401
 from ._guards import _equal_there, _site_facts
 from ._unknowns import _fresh_mask_count, _held_origin, _is_single_site, _unknown_names, fallback_any
 
@@ -777,52 +776,49 @@ def _shape_dims_unpack(tp: Type) -> tuple[list[int | Type], UnpackType, list[int
     return prefix, unpack, suffix
 
 
-def _fold_int(expr: Expression) -> int | None:
-    """Value of a static int expression, or None when not provable.
+_FOLD_INT_MAX = 1 << 64
+
+
+def _fold_int(expr: Expression, _depth: int = 0) -> int | None:
+    """Value of a static int expression, or None when not provable or past limits.
 
     Handles literals, unary -/+, + - * // % ** over foldable operands, and
     names whose type is a known literal (Final, Literal-annotated). Plain
     variables and parameters are opaque: their value is gone from the type
     before the hook ever sees it.
     """
+    if _depth > MAX_FOLD_DEPTH:
+        return None
     if isinstance(expr, IntExpr):
         if isinstance(expr.value, bool):
             return None
         return expr.value if isinstance(expr.value, int) else None
     if isinstance(expr, UnaryExpr) and expr.op in ("-", "+"):
-        value = _fold_int(expr.expr)
+        value = _fold_int(expr.expr, _depth + 1)
         if value is None:
             return None
         return -value if expr.op == "-" else value
     if isinstance(expr, OpExpr) and expr.op in ("+", "-", "*", "//", "%", "**"):
-        left = _fold_int(expr.left)
-        right = _fold_int(expr.right)
+        left = _fold_int(expr.left, _depth + 1)
+        right = _fold_int(expr.right, _depth + 1)
         if left is None or right is None:
             return None
         if expr.op in ("//", "%") and right == 0:
             return None
-        if expr.op == "**":
-            # Huge powers would hang or OOM the type checker, but sizes up
-            # to 2**64 are cheap (at most 64 multiplications of small
-            # numbers) and real: np.zeros((2**40, 0)) must keep its literal
-            # so a Literal-demanding formal still matches (issue #233).
-            # Larger results fail loudly downstream via _dims_fit_intp.
-            if right < 0 or right > 64:
-                return None
-            if abs(left) > 1 << 64:
-                return None
+        if expr.op == "**" and (right < 0 or right > 64 or abs(left) > _FOLD_INT_MAX):
+            return None
         try:
-            if expr.op == "+":
-                return left + right
-            if expr.op == "-":
-                return left - right
-            if expr.op == "*":
-                return left * right
             if expr.op == "//":
                 return left // right
             if expr.op == "%":
                 return left % right
-            return left**right
+            res = (
+                left + right if expr.op == "+"
+                else left - right if expr.op == "-"
+                else left * right if expr.op == "*"
+                else left**right
+            )
+            return res if abs(res) <= _FOLD_INT_MAX else None
         except (ArithmeticError, ValueError):
             return None
     if isinstance(expr, NameExpr):
@@ -949,7 +945,7 @@ def _union_members(tp: Type) -> list[Type] | None:
     the unpack-aware paths handle those.
     """
     proper = get_proper_type(tp)
-    if not isinstance(proper, UnionType):
+    if not isinstance(proper, UnionType) or len(proper.items) > MAX_UNION_MEMBERS:
         return None
     members = []
     for item in proper.items:
@@ -987,7 +983,7 @@ def _scalar_union_members(tp: Type) -> list[Type] | None:
     array member, the `Any` one solves to the stubs' answer.
     """
     proper = get_proper_type(tp)
-    if not isinstance(proper, UnionType):
+    if not isinstance(proper, UnionType) or len(proper.items) > MAX_UNION_MEMBERS:
         return None
     members: list[Type] = []
     scalar = False
@@ -1014,7 +1010,7 @@ def _optional_members(tp: Type) -> list[Type] | None:
     `None` member stays in the list for them.
     """
     proper = get_proper_type(tp)
-    if not isinstance(proper, UnionType):
+    if not isinstance(proper, UnionType) or len(proper.items) > MAX_UNION_MEMBERS:
         return None
     members: list[Type] = []
     seen_none = False

@@ -6,10 +6,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE
-from ._errors import (
-    _swallowed,
-)
+from ._errors import NUMTY_AXIS, NUMTY_BROADCAST, NUMTY_SHAPE, _swallowed
+from ._limits import MAX_EINSUM_SUBSCRIPTS, MAX_OPERANDS, MAX_RANK
 from ._memo import expression_type
 from ._types import (
     _dim_eq, _dim_str, _dims_provably_ne, _mask_counts_differ, _named_sizes_differ, _names_enabled,
@@ -118,6 +116,12 @@ def _einsum_solve(
     minted: an ellipsis broadcast that is not provable bails instead.
     """
     from numty_plugin import _broadcast_result
+    if (
+        len(subscripts) > MAX_EINSUM_SUBSCRIPTS
+        or len(shapes) > MAX_OPERANDS
+        or any(len(s) > MAX_RANK for s in shapes)
+    ):
+        return None, None
     equation = "".join(subscripts.split())
     if equation.count("->") > 1:
         return None, None
@@ -250,7 +254,8 @@ def _einsum_solve(
     ell_out = broadcast or []
     if not explicit:
         once = sorted(label for label, count in counts.items() if count == 1)
-        return ell_out + [label_size[label] for label in once], None
+        out_dims = ell_out + [label_size[label] for label in once]
+        return (None, None) if len(out_dims) > MAX_RANK else (out_dims, None)
     assert rhs is not None
     parsed = _parse_einsum_term(rhs)
     if parsed is None:
@@ -268,11 +273,8 @@ def _einsum_solve(
         seen.add(label)
         if label not in label_size:
             return None, (f"einsum output subscript '{label}' never appeared in an input", NUMTY_AXIS)
-    return (
-        [label_size[label] for label in pre]
-        + ell_out
-        + [label_size[label] for label in post]
-    ), None
+    out_dims = [label_size[label] for label in pre] + ell_out + [label_size[label] for label in post]
+    return (None, None) if len(out_dims) > MAX_RANK else (out_dims, None)
 
 
 def _widen_operands(sig: CallableType) -> CallableType:

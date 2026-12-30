@@ -23,12 +23,14 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Callable, Mapping
-from functools import cache
+from functools import lru_cache
 
 from shaperules import Facts, dims as _sd, forms as _sf
 from shaperules.forms import Floor, PolyForm
 from shaperules.forms import from_repr as _eval_form
 from shaperules.forms import has_floor as _form_has_floor
+
+from ._limits import CACHE_MAXSIZE, MAX_EXTREME_ARGS, MAX_EXTREME_DEPTH, MAX_NEVER_SIZE_BRANCHES
 
 __all__ = [
     "_ANY_TIME", "_DYNAMIC_MARK", "_ONCE_MARK", "_REPEATS_MARK", "_UNKNOWN_PREFIX", "_WRITTEN_MARK", "_as_name",
@@ -56,29 +58,35 @@ __all__ = [
 # shared constant out to keep it so (`max(M-1, N-1)` is `max(M, N)-1`)
 # and refuses what it cannot prove (`max(M-N, N-M)`).
 _EXTREME_PREFIXES = {"max": "__numty_max__.", "min": "__numty_min__."}
-_extremes: dict[str, tuple[str, tuple[PolyForm, ...]] | None] = {}
 
 
 def _is_extreme_fullname(name: str) -> bool:
     return name.startswith(("__numty_max__.", "__numty_min__."))
 
 
+@lru_cache(maxsize=CACHE_MAXSIZE)
 def _extreme_of(name: str) -> tuple[str, tuple[PolyForm, ...]] | None:
     """`("max", args)` or `("min", args)` for a name `_extreme` made, else None."""
     if not _is_extreme_fullname(name):
         return None
-    if name in _extremes:
-        return _extremes[name]
     kind, _, text = name.partition("__.")
-    found: tuple[str, tuple[PolyForm, ...]] | None = None
     try:
         tree = ast.parse(text, mode="eval").body
         if isinstance(tree, ast.Tuple) and len(tree.elts) >= 2:
-            found = (kind[len("__numty_"):], tuple(_eval_form(elt) for elt in tree.elts))
+            return (kind[len("__numty_"):], tuple(_eval_form(elt) for elt in tree.elts))
     except (SyntaxError, ValueError):
-        found = None
-    _extremes[name] = found
-    return found
+        return None
+    return None
+
+
+def _extreme_depth(form: PolyForm) -> int:
+    """Nesting depth of `max`/`min` atoms inside `form`."""
+    depth = 0
+    for name in _sf.names(form):
+        inner = _extreme_of(name)
+        if inner is not None:
+            depth = max(depth, 1 + max((_extreme_depth(a) for a in inner[1]), default=0))
+    return depth
 
 
 def _extreme_positive(name: str) -> bool:
@@ -114,7 +122,7 @@ def _at_least(a: PolyForm, b: PolyForm) -> bool:
     return _never_negative(_sf.sub(a, b))
 
 
-@cache
+@lru_cache(maxsize=CACHE_MAXSIZE)
 def _never_negative(form: PolyForm) -> bool:
     """Whether a difference of sizes is at least 0 for every value of the names.
 
@@ -141,9 +149,7 @@ def _shifted_extreme(form: PolyForm, kind: str) -> tuple[tuple[PolyForm, ...], i
 def _build_extreme(kind: str, args: list[PolyForm]) -> PolyForm:
     """The atom of `args` as they stand: sorted, two or more, each already shifted."""
     args = sorted(args, key=repr)
-    name = f"{_EXTREME_PREFIXES[kind]}{tuple(args)!r}"
-    _extremes[name] = (kind, tuple(args))
-    return _sf.atom(name)
+    return _sf.atom(f"{_EXTREME_PREFIXES[kind]}{tuple(args)!r}")
 
 
 def _extreme(kind: str, args: list[PolyForm]) -> PolyForm | None:
@@ -156,8 +162,10 @@ def _extreme(kind: str, args: list[PolyForm]) -> PolyForm | None:
     What is left of two or more is one atom, which must be at least 0
     for every value of the names, as shaperules takes every atom to be:
     for `max` one argument less `c` is, for `min` every one. Where that
-    is not proven (`max(M-N, N-M)`), None.
+    is not proven (`max(M-N, N-M)`), or past the arg/depth caps, None.
     """
+    if len(args) > MAX_EXTREME_ARGS:
+        return None
     flat: list[PolyForm] = []
     for arg in args:
         nested = _shifted_extreme(arg, kind)
@@ -165,6 +173,8 @@ def _extreme(kind: str, args: list[PolyForm]) -> PolyForm | None:
         for part in parts:
             if part not in flat:
                 flat.append(part)
+                if len(flat) > MAX_EXTREME_ARGS:
+                    return None
 
     def beats(a: PolyForm, b: PolyForm) -> bool:
         return _at_least(a, b) if kind == "max" else _at_least(b, a)
@@ -178,6 +188,8 @@ def _extreme(kind: str, args: list[PolyForm]) -> PolyForm | None:
     ]
     if len(kept) == 1:
         return kept[0]
+    if any(_extreme_depth(arg) >= MAX_EXTREME_DEPTH for arg in kept):
+        return None
     shift = min(_sf.constant(arg) for arg in kept)
     floor_ok = [_at_least(arg, _sf.const(shift)) for arg in kept]
     if not (any(floor_ok) if kind == "max" else all(floor_ok)):
@@ -185,7 +197,7 @@ def _extreme(kind: str, args: list[PolyForm]) -> PolyForm | None:
     return _sf.add(_build_extreme(kind, [_sf.sub(arg, _sf.const(shift)) for arg in kept]), _sf.const(shift))
 
 
-def _never_size(form: PolyForm) -> bool:
+def _never_size(form: PolyForm, _budget: list[int] | None = None) -> bool:
     """`shaperules.forms.never_size`, reading a `max` or `min` through its arguments.
 
     `min(M, 5)-10` is below 0 for every `M`, as `5-10` is: a `min` with
@@ -193,6 +205,11 @@ def _never_size(form: PolyForm) -> bool:
     in its place, so one of them below 0 is enough. A `max` there needs
     every one of them below 0, and a negative coefficient swaps the two.
     """
+    if _budget is None:
+        _budget = [MAX_NEVER_SIZE_BRANCHES]
+    if _budget[0] <= 0:
+        return False
+    _budget[0] -= 1
     if _sf.never_size(form):
         return True
     for mono, coeff in form.terms:
@@ -203,7 +220,7 @@ def _never_size(form: PolyForm) -> bool:
             continue
         kind, args = inner
         rest = _sf.sub(form, PolyForm(((mono, coeff),)))
-        each = [_never_size(_sf.add(rest, _sf.scale(arg, coeff))) for arg in args]
+        each = (_never_size(_sf.add(rest, _sf.scale(arg, coeff)), _budget) for arg in args)
         return any(each) if (kind == "min") == (coeff > 0) else all(each)
     return False
 
@@ -489,12 +506,12 @@ def _open_to_rules(form: PolyForm, unknown: Callable[[object], bool]) -> bool:
     return not unknown(form) and not any(_is_extreme_fullname(name) for name in _sf.names(form))
 
 
-@cache
+@lru_cache(maxsize=CACHE_MAXSIZE)
 def _equal_forms(fa: PolyForm, fb: PolyForm) -> bool:
     return _sd.equal(fa, fb)
 
 
-@cache
+@lru_cache(maxsize=CACHE_MAXSIZE)
 def _unequal_forms(fa: PolyForm, fb: PolyForm, nonzero: bool) -> bool:
     facts = Facts()
     if nonzero:
