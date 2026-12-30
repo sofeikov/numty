@@ -19,6 +19,7 @@ A longer hunt:
     PYTHONPATH=. uv run --extra torch python -m tests.torch_differential --seeds 1-20 --count 400
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -29,9 +30,42 @@ import pytest
 pytest.importorskip("torch")
 
 from tests import torch_differential as td  # noqa: E402
+from tests._mypy_cache import ensure_seeded_dir, get_seed_cache, run_sharded_batch  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "torch_fixtures"
+_TORCH_BATCH: dict[str, tuple[int, str]] = {}
+_TORCH_BATCH_READY = False
+
+
+def _torch_seed() -> Path:
+    imports = [
+        "import numpy as np",
+        "import torch",
+        "import torch.nn as nn",
+        "from numty.torch import F32",
+    ]
+    if importlib.util.find_spec("jax") is not None:
+        imports.append("import jax\nimport jax.numpy as jnp\nfrom numty.jax import F32 as _JF32")
+    return get_seed_cache("torch", imports=imports)
+
+
+def _ensure_torch_batch() -> None:
+    global _TORCH_BATCH_READY
+    if _TORCH_BATCH_READY:
+        return
+    _TORCH_BATCH_READY = True
+    files = sorted(p for p in FIXTURES.glob("*.py") if not p.name.startswith("_tmp_"))
+    if files:
+        _TORCH_BATCH.update(
+            run_sharded_batch(
+                "torch-fixtures",
+                files,
+                seed=_torch_seed(),
+                env_extra={"JAX_ENABLE_X64": ""},
+                cwd=ROOT,
+            )
+        )
 
 _NBIT = "numpy._typing._nbit_base."
 T = "numty.torch.Tensor"
@@ -65,7 +99,15 @@ def _j(dtype: str, *dims: object) -> str:
     return f'"{A}[{_shape(*dims)}, {dtype}]"'
 
 
-def _mypy(cache: Path, *paths: Path) -> "subprocess.CompletedProcess[str]":
+def _mypy(cache: Path, *paths: Path, use_batch: bool = True) -> "subprocess.CompletedProcess[str]":
+    if use_batch and len(paths) == 1:
+        single = paths[0]
+        if single.parent == FIXTURES and single.suffix == ".py":
+            _ensure_torch_batch()
+            hit = _TORCH_BATCH.get(single.name)
+            if hit is not None:
+                return subprocess.CompletedProcess(args=[], returncode=hit[0], stdout=hit[1], stderr="")
+    ensure_seeded_dir(cache, _torch_seed())
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     env.pop("JAX_ENABLE_X64", None)
     return subprocess.run(
@@ -445,8 +487,8 @@ def test_mypy_alone_reports_nothing_on_the_plain_examples(tmp_path: Path) -> Non
 def test_warm_cache_matches_cold(name: str, tmp_path: Path) -> None:
     # `numty.torch.Tensor` is in the types of a file that never imports
     # numty.torch; the plugin adds the dependency so the cache can load it.
-    cold = _mypy(tmp_path, FIXTURES / name)
-    warm = _mypy(tmp_path, FIXTURES / name)
+    cold = _mypy(tmp_path, FIXTURES / name, use_batch=False)
+    warm = _mypy(tmp_path, FIXTURES / name, use_batch=False)
     assert "INTERNAL ERROR" not in cold.stdout + cold.stderr + warm.stdout + warm.stderr
     assert warm.stdout == cold.stdout
 
@@ -494,9 +536,9 @@ except RuntimeError:
     print("raises")
 ''')
     monkeypatch.setenv("MYPY_NUM_WORKERS", workers)
-    cold = _mypy(tmp_path / "cache", use)
+    cold = _mypy(tmp_path / "cache", use, use_batch=False)
     use.write_text(use.read_text() + "# edit\n")
-    warm = _mypy(tmp_path / "cache", use)
+    warm = _mypy(tmp_path / "cache", use, use_batch=False)
     assert "call-site shape conflict for 'i': 4 (argument 'x', axis 1) vs 5 (argument 'w', axis 0)" in cold.stdout
     assert 'Revealed type is "Literal[3]?"' in cold.stdout, cold.stdout
     assert _reveals(cold)[5] == _t(F32, 3, 8)
@@ -542,7 +584,8 @@ COUNT = int(os.environ.get("NUMTY_TORCH_COUNT", "300"))
 
 
 @pytest.mark.parametrize("seed", _seeds())
-def test_numty_agrees_with_torch(seed: int, tmp_path: Path) -> None:
+def test_numty_agrees_with_torch(seed: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NUMTY_DIFF_SEED_CACHE", str(_torch_seed()))
     cases = td.torch_cases(seed, COUNT)
     report = td.check(cases, tmp_path)
     assert not report.findings, (
@@ -555,10 +598,11 @@ def test_numty_agrees_with_torch(seed: int, tmp_path: Path) -> None:
     assert report.counts["error, both"] >= len(cases) // 20, dict(report.counts)
 
 
-def test_calls_only_torch_has(tmp_path: Path) -> None:
+def test_calls_only_torch_has(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # The activations, the tensor methods with no NumPy name (`view`,
     # `expand`, `topk`, `unbind`), in-place operations, and the calls
     # torch takes otherwise than NumPy, over nine dtypes.
+    monkeypatch.setenv("NUMTY_DIFF_SEED_CACHE", str(_torch_seed()))
     cases = td.library_cases()
     report = td.check(cases, tmp_path)
     assert not report.findings, "\n".join(str(f) for f in report.findings)

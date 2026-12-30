@@ -20,6 +20,7 @@ import pytest
 import shaperules as sr
 
 from numty_infer._adapters import choose_adapter, copies, render, written_axes
+from tests._mypy_cache import default_numpy_seed, ensure_seeded_dir
 from tests.test_static import FIXTURES, ROOT, _errors_by_line, _run_fixture, run_mypy
 
 SPANS = ("--show-column-numbers", "--show-error-end")
@@ -441,6 +442,7 @@ def test_a_cached_run_prints_the_same_notes(tmp_path: Path) -> None:
     (tmp_path / "mypy.ini").write_text("[mypy]\nplugins = numty_plugin\n")
 
     def check() -> str:
+        ensure_seeded_dir(tmp_path / "cache", default_numpy_seed())
         run = subprocess.run(
             [sys.executable, "-m", "mypy", "--cache-dir", str(tmp_path / "cache"), "uses.py"],
             cwd=tmp_path, env=_env(), capture_output=True, text=True,

@@ -17,6 +17,7 @@ skipped, and the others run. CI installs it for this file
 (`uv run --extra array-api-strict --with jax pytest tests/test_array_api.py`).
 """
 
+import importlib.util
 import inspect
 import os
 import re
@@ -31,9 +32,23 @@ import numpy as np
 import pytest
 
 from numty_plugin import _array_api as strict
+from tests._mypy_cache import ensure_seeded_dir, get_seed_cache
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "array_api_fixtures"
+
+
+def _array_api_seed() -> Path:
+    imports = ["import numpy as np", "from numty.array_api import F64, Namespace"]
+    if importlib.util.find_spec("array_api_strict") is not None:
+        imports.append("import array_api_strict")
+    if importlib.util.find_spec("jax") is not None:
+        imports.append("import jax\nimport jax.numpy as jnp\nfrom numty.jax import F32 as _JF32")
+    if importlib.util.find_spec("torch") is not None:
+        imports.append("import torch\nfrom torch import nn\nfrom numty.torch import F32 as _TF32")
+    if importlib.util.find_spec("mlx") is not None:
+        imports.append("import mlx.core as mx\nimport mlx.nn as nn\nfrom numty.mlx import F32 as _MF32")
+    return get_seed_cache("array-api", imports=imports)
 
 # numty's heads by element type, and the shapes the expressions name by a letter.
 HEADS = {
@@ -47,6 +62,7 @@ NAMES = {f"{letter}_{dtype}": (shape, dtype) for dtype in HEADS for letter, shap
 
 
 def _mypy(folder: Path, *paths: Path, cache: str = "cache") -> str:
+    ensure_seeded_dir(folder / cache, _array_api_seed())
     env = {**os.environ, "PYTHONPATH": str(ROOT), "NUMTY_DEBUG": "1"}
     done = subprocess.run(
         [sys.executable, "-m", "mypy", "--cache-dir", str(folder / cache), "--hide-error-context",

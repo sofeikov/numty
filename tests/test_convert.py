@@ -14,28 +14,19 @@ from pathlib import Path
 import pytest
 
 from numty_convert import convert_source
+from tests._mypy_cache import default_numpy_seed, worker_cache
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 
 
 def _convert_cache_dir() -> Path:
-    _worker = os.environ.get("PYTEST_XDIST_WORKER", "")
-    return ROOT / (".mypy-convert-cache" if not _worker else f".mypy-convert-cache-{_worker}")
+    return worker_cache("convert", default_numpy_seed())
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _fresh_convert_cache() -> Iterator[None]:
-    # Fresh per session (like test_static): mypy does not reliably
-    # invalidate plugin results, but within one run the plugin is fixed
-    # so incremental reuse across the 3 e2e checks stays fast.
-    import shutil
-
-    shutil.rmtree(_convert_cache_dir(), ignore_errors=True)
     yield
-    # Keep the cache for the next run's warmth? No: clear at start is
-    # enough; leave the warmed cache on disk for the next invocation.
-    pass
 
 
 def convert(src: str) -> tuple[str, list[str]]:

@@ -13,10 +13,9 @@ from typing import Any
 import pytest
 
 from numty_codmod import codemod_source
+from tests._mypy_cache import default_numpy_seed, worker_cache
 
 ROOT = Path(__file__).resolve().parent.parent
-_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
-CACHE = ROOT / (".mypy-codmod-cache" if not _WORKER else f".mypy-codmod-cache-{_WORKER}")
 
 
 
@@ -447,8 +446,9 @@ def f(xs, x, y):
 
 def _run_mypy(path: Path) -> "subprocess.CompletedProcess[str]":
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    cache = worker_cache("codmod", default_numpy_seed())
     return subprocess.run(
-        [sys.executable, "-m", "mypy", "--cache-dir", str(CACHE), str(path)],
+        [sys.executable, "-m", "mypy", "--cache-dir", str(cache), str(path)],
         cwd=ROOT,
         env=env,
         capture_output=True,

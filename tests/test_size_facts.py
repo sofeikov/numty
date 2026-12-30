@@ -14,6 +14,7 @@ from mypy import api
 
 from numty_infer._chains import lower_function
 from numty_infer._dialects import aliases_of_module
+from tests._mypy_cache import default_numpy_seed, ensure_seeded_dir
 from tests.test_static import FIXTURES, ROOT, _errors_by_line, _run_fixture, reveals_by_line, run_mypy
 
 _F64 = "numpy.dtype[numpy.float64]"
@@ -114,6 +115,7 @@ def test_facts_are_read_once_for_each_place(tmp_path: Path, monkeypatch: pytest.
         return read(ctx)
 
     monkeypatch.setattr(_guards, "_read_facts", counted)
+    ensure_seeded_dir(tmp_path / "cache", default_numpy_seed())
     out, err, _ = api.run([str(path), "--config-file", str(ROOT / "mypy.ini"), "--cache-dir", str(tmp_path / "cache")])
     assert "Success" in out, out + err
     assert reads <= 60, reads

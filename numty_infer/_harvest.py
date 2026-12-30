@@ -11,6 +11,7 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -112,10 +113,24 @@ def _write_mypy_config(tmp: Path, *, check_untyped: bool) -> Path:
     return cfg
 
 
+def _prepare_cache_dir(tmp: Path, seed_cache: Path | None) -> Path:
+    """Return a fresh per-call mypy cache dir, optionally seeded from a base cache."""
+    dest = tmp / "cache"
+    seed = seed_cache
+    if seed is None:
+        env_seed = os.environ.get("NUMTY_INFER_SEED_CACHE")
+        if env_seed:
+            seed = Path(env_seed)
+    if seed is not None and seed.is_dir():
+        shutil.copytree(seed, dest, dirs_exist_ok=True)
+    return dest
+
+
 def harvest_repo(
     files: Mapping[Path, str],
     *,
     repo_root: Path,
+    seed_cache: Path | None = None,
 ) -> dict[tuple[Path, str], dict[str, list[ObservedArray]]]:
     """Run mypy with ``NUMTY_INFER_EXPORT`` on ``files`` and harvest call sites.
 
@@ -134,7 +149,7 @@ def harvest_repo(
         shadow_to_orig = _materialize_shadow(shadow_root, files, repo_root)
         cfg = _write_mypy_config(tmp, check_untyped=True)
         export_file = tmp / "export.jsonl"
-        cache_dir = tmp / "cache"
+        effective_cache = _prepare_cache_dir(tmp, seed_cache)
 
         # Precompute line -> qualname in the shadow snapshot for exact matching.
         qmap: dict[Path, dict[int, str]] = {
@@ -158,7 +173,7 @@ def harvest_repo(
                 "--config-file",
                 str(cfg),
                 "--cache-dir",
-                str(cache_dir),
+                str(effective_cache),
                 "--explicit-package-bases",
                 "--namespace-packages",
                 "--no-error-summary",
@@ -230,6 +245,7 @@ def verify_repo(
     files: Mapping[Path, str],
     *,
     repo_root: Path,
+    seed_cache: Path | None = None,
 ) -> tuple[bool, list[MypyDiagnostic], str]:
     """Run mypy with ``numty_plugin`` on ``files`` in a shadow workspace.
 
@@ -245,7 +261,7 @@ def verify_repo(
         shadow_root = shadow_root.resolve()
         shadow_to_orig = _materialize_shadow(shadow_root, files, repo_root)
         cfg = _write_mypy_config(tmp, check_untyped=True)
-        cache_dir = tmp / "cache"
+        effective_cache = _prepare_cache_dir(tmp, seed_cache)
 
         env = dict(os.environ)
         env["MYPYPATH"] = str(shadow_root) + (
@@ -263,7 +279,7 @@ def verify_repo(
                 "--config-file",
                 str(cfg),
                 "--cache-dir",
-                str(cache_dir),
+                str(effective_cache),
                 "--explicit-package-bases",
                 "--namespace-packages",
                 "--no-error-summary",

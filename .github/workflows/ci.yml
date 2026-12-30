@@ -2,7 +2,12 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -26,7 +31,7 @@ jobs:
         # wrong attribute on TupleType, a string compared as an object).
         run: uv run ty check
 
-  test:
+  test-static:
     # Issue #164 step 2: hooks key on private numpy module paths, so the
     # oldest supported numpy (2.5, the `numpy>=2.5` floor) and the latest
     # release both run the suite. A stub rename that silently unhooks
@@ -34,7 +39,7 @@ jobs:
     strategy:
       matrix:
         numpy: ["minimum", "latest"]
-    name: test (numpy ${{ matrix.numpy }})
+    name: test static (numpy ${{ matrix.numpy }})
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,40 +49,253 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: Run tests (including sklearn dogfood)
+      - name: Run static fixture tests (including sklearn dogfood)
         # scikit-learn stays an optional local dep (tests importorskip
         # without it), but CI must exercise the sklearn fixtures so a
         # red dogfood file fails the suite (issue #163).
         run: |
           if [ "${{ matrix.numpy }}" = "minimum" ]; then
-            uv run --with 'numpy==2.5.*' --with scikit-learn pytest
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest \
+              tests/test_static.py tests/test_size_scopes.py tests/test_smt_proofs.py tests/test_found_rules.py \
+              -k "not test_ok_fixtures_clean_under_allow_redefinition"
           else
-            uv run --with scikit-learn pytest
+            uv run --with scikit-learn pytest \
+              tests/test_static.py tests/test_size_scopes.py tests/test_smt_proofs.py tests/test_found_rules.py \
+              -k "not test_ok_fixtures_clean_under_allow_redefinition"
           fi
+
+  test-static-ok:
+    strategy:
+      matrix:
+        numpy: ["minimum", "latest"]
+    name: test static ok (numpy ${{ matrix.numpy }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run *_ok fixtures under allow-redefinition
+        run: |
+          if [ "${{ matrix.numpy }}" = "minimum" ]; then
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest -n 0 \
+              tests/test_static.py -k "test_ok_fixtures_clean_under_allow_redefinition"
+          else
+            uv run --with scikit-learn pytest -n 0 \
+              tests/test_static.py -k "test_ok_fixtures_clean_under_allow_redefinition"
+          fi
+
+  test-infer:
+    strategy:
+      matrix:
+        numpy: ["minimum", "latest"]
+    name: test infer (numpy ${{ matrix.numpy }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run inference tests
+        run: |
+          if [ "${{ matrix.numpy }}" = "minimum" ]; then
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest tests/test_infer*.py
+          else
+            uv run --with scikit-learn pytest tests/test_infer*.py
+          fi
+
+  test-core-a:
+    strategy:
+      matrix:
+        numpy: ["minimum", "latest"]
+    name: test core a (numpy ${{ matrix.numpy }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run size_facts, dim_algebra, and packaging tests
+        run: |
+          if [ "${{ matrix.numpy }}" = "minimum" ]; then
+            uv run --with 'numpy==2.5.*' pytest \
+              tests/test_size_facts.py tests/test_dim_algebra.py tests/test_packaging.py
+          else
+            uv run pytest \
+              tests/test_size_facts.py tests/test_dim_algebra.py tests/test_packaging.py
+          fi
+
+  test-core-b:
+    strategy:
+      matrix:
+        numpy: ["minimum", "latest"]
+    name: test core b (numpy ${{ matrix.numpy }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run differential, incremental, memo, and report tests
+        run: |
+          if [ "${{ matrix.numpy }}" = "minimum" ]; then
+            uv run --with 'numpy==2.5.*' pytest \
+              tests/test_differential.py tests/test_incremental.py tests/test_memo.py tests/test_report.py
+          else
+            uv run pytest \
+              tests/test_differential.py tests/test_incremental.py tests/test_memo.py tests/test_report.py
+          fi
+
+  test-core-c:
+    strategy:
+      matrix:
+        numpy: ["minimum", "latest"]
+    name: test core c (numpy ${{ matrix.numpy }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run remaining core tests
+        run: |
+          if [ "${{ matrix.numpy }}" = "minimum" ]; then
+            uv run --with 'numpy==2.5.*' --with scikit-learn pytest \
+              --ignore=tests/test_static.py --ignore=tests/test_size_scopes.py \
+              --ignore=tests/test_smt_proofs.py --ignore=tests/test_found_rules.py \
+              --ignore-glob='tests/test_infer*.py' \
+              --ignore=tests/test_size_facts.py --ignore=tests/test_dim_algebra.py \
+              --ignore=tests/test_packaging.py \
+              --ignore=tests/test_differential.py --ignore=tests/test_incremental.py \
+              --ignore=tests/test_memo.py --ignore=tests/test_report.py \
+              --ignore=tests/test_jax.py --ignore=tests/test_torch.py \
+              --ignore=tests/test_mlx.py --ignore=tests/test_array_api.py
+          else
+            uv run --with scikit-learn pytest \
+              --ignore=tests/test_static.py --ignore=tests/test_size_scopes.py \
+              --ignore=tests/test_smt_proofs.py --ignore=tests/test_found_rules.py \
+              --ignore-glob='tests/test_infer*.py' \
+              --ignore=tests/test_size_facts.py --ignore=tests/test_dim_algebra.py \
+              --ignore=tests/test_packaging.py \
+              --ignore=tests/test_differential.py --ignore=tests/test_incremental.py \
+              --ignore=tests/test_memo.py --ignore=tests/test_report.py \
+              --ignore=tests/test_jax.py --ignore=tests/test_torch.py \
+              --ignore=tests/test_mlx.py --ignore=tests/test_array_api.py
+          fi
+
+  test-polars-numba:
+    # Optional like scikit-learn, and kept out of the numpy latest jobs:
+    # numba caps the numpy it accepts, so installing it there could move
+    # the "latest" numpy. These tests skip without the packages, so CI
+    # must have them (issues #272, #281).
+    name: test polars and numba
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the polars and numba fixtures
-        # Optional like scikit-learn, and kept out of the run above: numba
-        # caps the numpy it accepts, so installing it there could move
-        # the "latest" numpy of this matrix. These two tests skip
-        # without the packages, so CI must have them (issues #272, #281).
         run: uv run --with polars --with numba pytest tests/test_static.py -k "polars_to_numpy or numba_dispatcher" -rs
-      - name: Run the JAX tests
-        # Optional like polars and numba: tests/test_jax.py skips without
-        # JAX, so CI must have it. The file holds numty's answers for
-        # `jax.numpy` code against what JAX itself returns.
-        run: uv run --with jax pytest tests/test_jax.py -rs
+
+  test-jax-f32:
+    # Optional like polars and numba: tests/test_jax.py skips without
+    # JAX, so CI must have it. The file holds numty's answers for
+    # `jax.numpy` code against what JAX itself returns.
+    name: test jax (f32)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run the JAX f32 tests
+        run: uv run --with jax pytest tests/test_jax.py -k "not x64" -rs
+
+  test-jax-x64:
+    name: test jax (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run the JAX x64 tests
+        run: uv run --with jax pytest tests/test_jax.py -k "x64" -rs
+
+  test-torch:
+    # The same for torch: tests/test_torch.py skips without it. The
+    # `torch` extra takes the CPU wheel (pyproject.toml, tool.uv.sources).
+    # JAX is installed too, for the fixture that holds the three
+    # libraries in one file.
+    name: test torch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the PyTorch tests
-        # The same for torch: tests/test_torch.py skips without it. The
-        # `torch` extra takes the CPU wheel (pyproject.toml, tool.uv.sources).
-        # JAX is installed too, for the fixture that holds the three
-        # libraries in one file.
         run: uv run --extra torch --with jax pytest tests/test_torch.py -rs
+
+  test-mlx:
+    # The same for MLX: tests/test_mlx.py skips without it. On Linux
+    # the `mlx` extra installs MLX's CPU build, the device shaperules
+    # measured MLX on.
+    name: test mlx
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the MLX tests
-        # The same for MLX: tests/test_mlx.py skips without it. On Linux
-        # the `mlx` extra installs MLX's CPU build, the device shaperules
-        # measured MLX on.
         run: uv run --extra mlx pytest tests/test_mlx.py -rs
+
+  test-array-api:
+    # The same for the Array API standard: the tests that evaluate
+    # with array-api-strict skip without it. JAX, torch and MLX are
+    # installed too, for the calls that pass their arrays to a portable
+    # function.
+    name: test array api
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
       - name: Run the Array API tests
-        # The same for the Array API standard: the tests that evaluate
-        # with array-api-strict skip without it. JAX is installed too,
-        # for the calls that pass its arrays to a portable function.
-        run: uv run --extra array-api-strict --with jax pytest tests/test_array_api.py -rs
+        run: uv run --extra array-api-strict --extra torch --extra mlx --with jax pytest tests/test_array_api.py -rs
