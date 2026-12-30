@@ -526,6 +526,7 @@ def test_eager_submodule_imports_and_no_top_level_facade() -> None:
 # cycle. Add a new module at the position its imports permit.
 _LAYERS = (
     "_state",
+    "_limits",
     "_library",
     "_memo",
     "_trace",

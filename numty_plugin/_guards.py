@@ -768,7 +768,10 @@ def _nonempty_facts(*shapes: Sequence[Dim | Run]) -> Facts | None:
         if _extreme_positive(name):
             if facts.high(_sf.atom(name)) == 0:
                 return None
-            facts = facts.at_least(_sf.atom(name), 1)
+            try:
+                facts = facts.at_least(_sf.atom(name), 1)
+            except ValueError:
+                return None
     return facts
 
 

@@ -34,6 +34,8 @@ from typing import Any, ParamSpec, TypeVar
 
 import shaperules as _shaperules
 from shaperules import dtypes as _numpy_dtypes
+from shaperules.outcome import Unknown as _Unknown
+from shaperules.outcome import UnsupportedArgument as _UnsupportedArgument
 
 NDARRAY_FULLNAME = "numpy.ndarray"
 # The class a JAX array's shape and dtype ride on (numty/jax.py), and the
@@ -258,17 +260,61 @@ _FACADE_RULES = frozenset(
 )
 
 
+# `Outcome`-returning rules degrade `UnsupportedArgument` (arguments
+# outside shaperules' envelope) to `Unknown` at this boundary.
+_NON_OUTCOME_RULES = frozenset({
+    "normalize_axis",
+    "normalize_axes",
+    "reduce_shape_names",
+    "repair_graph",
+    "repairs",
+    "requires",
+    "synthesize_adapter",
+    "product_names",
+    "reduction_names",
+    "ufunc_arity",
+    "ufunc_names",
+    "ravel",
+})
+_OUTCOME_RULES = frozenset(
+    rule.value for rule in _shaperules.Rule if rule.value not in _NON_OUTCOME_RULES
+) | {"match_shapes"}
+_OUTSIDE_ENVELOPE: _Unknown[Any] = _Unknown("outside supported envelope")
+_WRAPPED_RULES: dict[tuple[int, str], tuple[Any, Any]] = {}
+
+
+def _wrap_outcome(key: int, name: str, fn: Any) -> Any:
+    cached = _WRAPPED_RULES.get((key, name))
+    if cached is not None and cached[0] is fn:
+        return cached[1]
+
+    @wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except _UnsupportedArgument:
+            return _OUTSIDE_ENVELOPE
+
+    _WRAPPED_RULES[(key, name)] = (fn, wrapped)
+    return wrapped
+
+
 class _Rules:
     """`shaperules`, with each rule answering for the library of the hook being run.
 
     A name that is no rule (`sym`, `fresh`, `ANY`, `Edit`) is the
-    module's whatever the library.
+    module's whatever the library. `Outcome`-returning rules degrade
+    `UnsupportedArgument` to `Unknown("outside supported envelope")`.
     """
 
     def __getattr__(self, name: str) -> Any:
         if LIB.other and name in _FACADE_RULES:
-            return getattr(LIB.facade(), name)
-        return getattr(_shaperules, name)
+            fn = getattr(LIB.facade(), name)
+        else:
+            fn = getattr(_shaperules, name)
+        if name in _OUTCOME_RULES:
+            return _wrap_outcome(LIB.key(), name, fn)
+        return fn
 
 
 RULES: Any = _Rules()
@@ -283,15 +329,23 @@ class _Dtypes:
     The type list (`DTYPE_INFO`) and the ufunc names stay NumPy's: the
     plugin names element types as numpy's stubs do, and a JAX type that
     numpy has no name for (`bfloat16`) never reaches a rule.
+    `Outcome`-returning rules degrade `UnsupportedArgument` to
+    `Unknown("outside supported envelope")`.
     """
 
     def __getattr__(self, name: str) -> Any:
         if LIB.other:
             if name in _LIBRARY_DTYPES:
-                return getattr(LIB.facade().dtypes, name)
-            if name in _FACADE_RULES:
-                return getattr(LIB.facade(), name)
-        return getattr(_numpy_dtypes, name)
+                fn = getattr(LIB.facade().dtypes, name)
+            elif name in _FACADE_RULES:
+                fn = getattr(LIB.facade(), name)
+            else:
+                fn = getattr(_numpy_dtypes, name)
+        else:
+            fn = getattr(_numpy_dtypes, name)
+        if name in _OUTCOME_RULES:
+            return _wrap_outcome(LIB.key(), name, fn)
+        return fn
 
 
 DTYPES: Any = _Dtypes()

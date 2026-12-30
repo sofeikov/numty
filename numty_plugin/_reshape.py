@@ -20,11 +20,11 @@ from ._library import LIB
 from ._library import is_array_class as _is_array_class
 from ._errors import NUMTY_AXIS, NUMTY_SHAPE, _swallowed
 from ._dtypes import (
-    _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
+    _DTYPE_BASE, _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
+    _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
-from shaperules.outcome import UnsupportedArgument
 
 from ._forms import _form_has_floor, _form_has_unknown
 from ._guards import (
@@ -38,19 +38,12 @@ from ._rules import (
 from ._exprs import _expr_str
 
 from ._types import (
-    _int_value, _dim_value, _dim_eq, _dim_str, _dims_str, _is_bare_name_dim, _linear_product, _reshape_total_form,
-    _fold_int,
-    _ndarray_parts, _ndarray_type, _shape_from_arg, _int_shape_from_arg, NDARRAY_FULLNAME,
-    INT_FULLNAME, DTYPE_FULLNAME, STR_FULLNAME, TUPLE_FULLNAME,
-)
-from ._types import (
-    _axes_moved, _has_unpack, _parts_or_unpack, _rule_size, _unpack_shape,
-    _distribute_solve, _union_members,
-    _is_extreme_call, _fold_dim_expr, _has_unknown_shape,
-    _is_unsized_tuple, _reshape_kept_axes, _reshape_list_target, _reshape_to_unpack, _union_dim_int,
-)
-from ._dtypes import (
-    _DTYPE_BASE, _NBIT_MODULES, _NBIT_TAG_BY_BYTES,
+    DTYPE_FULLNAME, INT_FULLNAME, NDARRAY_FULLNAME, STR_FULLNAME, TUPLE_FULLNAME,
+    _axes_moved, _dim_eq, _dim_str, _dim_value, _dims_str, _distribute_solve, _fold_dim_expr, _fold_int,
+    _has_unknown_shape, _has_unpack, _int_shape_from_arg, _int_value, _is_bare_name_dim, _is_extreme_call,
+    _is_unsized_tuple, _linear_product, _ndarray_parts, _ndarray_type, _parts_or_unpack, _reshape_kept_axes,
+    _reshape_list_target, _reshape_to_unpack, _reshape_total_form, _rule_size, _shape_from_arg,
+    _union_dim_int, _union_members, _unpack_shape,
 )
 
 
@@ -611,7 +604,7 @@ def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type
         return False
     try:
         return isinstance(_sr.reshape(*question, facts=facts), Refused)
-    except (ValueError, UnsupportedArgument):
+    except ValueError:
         return False
 
 
@@ -1191,7 +1184,10 @@ def _solve_squeeze(
             known = known.not_equal(name, 1)
     answer = _sr.squeeze(shape, _axis_argument(axis), facts=known)
     if isinstance(answer, Unknown) and answer.cases is not None:
-        known_cases = [c.then for c in answer.cases.expanded() if isinstance(c.then, Known)]
+        try:
+            known_cases = [c.then for c in answer.cases.expanded() if isinstance(c.then, Known)]
+        except ValueError:
+            known_cases = []
         if len(known_cases) == 1:
             answer = known_cases[0]
     out = _rule_dims(answer, held)
