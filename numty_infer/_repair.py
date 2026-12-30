@@ -53,7 +53,7 @@ from _numty_source import Edit, Source, splice
 
 from ._adapters import (
     Axes, Part, axes_after, axes_after_step, choose_adapter, contradicts, cuts_closed, has_few_factors, render,
-    search_rules, whole_axes, written_axes,
+    whole_axes, written_axes,
 )
 from ._chains import _BINARY_BROADCAST_NP_FUNCS, _REDUCTION_NAMES, _int_literal, is_refinable_array_annotation
 from ._dialects import (
@@ -148,14 +148,7 @@ class _Lowered:
 
     @property
     def rules(self) -> Any:
-        return sr if self.library == "numpy" else sr.library(self.library)
-
-    @property
-    def search_rules(self) -> Any:
-        """The rules to look for edits with. What they find is checked with `rules`."""
-        steps = self.chain.steps if self.chain is not None else ()
-        faster = search_rules(self.library)
-        return faster if all(step.rule == "ravel" or step.rule in faster.held for step in steps) else self.rules
+        return sr.library(self.library)
 
     def node(self, step: int) -> ast.AST:
         return self.trace.nodes[self.kept[step]]
@@ -627,15 +620,17 @@ def _candidates(lowered: _Lowered) -> list[GraphRepair] | None:
         return None if _same_shape(same, lowered.expect) else []
     if _fits(lowered, lowered.chain, lowered.expect) is not None:
         return None
-    rules = lowered.search_rules
     for count in (1, 2):
-        found = rules.repair_graph(
-            lowered.chain, expect=lowered.expect, facts=lowered.facts, max_edits=count, max_candidates=_MOST_REPAIRS
+        found = lowered.rules.repair_graph(
+            lowered.chain,
+            expect=lowered.expect,
+            facts=lowered.facts,
+            max_edits=count,
+            max_candidates=_MOST_REPAIRS,
+            prove_view=False,
         )
         if len(found) >= _MOST_REPAIRS:
             return []
-        if rules is not lowered.rules:
-            found = [repair for repair in found if _fits(lowered, repair.chain, lowered.expect) is not None]
         changes = [(_changes(lowered, repair), repair) for repair in found if repair.edits]
         sound = [
             (change, repair) for change, repair in changes
@@ -710,7 +705,9 @@ def _same_shape(a: Shape, b: Shape) -> bool:
 
 def _fits(lowered: _Lowered, chain: Chain, expect: Shape | None = None) -> GraphRepair | None:
     """A chain as it stands with the shape of each step, None when a step or `expect` is not proven to fit."""
-    found = lowered.rules.repair_graph(chain, expect=expect, facts=lowered.facts, allow_insert=False)
+    found = lowered.rules.repair_graph(
+        chain, expect=expect, facts=lowered.facts, allow_insert=False, prove_view=False
+    )
     return next((repair for repair in found if not repair.edits), None)
 
 
