@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from ._bindings import bindings, bound_names, is_generator, keeps_calls, module_functions
 from ._emit import qualified_libraries
 from ._ir import LIBRARY_IMPORT_MODULE, PRELUDE_DIMS, InferredFunction
+from ._limits import MAX_REEXPORTS
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 # Decorators of a method that a stub writes, and one that does not change what a call gives.
@@ -42,7 +43,6 @@ _ENUM_DECORATORS = frozenset({"unique", "verify", "final"})
 _TYPING = frozenset({"typing", "typing_extensions"})
 # Bases that give a class members or a meaning that a partial stub cannot state.
 _SPECIAL_BASES = frozenset({"Any", "Protocol", "Generic", "NamedTuple", "TypedDict", "type"})
-_MAX_REEXPORTS = 10
 _TYPE_PARAMETERS = frozenset({"TypeVar", "ParamSpec", "TypeVarTuple"})
 # An override can have other sizes than the method it overrides, and a module can import what
 # mypy does not find. A user of the stub can change neither.
@@ -209,7 +209,7 @@ class SourceModule:
         if isinstance(node, ast.Name) and node.id in self.classes:
             return self, self.name, node.id
         path = self.dotted(node) or ""
-        for _ in range(_MAX_REEXPORTS):  # `from pkg import Base`, which has it from `pkg.base`
+        for _ in range(MAX_REEXPORTS):  # `from pkg import Base`, which has it from `pkg.base`
             module, _, name = path.rpartition(".")
             source = self.others.get(module)
             if source is None or name in source.classes:

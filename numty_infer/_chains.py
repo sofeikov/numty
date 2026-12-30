@@ -24,6 +24,7 @@ from typing import Any, TypeAlias, TypeGuard
 
 import shaperules as sr
 from shaperules.chains import Chain, Ref, Step
+from shaperules.outcome import UnsupportedArgument
 
 from ._bindings import (
     assigned,
@@ -95,6 +96,18 @@ from ._dtypes import (
     with_zero_axes,
 )
 from ._ir import UNKNOWN_DTYPE, VALID_DTYPES, join_dtype_heads
+from ._limits import (
+    MAX_CHAIN_STEPS,
+    MAX_FACTS,
+    MAX_FUNC_STMTS,
+    MAX_HARVEST_CALLS_PER_FUNC,
+    MAX_INLINE_DEPTH,
+    MAX_INLINED_STEPS,
+    MAX_PARAMS,
+    MAX_RANK,
+    exceeds_func_stmts,
+    facts_count,
+)
 from ._layers import (
     ChannelNormLayer,
     ConvSameSpatialLayer,
@@ -1673,6 +1686,10 @@ def lower_function(
         all_params = all_params[1:]
     if not all_params:
         return None, None
+    if len(all_params) > MAX_PARAMS:
+        return None, f"function has {len(all_params)} parameters (exceeds limit {MAX_PARAMS})"
+    if exceeds_func_stmts(fn):
+        return None, f"function exceeds {MAX_FUNC_STMTS} statements"
 
     own_aliases = function_aliases(fn, aliases)
     has_own_namespace = own_aliases is not aliases and own_aliases.xp is not None
@@ -1742,6 +1759,9 @@ def lower_function(
     _propagate_equal_ranks(ranks, equal_groups)
     for name in any_rank:
         ranks.pop(name, None)
+    for pname, rank in ranks.items():
+        if rank > MAX_RANK:
+            return None, f"parameter {pname!r} has rank {rank} (exceeds limit {MAX_RANK})"
 
     array_params = [p.arg for p in all_params if p.arg in ranks]
     if not array_params:
@@ -1793,6 +1813,7 @@ def lower_function(
     known_callees = callee_defs or {}
     known_layers = class_layers or {}
     inline_stack: list[str] = [fn.name]
+    inlined_steps = 0
     # The calls in this function that are being followed into, and the ones that were, to their end.
     inlined: list[ast.Call] = []
     followed: set[int] = set()
@@ -1816,6 +1837,13 @@ def lower_function(
     in_each_call = running(fn.body)
 
     def add_step(step: Step, dtype: str | None = None) -> Ref:
+        nonlocal inlined_steps
+        if len(steps) >= MAX_CHAIN_STEPS:
+            raise _LimitExceeded(f"chain exceeded {MAX_CHAIN_STEPS} steps")
+        if len(inline_stack) > 1:
+            if inlined_steps >= MAX_INLINED_STEPS:
+                raise _LimitExceeded(f"inlined calls exceeded {MAX_INLINED_STEPS} steps")
+            inlined_steps += 1
         idx = len(steps)
         steps.append(step)
         step_dtypes.append(dtype)
@@ -1857,7 +1885,10 @@ def lower_function(
         if isinstance(val.to, str):
             return {len(inputs[val.to])}
         rules: Any = sr if library == "numpy" else sr.library(library)
-        known = rules.requires(Chain(inputs=inputs, steps=steps[: val.to + 1]), facts=facts)
+        try:
+            known = rules.requires(Chain(inputs=inputs, steps=steps[: val.to + 1]), facts=facts)
+        except (ValueError, UnsupportedArgument):
+            return set()
         shapes = [path.shape for path in known.paths]
         if known.open or any(isinstance(size, sr.Run) for shape in shapes for size in shape):
             return set()
@@ -2847,7 +2878,7 @@ def lower_function(
                 and call.func.id in known_callees
                 and call.func.id not in numbers.local
                 and call.func.id not in inline_stack
-                and len(inline_stack) < 4
+                and len(inline_stack) < MAX_INLINE_DEPTH
             ):
                 return inline_callee_call(call.func.id, call)
             return None
@@ -3101,6 +3132,10 @@ def lower_function(
             return None
 
         saved_env, saved_dims, saved_aliases, saved_names = env, dim_env, cur_aliases, (numbers, shared)
+        saved_len = len(steps)
+        saved_number_steps = set(number_steps)
+        saved_same_kind = set(same_kind)
+        saved_repeated = set(repeated)
         numbers, shared = callee_numbers, set()
         env = bound_env
         dim_env = bound_dims
@@ -3130,6 +3165,17 @@ def lower_function(
                     continue
                 else:
                     return None
+        except _LimitExceeded as exc:
+            del steps[saved_len:]
+            del step_dtypes[saved_len:]
+            number_steps.clear()
+            number_steps.update(saved_number_steps)
+            same_kind.clear()
+            same_kind.update(saved_same_kind)
+            repeated.clear()
+            repeated.update(saved_repeated)
+            _record_limit(incomplete_reasons, str(exc))
+            return None
         finally:
             inline_stack.pop()
             inlined.pop()
@@ -3270,105 +3316,117 @@ def lower_function(
         return ref
 
     # Walk straight-line top-level statements of the function body.
-    for stmt in fn.body:
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
-            continue  # docstring
-        shared |= nonlocal_names(stmt)
-        lose(walrus_names(stmt))
-        if isinstance(stmt, (ast.Assign, ast.AugAssign)):
-            for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
-                for node in _walk_without_nested_defs(target):
-                    not_followed(node)  # `x[mask]` and `y > 0` in `x[mask], x[y > 0] = 0, 1`
-        if isinstance(stmt, ast.Assign):
-            assign(stmt.targets, stmt.value)
-            not_followed(stmt)
-        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-            assign([stmt.target], stmt.value)
-        elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-            name = stmt.target.id
-            binop = ast.BinOp(left=ast.Name(id=name, ctx=ast.Load()), op=stmt.op, right=stmt.value)
-            ast.copy_location(binop, stmt)
-            in_each_call.pop(id(binop), None)
-            if id(stmt) in in_each_call:
-                in_each_call[id(binop)] = in_each_call[id(stmt)]
-            held = env.get(name)
-            if held is None:
-                kind, ref = number(binop), lower_expr(binop)
-                lose([name])
-                if ref is not None and name not in shared:
-                    env[name] = ref
-                elif name not in shared:
-                    numbers.bind(name, kind)
-            else:
-                ref = lower_expr(binop)
-                # NumPy and PyTorch write into the array, which keeps its shape and its type.
-                in_place = library in ("numpy", "torch") and not isinstance(stmt.op, ast.MatMult)
-                if in_place and library == "numpy" and isinstance(held, Ref) and isinstance(held.to, int):
-                    # But `x[0]` and `x.sum()` give a NumPy number, and the name gets a new value.
-                    counts = {0} if is_number_ref(held) else axes_counts(held)
-                    if not counts or (0 in counts and counts != {0}):
-                        ref = None
-                    in_place = bool(counts) and 0 not in counts
-                if in_place:
-                    env[name] = kept(held, dtype_of(held))
-                elif ref is None:
+    try:
+        for stmt in fn.body:
+            if (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                continue  # docstring
+            shared |= nonlocal_names(stmt)
+            lose(walrus_names(stmt))
+            if isinstance(stmt, (ast.Assign, ast.AugAssign)):
+                for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                    for node in _walk_without_nested_defs(target):
+                        not_followed(node)  # `x[mask]` and `y > 0` in `x[mask], x[y > 0] = 0, 1`
+            if isinstance(stmt, ast.Assign):
+                assign(stmt.targets, stmt.value)
+                not_followed(stmt)
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                assign([stmt.target], stmt.value)
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                name = stmt.target.id
+                binop = ast.BinOp(left=ast.Name(id=name, ctx=ast.Load()), op=stmt.op, right=stmt.value)
+                ast.copy_location(binop, stmt)
+                in_each_call.pop(id(binop), None)
+                if id(stmt) in in_each_call:
+                    in_each_call[id(binop)] = in_each_call[id(stmt)]
+                held = env.get(name)
+                if held is None:
+                    kind, ref = number(binop), lower_expr(binop)
                     lose([name])
+                    if ref is not None and name not in shared:
+                        env[name] = ref
+                    elif name not in shared:
+                        numbers.bind(name, kind)
                 else:
-                    env[name] = ref
-        elif isinstance(stmt, ast.AugAssign):
-            lower_expr(stmt.value)
-            not_followed(stmt)
-        elif isinstance(stmt, ast.Expr):
-            says_nothing(stmt)
-            lower_expr(stmt.value)
-        elif isinstance(stmt, ast.Assert):
-            facts = _extract_assert_facts(stmt.test, sizes_of, facts)
-        elif (
-            isinstance(stmt, ast.If)
-            and not stmt.orelse
-            and len(stmt.body) == 1
-            and isinstance(stmt.body[0], ast.Raise)
-        ):
-            # Guard-and-raise (`if d < 2: raise ValueError(...)`, `if x.ndim != 3: raise ...`):
-            # negate simple comparison guards into Facts without flagging incomplete control flow.
-            facts = _extract_negated_guard_facts(stmt.test, sizes_of, facts)
-        elif isinstance(stmt, ast.Return):
-            if stmt.value is None:
-                return_non_array = True
-            else:
-                r = lower_expr(stmt.value)
-                if r is None or is_number_ref(r):
+                    ref = lower_expr(binop)
+                    # NumPy and PyTorch write into the array, which keeps its shape and its type.
+                    in_place = library in ("numpy", "torch") and not isinstance(stmt.op, ast.MatMult)
+                    if in_place and library == "numpy" and isinstance(held, Ref) and isinstance(held.to, int):
+                        # But `x[0]` and `x.sum()` give a NumPy number, and the name gets a new value.
+                        counts = {0} if is_number_ref(held) else axes_counts(held)
+                        if not counts or (0 in counts and counts != {0}):
+                            ref = None
+                        in_place = bool(counts) and 0 not in counts
+                    if in_place:
+                        env[name] = kept(held, dtype_of(held))
+                    elif ref is None:
+                        lose([name])
+                    else:
+                        env[name] = ref
+            elif isinstance(stmt, ast.AugAssign):
+                lower_expr(stmt.value)
+                not_followed(stmt)
+            elif isinstance(stmt, ast.Expr):
+                says_nothing(stmt)
+                lower_expr(stmt.value)
+            elif isinstance(stmt, ast.Assert):
+                facts = _extract_assert_facts(stmt.test, sizes_of, facts, overflow=incomplete_reasons)
+            elif (
+                isinstance(stmt, ast.If)
+                and not stmt.orelse
+                and len(stmt.body) == 1
+                and isinstance(stmt.body[0], ast.Raise)
+            ):
+                # Guard-and-raise (`if d < 2: raise ValueError(...)`, `if x.ndim != 3: raise ...`):
+                # negate simple comparison guards into Facts without flagging incomplete control flow.
+                facts = _extract_negated_guard_facts(stmt.test, sizes_of, facts, overflow=incomplete_reasons)
+            elif isinstance(stmt, ast.Return):
+                if stmt.value is None:
                     return_non_array = True
-                    return_refs.append(None)
-                    return_dtypes.append(None)
                 else:
-                    return_refs.append(r)
-                    return_dtypes.append(dtype_of(r))
-        elif child_blocks(stmt) and not isinstance(stmt, _NESTED):
-            incomplete_reasons.append(f"line {stmt.lineno}: control flow ({type(stmt).__name__}) not yet lowered")
-            for node in _walk_without_nested_defs(stmt):
-                says_nothing(node)
-                not_followed(node)
-            if returns_inside(stmt):
-                return_non_array = True
-        if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            plain = numbers.after(stmt, env, dim_env) - shared
-            lose(bound_names(stmt) - plain)
-            for name in plain:
-                env.pop(name, None)
-                dim_env.pop(name, None)
+                    r = lower_expr(stmt.value)
+                    if r is None or is_number_ref(r):
+                        return_non_array = True
+                        return_refs.append(None)
+                        return_dtypes.append(None)
+                    else:
+                        return_refs.append(r)
+                        return_dtypes.append(dtype_of(r))
+            elif child_blocks(stmt) and not isinstance(stmt, _NESTED):
+                incomplete_reasons.append(f"line {stmt.lineno}: control flow ({type(stmt).__name__}) not yet lowered")
+                for node in _walk_without_nested_defs(stmt):
+                    says_nothing(node)
+                    not_followed(node)
+                if returns_inside(stmt):
+                    return_non_array = True
+            if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                plain = numbers.after(stmt, env, dim_env) - shared
+                lose(bound_names(stmt) - plain)
+                for name in plain:
+                    env.pop(name, None)
+                    dim_env.pop(name, None)
 
-    # Project the returned array ref as the final step so `path.shape` is the return shape.
-    has_return_array = False
-    return_dtype: str | None = None
-    if not return_non_array and len(return_refs) == 1 and return_refs[0] is not None:
-        ret_ref = return_refs[0]
-        return_dtype = return_dtypes[0]
-        if not (isinstance(ret_ref, Ref) and isinstance(ret_ref.to, int) and ret_ref.to == len(steps) - 1):
-            kept(ret_ref, return_dtype)
-        has_return_array = True
+        # Project the returned array ref as the final step so `path.shape` is the return shape.
+        has_return_array = False
+        return_dtype: str | None = None
+        if not return_non_array and len(return_refs) == 1 and return_refs[0] is not None:
+            ret_ref = return_refs[0]
+            return_dtype = return_dtypes[0]
+            if not (isinstance(ret_ref, Ref) and isinstance(ret_ref.to, int) and ret_ref.to == len(steps) - 1):
+                kept(ret_ref, return_dtype)
+            has_return_array = True
+    except _LimitExceeded as exc:
+        return None, str(exc)
 
-    chain = Chain(inputs=inputs, steps=steps) if steps else None
+    try:
+        chain = Chain(inputs=inputs, steps=steps) if steps else None
+    except (ValueError, UnsupportedArgument) as exc:
+        incomplete_reasons.append(str(exc))
+        chain = None
+        has_return_array = False
     return FunctionChain(
         node=fn,
         qualname=qualname,
@@ -3394,6 +3452,15 @@ def lower_function(
 _UNRESOLVED = object()
 
 
+class _LimitExceeded(Exception):
+    """Raised internally when lowering hits a configured ceiling."""
+
+
+def _record_limit(reasons: list[str] | None, message: str) -> None:
+    if reasons is not None and message not in reasons:
+        reasons.append(message)
+
+
 _BUILTINS = frozenset(dir(builtins))
 
 
@@ -3412,7 +3479,7 @@ def _seen_calls(
         )
         for call in shapes
     }
-    return tuple(dict(call) for call in sorted(map(sorted, calls)) if call)
+    return tuple(dict(call) for call in sorted(sorted(call) for call in calls if call)[:MAX_HARVEST_CALLS_PER_FUNC])
 
 
 def equal_batches(name: str, left: sr.Shape | None, right: sr.Shape | None) -> list[Step] | None:
@@ -3432,7 +3499,10 @@ def equal_batches(name: str, left: sr.Shape | None, right: sr.Shape | None) -> l
 def _step_shape(chain: Chain, library: str, facts: sr.Facts) -> sr.Shape | None:
     """The shape of the last step's array, None unless it is the same for all sizes that the steps take."""
     rules: Any = sr if library == "numpy" else sr.library(library)
-    known = rules.requires(chain, facts=facts)
+    try:
+        known = rules.requires(chain, facts=facts)
+    except (ValueError, UnsupportedArgument):
+        return None
     shapes = {path.shape for path in known.paths}
     if known.open or len(shapes) != 1:
         return None
@@ -3460,11 +3530,13 @@ def _parse_pad_width(node: ast.AST) -> Any:
 _SizesOf: TypeAlias = Callable[[ast.AST], "tuple[Any, ...] | None"]
 
 
-def _extract_assert_facts(test: ast.AST, sizes_of: _SizesOf, facts: sr.Facts) -> sr.Facts:
+def _extract_assert_facts(
+    test: ast.AST, sizes_of: _SizesOf, facts: sr.Facts, *, overflow: list[str] | None = None
+) -> sr.Facts:
     """Read ``assert d >= 1`` / ``assert a.shape == b.shape`` / ``assert a != b`` into ``shaperules.Facts``."""
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
         for val in test.values:
-            facts = _extract_assert_facts(val, sizes_of, facts)
+            facts = _extract_assert_facts(val, sizes_of, facts, overflow=overflow)
         return facts
     if not (isinstance(test, ast.Compare) and len(test.ops) == 1):
         return facts
@@ -3474,9 +3546,17 @@ def _extract_assert_facts(test: ast.AST, sizes_of: _SizesOf, facts: sr.Facts) ->
     if len(lefts) != 1 and not isinstance(op, ast.Eq):
         return facts
     for left, right in zip(lefts, rights):
+        if facts_count(facts) >= MAX_FACTS:
+            _record_limit(overflow, f"facts exceeded limit {MAX_FACTS}")
+            return facts
         try:
             facts = _with_comparison(facts, left, op, right)
-        except (TypeError, ValueError):
+        except sr.facts.Contradiction:
+            continue
+        except (TypeError, ValueError, UnsupportedArgument) as exc:
+            if isinstance(exc, ValueError) and "at most" in str(exc):
+                _record_limit(overflow, f"facts exceeded limit {MAX_FACTS}")
+                return facts
             continue
     return facts
 
@@ -3517,15 +3597,17 @@ _NEGATE_CMP: dict[type[ast.cmpop], type[ast.cmpop]] = {
 }
 
 
-def _extract_negated_guard_facts(test: ast.AST, sizes_of: _SizesOf, facts: sr.Facts) -> sr.Facts:
+def _extract_negated_guard_facts(
+    test: ast.AST, sizes_of: _SizesOf, facts: sr.Facts, *, overflow: list[str] | None = None
+) -> sr.Facts:
     """Read ``if d < 2: raise ...`` / ``if a != b: raise ...`` guards into ``shaperules.Facts``."""
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
         for val in test.values:
-            facts = _extract_negated_guard_facts(val, sizes_of, facts)
+            facts = _extract_negated_guard_facts(val, sizes_of, facts, overflow=overflow)
         return facts
     if isinstance(test, ast.Compare) and len(test.ops) == 1:
         neg_op_cls = _NEGATE_CMP.get(type(test.ops[0]))
         if neg_op_cls is not None:
             neg = ast.Compare(left=test.left, ops=[neg_op_cls()], comparators=test.comparators)
-            return _extract_assert_facts(neg, sizes_of, facts)
+            return _extract_assert_facts(neg, sizes_of, facts, overflow=overflow)
     return facts
