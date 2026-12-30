@@ -343,7 +343,10 @@ def _strided_count(ctx: MethodContext | FunctionContext, dim: int, size: int | T
     if whole is None or _form_has_unknown(whole):
         return None
     try:
-        answer = _sr.slice_length(whole, slice(None, None, s), facts=_site_facts().at_least(s, 1))
+        facts = _site_facts()
+        if _sf.as_name(s) is not None:
+            facts = facts.at_least(s, 1)
+        answer = _sr.slice_length(whole, slice(None, None, s), facts=facts)
     except (ValueError, UnsupportedArgument):
         return None
     if not isinstance(answer, Known) or isinstance(answer.value, AnyDim):

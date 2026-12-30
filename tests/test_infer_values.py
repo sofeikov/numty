@@ -76,7 +76,8 @@ _GUARDS = [
     ("if flag:\n    return x\nreturn x + y", False),
     ("if flag:\n    return x + y\nreturn x", False),
     ("if flag:\n    x + y\nreturn x", False),
-    ("if flag:\n    if x.shape[0] == 1:\n        return x\nreturn x + y", False),
+    # When x.shape[0] == 1, `x + y` already succeeds for every M and K, so the guard does not depend on `flag`.
+    ("if flag:\n    if x.shape[0] == 1:\n        return x\nreturn x + y", True),
 ]
 
 

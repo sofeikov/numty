@@ -23,7 +23,8 @@ from ._dtypes import (
     _DTYPE_INFO, _GENERIC_KIND, _NAME_OF_KIND_SIZE, _WEAK_SCALARS, _nbit_tag_bits, _promote_many, _promote_strong,
 )
 from shaperules import forms as _sf
-from shaperules.forms import PolyForm
+from shaperules.forms import Floor, PolyForm
+from shaperules.outcome import UnsupportedArgument
 
 from ._forms import _form_has_floor, _form_has_unknown
 from ._guards import (
@@ -608,9 +609,30 @@ def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type
     facts = _nonempty_facts(*question) if question is not None else None
     if question is None or facts is None or (_site_facts() != _NO_FACTS and _any_below_zero(question, facts)):
         return False
-    # Every name >= 1 excludes empty arrays: if the rule still refuses,
-    # no non-empty assignment can ever satisfy total_old == total_new.
-    return isinstance(_sr.reshape(*question, facts=facts), Refused)
+    # Exclude empty floor-divided axes too (e.g. `D//2` -> `D >= 2`), matching
+    # the non-empty assumption for named axes. Only require `name >= atom.div`
+    # when the Floor atom divides the entire axis (appears in every term).
+    for shape in question:
+        for dim in shape:
+            if not isinstance(dim, PolyForm) or not dim.terms:
+                continue
+            shared = set(dim.terms[0][0])
+            for mono, _ in dim.terms[1:]:
+                shared.intersection_update(mono)
+            for atom in shared:
+                if isinstance(atom, Floor) and (name := _sf.as_name(atom.inner)) is not None:
+                    high = facts.high(_sf.atom(name))
+                    if high is None or high >= atom.div:
+                        try:
+                            facts = facts.at_least(name, atom.div)
+                        except ValueError:
+                            return False
+    # Every name >= 1 (and every floor-divided axis >= 1) excludes empty arrays:
+    # if the rule still refuses, no non-empty assignment can ever satisfy total_old == total_new.
+    try:
+        return isinstance(_sr.reshape(*question, facts=facts), Refused)
+    except (ValueError, UnsupportedArgument):
+        return False
 
 
 def _actuals(ctx: FunctionContext | MethodContext) -> Iterator[tuple[ArgKind, Type, Expression]]:

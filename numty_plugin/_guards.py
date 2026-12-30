@@ -834,6 +834,8 @@ def _with_pair(facts: Facts, a: _Size, op: str, b: _Size) -> Facts:
     if op == "<=" and _sf.as_constant(left) is not None:
         # A least size is a fact about the name: `n >= 2`, not `2 <= n`.
         left, op, right = right, ">=", left
+    if op == "<=" and _sf.as_name(left) is not None:
+        return _stated(facts, lambda: facts.at_most(left, right))
     return _stated(facts, lambda: compare(left, op, right).facts_part(facts))
 
 
