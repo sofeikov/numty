@@ -24,10 +24,12 @@ from ._dtypes import (
 )
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
+from shaperules.outcome import UnsupportedArgument
 
-from ._forms import _factors_decide, _form_has_unknown
+from ._forms import _form_has_floor, _form_has_unknown
 from ._guards import (
-    _NO_FACTS, _any_below_zero, _asked, _nonempty_facts, _one_there, _site_facts, _there, _unequal_there,
+    _NO_FACTS, _any_below_zero, _asked, _nonempty_facts, _nonempty_floor_facts, _one_there, _site_facts, _there,
+    _unequal_there,
 )
 from ._rules import (
     AnyDim, Dim, Known, Outcome, Refusal, Refused, Run, Shape, Unknown, _AxisSequence, _axis_argument, _carry, _names,
@@ -465,15 +467,17 @@ def _solve_reshape(
         # Comparing the literal factors alone only means something when
         # every other dim is a bare name: `2*N+2` carries a factor of 2
         # that (N+1, 2) spells as a literal, a division `D//8` one of 8
-        # (`_factors_decide`), and an unknown may hide any.
+        # (handled by shaperules below), and an unknown may hide any.
         literal_only = all(_is_bare_name_dim(d) for d in [*dims_old, *raw])
         # A shape with an unknown size (`?U`, from an earlier reshape or a
         # mask) can hold any number of elements: its literal factors say
         # nothing about the total. `(2, ?U)` into `(P, N)` is what
         # `x.reshape(2, -1).reshape(x.shape)` asks, and it is valid.
         open_total = _has_unknown_dim(dims_old) or _has_unknown_dim(raw)
-        never = size_new != size_old and not forms_equal and not open_total
-        never = never and (literal_only or _factors_decide(old_form, new_form))
+        no_floor = old_form is not None and new_form is not None and not (
+            _form_has_floor(old_form) or _form_has_floor(new_form)
+        )
+        never = size_new != size_old and not forms_equal and not open_total and (literal_only or no_floor)
         # A test around the call can make the counts equal: `if n == 4:`.
         if never and not isinstance(_reshape_answer(dims_old, raw), Known):
             if old_form is not None and new_form is not None:
@@ -602,9 +606,13 @@ def _reshape_never_fits(dims_old: Sequence[int | Type], raw: Sequence[int | Type
     facts = _nonempty_facts(*question) if question is not None else None
     if question is None or facts is None or (_site_facts() != _NO_FACTS and _any_below_zero(question, facts)):
         return False
-    # Every name >= 1 excludes empty arrays: if the rule still refuses,
-    # no non-empty assignment can ever satisfy total_old == total_new.
-    return isinstance(_sr.reshape(*question, facts=facts), Refused)
+    facts = _nonempty_floor_facts(facts, *question)
+    if facts is None:
+        return False
+    try:
+        return isinstance(_sr.reshape(*question, facts=facts), Refused)
+    except (ValueError, UnsupportedArgument):
+        return False
 
 
 def _actuals(ctx: FunctionContext | MethodContext) -> Iterator[tuple[ArgKind, Type, Expression]]:

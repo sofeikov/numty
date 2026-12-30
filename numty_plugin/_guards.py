@@ -64,7 +64,7 @@ from shaperules import Dim, Doubt, Facts, Known, Outcome, Refused, Run, Unknown
 from shaperules import dims as _sd
 from shaperules import forms as _sf
 from shaperules.cases import compare
-from shaperules.forms import PolyForm
+from shaperules.forms import Floor, PolyForm
 from ._forms import _as_name, _names, _substitute
 
 from ._errors import _swallowed
@@ -772,6 +772,26 @@ def _nonempty_facts(*shapes: Sequence[Dim | Run]) -> Facts | None:
     return facts
 
 
+def _nonempty_floor_facts(facts: Facts, *shapes: Sequence[Dim | Run]) -> Facts | None:
+    """`facts` with `name >= div` where a `Floor(name, div)` atom divides an entire axis."""
+    for shape in shapes:
+        for dim in shape:
+            if not isinstance(dim, PolyForm) or not dim.terms:
+                continue
+            shared = set(dim.terms[0][0])
+            for mono, _ in dim.terms[1:]:
+                shared.intersection_update(mono)
+            for atom in shared:
+                if isinstance(atom, Floor) and (name := _sf.as_name(atom.inner)) is not None:
+                    high = facts.high(_sf.atom(name))
+                    if high is None or high >= atom.div:
+                        try:
+                            facts = facts.at_least(name, atom.div)
+                        except ValueError:
+                            return None
+    return facts
+
+
 def _pairs(reader: _Reader, left: Expression, op: str, right: Expression | int) -> list[_Pair]:
     """One comparison as pairs of sizes that say something of a name, none when it is not about sizes."""
     if isinstance(left, OpExpr) and left.op == "%":
@@ -834,6 +854,8 @@ def _with_pair(facts: Facts, a: _Size, op: str, b: _Size) -> Facts:
     if op == "<=" and _sf.as_constant(left) is not None:
         # A least size is a fact about the name: `n >= 2`, not `2 <= n`.
         left, op, right = right, ">=", left
+    if op == "<=" and _sf.as_name(left) is not None:
+        return _stated(facts, lambda: facts.at_most(left, right))
     return _stated(facts, lambda: compare(left, op, right).facts_part(facts))
 
 

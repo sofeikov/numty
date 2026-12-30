@@ -3263,13 +3263,7 @@ def lower_function(
             idx_dt = "Integer"  # the library's default integer
         else:
             idx_dt = "Intp"
-        # shaperules 0.19.0's MLX arg_reduce leaves symbolic shapes open (no paths);
-        # reduce_shape("sum") has the same output shape with U32 positions.
-        step = (
-            Step("reduce_shape", "sum", operand, axis=ax, keepdims=kd)
-            if is_mlx
-            else Step("arg_reduce", operand, axis=ax, keepdims=kd)
-        )
+        step = Step("arg_reduce", operand, axis=ax, keepdims=kd)
         ref = add_step(step, idx_dt)
         if ax is None and not kd and library == "numpy" and isinstance(ref.to, int):
             number_steps.add(ref.to)

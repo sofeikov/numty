@@ -1,4 +1,4 @@
-"""Solve a lowered ``FunctionChain`` into an ``InferredFunction`` via shaperules 0.18.0."""
+"""Solve a lowered ``FunctionChain`` into an ``InferredFunction`` via shaperules."""
 from __future__ import annotations
 
 import ast

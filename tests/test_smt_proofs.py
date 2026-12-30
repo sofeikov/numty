@@ -10,7 +10,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
 import shaperules as sr
 from hypothesis import given, strategies as st
@@ -90,10 +89,10 @@ def f(x: F64["a b"], y: F64["c d"]):
 @pytest.mark.parametrize(
     ("body", "guard"),
     [
-        # A test that two sizes differ leaves the broadcast its two stretches.
+        # A test that two sizes differ leaves the broadcast requiring at least one axis to be 1.
         (
             "assert x.shape[0] != x.shape[1]\n    return x + x.T",
-            "(a != 1 and b == 1) or (b != 1 and a == 1)",
+            "(a == 1 or b == 1) and (b == 1 or a == 1)",
         ),
         # With both sizes above 1 too, the call never runs.
         (
@@ -194,8 +193,9 @@ def test_products_no_sizes_make_run() -> None:
     assert _run_fixture("bad_matmul_runs.py") == ["done"]
 
 
-def test_a_broadcast_of_sizes_that_never_match_is_a_names_report(tmp_path: Path) -> None:
-    # `N*N` is never `N+1`, but either one may be 1: at N = 1 the sizes are 1 and 2.
+def test_a_broadcast_of_sizes_that_never_match_is_a_broadcast_report(tmp_path: Path) -> None:
+    # `shaperules.forms.provably_ne` proves `N*N != N+1` and `2*N+1 != N*N`,
+    # so these pairs report `[numty-broadcast]` (matching `N` vs `N-1`).
     path = tmp_path / "never_match.py"
     path.write_text(
         "import numpy as np\n"
@@ -209,9 +209,8 @@ def test_a_broadcast_of_sizes_that_never_match_is_a_names_report(tmp_path: Path)
     errors = _errors_by_line(result)
     assert sorted(errors) == [4, 5, 6], result.stdout
     for own in errors.values():
-        assert len(own) == 1 and own[0].endswith("different sizes  [numty-names]"), result.stdout
-    a, b, c = np.zeros(1), np.zeros(2), np.zeros(3)
-    assert (a + b).shape == (2,) and np.where(c > 0, a, a).shape == (3,) and np.where(a > 0, b, a).shape == (2,)
+        assert len(own) == 1 and "broadcast shapes disagree at trailing axis 0" in own[0], result.stdout
+        assert own[0].endswith("[numty-broadcast]"), result.stdout
 
 
 _FLOORS = st.lists(

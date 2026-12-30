@@ -103,7 +103,7 @@ def split_project(x: F64["a b"], y: F64["c d"]):
     return r @ y
 """,
         func_name="split_project",
-        expected_guard="a >= 1 and b % 4 == 0 and b//4 == c",
+        expected_guard="a >= 1 and b % 4 == 0 and c == b//4",
         pass_shapes=(
             ((2, 8), (2, 3)),
             ((1, 4), (1, 5)),
@@ -129,7 +129,7 @@ def reduce_pairs(x: F64["a b"], y: F64["c d"]):
     return s @ y + m[0] + np.sum(r, axis=(0, 1))[0]
 """,
         func_name="reduce_pairs",
-        expected_guard="a >= 1 and b >= 1 and a % 4 == 0 and b % 2 == 0 and b//2 == c",
+        expected_guard="a >= 1 and b >= 1 and a % 4 == 0 and b % 2 == 0 and c == b//2",
         pass_shapes=(
             ((4, 6), (3, 2)),
             ((8, 2), (1, 5)),
@@ -215,7 +215,7 @@ def clip_rows(x: F64["a b"], lo: F64["c"]):
     return np.clip(x, lo, None)
 """,
         func_name="clip_rows",
-        expected_guard="c == 1 or c == b or b == 1",
+        expected_guard="b == 1 or c == 1 or b == c",
         pass_shapes=(
             ((2, 4), (4,)),
             ((2, 4), (1,)),
@@ -283,7 +283,7 @@ def flat_view(x: F64["a b"]):
     return x.T.reshape(-1)
 """,
         func_name="flat_view",
-        expected_guard="b == 0 or a == 0 or b == 1 or (b >= 2 and a == 1)",
+        expected_guard="b <= 1 or a <= 1",
         pass_shapes=(
             ((0, 3),),
             ((3, 0),),
@@ -404,29 +404,29 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
 @pytest.mark.parametrize(
     ("body", "guard", "why"),
     [
-        ("return x @ y, x", "m == k", ""),
-        ("return {'a': [x @ y]}", "m == k", ""),
-        ("return f'{(x @ y).shape}'", "m == k", ""),
-        ("print(x @ y, file=io.StringIO())", "m == k", ""),
-        ("if (x @ y).sum() > 0:\n        return 1", "m == k", ""),
-        ("assert (x @ y >= 0).all()", "m == k", ""),
-        ("return [z, y] if (z := x @ y) is not None else y", "m == k", ""),
-        ("if np.any(x < 0) or not np.isfinite(x).all():\n        raise ValueError\n    return x @ y", "m == k", ""),
+        ("return x @ y, x", "k == m", ""),
+        ("return {'a': [x @ y]}", "k == m", ""),
+        ("return f'{(x @ y).shape}'", "k == m", ""),
+        ("print(x @ y, file=io.StringIO())", "k == m", ""),
+        ("if (x @ y).sum() > 0:\n        return 1", "k == m", ""),
+        ("assert (x @ y >= 0).all()", "k == m", ""),
+        ("return [z, y] if (z := x @ y) is not None else y", "k == m", ""),
+        ("if np.any(x < 0) or not np.isfinite(x).all():\n        raise ValueError\n    return x @ y", "k == m", ""),
         ("if x is None or x.ndim != 2 or not isinstance(x, np.ndarray):\n        raise ValueError", "True", ""),
         ("return x.shape, len(x), [size for size in x.shape], [i for i in range(len(x))], x", "True", ""),
         ("return x @ y if x.shape[1] == y.shape[0] else x", "True", ""),
         ("z = x.max() if x.shape[0] > 0 and x.shape[1] > 0 else 0\n    return z", "True", ""),
-        ("return x @ y if x.sum() < 0 else x", "m == k", "line 5: the test of `if` is not about sizes"),
+        ("return x @ y if x.sum() < 0 else x", "k == m", "line 5: the test of `if` is not about sizes"),
         ("return x.sum() < 0 and x @ y", "True", "line 5: `x @ y` does not run at every call"),
         ("z = x @ y if x.sum() < 0 else x\n    return z", "True", "line 5: `x @ y` does not run at every call"),
         ("return [row.max() for row in x]", "True", "line 5: comprehension"),
         ("return [x[i] for i in range(2)]", "True", "line 5: comprehension"),
         # Tests about sizes, in more forms than a comparison of two of them.
-        ("top = x.max() if x.size else 0.0\n    return x @ y", "m == k", ""),
-        ("top = 0.0 if x.size == 0 else x.max()\n    return x @ y", "m == k", ""),
-        ("top = x[0] if len(x) else None\n    return x @ y", "m == k", ""),
-        ("if x.size > 0 and x[0, 0] > 100:\n        raise ValueError\n    return x @ y", "m == k", ""),
-        ("assert x.size == 0 or x.min() > -100\n    return x @ y", "m == k", ""),
+        ("top = x.max() if x.size else 0.0\n    return x @ y", "k == m", ""),
+        ("top = 0.0 if x.size == 0 else x.max()\n    return x @ y", "k == m", ""),
+        ("top = x[0] if len(x) else None\n    return x @ y", "k == m", ""),
+        ("if x.size > 0 and x[0, 0] > 100:\n        raise ValueError\n    return x @ y", "k == m", ""),
+        ("assert x.size == 0 or x.min() > -100\n    return x @ y", "k == m", ""),
         ("return x.max() if x.size else 0.0", "True", ""),
         ("return x[2] if x.size > 2 and 2 < len(x) < 9 else 0.0", "True", ""),
         ("filled = x.size > 0\n    return x.max() if filled and x.sum() > 0 else 0.0", "True", ""),
@@ -438,19 +438,19 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         ("return x.max() if len(x) and x.sum() > 0 else 0.0", "m >= 1", "line 5: the test of `if` is not about sizes"),
         ("top = x.max() if len(x) else 0.0\n    return top", "True", "line 5: `x.max()` does not run at every call"),
         # `bool`, `any` and `all` in a test.
-        ("if bool(np.isnan(x).any()):\n        raise ValueError\n    return x @ y", "m == k", ""),
-        ("return bool((x @ y).sum())", "m == k", ""),
-        ("return bool(x @ y)", "m == k", "line 5: bool"),
-        ("if any(a.ndim != 2 for a in (x, y)):\n        raise ValueError\n    return x @ y", "m == k", ""),
+        ("if bool(np.isnan(x).any()):\n        raise ValueError\n    return x @ y", "k == m", ""),
+        ("return bool((x @ y).sum())", "k == m", ""),
+        ("return bool(x @ y)", "k == m", "line 5: bool"),
+        ("if any(a.ndim != 2 for a in (x, y)):\n        raise ValueError\n    return x @ y", "k == m", ""),
         ("if not all(isinstance(a, np.ndarray) for a in (x, y)):\n        raise ValueError", "True", ""),
-        ("if any(np.isnan(a).any() for a in (x, y)):\n        raise ValueError\n    return x @ y", "m == k", ""),
-        ("if max(x.shape) > 9 or np.isnan(x).any():\n        raise ValueError\n    return x @ y", "m == k", ""),
+        ("if any(np.isnan(a).any() for a in (x, y)):\n        raise ValueError\n    return x @ y", "k == m", ""),
+        ("if max(x.shape) > 9 or np.isnan(x).any():\n        raise ValueError\n    return x @ y", "k == m", ""),
         ("return any(a[0, 0] for a in (x,))", "True", "line 5: `x[0, 0]` does not run at every call"),
         ("return any(a for a in (x, y))", "True", "line 5: any"),
         ("return sum([x, y]) is None", "True", "line 5: sum"),
         # One of two arrays, and a tuple of arrays.
-        ("x = -x if x.sum() < 0 else x\n    return x @ y", "m == k", ""),
-        ("z = x if x.sum() < 0 else x * 2\n    return z @ y", "m == k", ""),
+        ("x = -x if x.sum() < 0 else x\n    return x @ y", "k == m", ""),
+        ("z = x if x.sum() < 0 else x * 2\n    return z @ y", "k == m", ""),
         ("return (x if x.sum() < 0 else y)[0]", "True", "line 5: the shape of `x if x.sum() < 0 else y` is not known"),
         ("z = x if x.sum() < 0 else y\n    return z, z.shape", "True", ""),
         ("z = x if x.sum() < 0 else y\n    return z.reshape(2, -1)", "True", "line 6: the shape of `z` is not known"),
@@ -459,14 +459,14 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         ("z, w = x, y\n    return z[0]", "n >= 1", ""),
         ("return np.r_[x[0], y[0]]", "n >= 1 and k >= 1", "line 5: `np.r_[x[0], y[0]]`"),
         # A function defined in this one.
-        ("def h():\n        return x @ y\n    return h()", "m == k", ""),
-        ("h = lambda: x @ y\n    return h() + h().sum()", "m == k", ""),
-        ("h = lambda: x @ y\n    x = x.T\n    return h()", "n == k", ""),
+        ("def h():\n        return x @ y\n    return h()", "k == m", ""),
+        ("h = lambda: x @ y\n    return h() + h().sum()", "k == m", ""),
+        ("h = lambda: x @ y\n    x = x.T\n    return h()", "k == n", ""),
         ("if x.shape[1] == y.shape[0]:\n        h = lambda: x @ y\n        return h()", "True", ""),
-        ("h = lambda: x @ y\n    if x.shape[0] == 2:\n        return h()", "n != 2 or m == k", ""),
-        ("def h(z=x @ y):\n        return z\n    return h()", "m == k", ""),
-        ("h = lambda z=x @ y: z\n    return h()", "m == k", ""),
-        ("def h():\n        return np.tanh(x)\n    return h() @ y", "m == k", ""),
+        ("h = lambda: x @ y\n    if x.shape[0] == 2:\n        return h()", "n != 2 or k == m", ""),
+        ("def h(z=x @ y):\n        return z\n    return h()", "k == m", ""),
+        ("h = lambda z=x @ y: z\n    return h()", "k == m", ""),
+        ("def h():\n        return np.tanh(x)\n    return h() @ y", "k == m", ""),
         ("def h():\n        z = x @ y\n        return z\n    return h()", "True", "line 8: h"),
         ("def h(i):\n        return x[i]\n    return h(0)", "True", "line 7: h"),
         ("def h(x):\n        return x + 1\n    return h(0)", "True", ""),
@@ -474,31 +474,30 @@ def _agrees_with_run(src: str, no_copy: bool = False) -> tuple[str, str]:
         ("def h():\n        return x @ y\n    h = dict\n    return h()", "True", ""),
         ("def h():\n        yield x @ y\n    return h()", "True", ""),
         # Writes.
-        ("x[:] = y", "(k == n or k == 1) and (p == m or p == 1)", ""),
-        ("x[0] = y[0]", "k >= 1 and n >= 1 and (p == m or p == 1)", ""),
-        ("x[0] += y[0]", "k >= 1 and n >= 1 and (p == m or p == 1)", ""),
+        ("x[:] = y", "(k == n or k == 1) and (m == p or p == 1)", ""),
+        ("x[0] = y[0]", "k >= 1 and n >= 1 and (m == p or p == 1)", ""),
+        ("x[0] += y[0]", "k >= 1 and n >= 1 and (m == p or p == 1)", ""),
         ("x[0], x[1] = 1, 2", "n >= 2", ""),
         ("x[x < 0] = 0\n    x[:2] = np.nan\n    x[:, 0] *= 2", "m >= 1", ""),
         ("out = np.zeros((x.shape[0], 3))\n    out[:, 0] = x[:, 0]\n    return out", "m >= 1", ""),
         ("x[0] = y", "n >= 1", "line 5: `x[0]`"),
         ("x[len(y):] = 0", "True", ""),
         ("x[len(y):] = y", "True", "line 5: dynamic indexing"),
-        ("x[np.isnan(x)] = x.sum()\n    return x @ y", "m == k", ""),
-        ("x[1:] = x.sum()\n    x[:2] -= y.sum()\n    return x @ y", "m == k", ""),
-        ("x[1:] = y[0]", "k >= 1 and (p == m or p == 1)", ""),
+        ("x[np.isnan(x)] = x.sum()\n    return x @ y", "k == m", ""),
+        ("x[1:] = x.sum()\n    x[:2] -= y.sum()\n    return x @ y", "k == m", ""),
+        ("x[1:] = y[0]", "k >= 1 and (m == p or p == 1)", ""),
         ("x[np.isnan(x)] = x.sum(axis=0)", "True", "line 5: dynamic indexing"),
         ("x[1:] = y", "True", "line 5: `x[1:]`"),
         # Weights and masks.
         ("return np.average(x, axis=1, weights=y[0])", "k >= 1 and m == p and m >= 1", ""),
         ("return np.average(x, 1, y[0])", "k >= 1 and m == p and m >= 1", ""),
-        ("return np.average(x, weights=y)", "n == k and m == p and n >= 1 and m >= 1", ""),
+        ("return np.average(x, weights=y)", "k == n and m == p and n >= 1 and m >= 1", ""),
         ("return np.average(x, axis=(0, 1), weights=y)", "True", "line 5: np.average"),
-        ("return np.sum(x, axis=1, where=y > 0)", "(k == n or k == 1) and (p == m or p == 1)", ""),
+        ("return np.sum(x, axis=1, where=y > 0)", "(k == n or k == 1) and (m == p or p == 1)", ""),
         ("return x.sum(axis=1, where=y[:, :, None] > 0)", "False", ""),
         (
             "return np.exp(x, where=y > 0)",
-            "((k == 1 or k == n) and (p == 1 or p == m)) or ((k == 1 or k == n) and m == 1)"
-            " or ((p == 1 or p == m) and n == 1) or (n == 1 and m == 1)",
+            "(n == 1 or k == 1 or k == n) and (m == 1 or p == 1 or m == p)",
             "",
         ),
     ],
@@ -513,8 +512,8 @@ def test_every_expression_is_read(body: str, guard: str, why: str) -> None:
     [
         ("x.ravel(order='F')", "m == 0 or n == 0 or m == 1 or n == 1", ""),
         ("np.ravel(x, 'F')", "m == 0 or n == 0 or m == 1 or n == 1", ""),
-        ("x.reshape(-1, order='F')", "m == 0 or n == 0 or m == 1 or (m >= 2 and n == 1)", ""),
-        ("np.reshape(x, -1, order='F')", "m == 0 or n == 0 or m == 1 or (m >= 2 and n == 1)", ""),
+        ("x.reshape(-1, order='F')", "m <= 1 or n <= 1", ""),
+        ("np.reshape(x, -1, order='F')", "m <= 1 or n <= 1", ""),
         ("x.T.ravel(order='F')", "True", ""),
         ("x.ravel('C')", "True", ""),
         ("x.ravel(order='A')", "True", "line 3: x.ravel"),
@@ -564,9 +563,9 @@ def test_a_view_of_a_tensor_that_is_not_contiguous(value: str, guard: str, view:
 @pytest.mark.parametrize(
     ("body", "guard", "why"),
     [
-        ("z = x @ y\n    return z + b if b is not None else z", "m == k", ""),
-        ("return x @ y if b is None else (x @ y) @ b", "m == k", ""),
-        ("z = x @ y\n    return b is not None and (z @ b).sum() > 0", "m == k", ""),
+        ("z = x @ y\n    return z + b if b is not None else z", "k == m", ""),
+        ("return x @ y if b is None else (x @ y) @ b", "k == m", ""),
+        ("z = x @ y\n    return b is not None and (z @ b).sum() > 0", "k == m", ""),
         ("if b is None:\n        return x\n    return y + b", "True", ""),
         ("return x if b is None else x @ b", "m == p", "line 5: the test of `if` is not about sizes"),
         ("return x if b is None and x.sum() < 0 else y + b", "True", "line 5: the shape of `b` is not known"),
@@ -848,11 +847,11 @@ def vector(a: F64["n m"], b: F64["m"]):
     guards = {name: guard_for_source(source, name) for name in ("matrix", "stack", "vector")}
     found = {name: fg.guard_str for name, fg in guards.items() if fg is not None and fg.complete}
     assert found == {
-        "matrix": "m == k and m == p",
-        "stack": "(m == k and b != 1 and (c == 1 or c == b)) or (m == k and b == 1 and c == 1)",
+        "matrix": "k == m and m == p",
+        "stack": "(k == m and b != 1 and (c == 1 or b == c)) or (k == m and b == 1 and c == 1)",
     }
     fg_torch = guard_for_source("import torch\n" + source.replace("numty import", "numty.torch import"), "matrix")
-    assert fg_torch is not None and fg_torch.guard_str == "m == k"
+    assert fg_torch is not None and fg_torch.guard_str == "k == m"
 
 
 def test_jax_and_torch_dialect_differences() -> None:
@@ -936,7 +935,7 @@ def test_keywords_of_one_library() -> None:
     assert guard(mlx, "return x.flatten(0, 1) @ y") == ("k == 3", True)
     # `total_repeat_length` gives the size, and what the size is here is not read.
     jax = "import jax.numpy as jnp\nfrom numty.jax import F32"
-    assert guard(jax, "return jnp.repeat(y, 2, axis=1) @ x[0]") == ("n >= 1 and 2*p == m", True)
+    assert guard(jax, "return jnp.repeat(y, 2, axis=1) @ x[0]") == ("n >= 1 and m == 2*p", True)
     assert not guard(jax, "return jnp.repeat(y, 2, axis=1, total_repeat_length=4) @ x[0]")[1]
     assert not guard(jax, "return y.repeat(2, axis=1, total_repeat_length=4) @ x[0]")[1]
 
@@ -989,8 +988,8 @@ reveal_guard(incomplete_fn)
 """
     res = _run_mypy(tmp_path, code, disable_names=True)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "note: guard for split_project: a >= 1 and b % 4 == 0 and b//4 == c" in res.stdout
-    assert "note: guard (no_copy) for flat_view: b == 0 or a == 0 or b == 1 or (b >= 2 and a == 1)" in res.stdout
+    assert "note: guard for split_project: a >= 1 and b % 4 == 0 and c == b//4" in res.stdout
+    assert "note: guard (no_copy) for flat_view: b <= 1 or a <= 1" in res.stdout
     assert "guard for flat_view:" not in res.stdout  # without no_copy, always true -> no note
     assert "always_ok" not in res.stdout             # always true -> no note
     assert "note: guard for incomplete_fn: a >= 1 (incomplete: line 28: np.linalg.solve)" in res.stdout
@@ -1136,8 +1135,8 @@ def block(x: F64["a b"]):
 def test_codmod_guards_where_a_line_can_be_put(tmp_path: Path) -> None:
     head = "import functools\nfrom numty import F64\n\n"
     guard = (
-        "    if not (x.shape[1] == y.shape[0]):\n"
-        "        raise ValueError('shape guard failed: m == k')\n"
+        "    if not (y.shape[0] == x.shape[1]):\n"
+        "        raise ValueError('shape guard failed: k == m')\n"
     )
     decorated = "    @functools.cache\n    def g():\n        return 1\n    return x @ y\n"
     signature = 'def f(x: F64["n m"], y: F64["k p"]):\n'
@@ -1188,4 +1187,4 @@ def f(xp: Namespace, x: F64["n k"], y: F64["n m"]) -> F64["n m"]:
     longer, same = guard_for_source(source.format(True), "f"), guard_for_source(source.format(False), "f")
     assert longer is not None and same is not None
     assert not longer.complete and longer.is_trivial
-    assert same.complete and same.guard_str == "m == 1 or m == k or k == 1"
+    assert same.complete and same.guard_str == "k == 1 or m == 1 or k == m"

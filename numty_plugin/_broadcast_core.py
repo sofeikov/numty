@@ -26,11 +26,10 @@ from shaperules.forms import PolyForm
 
 
 def _never_equal_pair(sizes: tuple[object, ...]) -> bool:
-    """Whether a broadcast refusal's pair of sizes can never be equal, by its terms alone (N vs N-1).
+    """Whether a broadcast refusal's pair of sizes can never be equal (e.g. N vs N-1, N*N vs N+1).
 
-    `N*N` is never `N+1` either, which takes a proof over the whole
-    numbers. That pair stays a `[numty-names]` report (issue 595): at
-    N = 1 the sizes are 1 and 2, and the broadcast runs.
+    `shaperules.forms.provably_ne` proves linear and univariate quadratic
+    non-equality directly, so such pairs report `[numty-broadcast]`.
     """
     if len(sizes) != 2:
         return False

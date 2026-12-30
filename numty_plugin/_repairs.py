@@ -23,6 +23,7 @@ from mypy.nodes import (
 )
 from mypy.plugin import FunctionContext, FunctionSigContext, MethodContext
 from mypy.types import Instance, Type, UnionType, UnpackType, get_proper_type
+from shaperules.outcome import UnsupportedArgument
 
 from ._bindings import _walk_nodes
 from ._guards import _site_facts
@@ -224,7 +225,7 @@ def _repair_note(
     expect = tuple(_expected_size(d, held) for d in declared[0])
     try:
         found = _sr.repairs(rule, operands, expect, axis=axis, facts=_site_facts())
-    except ValueError:
+    except (ValueError, UnsupportedArgument):
         return
     if not found or not found[0].edits:
         return

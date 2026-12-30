@@ -42,11 +42,10 @@ from shaperules import forms
 from shaperules.adapters import AdapterOp, AdapterStep
 from shaperules.dims import AnyDim, Dim, Run, equal, normalize, prod
 from shaperules.forms import PolyForm
+from shaperules.outcome import UnsupportedArgument
 
 _MAX_FACTORS = 8
-_MAX_PRIMES = 24
-_MAX_LITERAL = 2**32
-_MOST_PIPELINES = 4096
+_MOST_PIPELINES = sr.adapters.MAX_CANDIDATES
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,16 +205,16 @@ def _pipelines(library: str, source: Sizes, target: Sizes) -> list[tuple[Adapter
             names |= {size: sr.fresh("whole") for size in own}
     whole = {name: size for size, name in names.items()}
     start, end = (tuple(names.get(size, size) for size in shape) for shape in (source, target))
-    if not _in_reach(start, end) or not equal(prod(start), prod(end)):
+    if not equal(prod(start), prod(end)):
         return []
     try:
         # The standard has the view calls as functions, with the shapes they have as methods elsewhere.
         found = search_rules("jax" if library == "array-api-strict" else library).synthesize_adapter(
             start, expect=end, max_candidates=_MOST_PIPELINES
         )
-    except ValueError:
+    except (ValueError, UnsupportedArgument):
         return []
-    if len(found) >= _MOST_PIPELINES:
+    if found.truncated:
         return []  # one that is not listed could give another answer
     pipelines = [
         tuple(
@@ -228,22 +227,11 @@ def _pipelines(library: str, source: Sizes, target: Sizes) -> list[tuple[Adapter
     return [*pipelines, (AdapterStep(AdapterOp.RESHAPE, (target,)),)] if names and pipelines else pipelines
 
 
-def _in_reach(source: Sizes, target: Sizes) -> bool:
-    """Whether there are few enough factors to try them all.
-
-    A number is cut into primes, and the ways to share those out grow
-    fast. ``(4096, 4096)`` has 24. One prime above 2**32 can take minutes
-    to find.
-    """
-    numbers = _numbers_in(source), _numbers_in(target)
-    return all(max(own, default=1) <= _MAX_LITERAL and sum(map(_prime_count, own)) <= _MAX_PRIMES for own in numbers)
-
-
 def has_few_factors(shape: Sizes) -> bool:
     """Whether a shape has at most 8 axes, and its sizes at most 8 names and numbers together."""
     numbers = _numbers_in(shape)
     factors = sum(len(_names_in(size)) for size in shape) + len(numbers)
-    return max(len(shape), factors) <= _MAX_FACTORS and max(numbers, default=1) <= _MAX_LITERAL
+    return max(len(shape), factors) <= _MAX_FACTORS
 
 
 def _numbers_in(shape: Sizes) -> list[int]:
@@ -265,17 +253,6 @@ def _number_in(size: Dim) -> int:
     if isinstance(size, PolyForm):
         return max((abs(number) for _, number in size.terms), default=1)
     return size if isinstance(size, int) else 1
-
-
-def _prime_count(value: int) -> int:
-    """How many primes a literal size is the product of."""
-    count, prime = 0, 2
-    while prime * prime <= value:
-        while value % prime == 0:
-            value //= prime
-            count += 1
-        prime += 1
-    return count + (value > 1)
 
 
 def axes_after(axes: Axes, steps: Sequence[AdapterStep]) -> Axes | None:
