@@ -42,7 +42,7 @@ from ._bindings import (
 )
 from ._types import _int_expr_dim, _rule_back, _rule_dim, _rule_size
 from ._rules import Dim, Known, Refusal, Refused, Run, Unknown, _sr
-from shaperules import IntArray, Mask
+from shaperules import IntArray, Mask, UnsupportedArgument
 from shaperules.indexing import IndexItem
 from ._reshape import (
     _all_positionals, _check_axis, _dims_str, _dtype_fullname, _formal_pair, _is_none_type, _is_plain_int,
@@ -1474,8 +1474,8 @@ def _solve_getitem(
                 if item[0] == "fancy" and axis is not None and sizes[axis] == 0:
                     sizes[axis] = _sr.fresh("s")
         answer = _sr.index(tuple(sizes), key[0] if alone else tuple(key))
-    except (TypeError, ValueError):
-        # An index array or mask over a `*Ts` (shaperules takes none yet).
+    except (TypeError, ValueError, UnsupportedArgument):
+        # An index array or mask over a `*Ts`, or an index outside the envelope.
         return ctx.default_return_type
     likely = answer.likely if isinstance(answer, Unknown) else answer
     if isinstance(likely, Refused):

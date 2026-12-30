@@ -25,7 +25,7 @@ from mypy.types import TypeVarTupleType, UnpackType, get_proper_type
 from shaperules import Doubt, Known, Refusal, Refused, Run, Unknown  # noqa: F401 (Doubt: for the solvers)
 from shaperules.dims import normalize as _normalize
 
-from shaperules import AnyDim, Dim, Form, Outcome, Shape  # noqa: F401 (for the solvers)
+from shaperules import AnyDim, Dim, Form, Outcome, Shape, UnsupportedArgument  # noqa: F401 (for the solvers)
 from shaperules.forms import names as _names  # noqa: F401
 
 from ._library import RULES
@@ -149,8 +149,11 @@ def _reduction_answer(op: str, shape: Shape, axis: int | tuple[int, ...] | None,
 
 
 def _normalized_axis(axis: int, rank: int) -> int | None:
-    """One axis as a non-negative index, None when it is out of range."""
-    fixed = _sr.normalize_axis(axis, rank)
+    """One axis as a non-negative index, None when it is out of range or outside the envelope."""
+    try:
+        fixed = _sr.normalize_axis(axis, rank)
+    except UnsupportedArgument:
+        return None
     return None if isinstance(fixed, Refused) else fixed
 
 

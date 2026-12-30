@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from mypy.types import AnyType, Type, TypeOfAny, TypeVarId, TypeVarLikeType, TypeVarType
 
 from ._errors import _swallowed
+from ._limits import form_within_envelope
 from shaperules import forms as _sf
 from ._forms import _as_name, _extreme_of, _is_unknown_fullname, _joined, _names, _one_mask
 from shaperules.forms import PolyForm
@@ -372,11 +373,11 @@ def _materialize_dim(
 
     A form that is just one known variable returns that variable's own
     object (so N*2/2 checks as F64[N], not as a lookalike); anything else
-    mints a formula-named variable. A form of more terms than shaperules
-    keeps (`forms.MAX_TERMS`, a product of many sums) is a fresh unknown.
+    mints a formula-named variable. A form outside shaperules' envelope
+    is a fresh unknown.
     """
     form = _joined(form)
-    if len(form.terms) > _sf.MAX_TERMS:
+    if not form_within_envelope(form):
         return _fresh_unknown(ctx, op, index)
     value = _sf.as_constant(form)
     if value is not None:

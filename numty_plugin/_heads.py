@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 
 from ._library import LIB
+from ._limits import SIZE_LIMIT, form_within_envelope
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
     _expr_constituents, _expr_forms, _expr_id, _expr_str, _form_names, _form_of, _implicit_scope_vars,
@@ -661,6 +662,8 @@ def _fam_expr(
         if isinstance(e, ast.Constant):
             if isinstance(e.value, bool) or not isinstance(e.value, int):
                 raise _FamFail(allowed)
+            if abs(e.value) > SIZE_LIMIT:
+                raise _FamFail(f'{head} string dim "{word}" exceeds the maximum size {SIZE_LIMIT}')
             return _sf.const(e.value)
         if isinstance(e, ast.UnaryOp) and isinstance(e.op, (ast.UAdd, ast.USub)):
             inner = walk(e.operand)
@@ -683,8 +686,8 @@ def _fam_expr(
             return _sf.sub(left, right)
         if isinstance(e.op, ast.Mult):
             product = _sf.mul(left, right)
-            if len(product.terms) > _sf.MAX_TERMS:
-                raise _FamFail(f'{head} string dim "{word}" has more than {_sf.MAX_TERMS} terms multiplied out')
+            if not form_within_envelope(product):
+                raise _FamFail(f'{head} string dim "{word}" exceeds the supported formula envelope')
             return product
         assert isinstance(e.op, ast.FloorDiv)
         div = _sf.as_constant(right)
@@ -696,6 +699,8 @@ def _fam_expr(
         return _sf.floor_div(left, div)
 
     form = _joined(walk(tree.body))
+    if not form_within_envelope(form):
+        raise _FamFail(f'{head} string dim "{word}" exceeds the supported formula envelope')
     value = _sf.as_constant(form)
     if value is not None:
         return value

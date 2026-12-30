@@ -20,7 +20,6 @@ from ._forms import _form_has_unknown, _is_extreme_fullname, _is_unknown_fullnam
 from ._guards import _site_facts
 from ._rules import AnyDim, Known, Run, Unknown, _names, _sr
 from ._types import _int_expr_dim, _rule_size
-from shaperules.outcome import UnsupportedArgument
 
 if TYPE_CHECKING:
     from mypy.plugin import FunctionContext, MethodContext
@@ -347,7 +346,7 @@ def _strided_count(ctx: MethodContext | FunctionContext, dim: int, size: int | T
         if _sf.as_name(s) is not None:
             facts = facts.at_least(s, 1)
         answer = _sr.slice_length(whole, slice(None, None, s), facts=facts)
-    except (ValueError, UnsupportedArgument):
+    except ValueError:
         return None
     if not isinstance(answer, Known) or isinstance(answer.value, AnyDim):
         return None
