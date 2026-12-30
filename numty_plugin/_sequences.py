@@ -26,6 +26,7 @@ from mypy.types import (
 from shaperules import forms as _sf
 
 from ._library import LIB, NAMESPACE_FULLNAME, is_array_class as _is_array_class
+from ._limits import MAX_RANK
 from ._bindings import (
     _enclosing_func, _names_of, _single_rvalue, _single_rvalue_of, _value_of_rebound_name, _walk_nodes,
 )
@@ -521,10 +522,6 @@ def _ndim_compared(ctx: AttributeContext, expr: MemberExpr) -> frozenset[int]:
     return _ndim_tests(path).get((expr.line, expr.column, expr.end_line, expr.end_column), frozenset())
 
 
-# numpy's limit on the number of axes (NPY_MAXDIMS, 64 since numpy 2).
-_MAX_RANK = 64
-
-
 def ndim_attribute_hook(ctx: AttributeContext) -> Type:
     """`x.ndim` as the literal rank, so that mypy narrows a union of ranks on it (issues 354, 414).
 
@@ -540,8 +537,8 @@ def ndim_attribute_hook(ctx: AttributeContext) -> Type:
     for `x.ndim == c` or `x.ndim != c`, `x` a union of arrays (numpy
     scalars count as rank 0) of which at least one has a fixed rank and
     not all the same one, and `c` a rank a member may have. An array of
-    unknown rank may have any rank up to numpy's limit: its literals are
-    0 to 64. Elsewhere a literal would be the type of a local (`n =
+    unknown rank may have any rank up to MAX_RANK: its literals are
+    0 to MAX_RANK. Elsewhere a literal would be the type of a local (`n =
     x.ndim; n -= 1` refused), a test against a rank no member has would
     be a non-overlapping comparison under `--strict-equality`, and the
     branch of `if x.ndim == 2:` with `x: F64[N]` would be unreachable,
@@ -558,7 +555,7 @@ def ndim_attribute_hook(ctx: AttributeContext) -> Type:
         proper = get_proper_type(whole if whole is not None else ctx.type)
         if not isinstance(proper, UnionType):
             return ctx.default_attr_type
-        any_rank = frozenset(range(_MAX_RANK + 1))
+        any_rank = frozenset(range(MAX_RANK + 1))
         sets: list[frozenset[int]] = []
         for item in proper.items:
             rank = _fixed_rank(item)
@@ -921,7 +918,8 @@ def _shape_sequence_dims(
         left = _shape_sequence_dims(ctx, None, expr.left, depth + 1)
         right = _shape_sequence_dims(ctx, None, expr.right, depth + 1)
         if left is not None and right is not None and left[0] == right[0]:
-            return left[0], left[1] + right[1]
+            combined = left[1] + right[1]
+            return (left[0], combined) if len(combined) <= MAX_RANK else None
         return None
     if isinstance(expr, ListExpr) or (
         isinstance(expr, TupleExpr) and (depth > 0 or any(isinstance(i, StarExpr) for i in expr.items))
@@ -939,6 +937,8 @@ def _shape_sequence_dims(
                 if dim is None:
                     return None
                 out.append(dim)
+            if len(out) > MAX_RANK:
+                return None
         return kind, out
     listed = _list_of_shape(ctx, expr)
     if listed is not None:
@@ -970,7 +970,7 @@ def _builder_seq_shape(
 ) -> list[int | Type] | None:
     """Dims of a list/concatenated/starred shape sequence when at least one axis is provable."""
     found = _shape_sequence_dims(ctx, tp, expr)
-    if found is None:
+    if found is None or len(found[1]) > MAX_RANK:
         return None
     _, dims = found
     return dims if any(isinstance(d, (int, TypeVarType)) for d in dims) else None

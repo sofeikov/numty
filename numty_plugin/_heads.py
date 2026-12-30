@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 
 from ._library import LIB
-from ._limits import SIZE_LIMIT, form_within_envelope
+from ._limits import MAX_RANK, SIZE_LIMIT, form_within_envelope
 from ._errors import NUMTY_ANNOTATION, _swallowed
 from ._exprs import (
     _expr_constituents, _expr_forms, _expr_id, _expr_str, _form_names, _form_of, _implicit_scope_vars,
@@ -322,6 +322,8 @@ def _fam_parse_dims(
                 dims.extend(parsed)
             else:
                 dims.append(parsed)
+            if len(dims) > MAX_RANK:
+                raise _FamFail(f"{head} has more than {MAX_RANK} dimensions; the maximum supported rank is {MAX_RANK}")
     # A size is never below 0. A bare `-1` is refused where it
     # is parsed; this covers every other spelling: `"2-3"`,
     # `"-1"`, `Literal[-1]`, `"-N-1"`.

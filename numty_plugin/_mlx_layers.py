@@ -25,6 +25,7 @@ from mypy.types import (
 from ._errors import NUMTY_SHAPE, NUMTY_VALUE
 from ._jax import MLX_MODULE, activation_hook
 from ._library import mlx_mode
+from ._limits import MAX_LAYER_PARAM, MAX_SEQUENTIAL_LAYERS
 from ._mlx import (
     MLX_CARRIER_METHOD,
     MLX_CARRIER_PREFIX,
@@ -283,13 +284,13 @@ def _conv_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
         for label, position, default in _CONV_OPTIONS:
             given = _named_arg(ctx, label, position)
             values = _literal_ints(None if given is None else given[0], n, default)
-            if values is None:
+            if values is None or any(abs(v) > MAX_LAYER_PARAM for v in values):
                 return ctx.default_return_type
             spec += values
         label, position, default = _CONV_GROUPS
         given = _named_arg(ctx, label, position)
         groups = _literal_ints(None if given is None else given[0], 1, default)
-        if groups is None:
+        if groups is None or any(abs(v) > MAX_LAYER_PARAM for v in groups):
             return ctx.default_return_type
         in_val = _dim_value(in_tp)
         if isinstance(in_val, int) and groups[0] > 0 and in_val % groups[0] != 0:
@@ -369,7 +370,12 @@ def _pool_init(name: str, n: int) -> Callable[[FunctionContext], Type]:
             padding: list[int] | None = [0] * n
         else:
             padding = _literal_ints(padding_arg[0], n, 0)
-        if kernel is None or stride is None or padding is None:
+        if (
+            kernel is None
+            or stride is None
+            or padding is None
+            or any(abs(v) > MAX_LAYER_PARAM for v in (*kernel, *stride, *padding))
+        ):
             return ctx.default_return_type
         int_type = ctx.api.named_generic_type("builtins.int", [])
         fallback = ctx.api.named_generic_type("builtins.tuple", [AnyType(TypeOfAny.special_form)])
@@ -544,7 +550,7 @@ def attention_call_hook(ctx: MethodContext) -> Type:
 def sequential_init_hook(ctx: FunctionContext) -> Type:
     """`nn.Sequential(l1, l2, ...)`: `numty.mlx.Sequential[L1, L2, ...]`, the layers' own types in order."""
     layers = [get_proper_type(tp) for group in ctx.arg_types for tp in group]
-    if not layers or any(not isinstance(layer, Instance) for layer in layers):
+    if not layers or len(layers) > MAX_SEQUENTIAL_LAYERS or any(not isinstance(layer, Instance) for layer in layers):
         return ctx.default_return_type
     made = _mlx_layer(ctx.api, "Sequential", list(layers))
     return ctx.default_return_type if made is None else made
