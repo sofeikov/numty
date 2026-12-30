@@ -44,7 +44,8 @@ from shaperules.dims import AnyDim, Dim, Run, equal, normalize, prod
 from shaperules.forms import PolyForm
 from shaperules.outcome import UnsupportedArgument
 
-_MAX_FACTORS = 8
+from ._limits import MAX_FACTORS
+
 _MOST_PIPELINES = sr.adapters.MAX_CANDIDATES
 
 
@@ -220,7 +221,7 @@ def has_few_factors(shape: Sizes) -> bool:
     """Whether a shape has at most 8 axes, and its sizes at most 8 names and numbers together."""
     numbers = _numbers_in(shape)
     factors = sum(len(_names_in(size)) for size in shape) + len(numbers)
-    return max(len(shape), factors) <= _MAX_FACTORS
+    return max(len(shape), factors) <= MAX_FACTORS
 
 
 def _numbers_in(shape: Sizes) -> list[int]:

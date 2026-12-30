@@ -23,6 +23,7 @@ from typing import Any, TypeVar
 from ._bindings import keeps_calls, module_functions
 from ._chains import NOT_ARRAYS, ObservedArray, PassedOn, calls_passed_on, of_one_call
 from ._dialects import LibAliases
+from ._limits import MAX_HARVEST_CALLS_PER_FUNC
 
 _MYPY_ERR_RE = re.compile(r"^(.+?):(\d+): (error|note): (.*)$")
 
@@ -189,6 +190,7 @@ def harvest_repo(
             return {}
 
         harvested: dict[tuple[Path, str], dict[str, list[ObservedArray]]] = {}
+        seen_calls: dict[tuple[Path, str], set[tuple[Any, ...]]] = {}
         for raw_line in export_file.read_text(encoding="utf-8").splitlines():
             raw_line = raw_line.strip()
             if not raw_line:
@@ -235,8 +237,18 @@ def harvest_repo(
                     shape=shape,
                     library=lib,
                 )
-            bucket = harvested.setdefault((orig, qualname), {})
-            for pname, obs in of_one_call(given).items():
+            key = (orig, qualname)
+            one_call = of_one_call(given)
+            sig = tuple(
+                (pname, obs.kind, obs.rank, obs.dtype, obs.shape, obs.library)
+                for pname, obs in sorted(one_call.items())
+            )
+            seen = seen_calls.setdefault(key, set())
+            if sig in seen or len(seen) >= MAX_HARVEST_CALLS_PER_FUNC:
+                continue
+            seen.add(sig)
+            bucket = harvested.setdefault(key, {})
+            for pname, obs in one_call.items():
                 bucket.setdefault(pname, []).append(obs)
         return harvested
 

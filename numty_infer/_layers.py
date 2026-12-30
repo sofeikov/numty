@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from ._bindings import bindings, bound_names, value_bindings
 from ._dialects import LibAliases, attr_of_dotted, is_dotted_attr, stated_head
+from ._limits import MAX_LAYER_PARAM, MAX_SEQUENTIAL_LAYERS
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +169,14 @@ def _layer_head(call: ast.Call, aliases: LibAliases, at: int) -> str:
     return stated_head(node, aliases, "F32") or "F32"
 
 
+def _param_within_limit(value: int | None) -> bool:
+    return value is None or abs(value) <= MAX_LAYER_PARAM
+
+
+def _sequential_len(children: Iterable[LayerSpec]) -> int:
+    return sum(_sequential_len(c.layers) if isinstance(c, SequentialLayer) else 1 for c in children)
+
+
 def _parse_mlx_layer(call: ast.Call, name: str, mlx: MlxNames, consts: Mapping[str, int]) -> LayerSpec | None:
     """An `mlx.nn` layer's spec, by MLX's argument names and its channels-last layout."""
     if name in _SAME_SHAPE_MLX:
@@ -200,6 +209,8 @@ def _parse_mlx_layer(call: ast.Call, name: str, mlx: MlxNames, consts: Mapping[s
         dil = 1 if d_node is None else _eval_int(d_node, consts)
         groups_node = _arg(call, 6, "groups")
         groups = 1 if groups_node is None else _eval_int(groups_node, consts)
+        if not all(_param_within_limit(v) for v in (k, stride, pad, dil, groups)):
+            return None
         if (
             stride == 1 and groups == 1 and k is not None and pad is not None and dil is not None
             and 2 * pad == dil * (k - 1) and in_c is not None and out_c is not None and in_c > 0 and out_c > 0
@@ -207,12 +218,16 @@ def _parse_mlx_layer(call: ast.Call, name: str, mlx: MlxNames, consts: Mapping[s
             return ConvSameSpatialLayer(in_channels=in_c, out_channels=out_c, channels_last=True)
         return None
     if name == "Sequential":
+        if len(call.args) > MAX_SEQUENTIAL_LAYERS:
+            return None
         children: list[LayerSpec] = []
         for arg in call.args:
             child = None if not isinstance(arg, ast.Call) else _parse_mlx_call(arg, mlx, consts)
             if child is None:
                 return None
             children.append(child)
+        if _sequential_len(children) > MAX_SEQUENTIAL_LAYERS:
+            return None
         return SequentialLayer(layers=tuple(children))
     return None
 
@@ -406,11 +421,17 @@ def _parse_layer_call(
         stride = 1 if s_node is None else _eval_int(s_node, consts)
         dil = 1 if d_node is None else _eval_int(d_node, consts)
         k = _eval_int(k_node, consts)
+        groups_node = call.args[6] if len(call.args) >= 7 else _kwarg(call, "groups")
+        groups = 1 if groups_node is None else _eval_int(groups_node, consts)
         same_spatial = False
+        if not all(_param_within_limit(v) for v in (k, stride, dil, groups)):
+            return None
         if isinstance(p_node, ast.Constant) and p_node.value == "same" and stride == 1:
             same_spatial = True
         else:
             pad = 0 if p_node is None else _eval_int(p_node, consts)
+            if not _param_within_limit(pad):
+                return None
             if stride == 1 and dil is not None and k is not None and pad is not None and 2 * pad == dil * (k - 1):
                 same_spatial = True
         if same_spatial and in_c is not None and out_c is not None and in_c > 0 and out_c > 0:
@@ -418,6 +439,8 @@ def _parse_layer_call(
             return ConvSameSpatialLayer(in_c, out_c, dtype=dtype, spatial=int(layer_name[-2]))
         return None
     if layer_name == "Sequential":
+        if len(call.args) > MAX_SEQUENTIAL_LAYERS:
+            return None
         children: list[LayerSpec] = []
         for arg in call.args:
             if not isinstance(arg, ast.Call):
@@ -426,6 +449,8 @@ def _parse_layer_call(
             if child is None:
                 return None
             children.append(child)
+        if _sequential_len(children) > MAX_SEQUENTIAL_LAYERS:
+            return None
         return SequentialLayer(layers=tuple(children))
     return None
 

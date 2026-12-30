@@ -90,6 +90,19 @@ from ._dialects import (
     with_positional,
 )
 from ._ir import VALID_DTYPES
+from ._limits import (
+    MAX_CHAIN_STEPS,
+    MAX_FACTS,
+    MAX_FUNC_STMTS,
+    MAX_INLINE_DEPTH,
+    MAX_INLINED_STEPS,
+    MAX_PARAMS,
+    MAX_RANK,
+    MAX_SPLITS,
+    exceeds_func_stmts,
+    facts_count,
+    facts_error_reason,
+)
 from ._numbers import Numbers
 
 # Unary shape-preserving functions excluding `clip` (which has its own broadcast rule).
@@ -100,11 +113,42 @@ _UNARY_SHAPE_PRESERVING_TORCH_METHODS = TORCH_SHAPE_PRESERVING_METHODS - frozens
 
 _EXITS = (ast.Raise, ast.Return, ast.Continue, ast.Break)
 _COMPARISONS = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
-# How many branches that return may follow one another. Each doubles the paths to read.
-_MAX_SPLITS = 5
 # How many sizes to try to see whether one condition follows from another.
 _MOST_POINTS = 50_000
 _UNRESOLVED = object()
+
+
+class _GuardLimitExceeded(Exception):
+    """Raised internally when guard lowering hits a configured ceiling."""
+
+
+def _record_guard_limit(reasons: list[str] | None, message: str) -> None:
+    if reasons is not None and message not in reasons:
+        reasons.append(message)
+
+
+def _incomplete_guard(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    qualname: str,
+    library: str,
+    reason: str,
+    *,
+    param_shapes: Mapping[str, Shape] | None = None,
+    dim_exprs: Mapping[str, str] | None = None,
+    no_copy: bool = False,
+) -> FunctionGuard:
+    return FunctionGuard(
+        name=fn.name,
+        qualname=qualname,
+        lineno=fn.lineno,
+        library=library,
+        guard=TRUE,
+        complete=False,
+        incomplete_reasons=(reason,),
+        param_shapes=dict(param_shapes or ()),
+        dim_exprs=dict(dim_exprs or ()),
+        no_copy=no_copy,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -617,24 +661,39 @@ def _compare_dims(left: Dim, op: ast.cmpop, right: Dim) -> Condition | None:
     return None
 
 
-def _facts_from_condition(cond: Condition | None, base: sr.Facts) -> sr.Facts:
+def _facts_from_condition(
+    cond: Condition | None, base: sr.Facts, *, incomplete: list[str] | None = None
+) -> sr.Facts:
     """Safely fold all representable facts of ``cond`` into ``base``."""
     if cond is None:
+        return base
+    if facts_count(base) >= MAX_FACTS:
+        _record_guard_limit(incomplete, f"facts exceeded limit {MAX_FACTS}")
         return base
     try:
         merged = cond.as_facts(base)
         if merged is not None:
             return merged
+    except sr.facts.Contradiction:
+        return base
+    except (ValueError, UnsupportedArgument) as exc:
+        _record_guard_limit(incomplete, facts_error_reason(exc))
+        return base
     except Exception:
         return base
     try:
         extra = cond.facts_part()
-        return _merge_facts(base, extra)
+        return _merge_facts(base, extra, incomplete=incomplete)
+    except sr.facts.Contradiction:
+        return base
+    except (ValueError, UnsupportedArgument) as exc:
+        _record_guard_limit(incomplete, facts_error_reason(exc))
+        return base
     except Exception:
         return base
 
 
-def _merge_facts(a: sr.Facts, b: sr.Facts) -> sr.Facts:
+def _merge_facts(a: sr.Facts, b: sr.Facts, *, incomplete: list[str] | None = None) -> sr.Facts:
     """Merge two ``Facts`` instances conservatively without raising on contradiction."""
     # `cond.as_facts(base)` already folds; if we only have a standalone `Facts`,
     # apply via its public `Condition` representation where possible.
@@ -645,6 +704,9 @@ def _merge_facts(a: sr.Facts, b: sr.Facts) -> sr.Facts:
     # Combine by copying bounds/equalities through `Condition.as_facts`.
     out = a
     for cond_str in str(b).removeprefix("Facts(").removesuffix(")").split(", "):
+        if facts_count(out) >= MAX_FACTS:
+            _record_guard_limit(incomplete, f"facts exceeded limit {MAX_FACTS}")
+            return out
         cond_str = cond_str.strip()
         if not cond_str:
             continue
@@ -658,6 +720,11 @@ def _merge_facts(a: sr.Facts, b: sr.Facts) -> sr.Facts:
                 nxt = parsed.as_facts(out)
                 if nxt is not None:
                     out = nxt
+            except sr.facts.Contradiction:
+                continue
+            except (ValueError, UnsupportedArgument) as exc:
+                _record_guard_limit(incomplete, facts_error_reason(exc))
+                return out
             except Exception:
                 continue
     return out
@@ -978,6 +1045,23 @@ def analyze_function_guard(
     )
     dim_exprs = _collect_dim_exprs(param_shapes, scalar_dim_params)
 
+    if len(all_params) > MAX_PARAMS:
+        return _incomplete_guard(
+            fn, qname, library, f"function has {len(all_params)} parameters (exceeds limit {MAX_PARAMS})",
+            param_shapes=param_shapes, dim_exprs=dim_exprs, no_copy=no_copy,
+        )
+    for pname, shape in param_shapes.items():
+        if len(shape) > MAX_RANK:
+            return _incomplete_guard(
+                fn, qname, library, f"parameter {pname!r} has rank {len(shape)} (exceeds limit {MAX_RANK})",
+                param_shapes=param_shapes, dim_exprs=dim_exprs, no_copy=no_copy,
+            )
+    if exceeds_func_stmts(fn):
+        return _incomplete_guard(
+            fn, qname, library, f"function exceeds {MAX_FUNC_STMTS} statements",
+            param_shapes=param_shapes, dim_exprs=dim_exprs, no_copy=no_copy,
+        )
+
     if no_copy and library != "numpy":
         return FunctionGuard(
             name=fn.name,
@@ -1050,8 +1134,11 @@ def _eval_chain_steps(
 ) -> tuple[Condition, bool, list[str]]:
     if not steps:
         return TRUE, True, []
-    chain = Chain(inputs=inputs, steps=steps)
-    pre = dialect.requires(chain, facts=facts, no_copy=no_copy)
+    try:
+        chain = Chain(inputs=inputs, steps=steps)
+        pre = dialect.requires(chain, facts=facts, no_copy=no_copy)
+    except (ValueError, UnsupportedArgument) as exc:
+        return TRUE, False, [str(exc)]
     guard = _simplify_guard_under_conds(pre.guard, assumed)
     reasons: list[str] = []
     for op in pre.open:
@@ -1084,6 +1171,7 @@ def _eval_block(
     numbers: Numbers,
     functions: Mapping[str, _Closure] | None = None,
     splits: int = 0,
+    inlined_steps: list[int] | None = None,
 ) -> tuple[Condition, bool, list[str]]:
     """Lower and evaluate a block of statements, supporting branch-scoped ``if`` facts.
 
@@ -1123,7 +1211,15 @@ def _eval_block(
     renewed: set[int | str] = set()  # with a trace, which has no step for `x[0] + 1`, the slices in such an expression
     unordered: set[int] = set()  # with `no_copy`, the steps that give one of two arrays with another order each
 
+    inlined_budget = inlined_steps if inlined_steps is not None else [0]
+
     def add_step(step: Step) -> Ref:
+        if len(steps) >= MAX_CHAIN_STEPS:
+            raise _GuardLimitExceeded(f"chain exceeded {MAX_CHAIN_STEPS} steps")
+        if len(inline_stack) > 1:
+            if inlined_budget[0] >= MAX_INLINED_STEPS:
+                raise _GuardLimitExceeded(f"inlined calls exceeded {MAX_INLINED_STEPS} steps")
+            inlined_budget[0] += 1
         idx = len(steps)
         steps.append(step)
         return Ref(idx)
@@ -1246,16 +1342,16 @@ def _eval_block(
             return True
         if shape is None:
             return False
-        chain = Chain(
-            inputs={"x": shape},
-            steps=[
-                Step(view.rule, Ref(i - 1) if i else Ref("x"), *view.args[1:], **dict(view.kwargs))
-                for i, view in enumerate((*views, step))
-            ],
-        )
         try:
+            chain = Chain(
+                inputs={"x": shape},
+                steps=[
+                    Step(view.rule, Ref(i - 1) if i else Ref("x"), *view.args[1:], **dict(view.kwargs))
+                    for i, view in enumerate((*views, step))
+                ],
+            )
             free, held = (sr.requires(chain, facts=cur_facts, no_copy=no_copy) for no_copy in (False, True))
-        except UnsupportedArgument:
+        except (ValueError, UnsupportedArgument):
             return False
         same = held.guard == free.guard or _follows(held.guard, all_of(free.guard, *assumed))
         return same and held.complete == free.complete
@@ -1690,6 +1786,8 @@ def _eval_block(
         env = bound_env
         dim_env = bound_dims
         cur_aliases = inside
+        saved_len = len(steps)
+        saved_layouts = dict(layouts)
         inline_stack.append(callee_name)
         inlined_returns: list[Ref | None] = []
         ok = True
@@ -1713,6 +1811,12 @@ def _eval_block(
                 else:
                     ok = False
                     break
+        except _GuardLimitExceeded as exc:
+            del steps[saved_len:]
+            layouts.clear()
+            layouts.update(saved_layouts)
+            _record_guard_limit(incomplete_reasons, str(exc))
+            return None
         finally:
             inline_stack.pop()
             env, dim_env, cur_aliases = saved_env, saved_dims, saved_aliases
@@ -2340,7 +2444,7 @@ def _eval_block(
             and call.func.id in known_callees
             and call.func.id not in numbers.local
             and call.func.id not in inline_stack
-            and len(inline_stack) < 4
+            and len(inline_stack) < MAX_INLINE_DEPTH
         ):
             inlined = inline_callee_call(call.func.id, call)
             if inlined is not None:
@@ -2482,228 +2586,238 @@ def _eval_block(
                 holders.pop(name, None)
 
     # Walk statements sequentially; handle `if` branches by splitting facts.
-    for at, stmt in enumerate(stmts):
-        stmt = _as_branches(stmt) if trace is None else stmt
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
-            continue  # docstring
+    hit_limit = False
+    try:
+        for at, stmt in enumerate(stmts):
+            stmt = _as_branches(stmt) if trace is None else stmt
+            if (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                continue  # docstring
 
-        shared_here |= nonlocal_names(stmt)
-        lose(nonlocal_names(stmt) | walrus_names(stmt))
-        if isinstance(stmt, ast.Assign):
-            assign(stmt.targets, stmt.value)
+            shared_here |= nonlocal_names(stmt)
+            lose(nonlocal_names(stmt) | walrus_names(stmt))
+            if isinstance(stmt, ast.Assign):
+                assign(stmt.targets, stmt.value)
 
-        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-            assign([stmt.target], stmt.value)
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                assign([stmt.target], stmt.value)
 
-        elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-            name = stmt.target.id
-            held = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), stmt)
-            binop = ast.copy_location(ast.BinOp(left=held, op=stmt.op, right=stmt.value), stmt)
-            size = resolve_dim_expr(binop)
-            if name in dim_env and size is not None:
-                dim_env[name] = size
-            elif name in env and not isinstance(stmt.op, ast.MatMult) and library in ("numpy", "torch"):
-                # They write into the array, which keeps its shape.
-                target, value = shape_of(held), lower_expr(stmt.value)
-                if target == () and library == "numpy" and not is_written(env[name]):
-                    ref = combine(env[name], value, held, stmt.value)
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                name = stmt.target.id
+                held = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), stmt)
+                binop = ast.copy_location(ast.BinOp(left=held, op=stmt.op, right=stmt.value), stmt)
+                size = resolve_dim_expr(binop)
+                if name in dim_env and size is not None:
+                    dim_env[name] = size
+                elif name in env and not isinstance(stmt.op, ast.MatMult) and library in ("numpy", "torch"):
+                    # They write into the array, which keeps its shape.
+                    target, value = shape_of(held), lower_expr(stmt.value)
+                    if target == () and library == "numpy" and not is_written(env[name]):
+                        ref = combine(env[name], value, held, stmt.value)
+                        if ref is None:
+                            lose([name])
+                        else:
+                            env[name] = ref
+                    elif value is None:
+                        if not number(stmt.value):
+                            incomplete_reasons.append(
+                                f"line {stmt.lineno}: the shape of `{ast.unparse(stmt.value)}` is not known"
+                            )
+                    elif target is None or any(isinstance(size, (Run, AnyDim)) for size in target):
+                        incomplete_reasons.append(f"line {stmt.lineno}: the shape of `{name}` is not known")
+                    else:
+                        add_step(Step("broadcast_to", value, target))
+                elif name in env:
+                    ref = lower_expr(binop)
+                    if library == "numpy" and isinstance(stmt.op, ast.MatMult) and ref is not None and trace is None:
+                        # NumPy writes into the array here too. PyTorch, JAX and MLX give the name a new one.
+                        if not matmul_in_place(ref):
+                            incomplete_reasons.append(f"line {stmt.lineno}: `{ast.unparse(stmt)}`")
                     if ref is None:
                         lose([name])
                     else:
                         env[name] = ref
-                elif value is None:
-                    if not number(stmt.value):
-                        incomplete_reasons.append(
-                            f"line {stmt.lineno}: the shape of `{ast.unparse(stmt.value)}` is not known"
-                        )
-                elif target is None or any(isinstance(size, (Run, AnyDim)) for size in target):
-                    incomplete_reasons.append(f"line {stmt.lineno}: the shape of `{name}` is not known")
                 else:
-                    add_step(Step("broadcast_to", value, target))
-            elif name in env:
-                ref = lower_expr(binop)
-                if library == "numpy" and isinstance(stmt.op, ast.MatMult) and ref is not None and trace is None:
-                    # NumPy writes into the array here too. PyTorch, JAX and MLX give the name a new one.
-                    if not matmul_in_place(ref):
-                        incomplete_reasons.append(f"line {stmt.lineno}: `{ast.unparse(stmt)}`")
-                if ref is None:
-                    lose([name])
-                else:
-                    env[name] = ref
-            else:
-                kind, ref = numbers.kind(binop, env, dim_env), lower_expr(binop)
-                dim_env.pop(name, None)
-                numbers.bind(name, kind)
-                if ref is not None and name not in shared_here:
-                    env[name] = ref
+                    kind, ref = numbers.kind(binop, env, dim_env), lower_expr(binop)
+                    dim_env.pop(name, None)
+                    numbers.bind(name, kind)
+                    if ref is not None and name not in shared_here:
+                        env[name] = ref
 
-        elif isinstance(stmt, ast.AugAssign) and trace is None:
-            ref = lower_expr(stmt.value)
-            if isinstance(stmt.target, ast.Subscript) and not isinstance(stmt.op, ast.MatMult):
-                write(stmt.target, stmt.value, ref, ref is None and number(stmt.value))
-            elif (ref is not None and shape_of_ref(ref) != ()) or (
-                isinstance(stmt.target, ast.Subscript) and lower_expr(stmt.target.value) is not None
-            ):
-                incomplete_reasons.append(f"line {stmt.lineno}: `{ast.unparse(stmt)}`")
+            elif isinstance(stmt, ast.AugAssign) and trace is None:
+                ref = lower_expr(stmt.value)
+                if isinstance(stmt.target, ast.Subscript) and not isinstance(stmt.op, ast.MatMult):
+                    write(stmt.target, stmt.value, ref, ref is None and number(stmt.value))
+                elif (ref is not None and shape_of_ref(ref) != ()) or (
+                    isinstance(stmt.target, ast.Subscript) and lower_expr(stmt.target.value) is not None
+                ):
+                    incomplete_reasons.append(f"line {stmt.lineno}: `{ast.unparse(stmt)}`")
 
-        elif isinstance(stmt, ast.Expr):
-            lower_expr(stmt.value)
+            elif isinstance(stmt, ast.Expr):
+                lower_expr(stmt.value)
 
-        elif isinstance(stmt, ast.Assert):
-            read_test(stmt.test)
-            cond = _parse_condition(stmt.test, resolve_dim_expr, holds=True)
-            if cond is not None:
-                cur_facts = _facts_from_condition(cond, cur_facts)
-                assumed.append(cond)
-                unconditional_assumed.append(cond)
-            env.update(not_none(stmt.test))
-            if trace is not None:
-                trace.read(stmt.test, cond, cur_facts)
-
-        elif isinstance(stmt, ast.Return):
-            ref = None if stmt.value is None else lower_expr(stmt.value)
-            if trace is not None:
-                trace.returned, trace.steps, trace.facts = ref, steps, cur_facts
-            break
-
-        elif isinstance(stmt, ast.Raise):
-            break
-
-        elif isinstance(stmt, ast.If):
-            read_test(stmt.test)
-
-            # Pure guard-and-raise (`if not (...): raise ValueError(...)`):
-            # matches `_guards.py` and makes `numty_codmod --guards` idempotent.
-            if not stmt.orelse and _is_pure_raise_block(stmt.body):
-                cond_else = _parse_condition(stmt.test, resolve_dim_expr, holds=False)
-                env.update(not_none(stmt.test, False))
-                if cond_else is not None:
-                    cur_facts = _facts_from_condition(cond_else, cur_facts)
-                    assumed.append(cond_else)
-                    unconditional_assumed.append(cond_else)
+            elif isinstance(stmt, ast.Assert):
+                read_test(stmt.test)
+                cond = _parse_condition(stmt.test, resolve_dim_expr, holds=True)
+                if cond is not None:
+                    cur_facts = _facts_from_condition(cond, cur_facts, incomplete=incomplete_reasons)
+                    assumed.append(cond)
+                    unconditional_assumed.append(cond)
+                env.update(not_none(stmt.test))
                 if trace is not None:
-                    trace.read(stmt.test, cond_else, cur_facts)
-                continue
+                    trace.read(stmt.test, cond, cur_facts)
 
-            cond_then, cond_else = tested(stmt.test), tested(stmt.test, False)
-            # What each way knows at least: with `if x.size and flag:`, the first one that `x` has an element.
-            known_then, known_else = (tested(stmt.test, holds, partly=True) for holds in (True, False))
-            arrays_then, arrays_else = not_none(stmt.test), not_none(stmt.test, False)
+            elif isinstance(stmt, ast.Return):
+                ref = None if stmt.value is None else lower_expr(stmt.value)
+                if trace is not None:
+                    trace.returned, trace.steps, trace.facts = ref, steps, cur_facts
+                break
 
-            # A branch that returns is read with the code after the `if` behind the other branch only.
-            split = trace is None and returns_inside(stmt) and splits < _MAX_SPLITS
-            rest = stmts[at + 1 :] if split else []
+            elif isinstance(stmt, ast.Raise):
+                break
 
-            # Flush prefix steps before branching.
-            prefix_guard, prefix_ok, prefix_reasons = _eval_chain_steps(
-                inputs, steps, cur_facts, assumed, dialect, no_copy=no_copy
-            )
-            if prefix_guard != TRUE:
-                branch_guards.append(prefix_guard)
-            if not prefix_ok:
-                incomplete_reasons.extend(prefix_reasons)
+            elif isinstance(stmt, ast.If):
+                read_test(stmt.test)
 
-            base_facts = (
-                _facts_from_condition(prefix_guard, cur_facts)
-                if prefix_ok and prefix_guard not in (TRUE, FALSE)
-                else cur_facts
-            )
-            base_assumed = (
-                [*assumed, prefix_guard]
-                if prefix_ok and prefix_guard not in (TRUE, FALSE)
-                else list(assumed)
-            )
-            facts_then = _facts_from_condition(known_then, base_facts)
-            facts_else = _facts_from_condition(known_else, base_facts)
-            assumed_then = [*base_assumed, known_then] if known_then is not None else list(base_assumed)
-            assumed_else = [*base_assumed, known_else] if known_else is not None else list(base_assumed)
+                # Pure guard-and-raise (`if not (...): raise ValueError(...)`):
+                # matches `_guards.py` and makes `numty_codmod --guards` idempotent.
+                if not stmt.orelse and _is_pure_raise_block(stmt.body):
+                    cond_else = _parse_condition(stmt.test, resolve_dim_expr, holds=False)
+                    env.update(not_none(stmt.test, False))
+                    if cond_else is not None:
+                        cur_facts = _facts_from_condition(cond_else, cur_facts, incomplete=incomplete_reasons)
+                        assumed.append(cond_else)
+                        unconditional_assumed.append(cond_else)
+                    if trace is not None:
+                        trace.read(stmt.test, cond_else, cur_facts)
+                    continue
 
-            def branch(
-                block: list[ast.stmt], facts: sr.Facts, assumed: list[Condition], given: dict[str, Ref]
-            ) -> tuple[Condition, list[str]]:
-                """What ``block`` needs, and the code after the ``if`` when it is read with it."""
-                if _always_raises(block) or FALSE in assumed:
-                    return TRUE, []
-                guard, ok, reasons = _eval_block(
-                    [*block, *rest],
-                    inputs=inputs,
-                    steps=steps,
-                    env={**env, **given},
-                    dim_env=dim_env,
-                    facts=facts,
-                    assumed=assumed,
-                    library=library,
-                    dialect=dialect,
-                    aliases=cur_aliases,
-                    no_copy=no_copy,
-                    known_callees=known_callees,
-                    inline_stack=inline_stack,
-                    shared=frozenset(shared_here),
-                    unclear=frozenset(lost),
-                    unread=holders,
-                    optional=frozenset(maybe),
-                    numbers=numbers,
-                    functions=closures,
-                    splits=splits + 1,
+                cond_then, cond_else = tested(stmt.test), tested(stmt.test, False)
+                # What each way knows at least: with `if x.size and flag:`, the first one that `x` has an element.
+                known_then, known_else = (tested(stmt.test, holds, partly=True) for holds in (True, False))
+                arrays_then, arrays_else = not_none(stmt.test), not_none(stmt.test, False)
+
+                # A branch that returns is read with the code after the `if` behind the other branch only.
+                split = trace is None and returns_inside(stmt) and splits < MAX_SPLITS
+                rest = stmts[at + 1 :] if split else []
+
+                # Flush prefix steps before branching.
+                prefix_guard, prefix_ok, prefix_reasons = _eval_chain_steps(
+                    inputs, steps, cur_facts, assumed, dialect, no_copy=no_copy
                 )
-                return guard, [] if ok else reasons
+                if prefix_guard != TRUE:
+                    branch_guards.append(prefix_guard)
+                if not prefix_ok:
+                    incomplete_reasons.extend(prefix_reasons)
 
-            then_guard, then_reasons = branch(stmt.body, facts_then, assumed_then, arrays_then)
-            else_guard, else_reasons = branch(stmt.orelse, facts_else, assumed_else, arrays_else)
-            incomplete_reasons += then_reasons + else_reasons
-            if cond_then is not None and cond_else is not None:
-                branch_guards.append(any_of(cond_else, then_guard))
-                branch_guards.append(any_of(cond_then, else_guard))
+                base_facts = (
+                    _facts_from_condition(prefix_guard, cur_facts, incomplete=incomplete_reasons)
+                    if prefix_ok and prefix_guard not in (TRUE, FALSE)
+                    else cur_facts
+                )
+                base_assumed = (
+                    [*assumed, prefix_guard]
+                    if prefix_ok and prefix_guard not in (TRUE, FALSE)
+                    else list(assumed)
+                )
+                facts_then = _facts_from_condition(known_then, base_facts, incomplete=incomplete_reasons)
+                facts_else = _facts_from_condition(known_else, base_facts, incomplete=incomplete_reasons)
+                assumed_then = [*base_assumed, known_then] if known_then is not None else list(base_assumed)
+                assumed_else = [*base_assumed, known_else] if known_else is not None else list(base_assumed)
+
+                def branch(
+                    block: list[ast.stmt], facts: sr.Facts, assumed: list[Condition], given: dict[str, Ref]
+                ) -> tuple[Condition, list[str]]:
+                    """What ``block`` needs, and the code after the ``if`` when it is read with it."""
+                    if _always_raises(block) or FALSE in assumed:
+                        return TRUE, []
+                    guard, ok, reasons = _eval_block(
+                        [*block, *rest],
+                        inputs=inputs,
+                        steps=steps,
+                        env={**env, **given},
+                        dim_env=dim_env,
+                        facts=facts,
+                        assumed=assumed,
+                        library=library,
+                        dialect=dialect,
+                        aliases=cur_aliases,
+                        no_copy=no_copy,
+                        known_callees=known_callees,
+                        inline_stack=inline_stack,
+                        shared=frozenset(shared_here),
+                        unclear=frozenset(lost),
+                        unread=holders,
+                        optional=frozenset(maybe),
+                        numbers=numbers,
+                        functions=closures,
+                        splits=splits + 1,
+                        inlined_steps=inlined_budget,
+                    )
+                    return guard, [] if ok else reasons
+
+                then_guard, then_reasons = branch(stmt.body, facts_then, assumed_then, arrays_then)
+                else_guard, else_reasons = branch(stmt.orelse, facts_else, assumed_else, arrays_else)
+                incomplete_reasons += then_reasons + else_reasons
+                if cond_then is not None and cond_else is not None:
+                    branch_guards.append(any_of(cond_else, then_guard))
+                    branch_guards.append(any_of(cond_then, else_guard))
+                else:
+                    branch_guards += [then_guard, else_guard]
+                    if then_guard != else_guard:
+                        # Each guard is needed for one value of the test only.
+                        incomplete_reasons.append(f"line {stmt.lineno}: the test of `if` is not about sizes")
+                if split:
+                    combined = _simplify_guard_under_conds(all_of(*branch_guards), unconditional_assumed)
+                    return combined, not incomplete_reasons, incomplete_reasons
+                if trace is None and returns_inside(stmt):
+                    incomplete_reasons.append(f"line {stmt.lineno}: too many branches that return")
+
+                body_exits = _block_exits(stmt.body)
+                else_exits = _block_exits(stmt.orelse)
+                if body_exits and else_exits:
+                    # Both branches exit: nothing after this `if` runs.
+                    combined = _simplify_guard_under_conds(
+                        all_of(*branch_guards) if branch_guards else TRUE,
+                        unconditional_assumed,
+                    )
+                    return combined, not incomplete_reasons, incomplete_reasons
+                if body_exits and not stmt.orelse:
+                    # Rest of block runs only when `not test` holds.
+                    if known_else is not None:
+                        cur_facts = facts_else
+                        assumed = assumed_else
+                    env.update(arrays_else)
+                    continue
+                if else_exits and not body_exits:
+                    if known_then is not None:
+                        cur_facts = facts_then
+                        assumed = assumed_then
+                    env.update(arrays_then)
+                    lose({name for sub in stmt.body for name in bound_names(sub)})
+                    continue
+                # After a branch that does not exit, a name that it binds can have either value.
+                lose(bound_names(stmt))
+                lost |= bound_names(stmt)
+
+            elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match)):
+                incomplete_reasons.append(f"line {stmt.lineno}: {type(stmt).__name__.lower()} statement")
+                lose(bound_names(stmt))
+
             else:
-                branch_guards += [then_guard, else_guard]
-                if then_guard != else_guard:
-                    # Each guard is needed for one value of the test only.
-                    incomplete_reasons.append(f"line {stmt.lineno}: the test of `if` is not about sizes")
-            if split:
-                combined = _simplify_guard_under_conds(all_of(*branch_guards), unconditional_assumed)
-                return combined, not incomplete_reasons, incomplete_reasons
-            if trace is None and returns_inside(stmt):
-                incomplete_reasons.append(f"line {stmt.lineno}: too many branches that return")
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and trace is None:
+                    lower_defaults(stmt.args)
+                lose(bound_names(stmt))
+                if isinstance(stmt, ast.FunctionDef) and returns_to_caller(stmt) and trace is None:
+                    closures[stmt.name] = stmt
+    except _GuardLimitExceeded as exc:
+        _record_guard_limit(incomplete_reasons, str(exc))
+        hit_limit = True
 
-            body_exits = _block_exits(stmt.body)
-            else_exits = _block_exits(stmt.orelse)
-            if body_exits and else_exits:
-                # Both branches exit: nothing after this `if` runs.
-                combined = _simplify_guard_under_conds(
-                    all_of(*branch_guards) if branch_guards else TRUE,
-                    unconditional_assumed,
-                )
-                return combined, not incomplete_reasons, incomplete_reasons
-            if body_exits and not stmt.orelse:
-                # Rest of block runs only when `not test` holds.
-                if known_else is not None:
-                    cur_facts = facts_else
-                    assumed = assumed_else
-                env.update(arrays_else)
-                continue
-            if else_exits and not body_exits:
-                if known_then is not None:
-                    cur_facts = facts_then
-                    assumed = assumed_then
-                env.update(arrays_then)
-                lose({name for sub in stmt.body for name in bound_names(sub)})
-                continue
-            # After a branch that does not exit, a name that it binds can have either value.
-            lose(bound_names(stmt))
-            lost |= bound_names(stmt)
-
-        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match)):
-            incomplete_reasons.append(f"line {stmt.lineno}: {type(stmt).__name__.lower()} statement")
-            lose(bound_names(stmt))
-
-        else:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and trace is None:
-                lower_defaults(stmt.args)
-            lose(bound_names(stmt))
-            if isinstance(stmt, ast.FunctionDef) and returns_to_caller(stmt) and trace is None:
-                closures[stmt.name] = stmt
-
-    if trace is not None:
+    if trace is not None or hit_limit:
         return TRUE, False, incomplete_reasons
     tail_guard, tail_ok, tail_reasons = _eval_chain_steps(
         inputs, steps, cur_facts, assumed, dialect, no_copy=no_copy

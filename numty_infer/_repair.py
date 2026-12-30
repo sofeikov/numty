@@ -129,7 +129,10 @@ class _Lowered:
         facts = self.trace.facts
         for shape in (*self.guard.param_shapes.values(), self.expect):
             for name in names(shape):
-                facts = facts.at_least(name, 1)
+                try:
+                    facts = facts.at_least(name, 1)
+                except ValueError:
+                    return facts
         return facts
 
     @property
@@ -203,7 +206,7 @@ def _lower(
             fn, qualname=name, aliases=aliases, head_libs=head_libs, is_method=owner is not None,
             is_nn_module_method=owner is not None and _is_nn_module_class(owner), trace=trace,
         )
-    except UnsupportedArgument:  # a step shaperules cannot take
+    except (ValueError, UnsupportedArgument):  # a step shaperules cannot take
         return None
     if guard is None or trace.returned is None or not all(map(_sizes_only, guard.param_shapes.values())):
         return None
@@ -621,14 +624,17 @@ def _candidates(lowered: _Lowered) -> list[GraphRepair] | None:
     if _fits(lowered, lowered.chain, lowered.expect) is not None:
         return None
     for count in (1, 2):
-        found = lowered.rules.repair_graph(
-            lowered.chain,
-            expect=lowered.expect,
-            facts=lowered.facts,
-            max_edits=count,
-            max_candidates=_MOST_REPAIRS,
-            prove_view=False,
-        )
+        try:
+            found = lowered.rules.repair_graph(
+                lowered.chain,
+                expect=lowered.expect,
+                facts=lowered.facts,
+                max_edits=count,
+                max_candidates=_MOST_REPAIRS,
+                prove_view=False,
+            )
+        except (ValueError, UnsupportedArgument):
+            return []
         if len(found) >= _MOST_REPAIRS:
             return []
         changes = [(_changes(lowered, repair), repair) for repair in found if repair.edits]
@@ -692,8 +698,11 @@ def _another_axis_fits(lowered: _Lowered, repair: GraphRepair) -> bool:
             steps = list(repair.chain.steps)
             place = _place(repair, edit.step)
             steps[place] = Step(edit.after.rule, *steps[place].args, **{**dict(steps[place].kwargs), "axis": axis})
-            if _fits(lowered, Chain(inputs=repair.chain.inputs, steps=steps), lowered.expect) is not None:
-                return True
+            try:
+                if _fits(lowered, Chain(inputs=repair.chain.inputs, steps=steps), lowered.expect) is not None:
+                    return True
+            except (ValueError, UnsupportedArgument):
+                continue
     return False
 
 
@@ -705,9 +714,12 @@ def _same_shape(a: Shape, b: Shape) -> bool:
 
 def _fits(lowered: _Lowered, chain: Chain, expect: Shape | None = None) -> GraphRepair | None:
     """A chain as it stands with the shape of each step, None when a step or `expect` is not proven to fit."""
-    found = lowered.rules.repair_graph(
-        chain, expect=expect, facts=lowered.facts, allow_insert=False, prove_view=False
-    )
+    try:
+        found = lowered.rules.repair_graph(
+            chain, expect=expect, facts=lowered.facts, allow_insert=False, prove_view=False
+        )
+    except (ValueError, UnsupportedArgument):
+        return None
     return next((repair for repair in found if not repair.edits), None)
 
 
@@ -801,7 +813,10 @@ def _runs_until(lowered: _Lowered) -> GraphRepair | None:
     chain = lowered.chain
     for count in range(len(chain.steps) if chain is not None else 0, 0, -1):
         assert chain is not None
-        fitted = _fits(lowered, Chain(inputs=chain.inputs, steps=chain.steps[:count]))
+        try:
+            fitted = _fits(lowered, Chain(inputs=chain.inputs, steps=chain.steps[:count]))
+        except (ValueError, UnsupportedArgument):
+            continue
         if fitted is not None:
             return fitted
     return None

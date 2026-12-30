@@ -13,11 +13,13 @@ from shaperules import AnyDim, Dim, Run
 from shaperules.cases import AllOf, AnyOf, Compare, Condition, all_of, any_of, compare
 from shaperules.chains import Chain, GuardParts, Path, Ref, Step
 from shaperules.forms import Floor, PolyForm
+from shaperules.outcome import UnsupportedArgument
 
 from ._bindings import default_values
 from ._chains import FunctionChain
 from ._guards import parse_param_annotation
 from ._ir import UNKNOWN_DTYPE, ArraySpec, InferredFunction, is_int_token
+from ._limits import MAX_CASES
 from ._together import not_told_apart
 
 # Default clean short names when the function body did not unpack `.shape`.
@@ -227,7 +229,7 @@ def _cases(condition: Condition, facts: sr.Facts) -> Iterator[sr.Facts]:
     if isinstance(condition, AllOf):
         found = [facts]
         for part in condition.parts:
-            found = list(itertools.islice((new for old in found for new in _cases(part, old)), _MAX_CASES))
+            found = list(itertools.islice((new for old in found for new in _cases(part, old)), MAX_CASES))
         yield from found
         return
     try:
@@ -235,10 +237,6 @@ def _cases(condition: Condition, facts: sr.Facts) -> Iterator[sr.Facts]:
     except ValueError:
         return  # the condition cannot hold with these facts
     yield facts if known is None else known
-
-
-# More cases than this are left without an answer.
-_MAX_CASES = 64
 
 
 def _declared_return(
@@ -259,15 +257,18 @@ def _declared_return(
                 facts = facts.equal(axis, size)
     except ValueError:
         return None  # the function refuses the sizes it is annotated with
-    known = dialect.requires(fc.chain, facts=facts)
+    try:
+        known = dialect.requires(fc.chain, facts=facts)
+    except (ValueError, UnsupportedArgument):
+        return None
     if known.open or not known.paths:
         return None
     shape = _select_generic_paths(known.paths)[0].shape
     for path in known.paths:
         if len(path.shape) != len(shape):
             return None
-        cases = list(itertools.islice(_cases(path.when, facts), _MAX_CASES + 1))
-        if len(cases) > _MAX_CASES or not all(
+        cases = list(itertools.islice(_cases(path.when, facts), MAX_CASES + 1))
+        if len(cases) > MAX_CASES or not all(
             _same_size(case, a, b) for case in cases for a, b in zip(path.shape, shape)
         ):
             return None
@@ -306,8 +307,11 @@ def _seen_by_plugin(
         return isinstance(given, Ref) and arg is None
 
     def result(step: Step, args: list[Any]) -> tuple[Dim | Run, ...] | None:
-        alone = Chain(inputs={}, steps=[Step(step.rule, *args, **step.kwargs)])
-        paths = dialect.requires(alone, facts=fc.facts)
+        try:
+            alone = Chain(inputs={}, steps=[Step(step.rule, *args, **step.kwargs)])
+            paths = dialect.requires(alone, facts=fc.facts)
+        except (ValueError, UnsupportedArgument):
+            return None
         return paths.paths[0].shape if len(paths.paths) == 1 and not paths.open else None
 
     for step in chain.steps:
@@ -483,7 +487,10 @@ def _gives_array(fc: FunctionChain, value: Any) -> bool:
     operand = step.args[0]
     if _gives_array(fc, operand):
         return True
-    known = sr.requires(Chain(inputs=fc.chain.inputs, steps=fc.chain.steps[: operand.to + 1]), facts=fc.facts)
+    try:
+        known = sr.requires(Chain(inputs=fc.chain.inputs, steps=fc.chain.steps[: operand.to + 1]), facts=fc.facts)
+    except (ValueError, UnsupportedArgument):
+        return False
     return bool(known.paths) and not known.open and all(
         path.shape and not any(isinstance(size, Run) for size in path.shape) for path in known.paths
     )
@@ -495,11 +502,11 @@ def _branches(condition: Condition) -> list[tuple[Condition, ...]]:
         found = [branch for part in condition.parts for branch in _branches(part)]
     elif isinstance(condition, AllOf):
         options = [_branches(part) for part in condition.parts]
-        chosen = itertools.islice(itertools.product(*options), _MAX_CASES + 1)
+        chosen = itertools.islice(itertools.product(*options), MAX_CASES + 1)
         found = [tuple(itertools.chain.from_iterable(parts)) for parts in chosen]
     else:
         return [(condition,)]
-    return found if len(found) <= _MAX_CASES else []
+    return found if len(found) <= MAX_CASES else []
 
 
 def _is_limit(condition: Condition, least: bool) -> bool:
@@ -712,7 +719,17 @@ def solve_function(
 
     if fc.chain is not None and fc.chain.steps:
         dialect = sr if fc.library == "numpy" else sr.library(fc.library)
-        pre = dialect.requires(fc.chain, facts=fc.facts)
+        try:
+            pre = dialect.requires(fc.chain, facts=fc.facts)
+        except (ValueError, UnsupportedArgument) as exc:
+            return InferredFunction(
+                name=fc.node.name,
+                qualname=fc.qualname,
+                lineno=fc.node.lineno,
+                library=fc.library,
+                complete=False,
+                skipped_reason=f"outside supported envelope: {exc}",
+            )
         if not pre.paths:
             # All paths refused (potential bug in the function!) or open with no closed path.
             reason = (

@@ -2,6 +2,76 @@
 
 numty prefers silence to a wrong claim. This page lists where it goes quiet, where it is approximate, and what to write instead.
 
+## Supported envelope
+
+numty enforces explicit resource and complexity ceilings across the plugin, `numty_infer`/`numty_codmod`, and `shaperules` (`0.26.0`). Inputs past a ceiling degrade cleanly instead of raising `[numty-internal]`.
+
+### `numty_plugin` (`numty_plugin/_limits.py`)
+
+| Limit | Value | Behavior past ceiling |
+| --- | --- | --- |
+| `MAX_RANK` | `32` | Annotation head rejected via `[numty-annotation]`; sequence literals (nesting depth `> 6` or length `> 32`), matmul, and `einsum` bail to stubs |
+| `MAX_KEY` | `32` | Indexing tuple degrades to `Unknown` (stubs) |
+| `MAX_OPERANDS` | `32` | `concatenate`, `stack`, and `einsum` bail to stubs |
+| `AXIS_LIMIT` | `1024` | Axis-dependent rule degrades to `Unknown` |
+| `SIZE_LIMIT` | `10**15` | String-dim literals fail annotation parsing (`[numty-annotation]`); materialized dims turn `Unknown`; values in `(10**15, INTP_MAX]` degrade via `_Rules` (values past `INTP_MAX` still report `[numty-shape]`) |
+| `CONTROL_LIMIT` | `10**9` | Control integers (`tile`/`repeat`/`pad` counts) degrade to `Unknown` |
+| `MAX_UNION_MEMBERS` | `16` | Union distribution stops; type stays unexpanded (stubs) |
+| `MAX_EXTREME_ARGS` | `8` | `max`/`min` symbolic formula folding returns `None` (no extreme bound) |
+| `MAX_EXTREME_DEPTH` | `4` | Nested `max`/`min` symbolic folding returns `None` |
+| `MAX_NEVER_SIZE_BRANCHES` | `64` | Non-negativity branching returns `False` (conservative) |
+| `MAX_FOLD_DEPTH` | `32` | Constant int folding stops and returns `None` (`+`, `-`, `*` cap intermediates and results at `1 << 64`; `**` bounds `right <= 64` and `abs(left) <= 1 << 64`) |
+| `MAX_SITE_TESTS` | `128` | Extra site-fact pairs in a function are not collected |
+| `MAX_FUNC_STMTS` | `500` | AST scans for site facts and plain bindings are skipped for that function |
+| `MAX_EINSUM_SUBSCRIPTS` | `256` | `einsum` solver bails to stubs |
+| `MAX_SEQUENTIAL_LAYERS` | `64` | `nn.Sequential` falls back to stub `Sequential` |
+| `MAX_LAYER_PARAM` | `1024` | Conv/pool literal hyperparameters (`kernel_size`, `stride`, `padding`, `dilation`, `groups`, `output_size`) bail cleanly |
+| `CACHE_MAXSIZE` | `4096` | Bounded LRU cache eviction (`_forms.py`, `_library.py`, and `_guards.py` cache slots) |
+
+### `numty_infer` and `numty_codmod` (`numty_infer/_limits.py`)
+
+| Limit | Value | Behavior past ceiling |
+| --- | --- | --- |
+| `MAX_CHAIN_STEPS` | `256` (`sr.chains.MAX_CHAIN_STEPS`) | `numty_infer` skips the function with a reason (`complete=False`); `numty_codmod --guards` emits an incomplete guard; `--repairs` skips the function |
+| `MAX_FACTS` | `128` (`sr.facts.MAX_FACTS`) | Stops adding facts and marks the function or guard incomplete (`complete=False`) |
+| `MAX_RANK` | `32` | `numty_infer` skips the function; `numty_codmod --guards` emits an incomplete guard; `--repairs` skips |
+| `MAX_PARAMS` | `32` | `numty_infer` skips the function; `numty_codmod --guards` emits an incomplete guard; `--repairs` skips |
+| `MAX_FUNC_STMTS` | `300` | `numty_infer` skips the function; `numty_codmod --guards` emits an incomplete guard; `--repairs` skips |
+| `MAX_INLINE_DEPTH` | `4` | Stops inlining deeper callee calls (leaves call unlowered) |
+| `MAX_INLINED_STEPS` | `256` | Rolls back the overflowing inline, leaves the call unlowered, and marks the function or guard incomplete (`complete=False`) |
+| `MAX_CASES` | `64` | Condition case expansion stops; return shape or extra equality is left unanswered |
+| `MAX_FACTORS` | `8` | Adapter and repair search skips shapes with more than 8 axes or factors |
+| `MAX_SPLITS` | `5` | Stops splitting branches that return; marks the guard incomplete |
+| `MAX_REEXPORTS` | `10` | Stops following re-export chains in `.pyi` stub generation |
+| `MAX_SEQUENTIAL_LAYERS` | `64` | `nn.Sequential` layer extraction returns `None` (untracked) |
+| `MAX_LAYER_PARAM` | `1024` | Conv hyperparameter extraction (`kernel_size`, `stride`, `padding`, `dilation`, `groups`) returns `None` (untracked) |
+| `MAX_HARVEST_CALLS_PER_FUNC` | `256` | Drops extra distinct call-site observations per function |
+
+### Inherited `shaperules` (`0.26.0`) boundaries
+
+| Module | Constant | Value | Behavior past ceiling |
+| --- | --- | --- | --- |
+| `shaperules.forms` | `MAX_TERMS` | `64` | `UnsupportedArgument` / `form_within_envelope` returns `False` → `Unknown` in plugin or incomplete/skip in `numty_infer` |
+| `shaperules.forms` | `MAX_ATOMS` | `256` | Same as above |
+| `shaperules.forms` | `MAX_COEFF_BITS` | `256` | Same as above |
+| `shaperules.forms` | `MAX_DEGREE` | `16` | Same as above |
+| `shaperules.forms` | `MAX_DEPTH` | `16` | Same as above |
+| `shaperules.chains` | `MAX_CHAIN_STEPS` | `256` | `ValueError` caught → incomplete guard or skipped function |
+| `shaperules.chains` | `MAX_EXPANDED` | `4096` | `ValueError` caught → `Unknown` / incomplete guard or skipped function |
+| `shaperules.chains` | `MAX_PATHS` | `1024` | Path search truncates (`open` path) → `Unknown` / incomplete guard |
+| `shaperules.facts` | `MAX_FACTS` | `128` | `ValueError` caught → stops recording facts and marks incomplete |
+| `shaperules.adapters` | `MAX_CANDIDATES` | `1024` | Search truncates → no adapter chosen |
+| `shaperules.graph` | `MAX_CANDIDATES` | `1024` | Graph repair caps candidates (`_repair.py` uses `256`) and returns no edit when saturated |
+| `shaperules.graph` | `MAX_EDITS` | `4` | Repair search caps edit count (`_repair.py` tries `1` and `2`) |
+
+### Out of scope by design
+
+- **Numeric overflows past `10**15`:** numty checks Python-int overflow errors for literal values (for example `2**64` and `2**40` operands), and reports `[numty-shape]` for dimensions past `INTP_MAX`. It does not model runtime `int64`/`int32` stride wraparound or product overflow inside NumPy, JAX, PyTorch, or MLX kernels.
+- **Dynamic layer mutation and aliasing:** reassigning or mutating layers dynamically (for example `net.layers[i] = ...`, `setattr`, or sharing mutable `nn.Module` instances through aliases) is not tracked.
+- **Monkey-patching and reflection:** runtime attribute injection, `exec`/`eval`, `importlib` dynamic loading, and monkey-patched library functions are not modeled.
+- **Star-import shadowing:** dynamic shadowing through `from module import *` when the target module cannot be resolved statically can hide names from stub generation and inference.
+- **Dynamic `**kwargs`:** forwarding or constructing array arguments through unpacked `**kwargs` dictionaries is not lowered or checked statically.
+
 ## JAX
 
 The full list is in the [JAX guide](../guide/jax.md#what-stays-unknown). In short:

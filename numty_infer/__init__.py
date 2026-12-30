@@ -199,6 +199,7 @@ def infer_source(
                         name=fn.name,
                         qualname=qualname,
                         lineno=fn.lineno,
+                        complete=False,
                         skipped_reason=skip_reason,
                     )
                 )
