@@ -64,7 +64,7 @@ from shaperules import Dim, Doubt, Facts, Known, Outcome, Refused, Run, Unknown
 from shaperules import dims as _sd
 from shaperules import forms as _sf
 from shaperules.cases import compare
-from shaperules.forms import PolyForm
+from shaperules.forms import Floor, PolyForm
 from ._forms import _as_name, _names, _substitute
 
 from ._errors import _swallowed
@@ -769,6 +769,26 @@ def _nonempty_facts(*shapes: Sequence[Dim | Run]) -> Facts | None:
             if facts.high(_sf.atom(name)) == 0:
                 return None
             facts = facts.at_least(_sf.atom(name), 1)
+    return facts
+
+
+def _nonempty_floor_facts(facts: Facts, *shapes: Sequence[Dim | Run]) -> Facts | None:
+    """`facts` with `name >= div` where a `Floor(name, div)` atom divides an entire axis."""
+    for shape in shapes:
+        for dim in shape:
+            if not isinstance(dim, PolyForm) or not dim.terms:
+                continue
+            shared = set(dim.terms[0][0])
+            for mono, _ in dim.terms[1:]:
+                shared.intersection_update(mono)
+            for atom in shared:
+                if isinstance(atom, Floor) and (name := _sf.as_name(atom.inner)) is not None:
+                    high = facts.high(_sf.atom(name))
+                    if high is None or high >= atom.div:
+                        try:
+                            facts = facts.at_least(name, atom.div)
+                        except ValueError:
+                            return None
     return facts
 
 
