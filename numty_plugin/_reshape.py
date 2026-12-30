@@ -25,7 +25,7 @@ from ._dtypes import (
 from shaperules import forms as _sf
 from shaperules.forms import PolyForm
 
-from ._forms import _factors_decide, _form_has_unknown
+from ._forms import _form_has_floor, _form_has_unknown
 from ._guards import (
     _NO_FACTS, _any_below_zero, _asked, _nonempty_facts, _one_there, _site_facts, _there, _unequal_there,
 )
@@ -465,15 +465,21 @@ def _solve_reshape(
         # Comparing the literal factors alone only means something when
         # every other dim is a bare name: `2*N+2` carries a factor of 2
         # that (N+1, 2) spells as a literal, a division `D//8` one of 8
-        # (`_factors_decide`), and an unknown may hide any.
+        # (handled by shaperules below), and an unknown may hide any.
         literal_only = all(_is_bare_name_dim(d) for d in [*dims_old, *raw])
         # A shape with an unknown size (`?U`, from an earlier reshape or a
         # mask) can hold any number of elements: its literal factors say
         # nothing about the total. `(2, ?U)` into `(P, N)` is what
         # `x.reshape(2, -1).reshape(x.shape)` asks, and it is valid.
         open_total = _has_unknown_dim(dims_old) or _has_unknown_dim(raw)
+        no_floor = (
+            old_form is not None
+            and new_form is not None
+            and not _form_has_floor(old_form)
+            and not _form_has_floor(new_form)
+        )
         never = size_new != size_old and not forms_equal and not open_total
-        never = never and (literal_only or _factors_decide(old_form, new_form))
+        never = never and (literal_only or no_floor)
         # A test around the call can make the counts equal: `if n == 4:`.
         if never and not isinstance(_reshape_answer(dims_old, raw), Known):
             if old_form is not None and new_form is not None:

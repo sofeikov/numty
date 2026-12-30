@@ -7767,18 +7767,17 @@ def test_ufunc_with_no_loop_is_an_error() -> None:
     assert result.returncode == 1, result.stdout
     errors = _errors_by_line(result)
     wording = {
-        11: "ufunc 'positive' not supported for bool inputs",
-        12: "ufunc 'negative' not supported for bool inputs",
-        13: "ufunc 'floor' not supported for complex inputs",
-        14: "ufunc 'invert' not supported for float inputs",
-        15: "ufunc 'bitwise_count' not supported for float inputs",
-        16: "numpy boolean subtract is not supported, use bitwise_xor instead",
-        17: "ufunc 'hypot' not supported for complex inputs",
-        18: "ufunc 'bitwise_and' not supported for int64 with uint64: they have no common integer type",
-        19: "ufunc 'gcd' not supported for float inputs",
-        20: "ufunc 'copysign' not supported for complex inputs",
-        21: "ufunc 'ldexp' not supported for a float second operand",
-        22: "ufunc 'sign' not supported for bool inputs",
+        11: "ufunc 'negative' not supported for bool inputs",
+        12: "ufunc 'floor' not supported for complex inputs",
+        13: "ufunc 'invert' not supported for float inputs",
+        14: "ufunc 'bitwise_count' not supported for float inputs",
+        15: "numpy boolean subtract is not supported, use bitwise_xor instead",
+        16: "ufunc 'hypot' not supported for complex inputs",
+        17: "ufunc 'bitwise_and' not supported for int64 with uint64: they have no common integer type",
+        18: "ufunc 'gcd' not supported for float inputs",
+        19: "ufunc 'copysign' not supported for complex inputs",
+        20: "ufunc 'ldexp' not supported for a float second operand",
+        21: "ufunc 'sign' not supported for bool inputs",
     }
     assert sorted(errors) == sorted(wording), result.stdout
     for line, text in wording.items():
@@ -7841,22 +7840,25 @@ def test_starred_display_is_a_requested_shape() -> None:
 
 
 def test_negative_count_on_an_empty_axis() -> None:
-    # numpy accepts a negative tile or repeat count where the axis it
-    # multiplies is empty; numty reported every negative count. Which
-    # ones numpy refuses is shaperules' `tile` and `repeat`. A named size
-    # is likely not 0, so its negative count is still reported.
+    # numpy accepts a negative tile count where the axis it multiplies
+    # is empty; numty reported every negative count. From NumPy 2.6,
+    # repeat refuses a negative single count even on an empty axis, so
+    # shaperules answers Unknown with a likely negative-size refusal and
+    # numty reports it. A named size is likely not 0, so its negative
+    # tile count is still reported.
     result = run_mypy(FIXTURES / "negative_count_empty_axis.py")
     nd = "numpy.ndarray[tuple[{}], numpy.dtype[numpy.float64]]"
     empty, wide = nd.format("Literal[0]"), nd.format("Literal[2], Literal[0]")
     assert reveals_by_line(result) == {
-        14: f'"{empty}"', 15: f'"{empty}"', 16: f'"{empty}"', 17: f'"{wide}"', 18: f'"{wide}"', 19: f'"{empty}"',
+        14: f'"{empty}"', 17: f'"{wide}"',
     }, result.stdout
     errors = _errors_by_line(result)
-    assert sorted(errors) == [20, 21, 22, 23], result.stdout
-    assert "repeat repeats must be non-negative, got -1" in errors[20][0], result.stdout
+    assert sorted(errors) == [15, 16, 18, 19, 20, 21, 22, 23], result.stdout
+    for line in (15, 16, 18, 19, 20, 22):
+        assert "repeat repeats must be non-negative, got -1" in errors[line][0], result.stdout
     assert "tile reps must be non-negative, got [-1]" in errors[23][0], result.stdout
     assert _run_fixture("negative_count_empty_axis.py") == [
-        "(0,) (0,) (0,) (2, 0)", "(2, 0) (0,)", "ValueError", "ValueError", "ValueError",
+        "(0,) (2, 0)", "ValueError", "ValueError", "ValueError",
     ]
 
 

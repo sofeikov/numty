@@ -17,8 +17,10 @@ from ._forms import _names as _size_names
 from shaperules.forms import PolyForm
 
 from ._forms import _form_has_unknown, _is_extreme_fullname, _is_unknown_fullname, _linear_coeffs
+from ._guards import _site_facts
 from ._rules import AnyDim, Known, Run, Unknown, _names, _sr
 from ._types import _int_expr_dim, _rule_size
+from shaperules.outcome import UnsupportedArgument
 
 if TYPE_CHECKING:
     from mypy.plugin import FunctionContext, MethodContext
@@ -327,10 +329,10 @@ def _product_slice(ctx: MethodContext | FunctionContext, dim: int, expr: SliceEx
 def _strided_count(ctx: MethodContext | FunctionContext, dim: int, size: int | Type, step: Type) -> int | Type | None:
     """The size of `a[::s]` for a step `s` that is a size, else None (issue 333).
 
-    numpy takes `ceil(L / s)` items of an axis of size `L`. Two cases are
-    exact over names: `L` a multiple of `s` (`L / s`), and `L = (s-1)**2`,
-    where `ceil` is `s-1` for every `s >= 1`: the flat diagonal idiom
-    `m.reshape(c, -1)[:, ::f + 1]` of an `(f, f)` block is `(c, f)`.
+    Delegates to `shaperules.slice_length` with `s >= 1`: it proves
+    exact multiples (`L / s`), the flat diagonal idiom
+    `m.reshape(c, -1)[:, ::f + 1]` where `L = (s-1)**2`, and general
+    `ceil(L / s)` under active size facts.
     """
     from numty_plugin import _materialize_dim, _resolve_dim
 
@@ -340,13 +342,15 @@ def _strided_count(ctx: MethodContext | FunctionContext, dim: int, size: int | T
         return None
     if whole is None or _form_has_unknown(whole):
         return None
-    quotient = _sf.exact_div(whole, s)
-    if quotient is not None:
-        return _materialize_dim(ctx, "slice", dim, quotient)
-    less = _sf.sub(s, _sf.const(1))
-    if _sf.mul(less, less) == whole:
-        return _materialize_dim(ctx, "slice", dim, less)
-    return None
+    try:
+        answer = _sr.slice_length(whole, slice(None, None, s), facts=_site_facts().at_least(s, 1))
+    except (ValueError, UnsupportedArgument):
+        return None
+    if not isinstance(answer, Known) or isinstance(answer.value, AnyDim):
+        return None
+    if isinstance(answer.value, int):
+        return answer.value
+    return _materialize_dim(ctx, "slice", dim, answer.value)
 
 
 def _augmented_statements(stmts: object, out: dict[int, list[OperatorAssignmentStmt]]) -> None:

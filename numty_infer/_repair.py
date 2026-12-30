@@ -985,14 +985,9 @@ def _changes(lowered: _Lowered, repair: GraphRepair) -> frozenset[Change] | None
             moved = axes_after(held[repair.chain.steps[place].args[0].to] or (), (step,))
             if moved is None or cuts_closed(moved):
                 return None
+        if edit.no_op and (edit.after.rule != "transpose" or len(repair.edits) > 1):
+            return None  # the call does nothing
         rank = _axis_rank(repair, edit)
-        between = {_from_front(axis, rank) for axis in edit.after.args[1:]}
-        if edit.after.rule in ("swapaxes", "moveaxis") and len(between) == 1:
-            return None  # an axis swapped with itself: the call does nothing
-        if edit.after.rule == "transpose" and len(repair.edits) > 1 and any(
-            new == tuple(range(rank or 0)) for _, _, new in _written_changes(repair, edit)
-        ):
-            return None  # so does an order that is the one there is
         out.update(
             ("step", edit.step, edit.after.rule, key, _from_front(new, rank))
             for key, _, new in _written_changes(repair, edit)

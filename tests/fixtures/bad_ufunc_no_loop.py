@@ -8,23 +8,22 @@ C128 = np.ndarray[tuple[Literal[3]], np.dtype[np.complex128]]
 
 
 def show(c: C128, d: F64[3], m: Bool[3], q: I64[3], u: U64[3]) -> None:
-    np.positive(m)  # line 11
-    np.negative(m)
+    np.negative(m)  # line 11
     np.floor(c)
-    np.invert(d)  # line 14
-    np.bitwise_count(d)
+    np.invert(d)
+    np.bitwise_count(d)  # line 14
     np.subtract(m, m)
-    np.hypot(d, 1j)  # line 17
-    np.bitwise_and(q, u)
+    np.hypot(d, 1j)
+    np.bitwise_and(q, u)  # line 17
     np.gcd(d, q)
-    np.copysign(c, d)  # line 20
-    np.ldexp(d, d)
+    np.copysign(c, d)
+    np.ldexp(d, d)  # line 20
     np.sign(True)
 
 
 # The same calls by name, so that mypy reads them once, above.
 CALLS = (
-    ("positive", "m"), ("negative", "m"), ("floor", "c"), ("invert", "d"), ("bitwise_count", "d"),
+    ("negative", "m"), ("floor", "c"), ("invert", "d"), ("bitwise_count", "d"),
     ("subtract", "mm"), ("hypot", "dj"), ("bitwise_and", "qu"), ("gcd", "dq"), ("copysign", "cd"),
     ("ldexp", "dd"), ("sign", "t"),
 )

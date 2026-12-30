@@ -549,8 +549,8 @@ _SUMMED = frozenset({"dot-core", "inner-core", "vecdot-core", "tensordot-size"})
 # The kinds of its refusals that are about the axes named: an axis out of
 # range, a repeated one, two lists of different lengths.
 _AXES = frozenset({"axis-out-of-range", "tensordot-axes"})
-# The most axes a NumPy array has.
-_MAX_NDIM = 64
+# The most axes shaperules accepts in one shape.
+_MAX_NDIM = 32
 
 
 def _fail_product_axes(
@@ -585,9 +585,15 @@ def _never_in_range(a: list[int | Type], b: list[int | Type], axes: Any) -> Refu
     refuse, and with a `*Ts` as long as an array can be.
     """
     alike = [
-        tuple(size for d in dims for size in (("n",) * _MAX_NDIM if isinstance(d, UnpackType) else ("n",)))
+        tuple(
+            size
+            for d in dims
+            for size in (("n",) * max(0, _MAX_NDIM - (len(dims) - 1)) if isinstance(d, UnpackType) else ("n",))
+        )
         for dims in (a, b)
     ]
+    if any(len(shape) > _MAX_NDIM for shape in alike):
+        return None
     answer = _sr.tensordot(*alike, axes)
     if isinstance(answer, Refused) and answer.refusal.kind == "axis-out-of-range":
         return answer.refusal

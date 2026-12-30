@@ -248,15 +248,13 @@ def is_array_class(fullname: str) -> bool:
     return fullname == NDARRAY_FULLNAME or (LIB.carriers and fullname in _CARRIERS)
 
 
-# The rules of the facade that answer for a library. `name`, `held`,
-# `bugs` and `dtypes` describe the facade itself. `slice_length` is the
-# module's for every library: the length of `x[a:b:c]` is Python's slice
-# arithmetic, which JAX and torch share, and the facades do not hold the
-# rule yet (a step below zero, which torch refuses, is `index`'s to say).
+# The rules of the facade that answer for a library. `ravel` has no
+# facade entry, and `slice_length` stays on the module so negative-step
+# refusal remains `index`'s job.
 _FACADE_RULES = frozenset(
-    name
-    for name in dir(_shaperules.library("jax"))
-    if not name.startswith("_") and name not in ("name", "held", "bugs", "dtypes", "slice_length")
+    rule.value
+    for rule in _shaperules.Rule
+    if rule not in (_shaperules.Rule.RAVEL, _shaperules.Rule.SLICE_LENGTH)
 )
 
 
